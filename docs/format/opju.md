@@ -20,25 +20,23 @@ file it was seen in.
 
 - It opens exactly like `.opj`: `<u32 123> '\n'` + the 123-byte global header (version
   double 9.6 for build 4.3330 at the same offset as in `.opj`), then the `<u32 0> '\n'` end mark.
-- After that, records are **zero-run encoded**: a token is `<0x80 | zeros> <count> <count
-  literal bytes>` (`zeros` zero bytes, then the literals). A record ends at a `'\n'` where a
-  token byte is expected; the decoded record is padded with zeros to its `.opj` size.
-  Checked on the two column headers of `15130472__Figure4_c_.opju`: both decode to 147 bytes
-  with the column names at the `.opj` position.
-- Each zero-run record is prefixed by `0x80 <u8>`; the second byte is not yet understood (57
-  and 63 there; it is not the record length).
+- After that, records are **zero-run encoded**, one token after another:
 
-- The decoded `.opju` column header is **not** the `.opj` layout: in
-  `15130472__Figure4_c_.opju` the known values sit at other offsets (`fa 00` at 3 instead of 6,
-  `21 61 03` at 16 instead of 22). Its fields have to be learned on their own. It holds the row
-  count (`18`, 24 rows), the byte length of the compressed value blob that follows (`51` = 81
-  and `50` = 80, both checked against the blob) and 8 bytes that look like a checksum of the
-  values (`e4 3e 74 f8 c2 5b c5 df`). If that checksum can be identified, it proves any value
-  decoding right or wrong.
-- Open: in `PAPER BILDER Materialpaper3.opju` (build 4.3380) the first record after the global
-  header reads `80 35 03 00 00 81 80 01 fa 80 03 a0 0f ...`; after the `80 35` prefix comes `03`,
-  which is not a token. Either the prefix is longer there, or a byte without the high bit is a
-  plain literal count. The meaning of the `80 <u8>` prefix is still unknown.
+  | Byte | Meaning |
+  |---|---|
+  | `n` < `0x80` | `n` literal bytes follow |
+  | `0x80 \| k`, then `n` | `k + 3` zero bytes, then `n` literal bytes |
+
+  Runs of fewer than 3 zeros stay literal. Found by lining the tokens up against the `.opj`
+  column header: every zero gap (3, 3, 9, 7, 9, 6) lands where `.opj` has it.
+- A column header record is `80 <LL>` + `LL` bytes of tokens (the 147-byte `.opj` column
+  header, same layout: the name is at `0x58` in 137 of 138 corpus files) + one more literal run
+  of 24 bytes (`u64 24`, `u64` byte length of the value blob that follows, 8 bytes that look
+  like a checksum) + `'\n'`. `LL` frames it, so a count byte of 10 is never mistaken for the
+  `'\n'`: in all 123 files whose first record is a plain column header, the encoded length is
+  `LL + 25`. The other 15 files open with a longer record of another kind. Open.
+- The blob length was checked in `15130472__Figure4_c_.opju` (81 and 80 bytes). If the
+  checksum can be identified, it proves any value decoding right or wrong.
 
 ## Column values
 
