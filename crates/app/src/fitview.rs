@@ -221,6 +221,8 @@ impl Viewer {
                 })
             }
             Selection::Axis { graph, .. } => of_graph(*graph),
+            // Cells being edited or measured: the inspector is the sheet's.
+            Selection::Cells { .. } => None,
             Selection::None => of_graph(focused_graph?),
         }
     }
@@ -284,6 +286,7 @@ impl Viewer {
                     label: label.clone(),
                     changes: Vec::new(),
                     fit: Some(Box::new(swap)),
+                    sheet: None,
                 });
                 self.fits_changed();
                 self.flash = Some(label);
@@ -304,6 +307,7 @@ impl Viewer {
                 label: label.clone(),
                 changes: Vec::new(),
                 fit: Some(Box::new(swap)),
+                sheet: None,
             });
             self.fits_changed();
             self.flash = Some(label);
@@ -446,6 +450,7 @@ impl Viewer {
             }
             Selection::Plot { .. } => y0 + layout::HEADING_H + 2.0 * 21.0 + 16.0,
             Selection::Rows { .. } => y0 + layout::HEADING_H + 20.0 + 16.0,
+            Selection::Cells { .. } => return None,
             Selection::None => y0 + layout::HEADING_H + 21.0 + 16.0,
         })
     }
@@ -870,7 +875,7 @@ impl Viewer {
                 heading(p, x, &mut y, "GRAPH", &name);
                 kv(p, x, &mut y, w, "Fitted", what.as_deref().unwrap_or(""));
             }
-            Selection::Axis { .. } => return,
+            Selection::Axis { .. } | Selection::Cells { .. } => return,
         }
         p.hline(x, x + w, y + 2.0, th.line);
     }

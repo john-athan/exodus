@@ -1,0 +1,2100 @@
+//! The worksheet grid as an editor: selecting cells, typing into them, paste, structure,
+//! the column inspector with its statistics, and the grid's context menu. The rules are pure
+//! and tested in `sheetedit.rs` (what input means, the undoable operations), `gridsel.rs` (the
+//! selection, where a paste may write) and `stats.rs`; this file connects them to the viewer's
+//! state and draws what is not the grid itself (that is `draw.rs`).
+
+use crate::draw::{heading, plural};
+use crate::edit::Command;
+use crate::gridsel::{Block, Extent, GridSel, Move, Pos, Shape};
+use crate::interact::ProjectAxes;
+use crate::layout::{self, FIELD_H, FIELD_LABEL, Grid, INSPECTOR_PAD};
+use crate::numfmt;
+use crate::paint::{Painter, inset, mono, sans};
+use crate::rows::Kind;
+use crate::selection::Selection;
+use crate::sheetedit::{self, Op, SheetChange, Verdict};
+use crate::stats::{self, Stats};
+use crate::table;
+use crate::textedit::{self, Outcome, TextEdit};
+use crate::view::{Drag, GridKey, Hover, Viewer};
+use ordinate_model::{Designation, Window, Worksheet};
+use ordinate_platform_mac::Modifiers;
+use ordinate_scene::{HAlign, Point, Rect};
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+const KEY_HOME: u16 = textedit::KEY_HOME;
+const KEY_END: u16 = textedit::KEY_END;
+const KEY_PAGE_UP: u16 = 116;
+const KEY_PAGE_DOWN: u16 = 121;
+const KEY_LEFT: u16 = 123;
+const KEY_RIGHT: u16 = 124;
+const KEY_DOWN: u16 = 125;
+const KEY_UP: u16 = 126;
+
+/// A field of the column inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetaField {
+    LongName,
+    Units,
+    Comments,
+}
+
+impl MetaField {
+    pub const ALL: [MetaField; 3] = [MetaField::LongName, MetaField::Units, MetaField::Comments];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MetaField::LongName => "Long name",
+            MetaField::Units => "Units",
+            MetaField::Comments => "Comments",
+        }
+    }
+}
+
+/// What a sheet field types into: a cell, or a column's field in the inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Cell(Pos),
+    Meta { col: usize, field: MetaField },
+}
+
+/// A worksheet field being typed into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellEdit {
+    pub book_row: usize,
+    pub sheet: usize,
+    pub target: Target,
+    pub edit: TextEdit,
+    /// The text the person was told about: Return with exactly this text stores it.
+    pub confirm: Option<String>,
+    /// Why the text is not stored yet, shown under the cell.
+    pub refusal: Option<String>,
+}
+
+/// An item of the grid's context menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MenuCmd {
+    Designate(Designation),
+    InsertColumnsLeft,
+    InsertColumnsRight,
+    DeleteColumns,
+    InsertRowsAbove,
+    InsertRowsBelow,
+    DeleteRows,
+    Clear,
+    /// Formulas: the seam for the expression engine, not built yet.
+    SetColumnValues,
+}
+
+/// The grid's context menu, drawn by the app: items (title, command, enabled), `None` for a
+/// separator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextMenu {
+    pub at: Point,
+    pub items: Vec<Option<(String, MenuCmd, bool)>>,
+}
+
+const MENU_W: f64 = 236.0;
+const MENU_ITEM: f64 = 22.0;
+const MENU_SEP: f64 = 9.0;
+
+impl ContextMenu {
+    /// The menu's frame and each item's box (`None` for separators), kept inside the window.
+    pub fn rects(&self, win_w: f64, win_h: f64) -> (Rect, Vec<Option<Rect>>) {
+        let h: f64 = self
+            .items
+            .iter()
+            .map(|i| if i.is_some() { MENU_ITEM } else { MENU_SEP })
+            .sum::<f64>()
+            + 10.0;
+        let x = self.at.x.min(win_w - MENU_W - 4.0).max(4.0);
+        let y = if self.at.y + h > win_h - 4.0 {
+            (self.at.y - h).max(4.0)
+        } else {
+            self.at.y
+        };
+        let frame = Rect {
+            x,
+            y,
+            width: MENU_W,
+            height: h,
+        };
+        let mut cy = y + 5.0;
+        let boxes = self
+            .items
+            .iter()
+            .map(|i| {
+                let hh = if i.is_some() { MENU_ITEM } else { MENU_SEP };
+                let b = Rect {
+                    x: x + 5.0,
+                    y: cy,
+                    width: MENU_W - 10.0,
+                    height: hh,
+                };
+                cy += hh;
+                i.as_ref().map(|_| b)
+            })
+            .collect();
+        (frame, boxes)
+    }
+}
+
+fn designation_name(d: Designation) -> &'static str {
+    match d {
+        Designation::X => "X",
+        Designation::Y => "Y",
+        Designation::Z => "Z",
+        Designation::XError => "X Error",
+        Designation::YError => "Y Error",
+        Designation::Label => "Label",
+        Designation::Disregard => "Disregard",
+    }
+}
+
+/// The designations in the order the inspector and the menu offer them, with the short tag
+/// the header shows.
+pub const DESIGNATIONS: [(Designation, &str); 7] = [
+    (Designation::X, "X"),
+    (Designation::Y, "Y"),
+    (Designation::Z, "Z"),
+    (Designation::XError, "xEr"),
+    (Designation::YError, "yEr"),
+    (Designation::Label, "L"),
+    (Designation::Disregard, "N"),
+];
+
+/// The boxes of the column inspector, shared by drawing and clicking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColumnPanel {
+    pub designation: Rect,
+    pub fields: [Rect; 3],
+    pub set_values: Rect,
+    /// First free y below the panel.
+    pub bottom: f64,
+}
+
+impl ColumnPanel {
+    /// The designation under `p`.
+    pub fn designation_at(&self, p: Point) -> Option<Designation> {
+        if !layout::contains(self.designation, p) {
+            return None;
+        }
+        let w = self.designation.width / DESIGNATIONS.len() as f64;
+        let k = ((p.x - self.designation.x) / w).floor() as usize;
+        DESIGNATIONS.get(k).map(|d| d.0)
+    }
+
+    pub fn field_at(&self, p: Point) -> Option<MetaField> {
+        MetaField::ALL
+            .into_iter()
+            .zip(self.fields)
+            .find(|(_, r)| layout::contains(*r, p))
+            .map(|(f, _)| f)
+    }
+
+    pub fn field(&self, f: MetaField) -> Rect {
+        let k = MetaField::ALL.iter().position(|&x| x == f).unwrap_or(0);
+        self.fields[k]
+    }
+}
+
+/// The column inspector's boxes in `ins`.
+pub fn column_panel(ins: Rect) -> ColumnPanel {
+    let x = ins.x + INSPECTOR_PAD;
+    let w = ins.width - 2.0 * INSPECTOR_PAD;
+    let mut y = ins.y + INSPECTOR_PAD + layout::HEADING_H;
+    let boxed = |y: f64| Rect {
+        x,
+        y: y + FIELD_LABEL,
+        width: w,
+        height: FIELD_H,
+    };
+    let designation = boxed(y);
+    y += FIELD_LABEL + FIELD_H + 12.0;
+    let mut fields = [designation; 3];
+    for f in &mut fields {
+        *f = boxed(y);
+        y += FIELD_LABEL + FIELD_H + 12.0;
+    }
+    let set_values = Rect {
+        x,
+        y,
+        width: w,
+        height: 28.0,
+    };
+    y += 28.0 + 22.0;
+    ColumnPanel {
+        designation,
+        fields,
+        set_values,
+        bottom: y,
+    }
+}
+
+/// Runs of consecutive rows, from the last up (so deleting one keeps the others' indices).
+fn runs_desc(rows: &BTreeSet<usize>) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for &r in rows {
+        match out.last_mut() {
+            Some(last) if last.end == r => last.end = r + 1,
+            _ => out.push(r..r + 1),
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// A cell range named the spreadsheet way: `B3`, `B3:C10`, `B` or `B:D` for whole columns.
+fn block_name(ws: &Worksheet, b: &Block, shape: Shape) -> String {
+    let col = |c: usize| {
+        ws.columns
+            .get(c)
+            .map_or_else(|| (c + 1).to_string(), |x| x.name.clone())
+    };
+    if shape == Shape::Columns {
+        let (a, z) = (b.cols.start, b.cols.end.saturating_sub(1));
+        return if a == z {
+            col(a)
+        } else {
+            format!("{}:{}", col(a), col(z))
+        };
+    }
+    if b.rows.is_empty() || b.cols.is_empty() {
+        return String::new();
+    }
+    let first = sheetedit::cell_name(ws, b.rows.start, b.cols.start);
+    if b.cells() == 1 {
+        first
+    } else {
+        format!(
+            "{first}:{}",
+            sheetedit::cell_name(ws, b.rows.end - 1, b.cols.end - 1)
+        )
+    }
+}
+
+/// The statistics shown for a selection: one block per column, at most this many.
+const STAT_COLS: usize = 3;
+
+/// What the statistics were computed for, so a frame does not compute them again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatsKey {
+    pub book_row: usize,
+    pub sheet: usize,
+    pub block: Block,
+    pub rev: u64,
+}
+
+impl Viewer {
+    /// Sheet `sheet` of the workbook at tree row `book_row` (the first when out of range, as
+    /// the grid shows it).
+    pub fn worksheet(&self, book_row: usize, sheet: usize) -> Option<&Worksheet> {
+        match self.window(book_row)? {
+            Window::Workbook(b) => b.sheets.get(sheet).or(b.sheets.first()),
+            _ => None,
+        }
+    }
+
+    /// The cell selection: workbook row, sheet index and the selection.
+    pub fn cells_sel(&self) -> Option<(usize, usize, GridSel)> {
+        let Selection::Cells {
+            book_row,
+            sheet,
+            grid,
+            ..
+        } = &self.sel
+        else {
+            return None;
+        };
+        let w = self.window(*book_row)?;
+        Some((*book_row, table::sheet_index(w, sheet), *grid))
+    }
+
+    fn select_cells(&mut self, book_row: usize, sheet: usize, grid: GridSel) {
+        let Some(ws) = self.worksheet(book_row, sheet) else {
+            return;
+        };
+        let sheet_name = ws.name.clone();
+        let Some(Window::Workbook(b)) = self.window(book_row) else {
+            return;
+        };
+        self.sel = Selection::Cells {
+            book_row,
+            book: b.name.clone(),
+            sheet: sheet_name,
+            grid,
+        };
+    }
+
+    /// The grid showing `book_row`/`sheet`: in the focused pane if it is there.
+    pub fn grid_of(&mut self, book_row: usize, sheet: usize) -> Option<(GridKey, Grid, bool)> {
+        let views = self.pane_views();
+        let mut found = None;
+        for v in views {
+            if let Some((key, s, g)) = v.grid
+                && key.book == book_row
+                && s == sheet
+            {
+                if v.focused {
+                    return Some((key, g, true));
+                }
+                found.get_or_insert((key, g, false));
+            }
+        }
+        found
+    }
+
+    fn scroll_of(&self, key: GridKey) -> (f64, f64) {
+        self.scroll.get(&key).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// The cell selection, if its grid is in the focused pane (where keys go).
+    pub fn cells_in_focus(&mut self) -> Option<(usize, usize, GridSel)> {
+        let (b, s, g) = self.cells_sel()?;
+        let (_, _, focused) = self.grid_of(b, s)?;
+        focused.then_some((b, s, g))
+    }
+
+    /// Scrolls the grid so the selection's cursor is on screen.
+    fn reveal_cursor(&mut self) {
+        let Some((b, s, sel)) = self.cells_sel() else {
+            return;
+        };
+        let Some((key, g, _)) = self.grid_of(b, s) else {
+            return;
+        };
+        let (sx, sy) = self.scroll_of(key);
+        let row = if sel.shape == Shape::Columns {
+            (sy / layout::GRID_ROW) as usize
+        } else {
+            sel.cursor.row
+        };
+        let sx = if sel.shape == Shape::Rows {
+            sx
+        } else {
+            g.reveal_col(sel.cursor.col, sx)
+        };
+        self.scroll.insert(key, (sx, g.reveal(row, sy)));
+    }
+
+    /// The box of cell `p` of a grid on screen, if one shows it.
+    pub fn cell_box(&mut self, book_row: usize, sheet: usize, p: Pos) -> Option<Rect> {
+        let (key, g, _) = self.grid_of(book_row, sheet)?;
+        let (sx, sy) = self.scroll_of(key);
+        Some(g.cell_rect(p.row, p.col, sx, sy))
+    }
+
+    /// The box the open sheet field is drawn in.
+    pub fn cell_edit_box(&mut self) -> Option<Rect> {
+        let e = self.cell_edit.clone()?;
+        match e.target {
+            Target::Cell(p) => {
+                let c = self.cell_box(e.book_row, e.sheet, p)?;
+                Some(Rect {
+                    x: c.x + 2.0,
+                    y: c.y - 3.0,
+                    width: c.width - 4.0,
+                    height: c.height + 6.0,
+                })
+            }
+            Target::Meta { field, .. } => Some(column_panel(self.chrome().inspector?).field(field)),
+        }
+    }
+
+    /// Puts the caret of the open sheet field where `p` is.
+    pub fn place_cell_caret(&mut self, p: Point) {
+        let Some(b) = self.cell_edit_box() else {
+            return;
+        };
+        let Some(e) = self.cell_edit.as_ref() else {
+            return;
+        };
+        let x = p.x - (b.x + 9.0) + self.edit_scroll(&e.edit, b.width - 18.0);
+        let ui = self.ui;
+        if let Some(e) = self.cell_edit.as_mut() {
+            e.edit.place(x, &|s: &str| {
+                ordinate_scene::TextMetrics::width(
+                    &ui,
+                    &sans(s, 13.0, false, ordinate_scene::Color::BLACK),
+                )
+            });
+        }
+    }
+
+    /// The size of the sheet as the keys move over it.
+    fn extent(&self, book_row: usize, sheet: usize) -> Extent {
+        self.worksheet(book_row, sheet)
+            .map_or(Extent { rows: 0, cols: 0 }, |ws| Extent {
+                rows: sheetedit::rows(ws),
+                cols: ws.columns.len(),
+            })
+    }
+
+    // -- mouse -------------------------------------------------------------------------------
+
+    /// A press on grid `key` (sheet `sheet`) at `pos`. Headers take columns (Shift extends),
+    /// row numbers rows (Shift extends, Cmd toggles), cells a cell (Shift extends, a drag
+    /// spans a range, a double click types into it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn press_grid(
+        &mut self,
+        key: GridKey,
+        sheet: usize,
+        g: Grid,
+        pos: Point,
+        mods: Modifiers,
+        clicks: u32,
+    ) {
+        let editable = self
+            .window(key.book)
+            .and_then(|w| table::of_window(w, sheet))
+            .is_some_and(|t| t.editable);
+        let (sx, sy) = self.scroll_of(key);
+        if !editable {
+            if let Some(r) = g.row_at(pos, sy) {
+                self.click_row(key.book, sheet, r, mods);
+            }
+            return;
+        }
+        let current = self
+            .cells_sel()
+            .filter(|(b, s, _)| *b == key.book && *s == sheet)
+            .map(|c| c.2);
+        if layout::contains(g.head, pos) {
+            match g.col_at(pos, sx) {
+                Some(c) => {
+                    let sel = match current {
+                        Some(cur) if mods.shift && cur.shape == Shape::Columns => {
+                            cur.extend_to(Pos { row: 0, col: c })
+                        }
+                        _ => GridSel::columns(c, c),
+                    };
+                    self.select_cells(key.book, sheet, sel);
+                    self.drag = Drag::Cells {
+                        key,
+                        sheet,
+                        shape: Shape::Columns,
+                    };
+                }
+                None if pos.x < g.body.x + layout::GRID_NUM => {
+                    // The corner: every cell.
+                    let ext = self.extent(key.book, sheet);
+                    if ext.cols > 0 && ext.rows > 0 {
+                        let mut s = GridSel::cell(0, 0);
+                        s.cursor = Pos {
+                            row: ext.rows - 1,
+                            col: ext.cols - 1,
+                        };
+                        self.select_cells(key.book, sheet, s);
+                    }
+                }
+                None => {}
+            }
+            return;
+        }
+        let Some(row) = g.row_at(pos, sy) else {
+            return;
+        };
+        if g.in_numbers(pos) {
+            let t = self
+                .window(key.book)
+                .and_then(|w| table::of_window(w, sheet));
+            if t.is_some_and(|t| row < t.rows) {
+                self.click_row(key.book, sheet, row, mods);
+            }
+            return;
+        }
+        let Some(col) = g.col_at(pos, sx) else {
+            return;
+        };
+        let p = Pos { row, col };
+        let sel = match current {
+            Some(cur) if mods.shift && cur.shape == Shape::Cells => cur.extend_to(p),
+            _ => GridSel::cell(row, col),
+        };
+        self.select_cells(key.book, sheet, sel);
+        if clicks >= 2 && !mods.shift {
+            self.begin_cell_edit(None);
+            return;
+        }
+        self.drag = Drag::Cells {
+            key,
+            sheet,
+            shape: Shape::Cells,
+        };
+    }
+
+    /// A drag that started on a cell or a header, now at `pos`: the selection spans to it.
+    pub fn drag_cells(&mut self, key: GridKey, sheet: usize, pos: Point) {
+        let Some((b, s, cur)) = self.cells_sel() else {
+            return;
+        };
+        if b != key.book || s != sheet {
+            return;
+        }
+        let Some((_, g, _)) = self.grid_of(b, s) else {
+            return;
+        };
+        let (sx, sy) = self.scroll_of(key);
+        let p = Pos {
+            row: g.row_near(pos, sy),
+            col: g.col_near(pos, sx),
+        };
+        let next = cur.extend_to(p);
+        if next != cur {
+            self.select_cells(b, s, next);
+        }
+    }
+
+    /// Ctrl-click or a right click: the context menu for what is under `pos`, which is selected
+    /// first unless the selection already holds it.
+    pub fn open_context_menu(&mut self, pos: Point) -> bool {
+        let views = self.pane_views();
+        let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, pos)) else {
+            return false;
+        };
+        let Some((key, sheet, g)) = v.grid else {
+            return false;
+        };
+        let editable = self
+            .window(key.book)
+            .and_then(|w| table::of_window(w, sheet))
+            .is_some_and(|t| t.editable);
+        if !editable {
+            return false;
+        }
+        self.ws.focus = v.id;
+        let (sx, sy) = self.scroll_of(key);
+        let current = self
+            .cells_sel()
+            .filter(|(b, s, _)| *b == key.book && *s == sheet)
+            .map(|c| c.2);
+        let ext = self.extent(key.book, sheet);
+        let items = if layout::contains(g.head, pos) {
+            let Some(c) = g.col_at(pos, sx) else {
+                return false;
+            };
+            let inside = current.is_some_and(|s| {
+                s.shape == Shape::Columns && s.block(ext.rows, ext.cols).cols.contains(&c)
+            });
+            if !inside {
+                self.select_cells(key.book, sheet, GridSel::columns(c, c));
+            }
+            let mut items: Vec<Option<(String, MenuCmd, bool)>> = DESIGNATIONS
+                .iter()
+                .map(|(d, _)| {
+                    Some((
+                        format!("Set as {}", designation_name(*d)),
+                        MenuCmd::Designate(*d),
+                        true,
+                    ))
+                })
+                .collect();
+            items.push(None);
+            items.push(Some((
+                "Insert Column Left".into(),
+                MenuCmd::InsertColumnsLeft,
+                true,
+            )));
+            items.push(Some((
+                "Insert Column Right".into(),
+                MenuCmd::InsertColumnsRight,
+                true,
+            )));
+            items.push(Some(("Delete Column".into(), MenuCmd::DeleteColumns, true)));
+            items.push(None);
+            items.push(Some(("Clear Column".into(), MenuCmd::Clear, true)));
+            items.push(Some((
+                "Set Column Values...".into(),
+                MenuCmd::SetColumnValues,
+                false,
+            )));
+            items
+        } else if let Some(row) = g.row_at(pos, sy) {
+            if g.in_numbers(pos) {
+                if row >= ext.rows {
+                    return false;
+                }
+                if !self.sel.has_row(
+                    &self.book_name(key.book),
+                    &self.sheet_name(key.book, sheet),
+                    row,
+                ) {
+                    self.click_row(key.book, sheet, row, Modifiers::default());
+                }
+                vec![
+                    Some(("Insert Row Above".into(), MenuCmd::InsertRowsAbove, true)),
+                    Some(("Insert Row Below".into(), MenuCmd::InsertRowsBelow, true)),
+                    Some(("Delete Row".into(), MenuCmd::DeleteRows, true)),
+                    None,
+                    Some(("Clear Row".into(), MenuCmd::Clear, true)),
+                ]
+            } else {
+                let Some(col) = g.col_at(pos, sx) else {
+                    return false;
+                };
+                let inside = current.is_some_and(|s| {
+                    s.shape == Shape::Cells && s.block(ext.rows, ext.cols).contains(row, col)
+                });
+                if !inside {
+                    self.select_cells(key.book, sheet, GridSel::cell(row, col));
+                }
+                vec![
+                    Some(("Clear".into(), MenuCmd::Clear, true)),
+                    None,
+                    Some(("Insert Row Above".into(), MenuCmd::InsertRowsAbove, true)),
+                    Some(("Delete Row".into(), MenuCmd::DeleteRows, true)),
+                    None,
+                    Some((
+                        "Insert Column Left".into(),
+                        MenuCmd::InsertColumnsLeft,
+                        true,
+                    )),
+                    Some(("Delete Column".into(), MenuCmd::DeleteColumns, true)),
+                ]
+            }
+        } else {
+            return false;
+        };
+        let items = self.plural_titles(items);
+        self.context_menu = Some(ContextMenu { at: pos, items });
+        true
+    }
+
+    /// "Delete Column" becomes "Delete 3 Columns" when three are selected, and so on.
+    fn plural_titles(
+        &self,
+        items: Vec<Option<(String, MenuCmd, bool)>>,
+    ) -> Vec<Option<(String, MenuCmd, bool)>> {
+        let (nr, nc) = match self.target() {
+            Some(t) => (t.rows_count(), t.block.width()),
+            None => (1, 1),
+        };
+        items
+            .into_iter()
+            .map(|i| {
+                i.map(|(t, c, e)| {
+                    let t = match c {
+                        MenuCmd::DeleteRows if nr > 1 => format!("Delete {nr} Rows"),
+                        MenuCmd::InsertRowsAbove if nr > 1 => format!("Insert {nr} Rows Above"),
+                        MenuCmd::InsertRowsBelow if nr > 1 => format!("Insert {nr} Rows Below"),
+                        MenuCmd::DeleteColumns if nc > 1 => format!("Delete {nc} Columns"),
+                        MenuCmd::InsertColumnsLeft if nc > 1 => format!("Insert {nc} Columns Left"),
+                        MenuCmd::InsertColumnsRight if nc > 1 => {
+                            format!("Insert {nc} Columns Right")
+                        }
+                        _ => t,
+                    };
+                    (t, c, e)
+                })
+            })
+            .collect()
+    }
+
+    /// A press while the context menu is open: an item runs, anywhere else closes it. The
+    /// press goes no further either way.
+    pub fn press_menu(&mut self, pos: Point) {
+        let Some(m) = self.context_menu.take() else {
+            return;
+        };
+        let (_, boxes) = m.rects(self.size.width, self.size.height);
+        let hit = m.items.iter().zip(boxes).find_map(|(i, b)| match (i, b) {
+            (Some((_, c, true)), Some(b)) if layout::contains(b, pos) => Some(*c),
+            _ => None,
+        });
+        if let Some(c) = hit {
+            self.do_menu(c);
+        }
+    }
+
+    /// The menu item under `pos`.
+    pub fn menu_hover(&self, pos: Point) -> Option<usize> {
+        let m = self.context_menu.as_ref()?;
+        let (_, boxes) = m.rects(self.size.width, self.size.height);
+        boxes
+            .iter()
+            .position(|b| b.is_some_and(|b| layout::contains(b, pos)))
+    }
+
+    fn book_name(&self, book_row: usize) -> String {
+        match self.window(book_row) {
+            Some(Window::Workbook(b)) => b.name.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn sheet_name(&self, book_row: usize, sheet: usize) -> String {
+        self.worksheet(book_row, sheet)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    }
+
+    // -- keys --------------------------------------------------------------------------------
+
+    /// A key for the grid: typing into the open field, or moving the selection, starting to
+    /// type, clearing cells. Returns false when the grid does not take it.
+    pub fn sheet_key(&mut self, text: &str, key: u16, mods: Modifiers) -> bool {
+        if self.context_menu.is_some() {
+            if key == textedit::KEY_ESC {
+                self.context_menu = None;
+                return true;
+            }
+            self.context_menu = None;
+        }
+        if let Some(e) = self.cell_edit.as_mut() {
+            if mods.cmd && key == crate::view::KEY_Z {
+                e.edit.revert();
+                return true;
+            }
+            let is_cell = matches!(e.target, Target::Cell(_));
+            let outcome = e.edit.key(text, key, mods.shift, mods.cmd);
+            match outcome {
+                Outcome::Edited => {}
+                Outcome::Commit => {
+                    let mv = if !is_cell {
+                        None
+                    } else if mods.shift {
+                        Some(Move::Up)
+                    } else {
+                        Some(Move::Down)
+                    };
+                    self.commit_cell(mv);
+                }
+                Outcome::Next { back } => {
+                    let mv = is_cell.then_some(if back { Move::Left } else { Move::Right });
+                    self.commit_cell(mv);
+                }
+                Outcome::Cancel => self.cell_edit = None,
+                Outcome::Ignored if is_cell && (key == KEY_UP || key == KEY_DOWN) => {
+                    self.commit_cell(Some(if key == KEY_UP { Move::Up } else { Move::Down }));
+                }
+                Outcome::Ignored => return false,
+            }
+            return true;
+        }
+        let Some((b, s, sel)) = self.cells_in_focus() else {
+            return false;
+        };
+        let ext = self.extent(b, s);
+        let page = self.grid_of(b, s).map_or(10, |(_, g, _)| g.page());
+        let mv = match key {
+            KEY_UP => Some(Move::Up),
+            KEY_DOWN => Some(Move::Down),
+            KEY_LEFT => Some(Move::Left),
+            KEY_RIGHT => Some(Move::Right),
+            KEY_HOME => Some(Move::Top),
+            KEY_END => Some(Move::Bottom),
+            KEY_PAGE_UP => Some(Move::PageUp),
+            KEY_PAGE_DOWN => Some(Move::PageDown),
+            _ => None,
+        };
+        if let Some(m) = mv {
+            if mods.alt {
+                return false;
+            }
+            let next = sel.moved(m, mods.shift, mods.cmd, page, ext);
+            self.select_cells(b, s, next);
+            self.reveal_cursor();
+            return true;
+        }
+        match key {
+            textedit::KEY_RETURN | textedit::KEY_ENTER if !mods.cmd => {
+                self.begin_cell_edit(None);
+                true
+            }
+            textedit::KEY_TAB => {
+                let m = if mods.shift { Move::Left } else { Move::Right };
+                let next = sel.moved(m, false, false, page, ext);
+                self.select_cells(b, s, next);
+                self.reveal_cursor();
+                true
+            }
+            textedit::KEY_BACKSPACE | textedit::KEY_DELETE if !mods.cmd => {
+                self.clear_cells();
+                true
+            }
+            _ if !mods.cmd
+                && !mods.ctrl
+                && !text.is_empty()
+                && !text.chars().any(char::is_control) =>
+            {
+                self.begin_cell_edit(Some(text));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Text from the input system while no field is open: with a cell selected in the focused
+    /// grid it starts typing there.
+    pub fn type_into_cell(&mut self, text: &str) -> bool {
+        if self.cells_in_focus().is_none() {
+            return false;
+        }
+        self.begin_cell_edit(Some(text));
+        self.cell_edit.is_some()
+    }
+
+    /// Starts typing into the selection's cursor cell: from its value with every digit
+    /// (`typed` is `None`: Return, a double click), or replacing it with what was typed.
+    pub fn begin_cell_edit(&mut self, typed: Option<&str>) {
+        let Some((b, s, sel)) = self.cells_sel() else {
+            return;
+        };
+        if sel.shape == Shape::Columns {
+            // A whole column: typing goes to its first cell.
+            self.select_cells(b, s, GridSel::cell(0, sel.cursor.col));
+        } else if sel.shape == Shape::Rows {
+            self.select_cells(b, s, GridSel::cell(sel.cursor.row, 0));
+        }
+        let Some((b, s, sel)) = self.cells_sel() else {
+            return;
+        };
+        let p = sel.cursor;
+        let Some(ws) = self.worksheet(b, s) else {
+            return;
+        };
+        if p.col >= ws.columns.len() {
+            return;
+        }
+        let current = sheetedit::edit_text(ws, p.col, p.row);
+        let mut edit = TextEdit::new(&current);
+        if let Some(t) = typed {
+            edit.insert(t);
+        }
+        self.cell_edit = Some(CellEdit {
+            book_row: b,
+            sheet: s,
+            target: Target::Cell(p),
+            edit,
+            confirm: None,
+            refusal: None,
+        });
+        self.reveal_cursor();
+    }
+
+    /// Starts typing into field `f` of column `col` in the inspector.
+    fn begin_meta_edit(&mut self, book_row: usize, sheet: usize, col: usize, f: MetaField) {
+        if let Some(e) = &self.cell_edit
+            && e.target == (Target::Meta { col, field: f })
+        {
+            return;
+        }
+        if self.cell_edit.is_some() {
+            self.commit_or_drop();
+        }
+        let Some(c) = self
+            .worksheet(book_row, sheet)
+            .and_then(|ws| ws.columns.get(col))
+        else {
+            return;
+        };
+        let text = match f {
+            MetaField::LongName => c.long_name.clone(),
+            MetaField::Units => c.units.clone(),
+            MetaField::Comments => c.comments.clone(),
+        };
+        self.cell_edit = Some(CellEdit {
+            book_row,
+            sheet,
+            target: Target::Meta { col, field: f },
+            edit: TextEdit::new(&text),
+            confirm: None,
+            refusal: None,
+        });
+    }
+
+    /// Applies the open field when the person goes elsewhere. What cannot be stored is not:
+    /// the field closes and the status bar says what was left unchanged and why.
+    pub fn commit_or_drop(&mut self) {
+        let Some(e) = self.cell_edit.clone() else {
+            return;
+        };
+        if !self.commit_cell(None) {
+            let what = match e.target {
+                Target::Cell(p) => self
+                    .worksheet(e.book_row, e.sheet)
+                    .map(|ws| sheetedit::cell_name(ws, p.row, p.col))
+                    .unwrap_or_default(),
+                Target::Meta { field, .. } => field.label().to_string(),
+            };
+            let why = self
+                .cell_edit
+                .as_ref()
+                .and_then(|c| c.refusal.clone())
+                .unwrap_or_default();
+            let why = why.split(". Return again").next().unwrap_or("").to_string();
+            self.sheet_warning = Some(format!(
+                "{what} not changed: {why}. Type it again and press Return twice to store it as text."
+            ));
+            self.cell_edit = None;
+        }
+    }
+
+    /// Applies the open field. A cell takes what [`sheetedit::decide`] allows: a value that
+    /// needs confirming keeps the field open with the reason under it, and a second Return
+    /// with the same text stores it. With `mv` the selection moves on afterwards. Returns
+    /// false while the field stays open.
+    pub fn commit_cell(&mut self, mv: Option<Move>) -> bool {
+        let Some(e) = self.cell_edit.clone() else {
+            return true;
+        };
+        let Some(ws) = self.worksheet(e.book_row, e.sheet) else {
+            self.cell_edit = None;
+            return true;
+        };
+        let p = match e.target {
+            Target::Meta { col, field } => {
+                let Some(c) = ws.columns.get(col) else {
+                    self.cell_edit = None;
+                    return true;
+                };
+                let mut m = sheetedit::meta(c);
+                let t = e.edit.text.clone();
+                match field {
+                    MetaField::LongName => m.long_name = t,
+                    MetaField::Units => m.units = t,
+                    MetaField::Comments => m.comments = t,
+                }
+                let label = format!("{} {}", c.name, field.label().to_lowercase());
+                let ops = sheetedit::set_meta(ws, col, m);
+                self.cell_edit = None;
+                self.run_sheet(e.book_row, e.sheet, ops, &label);
+                return true;
+            }
+            Target::Cell(p) => p,
+        };
+        let Some(c) = ws.columns.get(p.col) else {
+            self.cell_edit = None;
+            return true;
+        };
+        let text = e.edit.text.clone();
+        if text == e.edit.original {
+            self.cell_edit = None;
+            self.move_after(e.book_row, e.sheet, p, mv);
+            return true;
+        }
+        let (value, retype) = match sheetedit::decide(sheetedit::kind(&c.data), &c.name, &text) {
+            Verdict::Store(v) => (v, false),
+            Verdict::Refuse(why) => {
+                if let Some(ce) = self.cell_edit.as_mut() {
+                    ce.confirm = None;
+                    ce.refusal = Some(why);
+                }
+                return false;
+            }
+            Verdict::Confirm {
+                value,
+                reason,
+                retype,
+            } => {
+                if e.confirm.as_deref() == Some(text.as_str()) {
+                    (value, retype)
+                } else {
+                    if let Some(ce) = self.cell_edit.as_mut() {
+                        ce.confirm = Some(text);
+                        ce.refusal = Some(reason);
+                    }
+                    return false;
+                }
+            }
+        };
+        let name = sheetedit::cell_name(ws, p.row, p.col);
+        if sheetedit::holds(ws, p.col, p.row, &value) {
+            self.cell_edit = None;
+            self.move_after(e.book_row, e.sheet, p, mv);
+            return true;
+        }
+        let label = if retype {
+            format!("Edit {name} ({} now Text & Numeric)", c.name)
+        } else {
+            format!("Edit {name}")
+        };
+        match sheetedit::set_cells(ws, p.col, p.row, &[value], retype) {
+            Err(why) => {
+                if let Some(ce) = self.cell_edit.as_mut() {
+                    ce.refusal = Some(why);
+                }
+                false
+            }
+            Ok(ops) => {
+                self.cell_edit = None;
+                self.run_sheet(e.book_row, e.sheet, ops, &label);
+                self.move_after(e.book_row, e.sheet, p, mv);
+                true
+            }
+        }
+    }
+
+    fn move_after(&mut self, b: usize, s: usize, p: Pos, mv: Option<Move>) {
+        let Some(m) = mv else { return };
+        let ext = self.extent(b, s);
+        let next = GridSel::cell(p.row, p.col).moved(m, false, false, 1, ext);
+        self.select_cells(b, s, next);
+        self.reveal_cursor();
+    }
+
+    // -- commands ----------------------------------------------------------------------------
+
+    /// Runs `ops` on the sheet as one undoable command labelled `label`; the graphs that plot
+    /// from it are laid out again, and the status bar says what else the change touched.
+    pub fn run_sheet(&mut self, book_row: usize, sheet: usize, ops: Vec<Op>, label: &str) -> bool {
+        if ops.is_empty() {
+            return false;
+        }
+        let (book, sheet_name) = (self.book_name(book_row), self.sheet_name(book_row, sheet));
+        let note = self.data_note(book_row, sheet, &ops);
+        let change = SheetChange {
+            book_row,
+            sheet,
+            book,
+            sheet_name,
+            ops,
+        };
+        let cmd = Command {
+            label: label.to_string(),
+            changes: Vec::new(),
+            fit: None,
+            sheet: Some(Box::new(change)),
+        };
+        let mut store = ProjectAxes {
+            project: &mut self.project,
+            rows: &self.rows,
+            fits: &mut self.fits,
+        };
+        self.history.run(&mut store, cmd);
+        self.sheet_changed(book_row);
+        self.flash = Some(label.to_string());
+        self.sheet_warning = note;
+        true
+    }
+
+    /// After a change to the cells of workbook `book_row`: every graph plotting from it is
+    /// laid out again, and the statistics are computed again.
+    pub fn sheet_changed(&mut self, book_row: usize) {
+        self.data_rev += 1;
+        self.stats_cache = None;
+        let book = self.book_name(book_row);
+        let graphs: Vec<usize> = (0..self.rows.len())
+            .filter(|&r| self.rows[r].kind == Kind::Graph)
+            .filter(|&r| match self.window(r) {
+                Some(Window::Graph(g)) => g.layers.iter().flat_map(|l| &l.plots).any(|p| {
+                    p.y.book == book
+                        || p.x.as_ref().is_some_and(|x| x.book == book)
+                        || p.y_error.as_ref().is_some_and(|x| x.book == book)
+                        || p.x_error.as_ref().is_some_and(|x| x.book == book)
+                }),
+                _ => false,
+            })
+            .collect();
+        self.relayout(&graphs);
+    }
+
+    /// What else the operations touch, for the status bar: graphs whose plots lose the data of
+    /// a deleted column, fits made from data that changed.
+    fn data_note(&self, book_row: usize, sheet: usize, ops: &[Op]) -> Option<String> {
+        let ws = self.worksheet(book_row, sheet)?;
+        let (book, sheet_name) = (self.book_name(book_row), ws.name.clone());
+        let mut gone: BTreeSet<String> = BTreeSet::new();
+        let mut changed: BTreeSet<String> = BTreeSet::new();
+        for op in ops {
+            match op {
+                Op::RemoveColumn { column, .. } => {
+                    gone.insert(column.name.clone());
+                }
+                Op::Splice { col, .. } | Op::Retype { col, .. } => {
+                    if let Some(c) = ws.columns.get(*col) {
+                        changed.insert(c.name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut lost: Vec<String> = Vec::new();
+        for r in 0..self.rows.len() {
+            let Some(Window::Graph(g)) = self.window(r) else {
+                continue;
+            };
+            let mut cols: BTreeSet<String> = BTreeSet::new();
+            for p in g.layers.iter().flat_map(|l| &l.plots) {
+                for c in [
+                    Some(&p.y),
+                    p.x.as_ref(),
+                    p.y_error.as_ref(),
+                    p.x_error.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if c.book == book && c.sheet == sheet_name && gone.contains(&c.column) {
+                        cols.insert(c.column.clone());
+                    }
+                }
+            }
+            if !cols.is_empty() {
+                lost.push(format!(
+                    "{} lost the data of {}",
+                    g.name,
+                    cols.into_iter().collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+        let stale: BTreeSet<String> = self
+            .fits
+            .records
+            .iter()
+            .filter(|f| f.source.book == book && f.source.sheet == sheet_name)
+            .filter(|f| {
+                let used = [
+                    Some(&f.source.x_name),
+                    Some(&f.source.y_name),
+                    f.source.sigma_name.as_ref(),
+                ];
+                used.into_iter()
+                    .flatten()
+                    .any(|n| changed.contains(n) || gone.contains(n))
+            })
+            .map(|f| f.target.graph.clone())
+            .collect();
+        let mut parts = lost;
+        if !stale.is_empty() {
+            parts.push(format!(
+                "the fit in {} used this data: refit to update it",
+                stale.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let mut s = parts.join("; ");
+        if !gone.is_empty() {
+            s.push_str(" (Cmd-Z brings it back)");
+        }
+        Some(s)
+    }
+
+    /// The names a new column must not take in sheet `sheet` of `book_row`: its columns' and
+    /// every name a plot still points at there.
+    fn taken_names(&self, book_row: usize, sheet: usize) -> BTreeSet<String> {
+        let Some(ws) = self.worksheet(book_row, sheet) else {
+            return BTreeSet::new();
+        };
+        let book = self.book_name(book_row);
+        let mut taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
+        for r in 0..self.rows.len() {
+            if let Some(Window::Graph(g)) = self.window(r) {
+                for p in g.layers.iter().flat_map(|l| &l.plots) {
+                    for c in [
+                        Some(&p.y),
+                        p.x.as_ref(),
+                        p.y_error.as_ref(),
+                        p.x_error.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if c.book == book && c.sheet == ws.name {
+                            taken.insert(c.column.clone());
+                        }
+                    }
+                }
+            }
+        }
+        taken
+    }
+
+    /// What a command on the selection works on: the cells, the rows of a row selection.
+    fn target(&self) -> Option<SheetTarget> {
+        match &self.sel {
+            Selection::Cells { .. } => {
+                let (b, s, sel) = self.cells_sel()?;
+                let ws = self.worksheet(b, s)?;
+                let block = sel.block(sheetedit::rows(ws), ws.columns.len());
+                let runs = vec![block.rows.clone()];
+                Some(SheetTarget {
+                    book_row: b,
+                    sheet: s,
+                    sel,
+                    block,
+                    runs,
+                })
+            }
+            Selection::Rows { book, sheet, rows } => {
+                let b = crate::rows::find_book(&self.project, &self.rows, book)?;
+                let s = table::sheet_index(self.window(b)?, sheet);
+                let ws = self.worksheet(b, s)?;
+                let first = *rows.iter().next()?;
+                let last = *rows.iter().next_back()?;
+                let sel = GridSel::rows(first, last);
+                let mut block = sel.block(sheetedit::rows(ws), ws.columns.len());
+                block.rows = first..last + 1;
+                Some(SheetTarget {
+                    book_row: b,
+                    sheet: s,
+                    sel,
+                    block,
+                    runs: runs_desc(rows).into_iter().rev().collect(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Empties the selected cells, one undoable command.
+    pub fn clear_cells(&mut self) -> bool {
+        let Some(t) = self.target() else {
+            return false;
+        };
+        let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
+            return false;
+        };
+        let mut ops = Vec::new();
+        for r in &t.runs {
+            ops.extend(sheetedit::clear(ws, r.clone(), t.block.cols.clone()));
+        }
+        let label = format!("Clear {}", block_name(ws, &t.block, t.sel.shape));
+        if ops.is_empty() {
+            self.flash = Some(format!("{label}: nothing to clear"));
+            return false;
+        }
+        self.run_sheet(t.book_row, t.sheet, ops, &label)
+    }
+
+    /// The selected cells as tab-separated values, and what they are ("B3:C10").
+    pub fn copy_cells(&self) -> Option<(String, String)> {
+        let (b, s, sel) = self.cells_sel()?;
+        let ws = self.worksheet(b, s)?;
+        let block = sel.block(sheetedit::rows(ws), ws.columns.len());
+        let block = Block {
+            rows: block.rows.start..block.rows.end.min(sheetedit::rows(ws)),
+            ..block
+        };
+        if block.rows.is_empty() || block.cols.is_empty() {
+            return None;
+        }
+        let text = table::tsv_block(self.window(b)?, s, block.rows.clone(), block.cols.clone());
+        Some((text, block_name(ws, &block, sel.shape)))
+    }
+
+    /// Pastes tab-separated `text` at the selection (`gridsel::paste_block` says where it may
+    /// write) as one undoable command; the pasted cells are selected afterwards.
+    pub fn paste_cells(&mut self, text: &str) -> bool {
+        let Some(t) = self.target() else {
+            return false;
+        };
+        if t.runs.len() > 1 {
+            self.sheet_warning =
+                Some("Nothing pasted: select one cell or one block of rows to paste into".into());
+            return false;
+        }
+        let block = sheetedit::parse_tsv(text);
+        let (h, w) = (block.len(), block.first().map_or(0, Vec::len));
+        if h == 0 || w == 0 {
+            self.sheet_warning = Some("Nothing pasted: the pasteboard holds no cells".into());
+            return false;
+        }
+        let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
+            return false;
+        };
+        let lens = |c: usize| ws.columns.get(c).map_or(0, |c| sheetedit::len(&c.data));
+        let target = match crate::gridsel::paste_block(
+            &t.sel,
+            sheetedit::rows(ws),
+            &lens,
+            ws.columns.len(),
+            h,
+            w,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                self.sheet_warning = Some(e);
+                return false;
+            }
+        };
+        let taken = self.taken_names(t.book_row, t.sheet);
+        let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
+            return false;
+        };
+        let ops = match sheetedit::paste(ws, target.rows.start, target.cols.start, &block, &taken) {
+            Ok(ops) => ops,
+            Err(e) => {
+                self.sheet_warning = Some(e);
+                return false;
+            }
+        };
+        let first = sheetedit::cell_name(ws, target.rows.start, target.cols.start);
+        let label = if h * w == 1 {
+            format!("Paste into {first}")
+        } else {
+            format!("Paste {h} x {w} cells at {first}")
+        };
+        let ok = self.run_sheet(t.book_row, t.sheet, ops, &label);
+        let mut sel = GridSel::cell(target.rows.start, target.cols.start);
+        sel.cursor = Pos {
+            row: target.rows.end - 1,
+            col: target.cols.end - 1,
+        };
+        self.select_cells(t.book_row, t.sheet, sel);
+        self.reveal_cursor();
+        ok
+    }
+
+    /// Carries out a context menu item.
+    pub fn do_menu(&mut self, c: MenuCmd) {
+        let Some(t) = self.target() else {
+            return;
+        };
+        let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
+            return;
+        };
+        let cols = t.block.cols.clone();
+        let col_names = block_name(
+            ws,
+            &Block {
+                rows: 0..0,
+                cols: cols.clone(),
+            },
+            Shape::Columns,
+        );
+        match c {
+            MenuCmd::Designate(d) => self.designate(d),
+            MenuCmd::InsertColumnsLeft | MenuCmd::InsertColumnsRight => {
+                let n = cols.len().max(1);
+                let at = if c == MenuCmd::InsertColumnsLeft {
+                    cols.start
+                } else {
+                    cols.end
+                };
+                let ops = sheetedit::insert_columns(at, n, &self.taken_names(t.book_row, t.sheet));
+                let label = if n == 1 {
+                    "Insert column".to_string()
+                } else {
+                    format!("Insert {n} columns")
+                };
+                self.run_sheet(t.book_row, t.sheet, ops, &label);
+                self.select_cells(t.book_row, t.sheet, GridSel::columns(at, at + n - 1));
+            }
+            MenuCmd::DeleteColumns => {
+                let ops = sheetedit::delete_columns(ws, cols.clone());
+                let label = if cols.len() == 1 {
+                    format!("Delete column {col_names}")
+                } else {
+                    format!("Delete columns {col_names}")
+                };
+                let left = ws.columns.len() - cols.len().min(ws.columns.len());
+                let row = t.sel.cursor.row;
+                self.run_sheet(t.book_row, t.sheet, ops, &label);
+                if left == 0 {
+                    self.sel = Selection::None;
+                } else {
+                    let col = cols.start.min(left - 1);
+                    self.select_cells(t.book_row, t.sheet, GridSel::cell(row, col));
+                }
+            }
+            MenuCmd::InsertRowsAbove | MenuCmd::InsertRowsBelow => {
+                let n = if t.runs.len() == 1 {
+                    t.block.height().max(1)
+                } else {
+                    1
+                };
+                let at = if c == MenuCmd::InsertRowsAbove {
+                    t.block.rows.start
+                } else {
+                    t.block.rows.end
+                };
+                let ops = sheetedit::insert_rows(ws, at, n);
+                let label = if n == 1 {
+                    format!("Insert row {}", at + 1)
+                } else {
+                    format!("Insert {n} rows at {}", at + 1)
+                };
+                if ops.is_empty() {
+                    self.flash = Some("No column reaches that row: nothing to insert".into());
+                    return;
+                }
+                self.run_sheet(t.book_row, t.sheet, ops, &label);
+                self.sel = Selection::None;
+                self.select_cells(t.book_row, t.sheet, GridSel::rows(at, at + n - 1));
+            }
+            MenuCmd::DeleteRows => {
+                let mut ops = Vec::new();
+                let mut n = 0;
+                for r in t.runs.iter().rev() {
+                    n += r.len();
+                    ops.extend(sheetedit::delete_rows(ws, r.clone()));
+                }
+                let label = if n == 1 {
+                    format!("Delete row {}", t.block.rows.start + 1)
+                } else {
+                    format!("Delete {n} rows")
+                };
+                let first = t.block.rows.start;
+                self.run_sheet(t.book_row, t.sheet, ops, &label);
+                self.select_cells(t.book_row, t.sheet, GridSel::cell(first, t.sel.cursor.col));
+            }
+            MenuCmd::Clear => {
+                self.clear_cells();
+            }
+            MenuCmd::SetColumnValues => {
+                self.flash = Some("Set Column Values comes with the formula engine".into());
+            }
+        }
+    }
+
+    /// Sets the designation of the selected columns, one undoable command.
+    pub fn designate(&mut self, d: Designation) {
+        let Some(t) = self.target() else {
+            return;
+        };
+        let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
+            return;
+        };
+        let mut ops = Vec::new();
+        for c in t.block.cols.clone() {
+            if let Some(col) = ws.columns.get(c) {
+                let mut m = sheetedit::meta(col);
+                m.designation = d;
+                ops.extend(sheetedit::set_meta(ws, c, m));
+            }
+        }
+        let names = block_name(
+            ws,
+            &Block {
+                rows: 0..0,
+                cols: t.block.cols.clone(),
+            },
+            Shape::Columns,
+        );
+        let label = format!("Set {names} as {}", designation_name(d));
+        if !self.run_sheet(t.book_row, t.sheet, ops, &label) {
+            self.flash = Some(format!("{names} is {} already", designation_name(d)));
+        }
+    }
+
+    // -- inspector ---------------------------------------------------------------------------
+
+    /// A press in the inspector while cells are selected. Returns whether it took it.
+    pub fn press_sheet_inspector(&mut self, ins: Rect, pos: Point) -> bool {
+        let Some((b, s, sel)) = self.cells_sel() else {
+            return false;
+        };
+        if sel.shape != Shape::Columns {
+            return false;
+        }
+        let panel = column_panel(ins);
+        if let Some(d) = panel.designation_at(pos) {
+            self.designate(d);
+            return true;
+        }
+        let ext = self.extent(b, s);
+        let block = sel.block(ext.rows, ext.cols);
+        if block.width() == 1
+            && let Some(f) = panel.field_at(pos)
+        {
+            self.begin_meta_edit(b, s, block.cols.start, f);
+            return true;
+        }
+        if layout::contains(panel.set_values, pos) {
+            self.flash = Some("Set Column Values comes with the formula engine".into());
+            return true;
+        }
+        false
+    }
+
+    /// Whether `pos` is over a field of the column inspector (for the pointer).
+    pub fn over_sheet_field(&self, ins: Rect, pos: Point) -> Option<bool> {
+        let (_, _, sel) = self.cells_sel()?;
+        if sel.shape != Shape::Columns {
+            return None;
+        }
+        let panel = column_panel(ins);
+        if panel.field_at(pos).is_some() {
+            Some(true)
+        } else if panel.designation_at(pos).is_some() {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// The statistics of the selection, per column (at most [`STAT_COLS`]), computed once per
+    /// selection and change.
+    fn selection_stats(&mut self) -> Vec<(String, Stats)> {
+        let Some((b, s, sel)) = self.cells_sel() else {
+            return Vec::new();
+        };
+        let Some(ws) = self.worksheet(b, s) else {
+            return Vec::new();
+        };
+        let block = sel.block(sheetedit::rows(ws), ws.columns.len());
+        let key = StatsKey {
+            book_row: b,
+            sheet: s,
+            block: block.clone(),
+            rev: self.data_rev,
+        };
+        if let Some((k, v)) = &self.stats_cache
+            && *k == key
+        {
+            return v.clone();
+        }
+        let out: Vec<(String, Stats)> = block
+            .cols
+            .clone()
+            .take(STAT_COLS)
+            .filter_map(|c| {
+                let col = ws.columns.get(c)?;
+                Some((
+                    col.name.clone(),
+                    stats::of_column(&col.data, block.rows.clone()),
+                ))
+            })
+            .collect();
+        self.stats_cache = Some((key, out.clone()));
+        out
+    }
+
+    /// The inspector for selected cells: the column panel for one whole column, the cursor
+    /// cell's value with every digit for cells, and the statistics.
+    pub fn inspect_cells(&mut self, p: &mut Painter<'_>, ins: Rect) {
+        self.stat_hits.clear();
+        let th = p.th;
+        let Some((b, s, sel)) = self.cells_sel() else {
+            return;
+        };
+        let Some(ws) = self.sheet_info(b, s, sel.cursor) else {
+            return;
+        };
+        let x = ins.x + INSPECTOR_PAD;
+        let w = ins.width - 2.0 * INSPECTOR_PAD;
+        let mut y = ins.y + INSPECTOR_PAD;
+        let block = sel.block(ws.rows, ws.columns.len());
+        let name = block_name(&ws.as_sheet(), &block, sel.shape);
+        if sel.shape == Shape::Columns {
+            let single = block.width() == 1;
+            let title = match ws.columns.get(block.cols.start) {
+                Some(c) if single && !c.long_name.is_empty() => {
+                    format!("{} \u{b7} {}", c.name, c.long_name)
+                }
+                _ => name.clone(),
+            };
+            heading(
+                p,
+                x,
+                &mut y,
+                if single { "COLUMN" } else { "COLUMNS" },
+                &title,
+            );
+            let panel = column_panel(ins);
+            // Designation: one cell per kind, the column's own filled.
+            let d = panel.designation;
+            p.text(
+                d.x,
+                d.y - 10.0,
+                "Designation",
+                11.0,
+                false,
+                th.muted,
+                HAlign::Left,
+            );
+            let mut current: Vec<Designation> = block
+                .cols
+                .clone()
+                .filter_map(|c| ws.columns.get(c).map(|c| c.designation))
+                .collect();
+            current.dedup();
+            p.round(d, 6.0, Some(th.field), Some(th.line));
+            let cw = d.width / DESIGNATIONS.len() as f64;
+            for (i, (des, tag)) in DESIGNATIONS.iter().enumerate() {
+                let cell = Rect {
+                    x: d.x + i as f64 * cw,
+                    width: cw,
+                    ..d
+                };
+                let on = current.len() == 1 && current.contains(des);
+                if on {
+                    let shape = if i == 0 {
+                        crate::draw::half_round(cell, 6.0, true)
+                    } else if i + 1 == DESIGNATIONS.len() {
+                        crate::draw::half_round(cell, 6.0, false)
+                    } else {
+                        crate::paint::rect_path(cell)
+                    };
+                    p.path(shape, Some(th.accent), None);
+                } else if i > 0 {
+                    p.vline(cell.x, cell.y + 1.0, cell.y + cell.height - 1.0, th.line);
+                }
+                p.text(
+                    cell.x + cw / 2.0,
+                    d.y + d.height / 2.0,
+                    tag,
+                    12.0,
+                    on,
+                    if on { th.on_accent } else { th.text },
+                    HAlign::Center,
+                );
+            }
+            let editing = self.cell_edit.clone().filter(|e| {
+                e.book_row == b && e.sheet == s && matches!(e.target, Target::Meta { .. })
+            });
+            for f in MetaField::ALL {
+                let r = panel.field(f);
+                p.text(
+                    r.x,
+                    r.y - 10.0,
+                    f.label(),
+                    11.0,
+                    false,
+                    th.muted,
+                    HAlign::Left,
+                );
+                match &editing {
+                    Some(e)
+                        if e.target
+                            == (Target::Meta {
+                                col: block.cols.start,
+                                field: f,
+                            }) =>
+                    {
+                        self.edit_box(p, r, &e.edit, false);
+                    }
+                    _ => {
+                        p.round(r, 6.0, Some(th.field), Some(th.line));
+                        let v = match (single, ws.columns.get(block.cols.start)) {
+                            (true, Some(c)) => match f {
+                                MetaField::LongName => c.long_name.clone(),
+                                MetaField::Units => c.units.clone(),
+                                MetaField::Comments => c.comments.clone(),
+                            },
+                            _ => String::new(),
+                        };
+                        let col = if single { th.text } else { th.muted };
+                        let v = if single {
+                            v
+                        } else {
+                            "one column at a time".into()
+                        };
+                        let run = p.fit_run(sans(&v, 13.0, false, col), r.width - 18.0);
+                        p.runs(r.x + 9.0, r.y + r.height / 2.0, vec![run], HAlign::Left);
+                    }
+                }
+            }
+            // The seam for formulas: shown, not yet working.
+            let sv = panel.set_values;
+            p.round(sv, 6.0, None, Some(th.line));
+            p.text(
+                sv.x + sv.width / 2.0,
+                sv.y + sv.height / 2.0,
+                "Set Column Values...",
+                12.0,
+                false,
+                th.muted,
+                HAlign::Center,
+            );
+            p.text(
+                x,
+                sv.y + sv.height + 11.0,
+                "Formulas come with the expression engine.",
+                11.0,
+                false,
+                th.muted,
+                HAlign::Left,
+            );
+            y = panel.bottom;
+        } else {
+            heading(p, x, &mut y, "CELLS", &name);
+            // The cursor cell with every digit it holds.
+            let c = sel.cursor;
+            if c.col < ws.columns.len() {
+                let full = if ws.cell_text.is_empty() {
+                    "empty".to_string()
+                } else {
+                    ws.cell_text.clone()
+                };
+                let label = sheetedit::cell_name(&ws.as_sheet(), c.row, c.col);
+                p.text(x, y + 6.0, &label, 12.0, false, th.muted, HAlign::Left);
+                let run = p.fit_run(mono(&full, 12.0, th.text), w - 60.0);
+                p.runs(x + w, y + 6.0, vec![run], HAlign::Right);
+                y += 22.0;
+            }
+            let n = block.cells();
+            p.text(
+                x,
+                y + 4.0,
+                &format!("{} selected", plural(n, "cell", "cells")),
+                11.0,
+                false,
+                th.muted,
+                HAlign::Left,
+            );
+            y += 20.0;
+        }
+        p.hline(x, x + w, y, th.line);
+        y += 14.0;
+        let st = self.selection_stats();
+        self.draw_stats(p, x, &mut y, w, &st, block.width());
+        y += 6.0;
+        p.hline(x, x + w, y, th.line);
+        y += 16.0;
+        let hints: &[&str] = if self.cell_edit.is_some() {
+            &[
+                "Return applies and moves down, Tab moves right,",
+                "Esc cancels.",
+            ]
+        } else {
+            &[
+                "Type or double-click to edit; Return edits too.",
+                "Shift-click or drag spans a range; Cmd-V pastes.",
+                "Right-click a header or a cell for more.",
+            ]
+        };
+        for h in hints {
+            p.text(x, y, h, 11.0, false, th.muted, HAlign::Left);
+            y += 17.0;
+        }
+    }
+
+    /// The statistics table: one value column per selected column, names over them.
+    fn draw_stats(
+        &mut self,
+        p: &mut Painter<'_>,
+        x: f64,
+        y: &mut f64,
+        w: f64,
+        st: &[(String, Stats)],
+        all: usize,
+    ) {
+        let th = p.th;
+        p.text(x, *y, "STATISTICS", 11.0, true, th.muted, HAlign::Left);
+        *y += 18.0;
+        if st.is_empty() {
+            return;
+        }
+        let kw = 84.0;
+        let cw = (w - kw) / st.len() as f64;
+        if st.len() > 1 || all > 1 {
+            for (i, (name, _)) in st.iter().enumerate() {
+                let run = p.fit_run(sans(name, 11.0, true, th.muted), cw - 6.0);
+                p.runs(x + kw + (i + 1) as f64 * cw, *y, vec![run], HAlign::Right);
+            }
+            *y += 18.0;
+        }
+        let any_text = st.iter().any(|(_, s)| s.text > 0);
+        type Get = fn(&Stats) -> Option<f64>;
+        let rows: Vec<(&str, Get)> = vec![
+            ("Mean", |s| s.mean),
+            ("SD", |s| s.sd),
+            ("SE of mean", |s| s.se),
+            ("Minimum", |s| s.min),
+            ("Maximum", |s| s.max),
+            ("Sum", |s| s.sum),
+            ("Median", |s| s.median),
+        ];
+        let count_row = |p: &mut Painter<'_>, y: &mut f64, k: &str, f: &dyn Fn(&Stats) -> usize| {
+            p.text(x, *y, k, 12.0, false, th.muted, HAlign::Left);
+            for (i, (_, s)) in st.iter().enumerate() {
+                p.runs(
+                    x + kw + (i + 1) as f64 * cw,
+                    *y,
+                    vec![mono(&f(s).to_string(), 12.0, th.text)],
+                    HAlign::Right,
+                );
+            }
+            *y += 20.0;
+        };
+        count_row(p, y, "N", &|s| s.n);
+        count_row(p, y, "Missing", &|s| s.missing);
+        if any_text {
+            count_row(p, y, "Text", &|s| s.text);
+        }
+        for (k, get) in rows {
+            p.text(x, *y, k, 12.0, false, th.muted, HAlign::Left);
+            for (i, (_, s)) in st.iter().enumerate() {
+                let right = x + kw + (i + 1) as f64 * cw;
+                match get(s) {
+                    Some(v) => {
+                        let shown = numfmt::value(v);
+                        let run = p.fit_run(mono(&shown, 12.0, th.text), cw - 6.0);
+                        let tw = p.width(&run);
+                        p.runs(right, *y, vec![run], HAlign::Right);
+                        self.stat_hits.push((
+                            Rect {
+                                x: right - tw - 2.0,
+                                y: *y - 9.0,
+                                width: tw + 4.0,
+                                height: 18.0,
+                            },
+                            v,
+                        ));
+                    }
+                    None => {
+                        p.runs(right, *y, vec![mono("n/a", 12.0, th.muted)], HAlign::Right);
+                    }
+                }
+            }
+            *y += 20.0;
+        }
+        if all > st.len() {
+            p.text(
+                x,
+                *y,
+                &format!("and {} more", plural(all - st.len(), "column", "columns")),
+                11.0,
+                false,
+                th.muted,
+                HAlign::Left,
+            );
+            *y += 18.0;
+        }
+    }
+
+    /// The hovered statistic with every digit it holds.
+    pub fn draw_stat_tooltip(&self, p: &mut Painter<'_>) {
+        let Hover::Stat(at, v) = self.hover else {
+            return;
+        };
+        let th = p.th;
+        let line = table::exact(v);
+        let run = mono(&line, 11.0, th.text);
+        let w = p.width(&run) + 20.0;
+        let hgt = 26.0;
+        let x = (at.x + at.width - w).clamp(8.0, (self.size.width - w - 8.0).max(8.0));
+        let y = at.y + at.height + 6.0;
+        let b = Rect {
+            x,
+            y,
+            width: w,
+            height: hgt,
+        };
+        p.shadow(b);
+        p.round(b, 6.0, Some(th.field), Some(th.line));
+        p.runs(b.x + 10.0, b.y + hgt / 2.0, vec![run], HAlign::Left);
+    }
+
+    /// The context menu, over everything.
+    pub fn draw_context_menu(&self, p: &mut Painter<'_>) {
+        let Some(m) = &self.context_menu else {
+            return;
+        };
+        let th = p.th;
+        let (frame, boxes) = m.rects(self.size.width, self.size.height);
+        p.shadow(frame);
+        p.round(frame, 7.0, Some(th.field), Some(th.line));
+        let hovered = match self.hover {
+            Hover::Menu(i) => Some(i),
+            _ => None,
+        };
+        for (i, (item, b)) in m.items.iter().zip(boxes).enumerate() {
+            match (item, b) {
+                (Some((title, _, enabled)), Some(b)) => {
+                    let on = *enabled && hovered == Some(i);
+                    if on {
+                        p.round(b, 4.0, Some(th.accent), None);
+                    }
+                    let col = if on {
+                        th.on_accent
+                    } else if *enabled {
+                        th.text
+                    } else {
+                        th.muted
+                    };
+                    p.text(
+                        b.x + 10.0,
+                        b.y + b.height / 2.0,
+                        title,
+                        13.0,
+                        false,
+                        col,
+                        HAlign::Left,
+                    );
+                }
+                _ => {
+                    let sy = frame.y
+                        + 5.0
+                        + m.items[..i]
+                            .iter()
+                            .map(|x| if x.is_some() { MENU_ITEM } else { MENU_SEP })
+                            .sum::<f64>()
+                        + MENU_SEP / 2.0;
+                    p.hline(frame.x + 10.0, frame.x + frame.width - 10.0, sy, th.line);
+                }
+            }
+        }
+    }
+
+    /// The open cell field and its note, drawn over grid `g` of `key`.
+    pub fn draw_cell_edit(&mut self, p: &mut Painter<'_>, key: GridKey, sheet: usize, g: &Grid) {
+        let Some(e) = self.cell_edit.clone() else {
+            return;
+        };
+        let Target::Cell(pos) = e.target else {
+            return;
+        };
+        if e.book_row != key.book || e.sheet != sheet {
+            return;
+        }
+        let (sx, sy) = self.scroll_of(key);
+        let c = g.cell_rect(pos.row, pos.col, sx, sy);
+        let b = Rect {
+            x: c.x + 2.0,
+            y: c.y - 3.0,
+            width: c.width - 4.0,
+            height: c.height + 6.0,
+        };
+        let th = p.th;
+        p.clip(inset(g.body, -4.0));
+        p.shadow(b);
+        self.edit_box(p, b, &e.edit, e.refusal.is_some());
+        p.unclip();
+        if let Some(why) = &e.refusal {
+            let nw = (g.body.width - 24.0).clamp(200.0, 340.0);
+            let lines = crate::interact::note_lines(why, nw - 18.0);
+            let nh = lines.len() as f64 * 15.0 + 12.0;
+            let nx =
+                b.x.min(g.body.x + g.body.width - nw - 6.0)
+                    .max(g.body.x + 6.0);
+            let below = b.y + b.height + 6.0;
+            let ny = if below + nh > g.body.y + g.body.height {
+                b.y - nh - 6.0
+            } else {
+                below
+            };
+            let nb = Rect {
+                x: nx,
+                y: ny,
+                width: nw,
+                height: nh,
+            };
+            p.shadow(nb);
+            p.round(nb, 6.0, Some(th.field), Some(th.warn));
+            for (i, l) in lines.iter().enumerate() {
+                p.text(
+                    nb.x + 9.0,
+                    nb.y + 13.0 + i as f64 * 15.0,
+                    l,
+                    11.0,
+                    false,
+                    th.warn,
+                    HAlign::Left,
+                );
+            }
+        }
+    }
+}
+
+/// The part of a sheet a command works on.
+struct SheetTarget {
+    book_row: usize,
+    sheet: usize,
+    sel: GridSel,
+    block: Block,
+    /// Row runs, top first (several only for a row selection made with Cmd-clicks).
+    runs: Vec<Range<usize>>,
+}
+
+impl SheetTarget {
+    fn rows_count(&self) -> usize {
+        self.runs.iter().map(Range::len).sum::<usize>().max(1)
+    }
+}
+
+/// What the inspector shows of a sheet, copied out so drawing can borrow the viewer mutably.
+struct SheetInfo {
+    name: String,
+    rows: usize,
+    columns: Vec<ordinate_model::Column>,
+    /// The cursor cell's text with every digit.
+    cell_text: String,
+}
+
+impl SheetInfo {
+    fn as_sheet(&self) -> Worksheet {
+        Worksheet {
+            name: self.name.clone(),
+            columns: self.columns.clone(),
+        }
+    }
+}
+
+impl Viewer {
+    /// The sheet's names and headers without its data (a column of a million rows is not
+    /// copied for a frame), and the text of cell `cursor` with every digit.
+    fn sheet_info(&self, book_row: usize, sheet: usize, cursor: Pos) -> Option<SheetInfo> {
+        let ws = self.worksheet(book_row, sheet)?;
+        Some(SheetInfo {
+            name: ws.name.clone(),
+            rows: sheetedit::rows(ws),
+            columns: ws
+                .columns
+                .iter()
+                .map(|c| ordinate_model::Column {
+                    data: ordinate_model::ColumnData::Numeric(Vec::new()),
+                    ..c.clone()
+                })
+                .collect(),
+            cell_text: sheetedit::edit_text(ws, cursor.col, cursor.row),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_runs_are_found_from_the_last_up() {
+        let rows: BTreeSet<usize> = [1, 2, 3, 7, 9, 10].into_iter().collect();
+        assert_eq!(runs_desc(&rows), vec![9..11, 7..8, 1..4]);
+    }
+
+    #[test]
+    fn the_context_menu_stays_in_the_window() {
+        let m = ContextMenu {
+            at: Point {
+                x: 1400.0,
+                y: 880.0,
+            },
+            items: vec![
+                Some(("A".into(), MenuCmd::Clear, true)),
+                None,
+                Some(("B".into(), MenuCmd::DeleteRows, true)),
+            ],
+        };
+        let (f, boxes) = m.rects(1440.0, 900.0);
+        assert!(f.x + f.width <= 1440.0 && f.y + f.height <= 900.0);
+        assert_eq!(f.height, 2.0 * MENU_ITEM + MENU_SEP + 10.0);
+        assert!(boxes[1].is_none());
+        assert_eq!(boxes[2].unwrap().y, f.y + 5.0 + MENU_ITEM + MENU_SEP);
+    }
+
+    #[test]
+    fn the_column_panel_finds_designations_and_fields() {
+        let ins = Rect {
+            x: 1140.0,
+            y: 40.0,
+            width: 300.0,
+            height: 834.0,
+        };
+        let p = column_panel(ins);
+        let d = p.designation;
+        let w = d.width / 7.0;
+        let at = |k: f64| Point {
+            x: d.x + w * (k + 0.5),
+            y: d.y + 10.0,
+        };
+        assert_eq!(p.designation_at(at(0.0)), Some(Designation::X));
+        assert_eq!(p.designation_at(at(4.0)), Some(Designation::YError));
+        assert_eq!(p.designation_at(at(6.0)), Some(Designation::Disregard));
+        let u = p.field(MetaField::Units);
+        assert_eq!(
+            p.field_at(Point {
+                x: u.x + 5.0,
+                y: u.y + 5.0
+            }),
+            Some(MetaField::Units)
+        );
+        assert!(p.bottom > p.set_values.y + p.set_values.height);
+    }
+}

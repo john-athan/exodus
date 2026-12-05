@@ -79,6 +79,12 @@ pub enum Drag {
         from: Point,
         at: Point,
     },
+    /// Over cells of a worksheet grid (or its headers): the selection spans to the pointer.
+    Cells {
+        key: GridKey,
+        sheet: usize,
+        shape: crate::gridsel::Shape,
+    },
     /// Rubber band over a figure.
     Band {
         pane: PaneId,
@@ -101,6 +107,10 @@ pub enum Hover {
     Handle(PaneId, End),
     /// A number of a fit (card or report), and the box it sits in, for its tooltip.
     Fit(crate::fitview::FitHover, Rect),
+    /// A statistic in the inspector, and the box it sits in: its tooltip has every digit.
+    Stat(Rect, f64),
+    /// An item of the grid's context menu.
+    Menu(usize),
 }
 
 /// Which grid of a pane: its body (a workbook tab) or the sheet linked under a graph.
@@ -196,6 +206,21 @@ pub struct Viewer {
     pub shelved: std::collections::BTreeMap<crate::folderview::FolderId, crate::folderview::Shelf>,
     /// Every axis range as the file has it, for a double click that resets a zoom.
     pub file_ranges: HashMap<AxisId, (f64, f64)>,
+    /// A worksheet cell or column field being typed into (`sheetview.rs`).
+    pub cell_edit: Option<crate::sheetview::CellEdit>,
+    /// What a worksheet command refused or what else it touched, in the status bar until the
+    /// next click or key.
+    pub sheet_warning: Option<String>,
+    /// The grid's context menu, while it is open.
+    pub context_menu: Option<crate::sheetview::ContextMenu>,
+    /// Counts changes to worksheet data, so cached statistics know when they are stale.
+    pub data_rev: u64,
+    pub stats_cache: Option<(
+        crate::sheetview::StatsKey,
+        Vec<(String, crate::stats::Stats)>,
+    )>,
+    /// The statistics as drawn in the last frame, for their tooltips.
+    pub stat_hits: Vec<(Rect, f64)>,
 }
 
 pub fn tab_label(project: &Project, row: &Row) -> String {
@@ -212,6 +237,12 @@ pub fn tab_label(project: &Project, row: &Row) -> String {
 }
 
 impl Viewer {
+    /// A window over a project made in memory (the offscreen checks build large sheets this
+    /// way), named `name`.
+    pub fn from_project(project: Project, name: &str) -> Viewer {
+        Viewer::build(project, name.to_string(), Vec::new(), 0.0, HashMap::new())
+    }
+
     pub fn load(file: &str) -> Result<Viewer, String> {
         let t0 = std::time::Instant::now();
         let bytes = std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
@@ -223,7 +254,6 @@ impl Viewer {
             .iter()
             .map(|w| format!("{}: {} (offset 0x{:x})", w.subject, w.message, w.offset))
             .collect();
-        let rows = rows::flatten(&decoded.project);
         let mut reader_warnings: Vec<String> = reader_warnings;
         // Window placement only shapes a folder's first arrangement: without it the folders
         // open with their first graph, so a failure is a warning, not an error.
@@ -234,12 +264,30 @@ impl Viewer {
                 HashMap::new()
             }
         };
+        let name = std::path::Path::new(file)
+            .file_name()
+            .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
+        Ok(Viewer::build(
+            decoded.project,
+            name,
+            reader_warnings,
+            read_ms,
+            placements,
+        ))
+    }
+
+    fn build(
+        project: Project,
+        file: String,
+        reader_warnings: Vec<String>,
+        read_ms: f64,
+        placements: HashMap<String, crate::folders::Placement>,
+    ) -> Viewer {
+        let rows = rows::flatten(&project);
         let mut v = Viewer {
             placements,
-            file: std::path::Path::new(file)
-                .file_name()
-                .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned()),
-            project: decoded.project,
+            file,
+            project,
             rows,
             reader_warnings,
             read_ms,
@@ -286,12 +334,18 @@ impl Viewer {
             folder: Vec::new(),
             shelved: std::collections::BTreeMap::new(),
             file_ranges: HashMap::new(),
+            cell_edit: None,
+            sheet_warning: None,
+            context_menu: None,
+            data_rev: 0,
+            stats_cache: None,
+            stat_hits: Vec::new(),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
         v.folder = v.opening_folder();
         v.ws = v.arrange_folder(&v.folder);
-        Ok(v)
+        v
     }
 
     /// Opens `file` and, for the window, its saved layout, which is kept up to date from then on.
@@ -390,6 +444,14 @@ impl Viewer {
 
     /// The sheet of `book` a grid shows: the selected one if the selection is in that book.
     fn sheet_for(&self, book: usize) -> usize {
+        if let Selection::Cells {
+            book_row, sheet, ..
+        } = &self.sel
+            && *book_row == book
+            && let Some(w) = self.window(book)
+        {
+            return table::sheet_index(w, sheet);
+        }
         match (&self.sel, self.window(book)) {
             (Selection::Rows { book: b, sheet, .. }, Some(w @ Window::Workbook(wb)))
                 if *b == wb.name =>
@@ -402,7 +464,9 @@ impl Viewer {
 
     fn grid_for(&self, book: usize, sheet: usize, area: Rect, caption: bool) -> Option<Grid> {
         let t = table::of_window(self.window(book)?, sheet)?;
-        Some(Grid::new(area, caption, t.heads.len(), t.rows))
+        // A worksheet shows one empty row after its last, to type into.
+        let rows = t.rows + usize::from(t.editable);
+        Some(Grid::new(area, caption, t.heads.len(), rows))
     }
 
     /// Every pane as it is on screen now. Lays out the graphs it shows.
@@ -454,6 +518,12 @@ impl Viewer {
                     })
                 }
                 (Some(Kind::Graph), Some((book, sheet)), Some(area)) => {
+                    // Below the hairline that separates it from the figure.
+                    let area = Rect {
+                        y: area.y + 1.0,
+                        height: (area.height - 1.0).max(0.0),
+                        ..area
+                    };
                     self.grid_for(book, sheet, area, true).map(|g| {
                         (
                             GridKey {
@@ -625,6 +695,25 @@ impl Viewer {
 
     fn press(&mut self, pos: Point, mods: Modifiers, clicks: u32) {
         let ch = self.chrome();
+        if self.context_menu.is_some() {
+            self.press_menu(pos);
+            return;
+        }
+        if mods.ctrl && !mods.cmd && self.open_context_menu(pos) {
+            return;
+        }
+        // A click elsewhere applies what was typed into a sheet field; what cannot be stored
+        // is left as it was, and the status bar says so.
+        if self.cell_edit.is_some() {
+            if self
+                .cell_edit_box()
+                .is_some_and(|r| layout::contains(r, pos))
+            {
+                self.place_cell_caret(pos);
+                return;
+            }
+            self.commit_or_drop();
+        }
         // A click anywhere but the open field applies what was typed there. A refusal stays
         // on screen under its field; the field itself closes.
         if self.param_edit.is_some() {
@@ -663,7 +752,7 @@ impl Viewer {
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
-            if !self.press_fit_card(ins, pos) {
+            if !self.press_fit_card(ins, pos) && !self.press_sheet_inspector(ins, pos) {
                 self.press_inspector(ins, pos);
             }
             return;
@@ -743,10 +832,7 @@ impl Viewer {
         if let Some((key, sheet, g)) = v.grid
             && (layout::contains(g.body, pos) || layout::contains(g.head, pos))
         {
-            let sy = self.scroll.get(&key).map_or(0.0, |s| s.1);
-            if let Some(r) = g.row_at(pos, sy) {
-                self.click_row(key.book, sheet, r, mods);
-            }
+            self.press_grid(key, sheet, g, pos, mods, clicks);
             return;
         }
         let Some(tab) = v.tab else { return };
@@ -843,7 +929,7 @@ impl Viewer {
         }
     }
 
-    fn click_row(&mut self, book: usize, sheet: usize, row: usize, mods: Modifiers) {
+    pub fn click_row(&mut self, book: usize, sheet: usize, row: usize, mods: Modifiers) {
         let Some(t) = self.window(book).and_then(|w| table::of_window(w, sheet)) else {
             return;
         };
@@ -872,6 +958,7 @@ impl Viewer {
                 let r = Workspace::ratio_for(&d, pos);
                 self.ws.set_ratio(&d.path, r);
             }
+            Drag::Cells { key, sheet, .. } => self.drag_cells(key, sheet, pos),
             Drag::Handle {
                 pane,
                 axis,
@@ -975,9 +1062,22 @@ impl Viewer {
 
     fn hover_at(&mut self, pos: Point) -> Hover {
         let ch = self.chrome();
+        if let Some(i) = self.menu_hover(pos) {
+            return Hover::Menu(i);
+        }
+        if self.context_menu.is_some() {
+            return Hover::None;
+        }
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
+            if let Some(&(r, v)) = self
+                .stat_hits
+                .iter()
+                .find(|(r, _)| layout::contains(*r, pos))
+            {
+                return Hover::Stat(r, v);
+            }
             return self.fit_hover(ins, pos).unwrap_or(Hover::None);
         }
         if let Some(&(r, h)) = self
@@ -1075,7 +1175,11 @@ impl Viewer {
     }
 
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
-        if self.param_key(text, key, mods) || self.edit_key(text, key, mods) {
+        self.sheet_warning = None;
+        if self.param_key(text, key, mods)
+            || self.edit_key(text, key, mods)
+            || self.sheet_key(text, key, mods)
+        {
             return Redraw::Yes;
         }
         let center = self.chrome().center;
@@ -1160,6 +1264,7 @@ impl Viewer {
                 clicks,
             } => {
                 self.flash = None;
+                self.sheet_warning = None;
                 let before = self.sel.clone();
                 self.press(pos, mods, clicks);
                 if self.sel != before {
@@ -1169,6 +1274,25 @@ impl Viewer {
                     self.cursor = c;
                 }
                 self.persist_layout();
+                Redraw::Yes
+            }
+            Event::MouseDown {
+                pos,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.sheet_warning = None;
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                }
+                if self.cell_edit.is_some() {
+                    self.commit_or_drop();
+                }
+                let before = self.sel.clone();
+                self.open_context_menu(pos);
+                if self.sel != before {
+                    self.follow_selection();
+                }
                 Redraw::Yes
             }
             Event::MouseDrag {
@@ -1229,20 +1353,30 @@ impl Viewer {
                 self.persist_layout();
                 r
             }
-            Event::Text(text) => match self.field_mut() {
-                Some(e) => {
+            Event::Text(text) => {
+                if let Some(e) = self.field_mut() {
                     e.commit(&text);
-                    Redraw::Yes
+                    return Redraw::Yes;
                 }
-                None => Redraw::No,
-            },
-            Event::Compose { text, selected } => match self.field_mut() {
-                Some(e) => {
-                    e.compose(&text, selected);
+                // A cell selected in the focused grid: typing starts there.
+                if self.type_into_cell(&text) {
                     Redraw::Yes
+                } else {
+                    Redraw::No
                 }
-                None => Redraw::No,
-            },
+            }
+            Event::Compose { text, selected } => {
+                if self.field().is_none() && !text.is_empty() {
+                    self.type_into_cell("");
+                }
+                match self.field_mut() {
+                    Some(e) => {
+                        e.compose(&text, selected);
+                        Redraw::Yes
+                    }
+                    None => Redraw::No,
+                }
+            }
             _ => Redraw::No,
         }
     }

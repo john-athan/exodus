@@ -16,7 +16,7 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 | Close Tab | Cmd-W | Closes the open tab; with none, the window (the title says so) |
 | Close Window | Shift-Cmd-W | Closes the window |
 | Undo, Redo | Cmd-Z, Shift-Cmd-Z | The history, titled with the step ("Undo X range of 2 linked graphs"); in a field, "Undo Typing" |
-| Cut, Copy, Paste, Select All | Cmd-X, C, V, A | The open field; else Copy puts the selected worksheet rows on the pasteboard as tab-separated values (numbers as the shortest text that reads back as the same double, no locale, missing values empty) and Select All takes every row of the focused grid |
+| Cut, Copy, Paste, Select All | Cmd-X, C, V, A | The open field; else, in a worksheet, Copy puts the selected cells, rows or columns on the pasteboard as tab-separated values (numbers as the shortest text that reads back as the same double, no locale, missing values empty), Cut copies and clears them as one undoable step, Paste writes a tab-separated block at the selection as one undoable step (rules in [worksheet.md](worksheet.md)), and Select All takes every cell of the focused grid |
 | Show/Hide Inspector | Cmd-Opt-I | |
 | Fit Page, Zoom In, Zoom Out | Cmd-0, Cmd-=, Cmd-- | The focused graph's page (plain `0` still fits too) |
 

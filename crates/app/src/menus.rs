@@ -36,20 +36,23 @@ fn one_line(s: &str) -> &str {
 }
 
 impl Viewer {
-    /// The field being typed into: a start value of a fit, or an axis field.
+    /// The field being typed into: a start value of a fit, an axis field, a worksheet cell or
+    /// column field.
     pub fn field(&self) -> Option<&TextEdit> {
-        match (&self.param_edit, &self.editing) {
-            (Some(p), _) => Some(&p.edit),
-            (None, Some(e)) => Some(&e.edit),
-            (None, None) => None,
+        match (&self.param_edit, &self.editing, &self.cell_edit) {
+            (Some(p), _, _) => Some(&p.edit),
+            (None, Some(e), _) => Some(&e.edit),
+            (None, None, Some(c)) => Some(&c.edit),
+            (None, None, None) => None,
         }
     }
 
     pub fn field_mut(&mut self) -> Option<&mut TextEdit> {
-        match (&mut self.param_edit, &mut self.editing) {
-            (Some(p), _) => Some(&mut p.edit),
-            (None, Some(e)) => Some(&mut e.edit),
-            (None, None) => None,
+        match (&mut self.param_edit, &mut self.editing, &mut self.cell_edit) {
+            (Some(p), _, _) => Some(&mut p.edit),
+            (None, Some(e), _) => Some(&mut e.edit),
+            (None, None, Some(c)) => Some(&mut c.edit),
+            (None, None, None) => None,
         }
     }
 
@@ -58,9 +61,20 @@ impl Viewer {
     pub fn caret_box(&mut self) -> Option<Rect> {
         let (b, e) = if let Some(p) = self.param_edit.clone() {
             (self.param_field()?, p.edit)
-        } else {
-            let e = self.editing.clone()?;
+        } else if let Some(e) = self.editing.clone() {
             (self.editing_box()?, e.edit)
+        } else if let Some(c) = self.cell_edit.clone() {
+            (self.cell_edit_box()?, c.edit)
+        } else {
+            // A cell selected in the focused grid takes typing (and input methods) too: the
+            // first key starts editing it.
+            let (b, s, sel) = self.cells_in_focus()?;
+            let c = self.cell_box(b, s, sel.cursor)?;
+            return Some(Rect {
+                x: c.x + 9.0,
+                width: 1.0,
+                ..c
+            });
         };
         let x0 = b.x + 9.0 - self.edit_scroll(&e, b.width - 18.0);
         let (shown, caret, marked) = e.shown();
@@ -98,6 +112,20 @@ impl Viewer {
         })
     }
 
+    /// Whether a paste would go into a worksheet: cells or rows of one are selected.
+    fn sheet_paste_target(&self) -> bool {
+        match &self.sel {
+            Selection::Cells { .. } => true,
+            Selection::Rows { book, .. } => {
+                matches!(
+                    self.book_row(book).and_then(|r| self.window(r)),
+                    Some(Window::Workbook(_))
+                )
+            }
+            _ => false,
+        }
+    }
+
     /// The selected worksheet rows as tab-separated values, and how many rows.
     pub fn selected_rows_text(&self) -> Option<(String, usize)> {
         let Selection::Rows { book, sheet, rows } = &self.sel else {
@@ -129,12 +157,15 @@ impl Viewer {
                 (None, Some(l)) => titled(true, format!("Redo {l}")),
                 _ => titled(false, "Redo"),
             },
-            Action::Cut => on(typed_selection),
+            Action::Cut => on(match field {
+                Some(_) => typed_selection,
+                None => matches!(self.sel, Selection::Cells { .. }),
+            }),
             Action::Copy => on(match field {
                 Some(_) => typed_selection,
-                None => matches!(self.sel, Selection::Rows { .. }),
+                None => matches!(self.sel, Selection::Rows { .. } | Selection::Cells { .. }),
             }),
-            Action::Paste => on(field.is_some()),
+            Action::Paste => on(field.is_some() || self.sheet_paste_target()),
             Action::SelectAll => on(field.is_some() || self.focused_sheet().is_some()),
             Action::ToggleInspector => titled(
                 true,
@@ -177,6 +208,16 @@ impl Viewer {
                     if action == Action::Cut {
                         e.insert("");
                     }
+                } else if let Some((text, what)) = self.copy_cells() {
+                    done.copied = Some(text);
+                    if action == Action::Cut {
+                        self.clear_cells();
+                        self.flash = Some(format!("Cut {what}"));
+                    } else {
+                        self.flash = Some(format!("Copied {what} as tab-separated values"));
+                    }
+                } else if action == Action::Cut {
+                    return Performed::NOTHING;
                 } else if let Some((text, n)) = self.selected_rows_text() {
                     done.copied = Some(text);
                     self.flash = Some(format!(
@@ -186,10 +227,17 @@ impl Viewer {
                 }
             }
             Action::Paste => {
+                if self.field().is_none() {
+                    if !self.sheet_paste_target() {
+                        return Performed::NOTHING;
+                    }
+                    self.paste_cells(pasted.unwrap_or_default());
+                    self.follow_selection();
+                    return done;
+                }
                 let text = one_line(pasted.unwrap_or_default()).to_string();
-                match self.field_mut() {
-                    Some(e) => e.insert(&text),
-                    None => return Performed::NOTHING,
+                if let Some(e) = self.field_mut() {
+                    e.insert(&text);
                 }
             }
             Action::SelectAll => {
@@ -198,6 +246,25 @@ impl Viewer {
                 } else if let Some((book, sheet)) = self.focused_sheet()
                     && let Some(t) = self.window(book).and_then(|w| table::of_window(w, sheet))
                 {
+                    if t.editable {
+                        // A worksheet: every cell, as a range (cheap however long the sheet).
+                        if t.rows == 0 || t.heads.is_empty() {
+                            self.sel = Selection::None;
+                        } else {
+                            let mut g = crate::gridsel::GridSel::cell(0, 0);
+                            g.cursor = crate::gridsel::Pos {
+                                row: t.rows - 1,
+                                col: t.heads.len() - 1,
+                            };
+                            self.sel = Selection::Cells {
+                                book_row: book,
+                                book: t.book,
+                                sheet: t.sheet,
+                                grid: g,
+                            };
+                        }
+                        return done;
+                    }
                     self.sel = if t.rows == 0 {
                         Selection::None
                     } else {

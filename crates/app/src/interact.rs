@@ -83,6 +83,30 @@ impl AxisStore for ProjectAxes<'_> {
     fn restore_fits(&mut self, state: &crate::fitting::State) {
         state.restore(self.project, self.fits);
     }
+
+    fn apply_sheet(&mut self, change: &crate::sheetedit::SheetChange, forward: bool) {
+        let sheet = self
+            .rows
+            .get(change.book_row)
+            .and_then(|r| rows::window_mut(self.project, r))
+            .and_then(|w| match w {
+                Window::Workbook(b) => b.sheets.get_mut(change.sheet),
+                _ => None,
+            });
+        let done = match sheet {
+            Some(ws) => crate::sheetedit::apply(ws, &change.ops, forward),
+            None => Err("the sheet is gone".into()),
+        };
+        // Steps are made from the sheet they apply to, so this is a bug if it happens: say so.
+        if let Err(e) = done {
+            eprintln!(
+                "ordinate: {} {} {}: {e}",
+                if forward { "redo" } else { "undo" },
+                change.book,
+                change.sheet_name
+            );
+        }
+    }
 }
 
 /// A field being typed into.
@@ -324,6 +348,7 @@ impl Viewer {
     }
 
     pub fn undo(&mut self, redo: bool) {
+        self.cell_edit = None;
         self.editing = None;
         self.refusal = None;
         self.param_edit = None;
@@ -342,6 +367,9 @@ impl Viewer {
             Some(cmd) => {
                 if cmd.fit.is_some() {
                     self.fits_changed();
+                }
+                if let Some(s) = &cmd.sheet {
+                    self.sheet_changed(s.book_row);
                 }
                 self.relayout(&cmd.graphs());
                 let verb = if redo { "Redid" } else { "Undid" };
@@ -618,6 +646,11 @@ impl Viewer {
         if let Some(ins) = ch.inspector
             && layout::contains(ins, p)
         {
+            match self.over_sheet_field(ins, p) {
+                Some(true) => return Cursor::IBeam,
+                Some(false) => return Cursor::PointingHand,
+                None => {}
+            }
             if let Some(id) = self.selected_axis() {
                 let panel = self.axis_panel_rects(ins, id);
                 if panel.field_at(p).is_some() {

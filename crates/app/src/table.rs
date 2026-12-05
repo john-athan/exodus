@@ -10,6 +10,8 @@ pub struct Table {
     pub heads: Vec<[String; 3]>,
     pub rows: usize,
     pub right_align: bool,
+    /// A worksheet: its cells can be typed into, with an empty row after the last to add one.
+    pub editable: bool,
 }
 
 /// Fixed format, no locale: seven significant digits, trailing zeros removed, exponent form
@@ -80,6 +82,7 @@ fn matrix_table(book: &str, m: &MatrixSheet) -> Table {
             .collect(),
         rows: m.rows,
         right_align: true,
+        editable: false,
     }
 }
 
@@ -90,6 +93,7 @@ fn empty(book: &str, right_align: bool) -> Table {
         heads: Vec::new(),
         rows: 0,
         right_align,
+        editable: false,
     }
 }
 
@@ -118,6 +122,7 @@ pub fn of_window(w: &Window, sheet: usize) -> Option<Table> {
                     .collect(),
                 rows,
                 right_align: false,
+                editable: true,
             })
         }
         Window::Matrix(m) => Some(match m.sheets.get(sheet).or(m.sheets.first()) {
@@ -256,6 +261,22 @@ pub fn tsv(w: &Window, sheet: usize, rows: impl IntoIterator<Item = usize>) -> S
     let mut out = String::new();
     for r in rows {
         let line: Vec<String> = (0..cols).map(|c| cell_exact(w, sheet, c, r)).collect();
+        out.push_str(&line.join("\t"));
+        out.push('\n');
+    }
+    out
+}
+
+/// Cells `rows` x `cols` of sheet `sheet` as tab-separated values, one line per row.
+pub fn tsv_block(
+    w: &Window,
+    sheet: usize,
+    rows: std::ops::Range<usize>,
+    cols: std::ops::Range<usize>,
+) -> String {
+    let mut out = String::new();
+    for r in rows {
+        let line: Vec<String> = cols.clone().map(|c| cell_exact(w, sheet, c, r)).collect();
         out.push_str(&line.join("\t"));
         out.push('\n');
     }

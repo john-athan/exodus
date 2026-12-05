@@ -252,6 +252,65 @@ impl Grid {
         (r >= 0.0 && (r as usize) < self.rows).then_some(r as usize)
     }
 
+    /// The column under `p` (in the header or the body), scrolled sideways by `sx`; `None` over
+    /// the row numbers or past the last column.
+    pub fn col_at(&self, p: Point, sx: f64) -> Option<usize> {
+        let x = p.x - self.body.x - GRID_NUM;
+        if x < 0.0 || p.x >= self.body.x + self.body.width {
+            return None;
+        }
+        let c = ((x + sx) / self.col_w).floor();
+        (c >= 0.0 && (c as usize) < self.cols).then_some(c as usize)
+    }
+
+    /// The column nearest to `p` sideways, even outside the grid (a drag past its edge).
+    pub fn col_near(&self, p: Point, sx: f64) -> usize {
+        let c = ((p.x - self.body.x - GRID_NUM + sx) / self.col_w).floor();
+        (c.max(0.0) as usize).min(self.cols.saturating_sub(1))
+    }
+
+    /// The row nearest to `p` up and down, even outside the body.
+    pub fn row_near(&self, p: Point, sy: f64) -> usize {
+        let r = ((p.y - self.body.y + sy) / GRID_ROW).floor();
+        (r.max(0.0) as usize).min(self.rows.saturating_sub(1))
+    }
+
+    /// Whether `p` is over the row numbers of the body.
+    pub fn in_numbers(&self, p: Point) -> bool {
+        contains(self.body, p) && p.x < self.body.x + GRID_NUM
+    }
+
+    /// Where cell `row`, `col` is on screen, scrolled by `sx`, `sy`.
+    pub fn cell_rect(&self, row: usize, col: usize, sx: f64, sy: f64) -> Rect {
+        Rect {
+            x: self.body.x + GRID_NUM + col as f64 * self.col_w - sx,
+            y: self.body.y + row as f64 * GRID_ROW - sy,
+            width: self.col_w,
+            height: GRID_ROW,
+        }
+    }
+
+    /// Body rows that fit on screen, for Page Up and Page Down.
+    pub fn page(&self) -> usize {
+        ((self.body.height / GRID_ROW).floor() as usize)
+            .saturating_sub(1)
+            .max(1)
+    }
+
+    /// The sideways scroll that brings column `col` into view, starting from `sx`.
+    pub fn reveal_col(&self, col: usize, sx: f64) -> f64 {
+        let left = col as f64 * self.col_w;
+        let right = left + self.col_w;
+        let view = self.body.width - GRID_NUM;
+        if left < sx {
+            left
+        } else if right > sx + view {
+            right - view
+        } else {
+            sx
+        }
+    }
+
     /// The scroll that brings `row` into view, starting from `sy`.
     pub fn reveal(&self, row: usize, sy: f64) -> f64 {
         let top = row as f64 * GRID_ROW;

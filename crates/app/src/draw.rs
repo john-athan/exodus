@@ -27,7 +27,7 @@ fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
     }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -106,6 +106,8 @@ impl Viewer {
         self.title_strip(&mut p, ch.title);
         self.status_bar(&mut p, ch.status);
         self.draw_fit_tooltip(&mut p);
+        self.draw_stat_tooltip(&mut p);
+        self.draw_context_menu(&mut p);
         // A tab or tree item being dragged with nowhere to land follows the pointer.
         if let Drag::Moving { src, at } = self.drag
             && self.drop_target(src, at).is_none()
@@ -235,6 +237,9 @@ impl Viewer {
         }
         if let Some(f) = &self.flash {
             lead.push((f.clone(), th.text));
+        }
+        if let Some(w) = &self.sheet_warning {
+            lead.push((w.clone(), th.warn));
         }
         let mut parts = vec![
             format!("Read in {:.0} ms", self.read_ms.max(1.0)),
@@ -495,18 +500,11 @@ impl Viewer {
             }
         }
         if let Some((key, sheet, g)) = v.grid {
-            let area = match v.parts.sheet {
-                Some(s) if key.linked => {
-                    p.hline(s.x, s.x + s.width, s.y, th.line);
-                    Rect {
-                        y: s.y + 1.0,
-                        height: s.height - 1.0,
-                        ..s
-                    }
-                }
-                _ => v.parts.body,
-            };
-            let g = Grid::new(area, g.caption.is_some(), g.cols, g.rows);
+            if let Some(s) = v.parts.sheet
+                && key.linked
+            {
+                p.hline(s.x, s.x + s.width, s.y, th.line);
+            }
             self.grid(p, key, sheet, g);
         }
         p.unclip();
@@ -923,16 +921,21 @@ impl Viewer {
             ..g.body
         };
         p.fill(area, th.panel);
-        let selected = self
-            .sel
-            .rows_of(&t.book, &t.sheet)
-            .cloned()
-            .unwrap_or_default();
+        // Rows selected (in the grid or as points of a graph), counted without copying them.
+        let picked_rows = self.sel.rows_of(&t.book, &t.sheet);
+        let n_picked = picked_rows.map_or(0, BTreeSet::len);
+        let first_picked = picked_rows.and_then(|r| r.iter().next().copied());
+        // Cells selected in this grid: their block, and the cell typed into.
+        let cells = match self.cells_sel() {
+            Some((b, s, sel)) if b == key.book && s == sheet => Some(sel),
+            _ => None,
+        };
+        let block = cells.map(|s| s.block(t.rows, t.heads.len()));
         // Scroll, clamped, and moved to the selection when it just changed.
         let (mx, my) = g.max_scroll();
         let mut s = self.scroll.get(&key).copied().unwrap_or((0.0, 0.0));
         if self.reveal
-            && let Some(&first) = selected.iter().next()
+            && let Some(first) = first_picked
         {
             s.1 = g.reveal(first, s.1);
         }
@@ -950,14 +953,11 @@ impl Viewer {
             x += p.text_width(&t.book, 13.0, true) + 14.0;
             let sub = format!("{} \u{b7} {}", t.sheet, plural(t.rows, "row", "rows"));
             p.text(x, cy, &sub, 13.0, false, th.muted, HAlign::Left);
-            if !selected.is_empty() {
+            if n_picked > 0 {
                 let s = if key.linked {
-                    format!(
-                        "{} selected in the graph",
-                        plural(selected.len(), "row", "rows")
-                    )
+                    format!("{} selected in the graph", plural(n_picked, "row", "rows"))
                 } else {
-                    format!("{} selected", plural(selected.len(), "row", "rows"))
+                    format!("{} selected", plural(n_picked, "row", "rows"))
                 };
                 p.text(
                     cap.x + cap.width - 14.0,
@@ -976,14 +976,15 @@ impl Viewer {
         let first_col = (sx / g.col_w).floor() as usize;
         let last_col = (((sx + g.body.width) / g.col_w).ceil() as usize + 1).min(g.cols);
 
-        // Body.
+        // Body: only the rows and columns on screen are drawn, however long the sheet.
         p.clip(g.body);
         let first = (sy / layout::GRID_ROW).floor() as usize;
         let last = (((sy + g.body.height) / layout::GRID_ROW).ceil() as usize + 1).min(g.rows);
+        let marked = |row: usize| picked_rows.is_some_and(|r| r.contains(&row));
         for row in first..last {
             let y = g.body.y + row as f64 * layout::GRID_ROW - sy;
             let rr = r(x0, y, g.body.width, layout::GRID_ROW);
-            if selected.contains(&row) {
+            if marked(row) {
                 p.fill(rr, th.soft);
             } else if matches!(self.hover, Hover::Row(id, l, k) if id == key.pane && l == key.linked && k == row)
             {
@@ -1003,19 +1004,70 @@ impl Viewer {
                     p.runs(cx + 12.0, cy, vec![run], HAlign::Left);
                 }
             }
-            // Row numbers stay put when the grid scrolls sideways.
+        }
+        // The selected block: a wash, an outline, and the cell typed into ringed.
+        if let (Some(b), Some(sel)) = (&block, cells)
+            && !b.rows.is_empty()
+            && !b.cols.is_empty()
+        {
+            let top = g.body.y + b.rows.start as f64 * layout::GRID_ROW - sy;
+            let bottom = g.body.y + b.rows.end as f64 * layout::GRID_ROW - sy;
+            let (left, right) = (col_x(b.cols.start), col_x(b.cols.end));
+            let top_c = top.max(g.body.y - 4.0);
+            let bot_c = bottom.min(g.body.y + g.body.height + 4.0);
+            if bot_c > top_c {
+                let band = r(left, top_c, right - left, bot_c - top_c);
+                if b.cells() > 1 {
+                    p.fill(band, th.soft);
+                }
+                p.path(
+                    paint::rect_path(inset(r(left, top, right - left, bottom - top), 0.5)),
+                    None,
+                    Some(stroke(th.accent, 1.0)),
+                );
+            }
+            if sel.shape == crate::gridsel::Shape::Cells {
+                let c = g.cell_rect(sel.cursor.row, sel.cursor.col, sx, sy);
+                p.path(
+                    paint::rect_path(inset(c, 1.0)),
+                    None,
+                    Some(stroke(th.accent, 2.0)),
+                );
+            }
+        }
+        // Row numbers stay put when the grid scrolls sideways.
+        for row in first..last {
+            let y = g.body.y + row as f64 * layout::GRID_ROW - sy;
+            let cy = y + layout::GRID_ROW / 2.0;
+            // A whole column spans every row: its row numbers stay plain.
+            let in_block = block.as_ref().is_some_and(|b| b.rows.contains(&row))
+                && cells.is_some_and(|c| c.shape != crate::gridsel::Shape::Columns);
             p.fill(
                 r(x0, y, layout::GRID_NUM, layout::GRID_ROW),
-                if selected.contains(&row) {
+                if marked(row) || in_block {
                     blend(th.panel, th.soft)
                 } else {
                     th.panel
                 },
             );
+            if row >= t.rows {
+                // The empty row after the last, to type into.
+                p.runs(
+                    x0 + layout::GRID_NUM - 12.0,
+                    cy,
+                    vec![mono("+", 12.0, with_alpha(th.muted, 0.6))],
+                    HAlign::Right,
+                );
+                continue;
+            }
             p.runs(
                 x0 + layout::GRID_NUM - 12.0,
                 cy,
-                vec![mono(&(row + 1).to_string(), 12.0, th.muted)],
+                vec![mono(
+                    &(row + 1).to_string(),
+                    12.0,
+                    if in_block { th.accent } else { th.muted },
+                )],
                 HAlign::Right,
             );
         }
@@ -1028,6 +1080,18 @@ impl Viewer {
         let cy = hd.y + hd.height / 2.0;
         for c in first_col..last_col {
             let Some(h) = t.heads.get(c) else { continue };
+            let picked = block.as_ref().is_some_and(|b| b.cols.contains(&c));
+            if picked {
+                let shape_cols = cells.is_some_and(|s| s.shape == crate::gridsel::Shape::Columns);
+                p.fill(
+                    r(col_x(c), hd.y, g.col_w, hd.height),
+                    if shape_cols {
+                        th.soft
+                    } else {
+                        with_alpha(th.text, 0.04)
+                    },
+                );
+            }
             let mut s = h[0].clone();
             if !h[1].is_empty() {
                 s.push(' ');
@@ -1037,11 +1101,14 @@ impl Viewer {
                 s.push_str(" \u{b7} ");
                 s.push_str(&h[2]);
             }
-            let run = p.fit_run(sans(&s, 12.0, false, th.muted), g.col_w - 24.0);
+            let col = if picked { th.text } else { th.muted };
+            let run = p.fit_run(sans(&s, 12.0, false, col), g.col_w - 24.0);
             p.runs(col_x(c) + g.col_w - 12.0, cy, vec![run], HAlign::Right);
         }
         p.unclip();
         p.hline(hd.x, hd.x + hd.width, hd.y + hd.height - 1.0, th.line);
+        // A cell being typed into, over everything of the grid.
+        self.draw_cell_edit(p, key, sheet, &g);
     }
 
     // -- drag and drop -----------------------------------------------------------------------
@@ -1120,6 +1187,7 @@ impl Viewer {
             Selection::Rows { book, sheet, rows } => {
                 self.inspect_rows(p, x, &mut y, w, &book, &sheet, &rows)
             }
+            Selection::Cells { .. } => self.inspect_cells(p, a),
             // A plot without a fit target cannot happen: the card always takes a plot.
             Selection::Plot { .. } => {}
             Selection::None => match self.ws.focused().current() {
@@ -1692,7 +1760,7 @@ fn polyline(pts: impl Iterator<Item = Point>) -> Vec<PathCommand> {
 }
 
 /// Small capitals caption and a title under it.
-fn heading(p: &mut Painter<'_>, x: f64, y: &mut f64, caption: &str, title: &str) {
+pub(crate) fn heading(p: &mut Painter<'_>, x: f64, y: &mut f64, caption: &str, title: &str) {
     let th = p.th;
     p.text(x, *y + 6.0, caption, 11.0, true, th.muted, HAlign::Left);
     let run = p.fit_run(sans(title, 15.0, true, th.text), 268.0);
@@ -1725,7 +1793,7 @@ fn link_icon(p: &mut Painter<'_>, c: Point, col: Color) {
 }
 
 /// A key and value on one line.
-fn kv(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, k: &str, v: &str) {
+pub(crate) fn kv(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, k: &str, v: &str) {
     let th = p.th;
     let kw = 92.0;
     let kr = p.fit_run(sans(k, 12.0, false, th.muted), kw - 6.0);

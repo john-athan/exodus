@@ -5,6 +5,7 @@
 //! shows the same selection without copying it around.
 
 use crate::figure::{AxisKind, FigureGeom};
+use crate::gridsel::GridSel;
 use ordinate_model::Graph;
 use std::collections::BTreeSet;
 
@@ -31,6 +32,14 @@ pub enum Selection {
         sheet: String,
         rows: BTreeSet<usize>,
     },
+    /// Cells, whole columns or whole rows of the worksheet `sheet` of the workbook at tree row
+    /// `book_row` (`gridsel.rs`). The rows of cells and of whole rows mark their points too.
+    Cells {
+        book_row: usize,
+        book: String,
+        sheet: String,
+        grid: GridSel,
+    },
 }
 
 /// How a click changes a row set: replace it, add or remove one (Cmd), or extend a range
@@ -55,13 +64,31 @@ impl Selection {
         }
     }
 
+    /// Whether row `row` of `book`/`sheet` is marked: a selected row, or a row of selected
+    /// cells (not of whole columns).
+    pub fn has_row(&self, book: &str, sheet: &str, row: usize) -> bool {
+        match self {
+            Selection::Rows {
+                book: b,
+                sheet: s,
+                rows,
+            } => b == book && s == sheet && rows.contains(&row),
+            Selection::Cells {
+                book: b,
+                sheet: s,
+                grid,
+                ..
+            } => b == book && s == sheet && grid.marked_rows().is_some_and(|r| r.contains(&row)),
+            _ => false,
+        }
+    }
+
     /// Whether point `row` of plot `plot` in layer `layer` of `graph` is selected.
     pub fn has_point(&self, graph: &Graph, layer: usize, plot: usize, row: usize) -> bool {
         let Some(p) = graph.layers.get(layer).and_then(|l| l.plots.get(plot)) else {
             return false;
         };
-        self.rows_of(&p.y.book, &p.y.sheet)
-            .is_some_and(|r| r.contains(&row))
+        self.has_row(&p.y.book, &p.y.sheet, row)
     }
 
     /// Applies a click on `row` of `book`/`sheet`. `anchor` is the row clicked before, for

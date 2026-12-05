@@ -224,8 +224,17 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     let only_folders = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "folders");
     // ORDINATE_UI_ONLY=mac renders only the Mac states: menus, zoom rectangle, input methods.
     let only_mac = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "mac");
+    // ORDINATE_UI_ONLY=sheet renders only the worksheet states (and measures a long sheet).
+    let only_sheet = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "sheet");
     for dark in [false, true] {
         let tone = if dark { "dark" } else { "light" };
+        // 11. The worksheet as an editor: cells, ranges, columns, paste, structure, statistics.
+        if only_sheet || !(only_fit || only_folders || only_mac) {
+            sheet_states(file, dir, dark, tone)?;
+        }
+        if only_sheet {
+            continue;
+        }
         // 10. The menu bar as text, the zoom rectangle, compositions of input methods.
         mac_states(file, dir, dark, tone)?;
         if only_mac {
@@ -1009,4 +1018,417 @@ fn mac_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), Stri
         eprintln!("wrote {}", path.display());
     }
     Ok(())
+}
+
+// -- the worksheet as an editor ---------------------------------------------------------------
+
+/// The workbook row and sheet of the grid in the focused pane.
+fn focused_grid(v: &mut Viewer) -> Option<(usize, usize)> {
+    let views = v.pane_views();
+    let pv = views.iter().find(|p| p.focused)?;
+    let (key, sheet, _) = pv.grid?;
+    Some((key.book, sheet))
+}
+
+/// The middle of cell `row`, `col` of the focused grid on screen.
+fn cell_point(v: &mut Viewer, row: usize, col: usize) -> Option<Point> {
+    let (b, s) = focused_grid(v)?;
+    v.cell_box(b, s, crate::gridsel::Pos { row, col }).map(mid)
+}
+
+/// The middle of column `col`'s header in the focused grid.
+fn header_point(v: &mut Viewer, col: usize) -> Option<Point> {
+    let (b, s) = focused_grid(v)?;
+    let (key, g, _) = v.grid_of(b, s)?;
+    let sx = v.scroll.get(&key).map_or(0.0, |s| s.0);
+    let c = g.cell_rect(0, col, sx, 0.0);
+    Some(Point {
+        x: c.x + c.width / 2.0,
+        y: g.head.y + g.head.height / 2.0,
+    })
+}
+
+/// The middle of the row number of `row` in the focused grid.
+fn number_point(v: &mut Viewer, row: usize) -> Option<Point> {
+    let (b, s) = focused_grid(v)?;
+    let (key, g, _) = v.grid_of(b, s)?;
+    let sy = v.scroll.get(&key).map_or(0.0, |s| s.1);
+    let c = g.cell_rect(row, 0, 0.0, sy);
+    Some(Point {
+        x: g.body.x + 20.0,
+        y: c.y + c.height / 2.0,
+    })
+}
+
+fn right_click(v: &mut Viewer, pos: Point) {
+    v.handle(Event::MouseDown {
+        pos,
+        button: MouseButton::Right,
+        mods: Modifiers::default(),
+        clicks: 1,
+    });
+    v.handle(Event::MouseUp {
+        pos,
+        button: MouseButton::Right,
+        mods: Modifiers::default(),
+    });
+}
+
+/// Clicks the context menu item titled `title`.
+fn menu_click(v: &mut Viewer, title: &str) -> bool {
+    let Some(m) = v.context_menu.clone() else {
+        return false;
+    };
+    let (_, boxes) = m.rects(v.size.width, v.size.height);
+    let Some(b) = m
+        .items
+        .iter()
+        .zip(boxes)
+        .find_map(|(i, b)| (i.as_ref()?.0 == title).then_some(b?))
+    else {
+        eprintln!("no menu item {title:?}");
+        return false;
+    };
+    click(v, mid(b));
+    true
+}
+
+fn shift() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    }
+}
+
+/// The first graph whose first plot's Y column is in a workbook: the graph's tree row and the
+/// column's index in its sheet.
+fn plotted_column(v: &Viewer) -> Option<(usize, usize, usize)> {
+    for g in 0..v.rows.len() {
+        let Some(ordinate_model::Window::Graph(gr)) = v.window(g) else {
+            continue;
+        };
+        let Some(p) = gr.layers.iter().find_map(|l| l.plots.first()) else {
+            continue;
+        };
+        let b = crate::rows::find_book(&v.project, &v.rows, &p.y.book)?;
+        let Some(ordinate_model::Window::Workbook(wb)) = v.window(b) else {
+            continue;
+        };
+        let s = wb.sheets.iter().position(|s| s.name == p.y.sheet)?;
+        let c = wb.sheets[s]
+            .columns
+            .iter()
+            .position(|c| c.name == p.y.column)?;
+        return Some((g, b, c));
+    }
+    None
+}
+
+fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use crate::textedit::{KEY_ESC, KEY_RETURN};
+    use ordinate_platform_mac::{Action, App};
+    let mut v = fresh(file, dark)?;
+    let Some((graph, book, col)) = plotted_column(&v) else {
+        eprintln!("{file} has no graph plotted from a workbook: no sheet states");
+        return Ok(());
+    };
+    // The graph with its sheet under it: a cell of the plotted column clicked.
+    v.ws.open(graph);
+    let _ = book;
+    if let Some(p) = cell_point(&mut v, 2, col) {
+        click(&mut v, p);
+    }
+    save(&mut v, dir, &format!("s01-cell-{tone}"))?;
+    // Typing replaces the value; Return stores it and moves down; the graph follows.
+    v.handle(Event::Text("1".into()));
+    type_text(&mut v, "23.5");
+    save(&mut v, dir, &format!("s02-typing-{tone}"))?;
+    key(&mut v, KEY_RETURN, Modifiers::default());
+    save(&mut v, dir, &format!("s03-stored-{tone}"))?;
+    // A decimal comma: not a number, the reason under the cell.
+    type_text(&mut v, "1,5");
+    key(&mut v, KEY_RETURN, Modifiers::default());
+    save(&mut v, dir, &format!("s04-comma-{tone}"))?;
+    key(&mut v, KEY_ESC, Modifiers::default());
+    // Undone: the cell holds its old value again, bit for bit.
+    key(&mut v, crate::view::KEY_Z, cmd());
+    save(&mut v, dir, &format!("s07-undone-{tone}"))?;
+    // Text in a numeric column (Origin's own columns are mostly Text & Numeric, which take
+    // text; this one is numeric): asked first, stored on a second Return.
+    {
+        let mut n = Viewer::from_project(long_project(40, 3), "numeric.opj");
+        n.preview = true;
+        n.system_dark = dark;
+        n.mode = crate::theme::Mode::System;
+        n.handle(Event::Resize(Size {
+            width: 1440.0,
+            height: 900.0,
+        }));
+        let b = (0..n.rows.len())
+            .find(|&r| n.rows[r].kind == Kind::Workbook)
+            .ok_or("no workbook")?;
+        n.ws.open(b);
+        n.paint();
+        if let Some(p) = cell_point(&mut n, 3, 1) {
+            click(&mut n, p);
+        }
+        type_text(&mut n, "peak");
+        key(&mut n, KEY_RETURN, Modifiers::default());
+        save(&mut n, dir, &format!("s05-text-asked-{tone}"))?;
+        key(&mut n, KEY_RETURN, Modifiers::default());
+        save(&mut n, dir, &format!("s06-text-stored-{tone}"))?;
+    }
+    // Double-click: editing shows the value with every digit.
+    if let Some(p) = cell_point(&mut v, 1, col) {
+        down(&mut v, p, Modifiers::default(), 1);
+        up(&mut v, p);
+        down(&mut v, p, Modifiers::default(), 2);
+        up(&mut v, p);
+    }
+    save(&mut v, dir, &format!("s08-full-digits-{tone}"))?;
+    key(&mut v, KEY_ESC, Modifiers::default());
+
+    // The workbook on its own: a range dragged, its statistics, a value hovered.
+    let mut v = fresh(file, dark)?;
+    v.ws.open(book);
+    if let (Some(a), Some(b)) = (cell_point(&mut v, 1, 0), cell_point(&mut v, 8, col.max(1))) {
+        drag(&mut v, a, b);
+        up(&mut v, b);
+    }
+    save(&mut v, dir, &format!("s09-range-{tone}"))?;
+    if let Some(&(r, _)) = v.stat_hits.get(2) {
+        hover(&mut v, mid(r));
+        save(&mut v, dir, &format!("s10-stat-digits-{tone}"))?;
+    }
+    // Keyboard: Shift-Cmd-Down spans to the last row.
+    if let Some(p) = cell_point(&mut v, 3, 0) {
+        click(&mut v, p);
+    }
+    key(
+        &mut v,
+        125,
+        Modifiers {
+            shift: true,
+            cmd: true,
+            ..Modifiers::default()
+        },
+    );
+    save(&mut v, dir, &format!("s11-to-the-end-{tone}"))?;
+    // A whole column: its inspector with designation, names, statistics.
+    if let Some(p) = header_point(&mut v, col) {
+        click(&mut v, p);
+    }
+    save(&mut v, dir, &format!("s12-column-{tone}"))?;
+    if let Some(ins) = v.chrome().inspector {
+        let f = crate::sheetview::column_panel(ins).field(crate::sheetview::MetaField::Comments);
+        click(&mut v, mid(f));
+        type_text(&mut v, "baseline subtracted");
+        save(&mut v, dir, &format!("s13-comments-typing-{tone}"))?;
+        key(&mut v, KEY_RETURN, Modifiers::default());
+    }
+    // The header's context menu, then a designation from it.
+    if let Some(p) = header_point(&mut v, 0) {
+        right_click(&mut v, p);
+        if let Some(m) = v.context_menu.clone() {
+            let (_, boxes) = m.rects(v.size.width, v.size.height);
+            if let Some(Some(b)) = boxes.get(4) {
+                hover(&mut v, mid(*b));
+            }
+        }
+        save(&mut v, dir, &format!("s14-header-menu-{tone}"))?;
+        menu_click(&mut v, "Set as Label");
+        save(&mut v, dir, &format!("s15-designated-{tone}"))?;
+    }
+    // Rows: two inserted above row 3 from the row numbers' menu.
+    if let (Some(a), Some(b)) = (number_point(&mut v, 2), number_point(&mut v, 3)) {
+        click(&mut v, a);
+        down(&mut v, b, shift(), 1);
+        up(&mut v, b);
+        right_click(&mut v, b);
+        save(&mut v, dir, &format!("s16-row-menu-{tone}"))?;
+        menu_click(&mut v, "Insert 2 Rows Above");
+        save(&mut v, dir, &format!("s17-rows-inserted-{tone}"))?;
+    }
+    // Paste past the end: a block at the last row grows the sheet and adds a column.
+    let rows = v.worksheet(book, 0).map_or(0, crate::sheetedit::rows);
+    let ncols = v.worksheet(book, 0).map_or(0, |w| w.columns.len());
+    if ncols > 0 {
+        let last = ncols - 1;
+        // Scroll down so the end is on screen.
+        if let Some(p) = cell_point(&mut v, 0, 0) {
+            v.handle(Event::Scroll {
+                pos: p,
+                dx: 0.0,
+                dy: -1.0e6,
+                precise: true,
+                mods: Modifiers::default(),
+            });
+            v.paint();
+        }
+        if let Some(p) = cell_point(&mut v, rows.saturating_sub(1), last) {
+            click(&mut v, p);
+            v.perform(Action::Paste, Some("1.25\t2.5e-3\n1.5\t\n1.75\t--\n"));
+            save(&mut v, dir, &format!("s18-pasted-grown-{tone}"))?;
+        }
+        // A 2 x 2 range and a 4 x 2 block: refused, nothing changed. Cmd-Up goes back to the
+        // first row first.
+        key(&mut v, 126, cmd());
+        v.paint();
+        if let (Some(a), Some(b)) = (cell_point(&mut v, 1, 0), cell_point(&mut v, 2, 1.min(last))) {
+            drag(&mut v, a, b);
+            up(&mut v, b);
+            v.perform(Action::Paste, Some("1\t2\n3\t4\n5\t6\n7\t8\n"));
+            save(&mut v, dir, &format!("s19-paste-refused-{tone}"))?;
+        }
+    }
+
+    // A column a graph plots, deleted: the status bar names what lost its data; undo.
+    let mut v = fresh(file, dark)?;
+    v.ws.open(graph);
+    if let Some(p) = header_point(&mut v, col) {
+        right_click(&mut v, p);
+        menu_click(&mut v, "Delete Column");
+    }
+    save(&mut v, dir, &format!("s20-deleted-used-{tone}"))?;
+    key(&mut v, crate::view::KEY_Z, cmd());
+    save(&mut v, dir, &format!("s21-delete-undone-{tone}"))?;
+    if !dark {
+        long_sheet(dir)?;
+    }
+    Ok(())
+}
+
+/// A workbook of `rows` rows and `cols` numeric columns, made in memory.
+fn long_project(rows: usize, cols: usize) -> ordinate_model::Project {
+    use ordinate_model::{
+        Column, ColumnData, Designation, Folder, Project, Window, Workbook, Worksheet,
+    };
+    let mut taken = std::collections::BTreeSet::new();
+    let columns = (0..cols)
+        .map(|c| Column {
+            name: {
+                let n = crate::sheetedit::next_name(&taken);
+                taken.insert(n.clone());
+                n
+            },
+            designation: if c == 0 {
+                Designation::X
+            } else {
+                Designation::Y
+            },
+            data: ColumnData::Numeric(
+                (0..rows)
+                    .map(|r| {
+                        if c == 0 {
+                            r as f64 * 1e-3
+                        } else {
+                            ((r as f64) * 1e-3 * (c as f64)).sin() + 0.1 * c as f64
+                        }
+                    })
+                    .collect(),
+            ),
+            ..Column::default()
+        })
+        .collect();
+    Project {
+        root: Folder {
+            windows: vec![Window::Workbook(Workbook {
+                name: "Long".into(),
+                label: String::new(),
+                sheets: vec![Worksheet {
+                    name: "Sheet1".into(),
+                    columns,
+                }],
+            })],
+            ..Folder::default()
+        },
+        ..Project::default()
+    }
+}
+
+/// Builds a sheet of a million rows by twenty columns, scrolls through it frame by frame and
+/// reports how long each frame takes to build and to draw; renders one frame from the middle.
+fn long_sheet(dir: &Path) -> Result<(), String> {
+    use std::time::Instant;
+    let (rows, cols) = (1_000_000, 20);
+    let t0 = Instant::now();
+    let project = long_project(rows, cols);
+    let built = t0.elapsed().as_secs_f64() * 1e3;
+    let mut v = Viewer::from_project(project, "long.opj");
+    v.preview = true;
+    v.handle(Event::Resize(Size {
+        width: 1440.0,
+        height: 900.0,
+    }));
+    let book = (0..v.rows.len())
+        .find(|&r| v.rows[r].kind == Kind::Workbook)
+        .ok_or("no workbook")?;
+    v.ws.open(book);
+    v.paint();
+    let at = cell_point(&mut v, 2, 2).ok_or("no grid")?;
+    click(&mut v, at);
+    // Every frame scrolls by a screenful and a bit, so each one shows new rows.
+    let frames = 240;
+    let mut build = Vec::with_capacity(frames);
+    let mut draw = Vec::new();
+    for i in 0..frames {
+        v.handle(Event::Scroll {
+            pos: at,
+            dx: if i % 40 == 39 { -300.0 } else { 0.0 },
+            dy: -4100.0 - (i as f64) * 3.0,
+            precise: true,
+            mods: Modifiers::default(),
+        });
+        let t = Instant::now();
+        let frame = v.paint();
+        build.push(t.elapsed().as_secs_f64() * 1e3);
+        if i % 20 == 0 {
+            let t = Instant::now();
+            render_rgba_frame(&frame)?;
+            draw.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    // Keys over the long sheet: Cmd-Down to the last row, Page Up.
+    let t = Instant::now();
+    key(&mut v, 125, cmd());
+    key(&mut v, 116, Modifiers::default());
+    v.paint();
+    let keys = t.elapsed().as_secs_f64() * 1e3;
+    // A whole column selected: its statistics over a million values, once.
+    let hp = header_point(&mut v, 3).ok_or("no header")?;
+    let t = Instant::now();
+    click(&mut v, hp);
+    v.paint();
+    let stats_first = t.elapsed().as_secs_f64() * 1e3;
+    let t = Instant::now();
+    v.paint();
+    let stats_again = t.elapsed().as_secs_f64() * 1e3;
+    save(&mut v, dir, "s22-million-rows-light")?;
+    let q = |v: &mut Vec<f64>, p: f64| {
+        v.sort_by(f64::total_cmp);
+        v[((v.len() as f64 - 1.0) * p).round() as usize]
+    };
+    let report = format!(
+        "sheet: {rows} rows x {cols} columns, built in {built:.0} ms\n\
+         frame build (scene of one frame, scrolled every frame), {frames} frames: median {:.2} ms, p95 {:.2} ms, max {:.2} ms\n\
+         frame draw (CoreGraphics, offscreen at 2x, {} frames): median {:.2} ms, max {:.2} ms\n\
+         Cmd-Down + Page Up + a frame: {keys:.2} ms\n\
+         column of a million values selected, statistics + frame: {stats_first:.1} ms first, {stats_again:.2} ms after (cached)\n",
+        q(&mut build.clone(), 0.5),
+        q(&mut build.clone(), 0.95),
+        q(&mut build, 1.0),
+        draw.len(),
+        q(&mut draw.clone(), 0.5),
+        q(&mut draw, 1.0),
+    );
+    print!("{report}");
+    std::fs::write(dir.join("sheet-performance.txt"), &report).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Draws a frame offscreen and throws the pixels away: the time it takes is the drawing.
+fn render_rgba_frame(frame: &ordinate_platform_mac::Frame) -> Result<(), String> {
+    ordinate_platform_mac::render_rgba(&frame.scene, 2.0)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }

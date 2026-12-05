@@ -66,6 +66,8 @@ pub struct Command {
     pub label: String,
     pub changes: Vec<Change>,
     pub fit: Option<Box<crate::fitting::Swap>>,
+    /// Cells and structure of one worksheet (`sheetedit.rs`).
+    pub sheet: Option<Box<crate::sheetedit::SheetChange>>,
 }
 
 impl Command {
@@ -88,6 +90,8 @@ pub trait AxisStore: AxisRead {
     fn axis_mut(&mut self, id: AxisId) -> Option<&mut Axis>;
     /// Puts the fits back to `state` (a fit command's before or after).
     fn restore_fits(&mut self, _state: &crate::fitting::State) {}
+    /// Carries out a worksheet change, or takes it back.
+    fn apply_sheet(&mut self, _change: &crate::sheetedit::SheetChange, _forward: bool) {}
 }
 
 /// Sets every axis of `cmd` to its `after` (or, undoing, its `before`) value.
@@ -109,6 +113,9 @@ pub fn apply(store: &mut dyn AxisStore, cmd: &Command, forward: bool) {
     if let Some(swap) = &cmd.fit {
         store.restore_fits(if forward { &swap.after } else { &swap.before });
     }
+    if let Some(sheet) = &cmd.sheet {
+        store.apply_sheet(sheet, forward);
+    }
 }
 
 /// The undo and redo stacks.
@@ -128,7 +135,8 @@ impl History {
     /// Records a command whose changes are already in the store (a drag shown live).
     pub fn record(&mut self, cmd: Command) {
         let fit_same = cmd.fit.as_ref().is_none_or(|s| s.before == s.after);
-        if cmd.changes.iter().all(|c| c.before == c.after) && fit_same {
+        let sheet_same = cmd.sheet.as_ref().is_none_or(|s| s.ops.is_empty());
+        if cmd.changes.iter().all(|c| c.before == c.after) && fit_same && sheet_same {
             return;
         }
         self.undo.push(cmd);
@@ -320,6 +328,7 @@ pub fn command(
         label: label.to_string(),
         changes,
         fit: None,
+        sheet: None,
     };
     let n = cmd.graphs().len();
     if n > 1 {
@@ -352,6 +361,7 @@ pub fn command_xy(
             .filter(|c| c.before != c.after)
             .collect(),
         fit: None,
+        sheet: None,
     };
     let n = cmd.graphs().len();
     if n > 1 {

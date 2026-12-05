@@ -28,6 +28,8 @@ mod fitview;
 mod folders;
 #[cfg(target_os = "macos")]
 mod folderview;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod gridsel;
 #[cfg(target_os = "macos")]
 mod icon;
 #[cfg(target_os = "macos")]
@@ -49,7 +51,13 @@ mod rows;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod selection;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod sheetedit;
+#[cfg(target_os = "macos")]
+mod sheetview;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod split;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod stats;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod table;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
