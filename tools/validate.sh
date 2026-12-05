@@ -1,17 +1,34 @@
 #!/bin/sh
-# Every check this project has, in one script.
-#
-# Run it directly, or through `oss check ordinate`, or let CI call it. All three
-# run exactly the same thing, which is the point: a check that only exists
-# inside a workflow file cannot be run before the push that triggers it.
+# Every check ordinate has, in one script. CI, `oss check ordinate` and every agent run this.
+#   --corpus   also require the corpus of real Origin files (ORDINATE_CORPUS,
+#              default ~/Downloads/opju-corpus); without it corpus tests skip.
 set -eu
 cd "$(dirname "$0")/.."
+
+if [ "${1:-}" = "--corpus" ]; then
+  export ORDINATE_REQUIRE_CORPUS=1
+fi
 
 fail=0
 step() { printf '\n== %s\n' "$1"; }
 check() { if "$@"; then echo "ok"; else echo "FAILED: $*"; fail=1; fi; }
 
-step "put the project's checks here"
-echo "nothing to check yet"
+step "format"
+check cargo fmt --all --check
+
+step "clippy, all warnings denied"
+check cargo clippy --workspace --all-targets --quiet -- -D warnings
+
+step "tests"
+check cargo test --workspace --quiet
+
+step "no dependencies outside the workspace"
+check sh -c 'cargo metadata --format-version 1 --no-deps | python3 -I -c "
+import json, sys
+bad = [(p[\"name\"], d[\"name\"]) for p in json.load(sys.stdin)[\"packages\"]
+       for d in p[\"dependencies\"] if not d[\"name\"].startswith(\"ordinate-\")]
+for p, d in bad:
+    print(f\"{p} depends on {d}\")
+sys.exit(1 if bad else 0)"'
 
 exit $fail

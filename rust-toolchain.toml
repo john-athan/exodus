@@ -1,0 +1,4 @@
+# The one source of truth for the Rust version, held to oss-kit's fleet.json pin.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
