@@ -173,9 +173,10 @@ fn legend_text_names_plots_by_number_and_layer() {
     );
     l1.legend = Some(TextLabel {
         text: "Header\r\n\\l(1) %(1)\r\n\\l(2.1, Size: 10 ) %(2.1,@LG)\r\n%(9)".into(),
-        x: 0.5,
-        y: 3.5,
+        x: 0.125,
+        y: 0.125,
         size: 0.0,
+        ..TextLabel::default()
     });
     let l2 = layer(
         (40.0, 20.0, 200.0, 150.0),
@@ -204,4 +205,210 @@ fn legend_text_names_plots_by_number_and_layer() {
         blue_fill, 2,
         "one path of data symbols and one legend sample"
     );
+}
+
+/// The box of the first legend: the first white-filled path.
+fn legend_box(s: &Scene) -> Vec<PathCommand> {
+    s.items
+        .iter()
+        .find_map(|it| match it {
+            Item::Path {
+                commands,
+                fill: Some(f),
+                ..
+            } if (f.r, f.g, f.b) == (255, 255, 255) => Some(commands.clone()),
+            _ => None,
+        })
+        .expect("legend box")
+}
+
+#[test]
+fn a_range_edit_does_not_move_the_legend_or_a_text() {
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 0), Symbol::None)],
+    );
+    l.legend = Some(TextLabel {
+        text: "\\l(1) %(1)".into(),
+        x: 0.6,
+        y: 0.1,
+        size: 8.0,
+        ..TextLabel::default()
+    });
+    l.texts.push(TextLabel {
+        text: "note".into(),
+        x: 0.2,
+        y: 0.5,
+        ..TextLabel::default()
+    });
+    let before = lay(&graph(vec![l.clone()]), &books());
+    // The range of 1482093 R0-2 Graph2 after an edit: the legend used to vanish.
+    l.x.from = -50.0;
+    l.x.to = 356.0;
+    l.y.from = 2.0;
+    l.y.to = 3.0;
+    let after = lay(&graph(vec![l]), &books());
+    assert_eq!(legend_box(&before.scene), legend_box(&after.scene));
+    assert_eq!(
+        legend_box(&after.scene)[0],
+        PathCommand::MoveTo(Point { x: 160.0, y: 35.0 })
+    );
+    let note = |s: &Scene| texts(s).into_iter().find(|(t, _)| t == "note").unwrap().1;
+    assert_eq!(note(&before.scene), note(&after.scene));
+    assert_eq!(note(&after.scene), Point { x: 80.0, y: 95.0 });
+}
+
+#[test]
+fn a_legend_stored_off_the_page_is_not_drawn() {
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 0), Symbol::None)],
+    );
+    // Page 300 wide: x = 1.4 of the frame is 320, right of the page.
+    l.legend = Some(TextLabel {
+        x: 1.4,
+        y: 0.1,
+        ..TextLabel::default()
+    });
+    let out = lay(&graph(vec![l]), &books());
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.message.contains("outside the page"))
+    );
+    assert!(!out.scene.items.iter().any(
+        |it| matches!(it, Item::Path { fill: Some(f), .. } if (f.r, f.g, f.b) == (255, 255, 255))
+    ));
+}
+
+#[test]
+fn an_offset_axis_moves_outward_with_its_labels() {
+    let mut y = axis(0.0, 4.0, "right");
+    y.side = AxisSide::Right;
+    y.position = AxisPosition::Offset(0.1);
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        y,
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 0), Symbol::None)],
+    );
+    let out = lay(&graph(vec![l]), &books());
+    // Frame right edge 240, moved by 10 % of the width 200: tick labels start right of 260.
+    let numbers: Vec<Point> = texts(&out.scene)
+        .into_iter()
+        .filter(|(s, _)| s.parse::<f64>().is_ok())
+        .map(|(_, p)| p)
+        .filter(|p| p.x > 240.0)
+        .collect();
+    assert!(!numbers.is_empty());
+    assert!(numbers.iter().all(|p| p.x > 260.0), "{numbers:?}");
+    let mut x = axis(0.0, 4.0, "");
+    x.position = AxisPosition::At(2.0);
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        x,
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 0), Symbol::None)],
+    );
+    let out = lay(&graph(vec![l]), &books());
+    // The x axis crosses y = 2, the middle of the frame (y 95): its labels hang below it.
+    let xs: Vec<Point> = texts(&out.scene)
+        .into_iter()
+        .filter(|(s, _)| s.parse::<f64>().is_ok())
+        .map(|(_, p)| p)
+        .filter(|p| p.x > 40.0)
+        .collect();
+    assert!(xs.iter().any(|p| p.y > 95.0 && p.y < 110.0), "{xs:?}");
+}
+
+#[test]
+fn grouped_columns_carry_their_error_bars_and_edge_symbols_are_whole() {
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0, 3.0]),
+        col("B", Designation::Y, vec![1.0, 2.0, 3.0]),
+        col("C", Designation::Y, vec![2.0, 1.0, 2.0]),
+        col("E", Designation::YError, vec![0.5, 0.5, 0.5]),
+    ]);
+    let mut a = plot(PlotKind::Column, "A", "B", (200, 0, 0), Symbol::None);
+    a.y_error = Some(cref("E"));
+    let mut b = plot(PlotKind::Column, "A", "C", (0, 0, 200), Symbol::None);
+    b.y_error = Some(cref("E"));
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![a, b],
+    );
+    let out = lay(&graph(vec![l]), &books);
+    // Columns: category x = 1 at 90, slot 0.8 * 50 = 40, two columns of 20 centred at 80 and
+    // 100. The error bars (stroked in the plot colour, no fill) stand at those centres.
+    let bar_x = |r: u8| {
+        out.scene.items.iter().find_map(|it| match it {
+            Item::Path {
+                commands,
+                stroke: Some(s),
+                fill: None,
+            } if s.color.r == r => match commands[0] {
+                PathCommand::MoveTo(p) => Some(p.x),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    assert_eq!(bar_x(200), Some(80.0));
+    assert_eq!(bar_x(0), Some(100.0));
+    // A symbol at x = 4, the right frame edge (240): drawn in a clip wider than the frame.
+    let books = book(vec![
+        col("A", Designation::X, vec![4.0]),
+        col("B", Designation::Y, vec![2.0]),
+    ]);
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Scatter, "A", "B", (0, 0, 0), Symbol::Square)],
+    );
+    let out = lay(&graph(vec![l]), &books);
+    let clips: Vec<_> = out
+        .scene
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::PushClip(r) => Some(*r),
+            _ => None,
+        })
+        .collect();
+    let last = clips.last().unwrap();
+    assert!(last.x + last.width >= 240.0 + 3.5, "{clips:?}");
+}
+
+#[test]
+fn free_text_with_plot_samples_draws_them_without_a_box() {
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 200), Symbol::None)],
+    );
+    l.texts.push(TextLabel {
+        text: "\\l(1) fit".into(),
+        x: 0.1,
+        y: 0.1,
+        ..TextLabel::default()
+    });
+    let out = lay(&graph(vec![l]), &books());
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert!(texts(&out.scene).iter().any(|(t, _)| t == "fit"));
+    assert!(!texts(&out.scene).iter().any(|(t, _)| t.contains("\\l")));
+    // A sample line in the plot colour, and no white legend box.
+    assert!(out.scene.items.iter().any(
+        |it| matches!(it, Item::Path { stroke: Some(s), .. } if (s.color.r, s.color.b) == (0, 200))
+    ));
+    assert!(!out.scene.items.iter().any(
+        |it| matches!(it, Item::Path { fill: Some(f), .. } if (f.r, f.g, f.b) == (255, 255, 255))
+    ));
 }

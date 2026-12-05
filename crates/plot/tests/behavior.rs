@@ -155,9 +155,10 @@ fn columns_of_different_length_plot_the_common_rows() {
     let out = lay(&graph(l), &books);
     assert!(out.warnings.is_empty());
     let paths = plot_paths(&out.scene);
-    // three symbols (x has a fourth value without a y), one error bar (two caps plus the bar)
-    assert_eq!(count(paths[0], |c| matches!(c, PathCommand::Close)), 3);
-    assert_eq!(count(paths[1], |c| matches!(c, PathCommand::MoveTo(_))), 3);
+    // one error bar (two caps plus the bar), then three symbols (x has a fourth value without
+    // a y); symbols are drawn after the plots so the frame does not cut them
+    assert_eq!(count(paths[0], |c| matches!(c, PathCommand::MoveTo(_))), 3);
+    assert_eq!(count(paths[1], |c| matches!(c, PathCommand::Close)), 3);
 }
 
 #[test]
@@ -208,9 +209,10 @@ fn unresolvable_substitution_stays_literal_and_warns() {
     );
     l.texts.push(TextLabel {
         text: "%(?Y) %(?Z)".into(),
-        x: 1.0,
-        y: 1.0,
+        x: 0.2,
+        y: 0.8,
         size: 10.0,
+        ..TextLabel::default()
     });
     let out = lay(&graph(l), &books);
     assert!(
@@ -400,15 +402,17 @@ fn every_symbol_and_kind_renders_well_formed_svg() {
     );
     l.legend = Some(TextLabel {
         text: String::new(),
-        x: 0.5,
-        y: 4.5,
+        x: 0.1,
+        y: 0.1,
         size: 9.0,
+        ..TextLabel::default()
     });
     l.texts.push(TextLabel {
         text: "n=4 \\b(bold)".into(),
-        x: 2.0,
-        y: 4.0,
+        x: 0.4,
+        y: 0.2,
         size: 10.0,
+        ..TextLabel::default()
     });
     let svg = to_svg(&lay(&graph(l), &books).scene);
     check_xml(&svg).unwrap();

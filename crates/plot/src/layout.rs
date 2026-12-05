@@ -69,6 +69,7 @@ pub fn layout_with_warnings(
         items: Vec::new(),
         warnings: Vec::new(),
         first_plot: None,
+        page: (graph.width, graph.height),
     };
     for (i, layer) in graph.layers.iter().enumerate() {
         cx.layer(i, layer)?;
@@ -93,6 +94,8 @@ struct Ctx<'a> {
     warnings: Vec<Warning>,
     /// X and Y column of the current layer's first plot, for `%(?X)` and `%(?Y)`.
     first_plot: Option<(Option<m::ColumnRef>, m::ColumnRef)>,
+    /// Page width and height: a legend stored off the page is not drawn.
+    page: (f64, f64),
 }
 
 fn color(c: m::Rgba) -> Color {
@@ -452,21 +455,7 @@ fn draw_plot(
             });
         }
         m::PlotKind::Column | m::PlotKind::Bar => {
-            let cat = |p: &Point| if pd.swap { p.y } else { p.x };
-            let mut cats: Vec<f64> = placed.iter().flatten().map(cat).collect();
-            cats.sort_by(f64::total_cmp);
-            let min_gap = cats
-                .windows(2)
-                .map(|w| w[1] - w[0])
-                .filter(|d| *d > 1e-6)
-                .fold(f64::INFINITY, f64::min);
-            let slot = if min_gap.is_finite() {
-                0.8 * min_gap
-            } else {
-                24.0
-            };
-            let width = slot / group.1.max(1) as f64;
-            let offset = (group.0 as f64 - (group.1.max(1) as f64 - 1.0) / 2.0) * width;
+            let (width, offset) = column_slot(&placed, pd.swap, group);
             let mut cmds = Vec::new();
             for p in placed.iter().flatten() {
                 let (x0, y0, x1, y1) = if pd.swap {
@@ -491,31 +480,80 @@ fn draw_plot(
         }
         m::PlotKind::Scatter => {}
     }
-    if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
-        let centers: Vec<Point> = placed.iter().flatten().copied().collect();
-        push_symbols(items, style, col, &centers);
-    }
-    draw_error_bars(items, cell, plot, pd);
+    // A column's error bar stands on the column, which sits beside the others of its group.
+    let shift = if matches!(plot.kind, m::PlotKind::Column | m::PlotKind::Bar) {
+        column_slot(&placed, pd.swap, group).1
+    } else {
+        0.0
+    };
+    draw_error_bars(items, cell, plot, pd, shift);
 }
 
-fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
+/// Width of one column and its offset from the category position along the category axis,
+/// for column `group.0` of `group.1` drawn side by side.
+fn column_slot(placed: &[Option<Point>], swap: bool, group: (usize, usize)) -> (f64, f64) {
+    let cat = |p: &Point| if swap { p.y } else { p.x };
+    let mut cats: Vec<f64> = placed.iter().flatten().map(cat).collect();
+    cats.sort_by(f64::total_cmp);
+    let min_gap = cats
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|d| *d > 1e-6)
+        .fold(f64::INFINITY, f64::min);
+    let slot = if min_gap.is_finite() {
+        0.8 * min_gap
+    } else {
+        24.0
+    };
+    let width = slot / group.1.max(1) as f64;
+    let offset = (group.0 as f64 - (group.1.max(1) as f64 - 1.0) / 2.0) * width;
+    (width, offset)
+}
+
+/// Symbol centres of a plot that lie in the cell. Symbols are drawn after the cell's clip is
+/// lifted: Origin does not cut a symbol at the frame edge, but draws none for a point outside.
+fn symbol_centers(cell: &Cell, pd: &PlotData) -> Vec<Point> {
+    let r = cell.rect();
+    let tol = 1e-6 * (r.width.abs() + r.height.abs());
+    pd.pts
+        .iter()
+        .filter_map(|p| cell.place(pd.swap, p.x, p.y))
+        .filter(|c| {
+            c.x >= r.x - tol
+                && c.x <= r.x + r.width + tol
+                && c.y >= r.y - tol
+                && c.y <= r.y + r.height + tol
+        })
+        .collect()
+}
+
+fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData, shift: f64) {
     if plot.x_error.is_none() && plot.y_error.is_none() {
         return;
     }
+    // Moves a point along the category axis by `shift`.
+    let mv = |p: Point| {
+        if pd.swap {
+            pt(p.x, p.y + shift)
+        } else {
+            pt(p.x + shift, p.y)
+        }
+    };
+    let place = |x: f64, y: f64| cell.place(pd.swap, x, y).map(mv);
     let mut cmds = Vec::new();
     for p in &pd.pts {
-        let Some(center) = cell.place(pd.swap, p.x, p.y) else {
+        let Some(center) = place(p.x, p.y) else {
             continue;
         };
         if let Some(e) = p.ye {
             // The error runs along the data y axis.
-            let lo = cell.place(pd.swap, p.x, p.y - e);
-            let hi = cell.place(pd.swap, p.x, p.y + e);
+            let lo = place(p.x, p.y - e);
+            let hi = place(p.x, p.y + e);
             error_bar(&mut cmds, cell, center, lo, hi, pd.swap);
         }
         if let Some(e) = p.xe {
-            let lo = cell.place(pd.swap, p.x - e, p.y);
-            let hi = cell.place(pd.swap, p.x + e, p.y);
+            let lo = place(p.x - e, p.y);
+            let hi = place(p.x + e, p.y);
             error_bar(&mut cmds, cell, center, lo, hi, !pd.swap);
         }
     }
@@ -759,14 +797,46 @@ impl<'a> Ctx<'a> {
                     draw_plot(&mut self.items, &cell, plot, &prepared[pi], groups[pi]);
                 }
                 self.items.push(Item::PopClip);
+                // Symbols get a clip of their own, grown by the largest symbol, so a symbol on
+                // the frame edge is whole.
+                let with_symbols =
+                    |p: &&m::Plot| matches!(p.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol);
+                if !layer.plots.iter().any(|p| with_symbols(&p)) {
+                    continue;
+                }
+                let grow = layer
+                    .plots
+                    .iter()
+                    .filter(with_symbols)
+                    .map(|p| effective_symbol_size(&p.style) / 2.0 + 1.0)
+                    .fold(0.0_f64, f64::max);
+                let r = cell.rect();
+                self.items.push(Item::PushClip(Rect {
+                    x: r.x - grow,
+                    y: r.y - grow,
+                    width: r.width + 2.0 * grow,
+                    height: r.height + 2.0 * grow,
+                }));
+                for (pi, plot) in layer.plots.iter().enumerate() {
+                    if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
+                        let centers = symbol_centers(&cell, &prepared[pi]);
+                        push_symbols(
+                            &mut self.items,
+                            &plot.style,
+                            color(plot.style.color),
+                            &centers,
+                        );
+                    }
+                }
+                self.items.push(Item::PopClip);
             }
         }
         self.axes(li, layer, &frame, &xm, &ym)?;
         for (ti, t) in layer.texts.iter().enumerate() {
-            self.text_label(li, ti, t, &frame, &xm, &ym);
+            self.text_label(li, ti, layer, t, &frame);
         }
         if let Some(l) = &layer.legend {
-            self.legend(li, layer, l, &frame, &xm, &ym);
+            self.legend(&format!("layer {li} legend"), li, layer, l, &frame, true);
         }
         Ok(())
     }
@@ -775,32 +845,42 @@ impl<'a> Ctx<'a> {
         &mut self,
         li: usize,
         ti: usize,
+        layer: &m::Layer,
         t: &m::TextLabel,
         frame: &Frame,
-        xm: &AxisMap,
-        ym: &AxisMap,
     ) {
         let context = format!("layer {li} text {ti}");
-        let (Some(ax), Some(ay)) = (xm.extrapolate(t.x), ym.extrapolate(t.y)) else {
+        if t.text.contains("\\l(") || t.text.contains("\\L(") {
+            self.legend(&context, li, layer, t, frame, false);
+            return;
+        }
+        let Some(at) = frame_point(frame, t) else {
             self.warn(
                 &context,
-                "position is not on the axes, label not drawn".to_string(),
+                "position is not a finite number, label not drawn".to_string(),
             );
             return;
         };
         let size = if t.size > 0.0 { t.size } else { TEXT_SIZE };
-        let runs = self.rich(
-            &t.text,
-            &Style::new(size, FontFamily::Sans, Color::BLACK),
-            &context,
-        );
-        self.items.push(Item::Text {
-            at: pt(frame.x + ax, frame.y + frame.h - ay),
-            runs,
-            h: HAlign::Left,
-            v: VAlign::Baseline,
-            rotation: 0.0,
-        });
+        let style = Style::new(size, FontFamily::Sans, color(t.color));
+        let rotation = if t.rotation.is_finite() {
+            t.rotation
+        } else {
+            0.0
+        };
+        // Origin text may hold several lines (CR LF); each is drawn below the previous one.
+        for (i, line) in t.text.split('\n').enumerate() {
+            let runs = self.rich(line.trim_end_matches('\r'), &style, &context);
+            let down = 1.2 * size * i as f64;
+            let (s, c) = rotation.to_radians().sin_cos();
+            self.items.push(Item::Text {
+                at: pt(at.x + down * s, at.y + down * c),
+                runs,
+                h: HAlign::Left,
+                v: VAlign::Top,
+                rotation,
+            });
+        }
     }
 
     /// Name of plot `i` in a legend: its column's long name, else its short name.
@@ -882,18 +962,21 @@ impl<'a> Ctx<'a> {
         (sample, out.trim().to_string())
     }
 
+    /// Draws a legend, or with `boxed` false a free text that names plot samples with
+    /// `\l(n)` the way a legend does (Origin users build legends from text this way).
     fn legend(
         &mut self,
+        context: &str,
         li: usize,
         layer: &m::Layer,
         l: &m::TextLabel,
         frame: &Frame,
-        xm: &AxisMap,
-        ym: &AxisMap,
+        boxed: bool,
     ) {
-        let context = format!("layer {li} legend");
-        let size = if l.size > 0.0 { l.size } else { LEGEND_SIZE };
-        let style = Style::new(size, FontFamily::Sans, Color::BLACK);
+        let context = context.to_string();
+        let default = if boxed { LEGEND_SIZE } else { TEXT_SIZE };
+        let size = if l.size > 0.0 { l.size } else { default };
+        let style = Style::new(size, FontFamily::Sans, color(l.color));
         let mut entries: Vec<(Option<&m::Plot>, Vec<TextRun>)> = Vec::new();
         if l.text.trim().is_empty() {
             for p in &layer.plots {
@@ -910,8 +993,9 @@ impl<'a> Ctx<'a> {
         if entries.is_empty() {
             return;
         }
-        let (pad, sample_w, gap) = (5.0, 24.0, 5.0);
-        let row_h = size * 1.5;
+        // Origin sizes the legend box by its font: one 22 pt line is about 25 pt high.
+        let (pad, sample_w, gap) = (0.25 * size, 2.0 * size, 0.3 * size);
+        let row_h = size * 1.2;
         let any_sample = entries.iter().any(|(s, _)| s.is_some());
         let text_x = if any_sample { sample_w + gap } else { 0.0 };
         let text_w = entries
@@ -920,30 +1004,40 @@ impl<'a> Ctx<'a> {
             .fold(0.0_f64, f64::max);
         let w = pad * 2.0 + text_w;
         let h = pad * 2.0 + row_h * entries.len() as f64;
-        let placed = match (xm.extrapolate(l.x), ym.extrapolate(l.y)) {
-            (Some(ax), Some(ay)) => Some((frame.x + ax, frame.y + frame.h - ay)),
-            _ => None,
+        let (x0, y0) = match frame_point(frame, l) {
+            Some(p) => (p.x, p.y),
+            None => {
+                self.warn(
+                    &context,
+                    "position is not a finite number, legend placed top right".to_string(),
+                );
+                (frame.x + frame.w - w - 8.0, frame.y + 8.0)
+            }
         };
-        let (x0, y0) = placed.unwrap_or_else(|| {
+        // Origin users hide a legend by moving it off the page (7038110 CIP_adsorp G10, G15,
+        // Graph2: stored entirely right of or below the page). It stays where it is stored.
+        if x0 >= self.page.0 || y0 >= self.page.1 || x0 + w <= 0.0 || y0 + h <= 0.0 {
             self.warn(
                 &context,
-                "position is not on the axes, legend placed top right".to_string(),
+                "legend lies outside the page, as stored; not drawn".to_string(),
             );
-            (frame.x + frame.w - w - 8.0, frame.y + 8.0)
-        });
-        self.items.push(Item::Path {
-            commands: rect_commands(x0, y0, w, h),
-            stroke: Some(stroke(
-                Color {
-                    r: 128,
-                    g: 128,
-                    b: 128,
-                    a: 255,
-                },
-                0.5,
-            )),
-            fill: Some(Color::WHITE),
-        });
+            return;
+        }
+        if boxed {
+            self.items.push(Item::Path {
+                commands: rect_commands(x0, y0, w, h),
+                stroke: Some(stroke(
+                    Color {
+                        r: 128,
+                        g: 128,
+                        b: 128,
+                        a: 255,
+                    },
+                    0.5,
+                )),
+                fill: Some(Color::WHITE),
+            });
+        }
         for (i, (sample, runs)) in entries.into_iter().enumerate() {
             let cy = y0 + pad + row_h * (i as f64 + 0.5);
             let sx = x0 + pad;
@@ -1024,9 +1118,48 @@ impl<'a> Ctx<'a> {
             stroke: Some(stroke(black, AXIS_WIDTH)),
             fill: None,
         });
+        // A moved axis takes its ticks, labels and title along.
+        let x_side = Side {
+            shift: self.axis_shift(li, "x", layer.x.position, &x_side, frame.h, ym),
+            ..x_side
+        };
+        let y_side = Side {
+            shift: self.axis_shift(li, "y", layer.y.position, &y_side, frame.w, xm),
+            ..y_side
+        };
         self.axis(li, "x", &layer.x, xm, &x_side)?;
         self.axis(li, "y", &layer.y, ym, &y_side)?;
         Ok(())
+    }
+
+    /// How far outward an axis is moved from its side of the frame. `across` is the frame's
+    /// size across the axis and `other` the axis it crosses.
+    fn axis_shift(
+        &mut self,
+        li: usize,
+        name: &str,
+        position: m::AxisPosition,
+        side: &Side,
+        across: f64,
+        other: &AxisMap,
+    ) -> f64 {
+        match position {
+            m::AxisPosition::Frame => 0.0,
+            m::AxisPosition::Offset(f) if f.is_finite() => f * across,
+            m::AxisPosition::At(v) => match other.extrapolate(v) {
+                // `a` is measured from the left or bottom edge, inward for the near sides.
+                Some(a) if side.far => a - across,
+                Some(a) => -a,
+                None => {
+                    self.warn(
+                        &format!("layer {li} {name} axis"),
+                        format!("position {v} is not on the other axis; drawn at the frame"),
+                    );
+                    0.0
+                }
+            },
+            m::AxisPosition::Offset(_) => 0.0,
+        }
     }
 
     fn axis(
@@ -1069,7 +1202,7 @@ impl<'a> Ctx<'a> {
                 if axis.tick_labels_hidden {
                     continue;
                 }
-                let runs = t.label.to_runs(LABEL_SIZE, black);
+                let runs = t.label.to_runs(label_size(axis), black);
                 max_w = max_w.max(runs_width(self.metrics, &runs));
                 max_h = max_h.max(runs_height(self.metrics, &runs));
                 let (h, v) = side.label_align();
@@ -1097,7 +1230,15 @@ impl<'a> Ctx<'a> {
             let context = format!("layer {li} {name} axis title");
             let runs = self.rich(
                 &axis.title,
-                &Style::new(TITLE_SIZE, FontFamily::Sans, black),
+                &Style::new(
+                    if axis.title_size > 0.0 {
+                        axis.title_size
+                    } else {
+                        TITLE_SIZE
+                    },
+                    FontFamily::Sans,
+                    black,
+                ),
                 &context,
             );
             let extent = if side.horizontal { max_h } else { max_w };
@@ -1171,7 +1312,7 @@ impl<'a> Ctx<'a> {
             }
             if axis.major_step.is_some()
                 || target <= 2
-                || !self.labels_collide(&set, scale, s, horizontal)
+                || !self.labels_collide(&set, scale, s, horizontal, label_size(axis))
             {
                 return Ok(set);
             }
@@ -1179,13 +1320,20 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn labels_collide(&self, set: &TickSet, scale: m::Scale, s: &Seg, horizontal: bool) -> bool {
+    fn labels_collide(
+        &self,
+        set: &TickSet,
+        scale: m::Scale,
+        s: &Seg,
+        horizontal: bool,
+        size: f64,
+    ) -> bool {
         let mut boxes: Vec<(f64, f64)> = set
             .majors
             .iter()
             .filter_map(|t| {
                 let a = s.along(scale, t.value)?;
-                let runs = t.label.to_runs(LABEL_SIZE, Color::BLACK);
+                let runs = t.label.to_runs(size, Color::BLACK);
                 let extent = if horizontal {
                     runs_width(self.metrics, &runs) + 6.0
                 } else {
@@ -1201,12 +1349,29 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Tick label font size of an axis: from the file, else the default.
+fn label_size(axis: &m::Axis) -> f64 {
+    if axis.label_size > 0.0 && axis.label_size.is_finite() {
+        axis.label_size
+    } else {
+        LABEL_SIZE
+    }
+}
+
+/// A label's start point on the page from its frame-relative position.
+fn frame_point(frame: &Frame, t: &m::TextLabel) -> Option<Point> {
+    let p = pt(frame.x + t.x * frame.w, frame.y + t.y * frame.h);
+    (p.x.is_finite() && p.y.is_finite()).then_some(p)
+}
+
 /// One side of the frame an axis is drawn on. Bottom and left are the near sides, top and right
 /// the far ones; every axis runs from the frame's left or bottom edge.
 struct Side {
     horizontal: bool,
     far: bool,
     origin: Point,
+    /// Points the axis is moved outward from the frame edge.
+    shift: f64,
 }
 
 impl Side {
@@ -1215,6 +1380,7 @@ impl Side {
             horizontal: true,
             far: false,
             origin: pt(f.x, f.y + f.h),
+            shift: 0.0,
         }
     }
 
@@ -1223,6 +1389,7 @@ impl Side {
             horizontal: true,
             far: true,
             origin: pt(f.x, f.y),
+            shift: 0.0,
         }
     }
 
@@ -1231,6 +1398,7 @@ impl Side {
             horizontal: false,
             far: false,
             origin: pt(f.x, f.y + f.h),
+            shift: 0.0,
         }
     }
 
@@ -1239,11 +1407,13 @@ impl Side {
             horizontal: false,
             far: true,
             origin: pt(f.x + f.w, f.y + f.h),
+            shift: 0.0,
         }
     }
 
     /// `along` points from the axis start; `off` points outward, away from the frame.
     fn at(&self, along: f64, off: f64) -> Point {
+        let off = off + self.shift;
         let out = if self.far { -off } else { off };
         if self.horizontal {
             pt(self.origin.x + along, self.origin.y + out)

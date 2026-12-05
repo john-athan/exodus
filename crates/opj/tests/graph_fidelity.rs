@@ -2,7 +2,7 @@
 //! legends, axis sides. Each test skips with a notice when the corpus is absent and fails when
 //! `ORDINATE_REQUIRE_CORPUS=1`.
 
-use ordinate_model::{AxisSide, Folder, Graph, Rgba, Symbol, Window};
+use ordinate_model::{AxisPosition, AxisSide, Folder, Graph, Rgba, Symbol, Window};
 use ordinate_opj::{Decoded, read_project};
 use std::path::PathBuf;
 
@@ -61,9 +61,11 @@ fn xrd_hyd_offsets_factor_and_legend() {
     );
     let legend = l.legend.as_ref().expect("legend");
     assert_eq!(legend.text, "\\l(3) %(3)\r\n\\l(2) %(2)\r\n\\l(1) %(1)");
-    // Top-left corner of the legend: right part of the x range, near the top of y.
-    assert!(legend.x > 28.0 && legend.x < 31.0, "{}", legend.x);
-    assert!(legend.y > 85000.0 && legend.y < 90000.0, "{}", legend.y);
+    // Top-left corner of the legend as a fraction of the frame: in the right third, just
+    // below the top (x 28 to 31 of 4..40, y 85000 to 90000 of -10000..90000).
+    assert!(legend.x > 0.66 && legend.x < 0.75, "{}", legend.x);
+    assert!(legend.y > 0.0 && legend.y < 0.05, "{}", legend.y);
+    assert_eq!(legend.size, 22.0);
 }
 
 /// BBICS results: pulse widths are stored in seconds and labelled in ns through the OL factor
@@ -248,4 +250,202 @@ fn error_bars_find_their_plot_and_legends_follow_the_model_numbering() {
     assert_eq!(l.plots.len(), 8);
     assert!(l.plots.iter().all(|p| p.y_error.is_some()));
     assert!(d.warnings.iter().all(|w| !w.message.contains("error bar")));
+}
+
+/// Every .opj of the corpus, decoded (top level and reader-tests); `None` when it is absent.
+fn whole_corpus() -> Option<Vec<(PathBuf, Decoded)>> {
+    let dir = std::env::var_os("ORDINATE_CORPUS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
+        })
+        .filter(|d| d.is_dir());
+    let Some(dir) = dir else {
+        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        }
+        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        return None;
+    };
+    let mut out = Vec::new();
+    for sub in [dir.clone(), dir.join("reader-tests")] {
+        let Ok(rd) = std::fs::read_dir(&sub) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("opj")) {
+                continue;
+            }
+            let d = read_project(&std::fs::read(&p).unwrap())
+                .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            out.push((p, d));
+        }
+    }
+    Some(out)
+}
+
+/// BBICS Graph3 is a double-Y graph whose two plots are both stored in layer 0 (liborigin
+/// agrees: CURVE lines for layer 0 only); layer 1 holds no plot and the same y range, 0.2 to
+/// 1.8, so the right axis labels the blue plot correctly with layer 0's range.
+#[test]
+fn bbics_double_y_plots_live_in_layer_0() {
+    let Some(d) = corpus_file("7350396__BBICS_results.opj") else {
+        return;
+    };
+    let g = graph(&d, "Graph3");
+    assert_eq!(g.layers[0].plots.len(), 2);
+    assert!(g.layers[1].plots.is_empty());
+    assert_eq!(
+        (g.layers[0].y.from, g.layers[0].y.to),
+        (g.layers[1].y.from, g.layers[1].y.to)
+    );
+    assert_eq!((g.layers[1].y.from, g.layers[1].y.to), (0.2, 1.8));
+}
+
+/// The third y axis of 18163766 Fig.4 Graph2 (layer 2, "Dark current") is moved outward by 14 %
+/// of the frame width (byte 0x25 of axis record 5 is 0xA1, i16 14 at 0x37); the other right
+/// axis stays at the frame.
+#[test]
+fn third_y_axis_is_offset() {
+    let Some(d) = corpus_file("18163766__Fig.4.opj") else {
+        return;
+    };
+    let g = graph(&d, "Graph2");
+    assert_eq!(g.layers[1].y.side, AxisSide::Right);
+    assert_eq!(g.layers[1].y.position, AxisPosition::Frame);
+    assert_eq!(g.layers[2].y.side, AxisSide::Right);
+    assert_eq!(g.layers[2].y.position, AxisPosition::Offset(0.14));
+    assert_eq!(g.layers[2].y.title, "Dark current (mA)");
+    assert_eq!(g.layers[2].y.title_size, 22.0);
+    // The x axes of 4998554 Graph1 layers 1 and 3 sit 11 % below and above the frame.
+    let Some(d) = corpus_file("4998554__The_data_of_Figure_2.opj") else {
+        return;
+    };
+    let g = graph(&d, "Graph1");
+    assert_eq!(g.layers[1].x.position, AxisPosition::Offset(0.11));
+    assert_eq!(g.layers[3].x.position, AxisPosition::Offset(0.11));
+    // Layer 1's y axis is hidden: its stored 14 % offset is not applied.
+    assert_eq!(g.layers[1].y.position, AxisPosition::Frame);
+}
+
+/// Legends and free text carry their size, rotation and frame-relative place from the file.
+/// 5014790 Appendix Figure 26 has a 6 pt legend on a 283 pt page and free text in layer 0,
+/// one line read upwards.
+#[test]
+fn legend_and_text_sizes_and_places() {
+    let Some(d) = corpus_file("5014790__Appendix_Figure_26.opj") else {
+        return;
+    };
+    let g = graph(&d, "Graph3");
+    let legend = g.layers[1].legend.as_ref().expect("legend");
+    assert_eq!(legend.size, 6.0);
+    // Stored at x 1423 of a frame from 1417 to 2315 page units, top 32 above its top 47.
+    assert!((legend.x - 6.0 / 898.0).abs() < 1e-9, "{}", legend.x);
+    assert!(legend.y < 0.0, "{}", legend.y);
+    let texts = &g.layers[0].texts;
+    let moving = texts
+        .iter()
+        .find(|t| t.text == "Moving point-object")
+        .expect("free text");
+    assert_eq!((moving.size, moving.rotation), (6.0, 0.0));
+    let up = texts
+        .iter()
+        .find(|t| t.text == "Instantaneous intracellular voltage")
+        .expect("rotated text");
+    assert_eq!(up.rotation, 90.0);
+    // A text read upwards starts at the bottom of its rectangle.
+    let moving_y = moving.y;
+    assert!(up.y > moving_y);
+    // Page buttons (attachment 0x11, hidden) are no text of the graph.
+    let Some(d) = corpus_file("16814276__JIP4pepiTMEMa_process3.OPJ") else {
+        return;
+    };
+    let g = graph(&d, "DeltaH");
+    let names: Vec<&str> = g.layers[0].texts.iter().map(|t| t.text.as_str()).collect();
+    assert!(!names.contains(&"New Concentration"), "{names:?}");
+}
+
+/// No .opj declares a code page. 4998554 writes the unit of a title in GBK (bytes A1 E6, the
+/// degree Celsius sign); it is decoded as Windows-1252 and a warning names the doubt.
+#[test]
+fn double_byte_text_is_flagged() {
+    let Some(d) = corpus_file("4998554__The_data_of_Figure_2.opj") else {
+        return;
+    };
+    let g = graph(&d, "Graph1");
+    assert!(
+        g.layers[2].x.title.contains("(\u{a1}\u{e6})"),
+        "{}",
+        g.layers[2].x.title
+    );
+    assert!(
+        d.warnings
+            .iter()
+            .any(|w| w.subject == "Graph1" && w.message.contains("double-byte code page"))
+    );
+}
+
+/// Dash styles and switched-off axis breaks decode without a warning anywhere in the corpus;
+/// breaks with flag 0x10 are not shown (16144462 Fig-7 layer 1 keeps one break, 0 to 15).
+/// Ternary graphs (4299024) are not decoded.
+#[test]
+fn dashes_breaks_and_ternary_across_the_corpus() {
+    let Some(all) = whole_corpus() else {
+        return;
+    };
+    for (p, d) in &all {
+        for w in &d.warnings {
+            assert!(
+                !w.message.contains("line style") && !w.message.contains("axis break"),
+                "{}: {}: {}",
+                p.display(),
+                w.subject,
+                w.message
+            );
+        }
+    }
+    let Some(d) = corpus_file("16144462__Nonlinear_AC_response-revised_figures.opj") else {
+        return;
+    };
+    let l = &graph(&d, "Fig-7").layers[1];
+    assert_eq!(l.y.breaks.len(), 1);
+    assert_eq!((l.y.breaks[0].from, l.y.breaks[0].to), (0.0, 15.0));
+    assert_eq!(l.y.breaks[0].position, 0.25);
+    let Some(d) = corpus_file("5014790__Appendix_Figure_26.opj") else {
+        return;
+    };
+    // Layer 0's model curve is dash-dot (style 3): dash 4, gap 2, dot 1, gap 2 line widths.
+    let dash = &graph(&d, "Graph3").layers[0].plots[0].style.dash;
+    assert_eq!(dash.len(), 4, "{dash:?}");
+    assert!(dash[0] > dash[2]);
+    let Some(d) = corpus_file("4299024__HyCARE_WP02_20201130_CNRS_Dematteis-TiFeMn_paper.opj")
+    else {
+        return;
+    };
+    for name in ["Graph5", "Graph7", "Graph20", "Graph27"] {
+        assert!(find(&d.project.root, name).is_none(), "{name}");
+        assert!(
+            d.warnings
+                .iter()
+                .any(|w| w.subject == name && w.message.contains("ternary"))
+        );
+    }
+}
+
+/// 16144462 Fig-7 scales its layers' elements by 0.26 (f64 at 0x8B of the layer header): the
+/// stored 60 pt titles are drawn at 15.6 pt. fig6 (factor 0.2) has page-attached titles that
+/// keep their stored size.
+#[test]
+fn layer_element_scale_factor() {
+    let Some(d) = corpus_file("16144462__Nonlinear_AC_response-revised_figures.opj") else {
+        return;
+    };
+    let l = &graph(&d, "Fig-7").layers[0];
+    assert!((l.x.title_size - 15.6).abs() < 1e-9, "{}", l.x.title_size);
+    assert!((l.y.title_size - 15.6).abs() < 1e-9, "{}", l.y.title_size);
+    let g = graph(&d, "fig6-simulation-comparis");
+    let sizes: Vec<f64> = g.layers[3].texts.iter().map(|t| t.size).collect();
+    assert!(sizes.contains(&48.0), "{sizes:?}");
+    assert!(sizes.iter().any(|s| (s - 7.2).abs() < 1e-9), "{sizes:?}");
 }

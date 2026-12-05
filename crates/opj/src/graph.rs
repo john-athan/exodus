@@ -10,8 +10,8 @@ use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
-    Axis, AxisBreak, AxisSide, ColumnRef, Graph, Layer, Plot, PlotKind, PlotStyle, Rect, Rgba,
-    Scale, Symbol, TextLabel,
+    Axis, AxisBreak, AxisPosition, AxisSide, ColumnRef, Graph, Layer, Plot, PlotKind, PlotStyle,
+    Rect, Rgba, Scale, Symbol, TextLabel,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -99,24 +99,39 @@ fn colour(b: &[u8]) -> Colour {
     }
 }
 
+/// A text annotation as stored: its text, its rectangle on the page (left, top, right, bottom,
+/// in page units), font size in points, rotation in degrees and colour.
+struct RawText {
+    text: String,
+    rect: [f64; 4],
+    size: f64,
+    rotation: f64,
+    color: Rgba,
+    /// Attached to the page (low nibble 1 of byte 0x28), not to the layer: the layer's element
+    /// scale factor does not apply to it.
+    on_page: bool,
+}
+
 /// What a layer's annotations say about its axes and legend.
 #[derive(Default)]
 struct LayerTexts {
-    /// Shown axis titles by annotation name: `XB`, `XT`, `YL`, `YR`.
-    titles: Vec<(String, String)>,
+    /// Shown axis titles and their font sizes by annotation name: `XB`, `XT`, `YL`, `YR`.
+    titles: Vec<(String, String, f64)>,
     /// Divide-by factors as typed, by annotation name: `OB`, `OT`, `OL`, `OR`.
     factors: Vec<(String, String, usize)>,
-    /// The legend's text, its rectangle on the page (left, top, right, bottom, in page units)
-    /// and the offset of its record.
-    legend: Option<(String, [f64; 4], usize)>,
+    legend: Option<RawText>,
+    /// Free text on the graph, in the order stored.
+    texts: Vec<RawText>,
+    /// A ternary layer: its third axis is described by `_Z_AXIS_VAR`.
+    ternary: bool,
 }
 
 impl LayerTexts {
-    fn title(&self, name: &str) -> Option<&str> {
+    fn title(&self, name: &str) -> Option<(&str, f64)> {
         self.titles
             .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, t)| t.as_str())
+            .find(|(n, _, _)| n == name)
+            .map(|(_, t, s)| (t.as_str(), *s))
     }
 
     fn factor(&self, name: &str) -> Option<(&str, usize)> {
@@ -166,6 +181,22 @@ fn labels_hidden(params: &[Record], side: AxisSide) -> bool {
         .get(index)
         .and_then(|r| r.payload.get(0x26))
         .is_some_and(|&b| b & 0x40 == 0)
+}
+
+/// Font size of the tick labels of the side an axis is drawn on: liborigin's
+/// `tickAxis[i].fontSize`, the i16 at 0x15 of record 2 (near side) or 4 (far side). `0` when the
+/// record is missing or the value is not a plausible size.
+fn label_size(params: &[Record], side: AxisSide) -> f64 {
+    let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+        4
+    } else {
+        2
+    };
+    params
+        .get(index)
+        .and_then(|r| Fields::new(r, "tick labels").i16(0x15).ok())
+        .filter(|v| (1..=500).contains(v))
+        .map_or(0.0, f64::from)
 }
 
 /// Origin numbers the plots a legend names (`\l(n)`, `%(n)`, `\l(L.n)`) by the layer's curves,
@@ -359,18 +390,26 @@ pub(crate) fn eval_factor(text: &str) -> Option<f64> {
     (p.peek().is_none() && v.is_finite()).then_some(v)
 }
 
-/// The value at fraction `f` of an axis (0 at `from`, 1 at `to`), through its scale. Breaks are
-/// not taken into account.
-fn axis_at(a: &Axis, f: f64) -> f64 {
-    match a.scale {
-        Scale::Log10 | Scale::Ln | Scale::Log2 if a.from > 0.0 && a.to > 0.0 => {
-            a.from * (a.to / a.from).powf(f)
-        }
-        Scale::Reciprocal if a.from != 0.0 && a.to != 0.0 => {
-            1.0 / (1.0 / a.from + f * (1.0 / a.to - 1.0 / a.from))
-        }
-        _ => a.from + f * (a.to - a.from),
+/// A text's start point on the page (the top-left corner of the text before rotation) from its
+/// rectangle: the rectangle holds the rotated text, so a text read upwards starts at the
+/// rectangle's bottom-left corner. Angles between the quarter turns use the nearest one.
+fn text_anchor(rect: [f64; 4], rotation: f64) -> (f64, f64) {
+    let [l, t, r, b] = rect;
+    match (rotation.rem_euclid(360.0) / 90.0).round() as i64 % 4 {
+        1 => (l, b),
+        2 => (r, b),
+        3 => (r, t),
+        _ => (l, t),
     }
+}
+
+/// Whether text decoded as Windows-1252 holds two characters in a row from 0xA1..=0xFE, the
+/// lead and trail range of the double-byte East Asian code pages (GBK, Shift-JIS, Big5). No
+/// .opj in the corpus declares a code page, so such text cannot be decoded with certainty.
+fn looks_double_byte(bytes: &[u8]) -> bool {
+    bytes
+        .windows(2)
+        .any(|w| (0xA1..=0xFE).contains(&w[0]) && (0xA1..=0xFE).contains(&w[1]))
 }
 
 /// Origin symbol shape index to the model. LabPlot's importer and the curve types agree on
@@ -399,12 +438,64 @@ fn symbol_of(code: u8) -> Option<Symbol> {
 }
 
 impl Decoder<'_> {
-    fn layer_texts(&mut self, layer: &LayerRec) -> Result<LayerTexts> {
+    /// A text annotation's text, rectangle, size, rotation and colour. Liborigin's fields: the
+    /// rectangle at 0x03 of the header and the colour at 0x33, the rotation (tenths of a
+    /// degree) at 0x02 and the font size (points) at 0x04 of the first block.
+    fn raw_text(&mut self, a: &AnnotationRec, gname: &str) -> Result<Option<RawText>> {
+        let Block2::Data(r) = &a.block2 else {
+            return Ok(None);
+        };
+        let h = Fields::new(&a.header, "text header");
+        let b1 = Fields::new(&a.block1, "text block");
+        let rect = [
+            f64::from(h.i16(0x03)?),
+            f64::from(h.i16(0x05)?),
+            f64::from(h.i16(0x07)?),
+            f64::from(h.i16(0x09)?),
+        ];
+        let size = b1.u8(0x04).map_or(0.0, f64::from);
+        let rotation = b1.i16(0x02).map_or(0.0, |v| f64::from(v) / 10.0);
+        let color = match h.bytes(0x33, 4).ok().map(colour) {
+            Some(Colour::Rgb(c)) => c,
+            _ => Rgba::default(),
+        };
+        let end = r
+            .payload
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(r.payload.len());
+        let bytes = &r.payload[..end];
+        if looks_double_byte(bytes) {
+            self.warn(
+                a.header.offset,
+                gname,
+                "text may be in a double-byte code page (GBK, Shift-JIS, Big5) the file does not declare; decoded as Windows-1252, bytes kept",
+            );
+        }
+        Ok(Some(RawText {
+            text: self.cp.decode(bytes),
+            rect,
+            size,
+            rotation,
+            color,
+            on_page: h.u8(0x28).is_ok_and(|v| v & 0x0F == 1),
+        }))
+    }
+
+    fn layer_texts(&mut self, layer: &LayerRec, gname: &str) -> Result<LayerTexts> {
         let mut all = Vec::new();
         flat(&layer.annotations, &mut all);
         let mut out = LayerTexts::default();
         for a in all {
             let name = self.annotation_name(a)?;
+            if name == "_Z_AXIS_VAR" {
+                out.ternary = true;
+            }
+            let h = Fields::new(&a.header, "annotation header");
+            let kind = h.u8(0x02).unwrap_or(0xFF);
+            // Attachment byte: bit 0x10 marks an annotation that is not shown (hidden titles
+            // store 0x32, hidden page buttons 0x11).
+            let hidden = h.u8(0x28).is_ok_and(|b| b & 0x10 != 0);
             match name.as_str() {
                 "XB" | "XT" | "YL" | "YR" => {
                     let h = Fields::new(&a.header, "annotation header");
@@ -412,26 +503,33 @@ impl Decoder<'_> {
                     if h.u8(0x28)? == 0x32 {
                         continue;
                     }
-                    if let Block2::Data(r) = &a.block2 {
-                        out.titles.push((name, self.cp.decode_cstr(&r.payload)));
+                    if let Some(t) = self.raw_text(a, gname)? {
+                        out.titles.push((name, t.text, t.size));
                     }
                 }
                 "OB" | "OT" | "OL" | "OR" => {
                     let text = self.cp.decode_cstr(&a.block1.payload);
                     out.factors.push((name, text, a.block1.offset));
                 }
-                "Legend" => {
-                    let Block2::Data(r) = &a.block2 else { continue };
-                    let h = Fields::new(&a.header, "legend header");
-                    let rect = [
-                        f64::from(h.i16(0x03)?),
-                        f64::from(h.i16(0x05)?),
-                        f64::from(h.i16(0x07)?),
-                        f64::from(h.i16(0x09)?),
-                    ];
-                    out.legend = Some((self.cp.decode_cstr(&r.payload), rect, a.header.offset));
+                "ZF" | "ZB" => {}
+                _ if kind != 0 || hidden => {}
+                "Legend" | "legend" if out.legend.is_none() => {
+                    out.legend = self.raw_text(a, gname)?;
                 }
-                _ => {}
+                n if n.to_ascii_lowercase().starts_with("legend") => {
+                    self.warn(
+                        a.header.offset,
+                        gname,
+                        format!("second legend {n:?} not drawn; the model holds one per layer"),
+                    );
+                }
+                _ => {
+                    if let Some(t) = self.raw_text(a, gname)?
+                        && !t.text.trim().is_empty()
+                    {
+                        out.texts.push(t);
+                    }
+                }
             }
         }
         Ok(out)
@@ -471,6 +569,18 @@ impl Decoder<'_> {
     pub(crate) fn graph(&mut self, w: &WindowRec, name: &str) -> Result<Option<Graph>> {
         let h = Fields::new(&w.header, "graph window header");
         let template = self.cp.decode_cstr(h.bytes(0x45, 20)?);
+        // Ternary graphs (template TERNARY, or a layer with the third axis `_Z_AXIS_VAR`) store
+        // scatter plots whose x and y mean two of three compositions: 4299024 Graph5, 7, 20..27.
+        let ternary_axis = w.layers.iter().any(|l| {
+            let mut all = Vec::new();
+            flat(&l.annotations, &mut all);
+            all.iter()
+                .any(|a| self.annotation_name(a).is_ok_and(|n| n == "_Z_AXIS_VAR"))
+        });
+        if template.to_ascii_uppercase().starts_with("TERNARY") || ternary_axis {
+            self.warn(w.header.offset, name, "ternary graph; not decoded");
+            return Ok(None);
+        }
         if template == "LAYOUT" {
             self.warn(
                 w.header.offset,
@@ -513,9 +623,10 @@ impl Decoder<'_> {
             }
         }
         for (li, l) in layers.iter_mut().enumerate() {
-            if let Some(legend) = &mut l.legend {
-                let (text, lost) = renumber_legend(&legend.text, li, &maps);
-                legend.text = text;
+            // Free text may name plot samples with `\l(n)` like a legend.
+            for label in l.legend.iter_mut().chain(l.texts.iter_mut()) {
+                let (text, lost) = renumber_legend(&label.text, li, &maps);
+                label.text = text;
                 for n in lost {
                     let off = w.layers[li].header.offset;
                     self.warn(
@@ -573,13 +684,15 @@ impl Decoder<'_> {
                 ..Axis::default()
             });
         }
-        let texts = self.layer_texts(layer)?;
+        let texts = self.layer_texts(layer, gname)?;
         let mut it = axes.into_iter();
         let (mut x, mut y) = (it.next().expect("two axes"), it.next().expect("two axes"));
         x.side = axis_side(&layer.axis_params[0], AxisSide::Bottom, AxisSide::Top);
         y.side = axis_side(&layer.axis_params[1], AxisSide::Left, AxisSide::Right);
         x.tick_labels_hidden = labels_hidden(&layer.axis_params[0], x.side);
         y.tick_labels_hidden = labels_hidden(&layer.axis_params[1], y.side);
+        x.position = self.axis_position(&layer.axis_params[0], x.side, gname);
+        y.position = self.axis_position(&layer.axis_params[1], y.side, gname);
         // The title of the side the axis is drawn on; the other side's when that one has none.
         let (xn, xf, xo) = if x.side == AxisSide::Top {
             ("XT", "XB", "OT")
@@ -591,21 +704,26 @@ impl Decoder<'_> {
         } else {
             ("YL", "YR", "OL")
         };
-        x.title = texts
-            .title(xn)
-            .or(texts.title(xf))
-            .unwrap_or("")
-            .to_string();
-        y.title = texts
-            .title(yn)
-            .or(texts.title(yf))
-            .unwrap_or("")
-            .to_string();
+        for (axis, near, far) in [(&mut x, xn, xf), (&mut y, yn, yf)] {
+            let (text, size) = texts.title(near).or(texts.title(far)).unwrap_or(("", 0.0));
+            axis.title = text.to_string();
+            axis.title_size = size;
+        }
+        x.label_size = label_size(&layer.axis_params[0], x.side);
+        y.label_size = label_size(&layer.axis_params[1], y.side);
         x.factor = self.factor(&texts, xo, gname);
         y.factor = self.factor(&texts, yo, gname);
         for b in &layer.axis_breaks {
             let bh = Fields::new(b, "axis break");
-            let target = match bh.u8(0x02)? {
+            let code = bh.u8(0x02)?;
+            // Bit 0x10 marks a break that is not shown: Origin keeps the settings of breaks
+            // switched off. 88 of the 92 such records in the corpus are in 16144462; their
+            // ranges overlap the shown break of the same layer or span the whole axis
+            // (Fig-7 layer 1: shown 0..15, kept 0..100 and -35..100 on a -40..100 axis).
+            if code & 0x10 != 0 && matches!(code & !0x10, 2 | 4) {
+                continue;
+            }
+            let target = match code {
                 2 => &mut x,
                 4 => &mut y,
                 other => {
@@ -623,7 +741,7 @@ impl Decoder<'_> {
                 position: break_fraction(bh.f64(0x23)?),
             });
         }
-        let (l, t, r, b) = (
+        let (l, t_, r, b) = (
             f64::from(lh.i16(0x71)?),
             f64::from(lh.i16(0x73)?),
             f64::from(lh.i16(0x75)?),
@@ -631,9 +749,9 @@ impl Decoder<'_> {
         );
         let frame = Rect {
             x: to_pt(l),
-            y: to_pt(t),
+            y: to_pt(t_),
             width: to_pt(r - l),
-            height: to_pt(b - t),
+            height: to_pt(b - t_),
         };
         let mut plots: Vec<Plot> = Vec::new();
         // Model plot index of each curve; error bars and skipped plots have none.
@@ -727,29 +845,106 @@ impl Decoder<'_> {
                 plots[k].y_error = Some(err);
             }
         }
-        // The legend's rectangle is in page units like the layer's; its top-left corner becomes
-        // axis coordinates.
-        let legend = texts.legend.map(|(text, rect, _)| {
-            let fx = if r > l { (rect[0] - l) / (r - l) } else { 0.0 };
-            let fy = if b > t { (b - rect[1]) / (b - t) } else { 0.0 };
-            TextLabel {
-                text,
-                x: axis_at(&x, fx),
-                y: axis_at(&y, fy),
-                size: 0.0,
+        // Text rectangles are in page units like the layer's frame; a label keeps its place
+        // relative to the frame, as in Origin, whatever the axis ranges.
+        let label = |t: RawText| {
+            let (ax, ay) = text_anchor(t.rect, t.rotation);
+            let label = TextLabel {
+                text: t.text,
+                x: if r > l { (ax - l) / (r - l) } else { 0.0 },
+                y: if b > t_ { (ay - t_) / (b - t_) } else { 0.0 },
+                size: t.size,
+                rotation: t.rotation,
+                color: t.color,
+            };
+            (label, t.on_page)
+        };
+        let mut legend = texts.legend.map(label);
+        let mut text_labels: Vec<(TextLabel, bool)> = texts.texts.into_iter().map(label).collect();
+        // Origin's "scale elements by a fixed factor" (f64 at 0x8B, 1 in 1184 of the 1361
+        // corpus layers): stored font sizes, line widths and symbol sizes are drawn times this.
+        // 16144462 Fig-7 stores 60 pt titles with 0.26; its title rects are 177 page units of
+        // 600 dpi high, one line of 15.6 pt.
+        let f = if lh.len() >= 0x93 { lh.f64(0x8B)? } else { 1.0 };
+        if f.is_finite() && f > 0.0 && f <= 10.0 {
+            if f != 1.0 {
+                for a in [&mut x, &mut y] {
+                    a.title_size *= f;
+                    a.label_size *= f;
+                }
+                // Text attached to the page keeps its size (16144462 fig6, factor 0.2: the
+                // page-attached "I ac = 0.05 mA" is 13.9 pt in an 83 pt wide rect unscaled).
+                for (t, on_page) in legend.iter_mut().chain(text_labels.iter_mut()) {
+                    if !*on_page {
+                        t.size *= f;
+                    }
+                }
+                for p in &mut plots {
+                    p.style.line_width *= f;
+                    p.style.symbol_size *= f;
+                    for d in &mut p.style.dash {
+                        *d *= f;
+                    }
+                }
             }
-        });
+        } else {
+            self.warn(
+                off,
+                gname,
+                format!("element scale factor {f} out of range; not applied"),
+            );
+        }
         Ok(Some((
             Layer {
                 frame,
                 x,
                 y,
                 plots,
-                texts: Vec::new(),
-                legend,
+                texts: text_labels.into_iter().map(|(t, _)| t).collect(),
+                legend: legend.map(|(t, _)| t),
             },
             model_index,
         )))
+    }
+
+    /// Where the axis line of `side` sits (liborigin's `formatAxis[i].axisPosition`): the low
+    /// nibble of byte 0x25 of record 3 (near side) or 5 (far side) is 0 for the frame, 1 for
+    /// an offset in percent (i16 at 0x37) and 2 for a value of the other axis (f64 at 0x2F).
+    /// The percent is of the frame's size across the axis: 4998554 Graph1 layers 1 and 3 move
+    /// their x axes by 11 % and the stored axis boxes sit 784 page units from the frame,
+    /// 11 % of its height of 7119.
+    fn axis_position(&mut self, params: &[Record], side: AxisSide, gname: &str) -> AxisPosition {
+        let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+            5
+        } else {
+            3
+        };
+        let Some(rec) = params.get(index) else {
+            return AxisPosition::Frame;
+        };
+        let f = Fields::new(rec, "axis line");
+        let (Ok(code), Ok(pct), Ok(at)) = (f.u8(0x25), f.i16(0x37), f.f64(0x2F)) else {
+            return AxisPosition::Frame;
+        };
+        // A hidden axis line keeps its position settings (4998554 Graph1 layer 1, y at 14 %);
+        // the model draws the axis anyway, so it stays on the frame where it is out of sight.
+        if f.u8(0x26).is_ok_and(|b| b == 0) {
+            return AxisPosition::Frame;
+        }
+        match code & 0x0F {
+            0 => AxisPosition::Frame,
+            1 if pct == 0 => AxisPosition::Frame,
+            1 => AxisPosition::Offset(f64::from(pct) / 100.0),
+            2 if at.is_finite() => AxisPosition::At(at),
+            other => {
+                self.warn(
+                    rec.offset,
+                    gname,
+                    format!("axis position code {other} not decoded; axis drawn at the frame"),
+                );
+                AxisPosition::Frame
+            }
+        }
     }
 
     fn plot_style(&mut self, ch: &Fields<'_>, kind: PlotKind, gname: &str) -> Result<PlotStyle> {
@@ -775,13 +970,25 @@ impl Decoder<'_> {
         // as in LabPlot's importer; 0 is solid, 8 to 11 half filled.
         let symbol_hollow = matches!(ch.u8(0x18)?, 1..=7);
         let style_code = ch.u8(0x12)?;
-        if style_code != 0 {
-            self.warn(
-                off,
-                gname,
-                format!("line style {style_code} (dashed or dotted) not mapped; drawn solid"),
-            );
-        }
+        let dash = match dash_pattern(style_code) {
+            Some(units) => {
+                // Origin's dashes grow with the line; a hairline keeps them visible.
+                let w = if line_width > 0.0 {
+                    line_width.max(0.5)
+                } else {
+                    1.0
+                };
+                units.iter().map(|u| u * w).collect()
+            }
+            None => {
+                self.warn(
+                    off,
+                    gname,
+                    format!("line style {style_code} not known; drawn solid"),
+                );
+                Vec::new()
+            }
+        };
         // Scatter plots are drawn in their symbol colour; an automatic symbol colour follows
         // the line colour, which is also the colour of every other kind.
         let line_colour = if ch.len() >= 0x16E {
@@ -823,9 +1030,25 @@ impl Decoder<'_> {
             symbol,
             symbol_size,
             symbol_hollow,
-            dash: Vec::new(),
+            dash,
         })
     }
+}
+
+/// Origin's line styles (curve header 0x12; liborigin's `GraphCurve::LineStyle`, LabPlot maps
+/// them to Qt pens) as dash and gap lengths in line widths. Solid is empty.
+fn dash_pattern(code: u8) -> Option<&'static [f64]> {
+    Some(match code {
+        0 => &[],
+        1 => &[4.0, 2.0],                     // dash
+        2 => &[1.0, 2.0],                     // dot
+        3 => &[4.0, 2.0, 1.0, 2.0],           // dash dot
+        4 => &[4.0, 2.0, 1.0, 2.0, 1.0, 2.0], // dash dot dot
+        5 => &[2.0, 1.0],                     // short dash
+        6 => &[1.0, 1.0],                     // short dot
+        7 => &[2.0, 1.0, 1.0, 1.0],           // short dash dot
+        _ => return None,
+    })
 }
 
 /// The file stores an axis break's position as a percent of the axis length (30.0 for 30 %);
@@ -836,7 +1059,10 @@ fn break_fraction(percent: f64) -> f64 {
 
 #[cfg(test)]
 mod break_tests {
-    use super::{break_fraction, eval_factor, renumber_legend, symbol_of};
+    use super::{
+        break_fraction, dash_pattern, eval_factor, looks_double_byte, renumber_legend, symbol_of,
+        text_anchor,
+    };
     use ordinate_model::Symbol;
 
     #[test]
@@ -891,6 +1117,34 @@ mod break_tests {
         assert_eq!(symbol_of(18), Some(Symbol::FivePointStar));
         assert_eq!(symbol_of(20), Some(Symbol::Circle));
         assert_eq!(symbol_of(11), None);
+    }
+
+    #[test]
+    fn dash_styles() {
+        assert_eq!(dash_pattern(0), Some(&[][..]));
+        assert_eq!(dash_pattern(1), Some(&[4.0, 2.0][..]));
+        assert_eq!(dash_pattern(5), Some(&[2.0, 1.0][..]));
+        assert_eq!(dash_pattern(7).map(<[f64]>::len), Some(4));
+        assert_eq!(dash_pattern(8), None);
+    }
+
+    #[test]
+    fn rotated_text_starts_at_the_corner_it_reads_from() {
+        let r = [10.0, 20.0, 30.0, 80.0];
+        assert_eq!(text_anchor(r, 0.0), (10.0, 20.0));
+        assert_eq!(text_anchor(r, 90.0), (10.0, 80.0));
+        assert_eq!(text_anchor(r, 180.0), (30.0, 80.0));
+        assert_eq!(text_anchor(r, 270.0), (30.0, 20.0));
+        assert_eq!(text_anchor(r, -90.0), (30.0, 20.0));
+        assert_eq!(text_anchor(r, 1e300), text_anchor(r, 1e300));
+    }
+
+    #[test]
+    fn double_byte_pairs() {
+        // GBK degree Celsius as written in 4998554; a lone degree sign is Windows-1252.
+        assert!(looks_double_byte(b"(\xa1\xe6)"));
+        assert!(!looks_double_byte(b"25 \xb0C"));
+        assert!(!looks_double_byte(b""));
     }
 
     #[test]

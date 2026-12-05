@@ -2,7 +2,58 @@
 //! be diffed. Test tool: see tools/oracle.sh.
 
 use ordinate_model::{Cell, ColumnData, Folder, Window};
-use ordinate_opj::{CodePage, read_project};
+use ordinate_opj::records::{AnnotationRec, Block2};
+use ordinate_opj::{CodePage, RecordFile, read_project};
+use std::collections::HashMap;
+
+/// Shown titles of the near sides (`XB`, `YL`) by graph name and layer. Liborigin prints these
+/// (`formatAxis[0].label`); the model keeps the title of the side the axis is drawn on, which
+/// is the far side for the second layer of a double-Y graph.
+type NearTitles = HashMap<(String, usize), (String, String)>;
+
+fn near_titles(bytes: &[u8]) -> NearTitles {
+    fn walk(list: &[AnnotationRec], out: &mut (String, String)) {
+        for a in list {
+            if let Block2::Group { members, .. } = &a.block2 {
+                walk(members, out);
+                continue;
+            }
+            let h = &a.header.payload;
+            if h.len() <= 0x46 {
+                continue;
+            }
+            let name = CodePage::Windows1252.decode_cstr(&h[0x46..h.len().min(0x46 + 41)]);
+            // 0x32 at 0x28 marks a title that is not shown (as the decoder reads it).
+            if h.get(0x28) == Some(&0x32) {
+                continue;
+            }
+            let Block2::Data(r) = &a.block2 else { continue };
+            let text = CodePage::Windows1252.decode_cstr(&r.payload);
+            match name.as_str() {
+                "XB" => out.0 = text,
+                "YL" => out.1 = text,
+                _ => {}
+            }
+        }
+    }
+    let mut map = NearTitles::new();
+    let Ok(rf) = RecordFile::parse(bytes) else {
+        return map;
+    };
+    for w in &rf.windows {
+        let h = &w.header.payload;
+        if h.len() < 3 {
+            continue;
+        }
+        let name = CodePage::Windows1252.decode_cstr(&h[2..h.len().min(27)]);
+        for (li, l) in w.layers.iter().enumerate() {
+            let mut t = (String::new(), String::new());
+            walk(&l.annotations, &mut t);
+            map.insert((name.clone(), li), t);
+        }
+    }
+    map
+}
 
 struct Hash(u64);
 impl Hash {
@@ -56,7 +107,7 @@ fn desig(d: ordinate_model::Designation) -> &'static str {
     }
 }
 
-fn walk(f: &Folder, path: &str, full: bool) {
+fn walk(f: &Folder, path: &str, full: bool, titles: &NearTitles) {
     let here = format!("{path}/{}", f.name);
     println!("TREE\t{}\tfolder", esc(&here));
     for w in &f.windows {
@@ -191,6 +242,10 @@ fn walk(f: &Folder, path: &str, full: bool) {
                     g.height.to_bits()
                 );
                 for (l, ly) in g.layers.iter().enumerate() {
+                    let (xt, yt) = titles
+                        .get(&(g.name.clone(), l))
+                        .cloned()
+                        .unwrap_or_default();
                     let code = |s: ordinate_model::Scale| {
                         use ordinate_model::Scale::*;
                         match s {
@@ -217,8 +272,8 @@ fn walk(f: &Folder, path: &str, full: bool) {
                         ly.frame.y.to_bits(),
                         ly.frame.width.to_bits(),
                         ly.frame.height.to_bits(),
-                        esc(&ly.x.title),
-                        esc(&ly.y.title)
+                        esc(&xt),
+                        esc(&yt)
                     );
                     for (c, p) in ly.plots.iter().enumerate() {
                         use ordinate_model::PlotKind::*;
@@ -249,7 +304,7 @@ fn walk(f: &Folder, path: &str, full: bool) {
         }
     }
     for s in &f.folders {
-        walk(s, &here, full);
+        walk(s, &here, full, titles);
     }
 }
 
@@ -264,7 +319,7 @@ fn main() {
         match read_project(&bytes) {
             Ok(d) => {
                 // The folder tree is printed with a leading "/" so the root has the path "/Name".
-                walk(&d.project.root, "", full);
+                walk(&d.project.root, "", full, &near_titles(&bytes));
             }
             Err(e) => {
                 println!("ERROR\t{e}");

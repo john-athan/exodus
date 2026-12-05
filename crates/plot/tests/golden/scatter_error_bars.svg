@@ -3,9 +3,12 @@
 <rect x="0" y="0" width="360" height="270" fill="#ffffff"/>
 <clipPath id="clip0"><rect x="60" y="20" width="280" height="190"/></clipPath>
 <g clip-path="url(#clip0)">
-<path d="M103.5 181.5C103.5 183.433 101.933 185 100 185C98.067 185 96.5 183.433 96.5 181.5C96.5 179.567 98.067 178 100 178C101.933 178 103.5 179.567 103.5 181.5ZM143.5 157.071C143.5 159.004 141.933 160.571 140 160.571C138.067 160.571 136.5 159.004 136.5 157.071C136.5 155.138 138.067 153.571 140 153.571C141.933 153.571 143.5 155.138 143.5 157.071ZM223.5 98.714C223.5 100.647 221.933 102.214 220 102.214C218.067 102.214 216.5 100.647 216.5 98.714C216.5 96.781 218.067 95.214 220 95.214C221.933 95.214 223.5 96.781 223.5 98.714ZM263.5 77C263.5 78.933 261.933 80.5 260 80.5C258.067 80.5 256.5 78.933 256.5 77C256.5 75.067 258.067 73.5 260 73.5C261.933 73.5 263.5 75.067 263.5 77ZM303.5 45.786C303.5 47.719 301.933 49.286 300 49.286C298.067 49.286 296.5 47.719 296.5 45.786C296.5 43.853 298.067 42.286 300 42.286C301.933 42.286 303.5 43.853 303.5 45.786Z" fill="#c8281e"/>
 <path d="M100 186.929L100 176.071M97 186.929L103 186.929M97 176.071L103 176.071M92 181.5L108 181.5M92 178.5L92 184.5M108 178.5L108 184.5M140 163.857L140 150.286M137 163.857L143 163.857M137 150.286L143 150.286M132 157.071L148 157.071M132 154.071L132 160.071M148 154.071L148 160.071M220 106.857L220 90.571M217 106.857L223 106.857M217 90.571L223 90.571M208 98.714L232 98.714M208 95.714L208 101.714M232 95.714L232 101.714M260 87.857L260 66.143M257 87.857L263 87.857M257 66.143L263 66.143M248 77L272 77M248 74L248 80M272 74L272 80M300 59.357L300 32.214M297 59.357L303 59.357M297 32.214L303 32.214M288 45.786L312 45.786M288 42.786L288 48.786M312 42.786L312 48.786" fill="none" stroke="#c8281e" stroke-width="1"/>
 <path d="M100 204.571L140 203.214L180 203.214L220 201.857L260 199.143L300 196.429" fill="none" stroke="#1e783c" stroke-width="1.5" stroke-dasharray="5 3" stroke-linejoin="round"/>
+</g>
+<clipPath id="clip1"><rect x="55.5" y="15.5" width="289" height="199"/></clipPath>
+<g clip-path="url(#clip1)">
+<path d="M103.5 181.5C103.5 183.433 101.933 185 100 185C98.067 185 96.5 183.433 96.5 181.5C96.5 179.567 98.067 178 100 178C101.933 178 103.5 179.567 103.5 181.5ZM143.5 157.071C143.5 159.004 141.933 160.571 140 160.571C138.067 160.571 136.5 159.004 136.5 157.071C136.5 155.138 138.067 153.571 140 153.571C141.933 153.571 143.5 155.138 143.5 157.071ZM223.5 98.714C223.5 100.647 221.933 102.214 220 102.214C218.067 102.214 216.5 100.647 216.5 98.714C216.5 96.781 218.067 95.214 220 95.214C221.933 95.214 223.5 96.781 223.5 98.714ZM263.5 77C263.5 78.933 261.933 80.5 260 80.5C258.067 80.5 256.5 78.933 256.5 77C256.5 75.067 258.067 73.5 260 73.5C261.933 73.5 263.5 75.067 263.5 77ZM303.5 45.786C303.5 47.719 301.933 49.286 300 49.286C298.067 49.286 296.5 47.719 296.5 45.786C296.5 43.853 298.067 42.286 300 42.286C301.933 42.286 303.5 43.853 303.5 45.786Z" fill="#c8281e"/>
 <path d="M100 201.071L103.5 208.071L96.5 208.071ZM140 199.714L143.5 206.714L136.5 206.714ZM180 199.714L183.5 206.714L176.5 206.714ZM220 198.357L223.5 205.357L216.5 205.357ZM260 195.643L263.5 202.643L256.5 202.643ZM300 192.929L303.5 199.929L296.5 199.929Z" fill="#1e783c"/>
 </g>
 <path d="M60 20L340 20M340 210L340 20" fill="none" stroke="#000000" stroke-width="1"/>
@@ -24,11 +27,11 @@
 <text x="52" y="142.143" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">5</tspan></text>
 <text x="52" y="74.286" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">10</tspan></text>
 <text x="36" y="115" text-anchor="middle" transform="rotate(-90 36 115)"><tspan dy="-3" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#000000">Response</tspan></text>
-<text x="220" y="169.286"><tspan font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#000000">R</tspan><tspan dy="-4.18" font-family="Helvetica, Arial, sans-serif" font-size="6.82" fill="#000000">2</tspan><tspan dy="4.18" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#000000"> = 0.99</tspan></text>
-<path d="M76 26.786L120.5 26.786L120.5 66.786L76 66.786Z" fill="#ffffff" stroke="#808080" stroke-width="0.5"/>
-<path d="M96.5 39.286C96.5 41.219 94.933 42.786 93 42.786C91.067 42.786 89.5 41.219 89.5 39.286C89.5 37.353 91.067 35.786 93 35.786C94.933 35.786 96.5 37.353 96.5 39.286Z" fill="#c8281e"/>
-<text x="110" y="39.286"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">Y</tspan></text>
-<path d="M81 54.286L105 54.286" fill="none" stroke="#1e783c" stroke-width="1.5" stroke-dasharray="5 3" stroke-linejoin="round"/>
-<path d="M93 50.786L96.5 57.786L89.5 57.786Z" fill="#1e783c"/>
-<text x="110" y="54.286"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">E</tspan></text>
+<text x="220" y="169.286"><tspan dy="8.25" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#000000">R</tspan><tspan dy="-4.18" font-family="Helvetica, Arial, sans-serif" font-size="6.82" fill="#000000">2</tspan><tspan dy="4.18" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#000000"> = 0.99</tspan></text>
+<path d="M76 26.786L109.5 26.786L109.5 55.786L76 55.786Z" fill="#ffffff" stroke="#808080" stroke-width="0.5"/>
+<path d="M92 35.286C92 37.219 90.433 38.786 88.5 38.786C86.567 38.786 85 37.219 85 35.286C85 33.353 86.567 31.786 88.5 31.786C90.433 31.786 92 33.353 92 35.286Z" fill="#c8281e"/>
+<text x="101.5" y="35.286"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">Y</tspan></text>
+<path d="M78.5 47.286L98.5 47.286" fill="none" stroke="#1e783c" stroke-width="1.5" stroke-dasharray="5 3" stroke-linejoin="round"/>
+<path d="M88.5 43.786L92 50.786L85 50.786Z" fill="#1e783c"/>
+<text x="101.5" y="47.286"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">E</tspan></text>
 </svg>

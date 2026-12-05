@@ -88,15 +88,17 @@ fn scatter_with_error_bars() {
     );
     l.legend = Some(TextLabel {
         text: String::new(),
-        x: 0.4,
-        y: 13.5,
+        x: 0.4 / 7.0,
+        y: 0.5 / 14.0,
         size: 10.0,
+        ..TextLabel::default()
     });
     l.texts.push(TextLabel {
         text: "R\\+(2) = 0.99".into(),
-        x: 4.0,
-        y: 3.0,
+        x: 4.0 / 7.0,
+        y: 11.0 / 14.0,
         size: 11.0,
+        ..TextLabel::default()
     });
     assert!(check("scatter_error_bars", &page(360.0, 270.0, vec![l]), &books).is_empty());
 }
@@ -122,9 +124,10 @@ fn two_layers() {
     l2.x.major_step = Some(2.5);
     l2.legend = Some(TextLabel {
         text: String::new(),
-        x: 9.0,
-        y: 2.4,
+        x: 0.1,
+        y: 0.04,
         size: 9.0,
+        ..TextLabel::default()
     });
     assert!(check("two_layers", &page(500.0, 210.0, vec![l1, l2]), &books).is_empty());
 }

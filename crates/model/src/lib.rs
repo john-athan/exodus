@@ -197,6 +197,8 @@ pub struct Axis {
     /// bottom otherwise; the y axis at the right when this is `Right` and at the left otherwise
     /// (so the default `Bottom` means the usual side for both).
     pub side: AxisSide,
+    /// Where the axis line sits across the frame; its ticks, labels and title move with it.
+    pub position: AxisPosition,
     /// Tick labels show `value / factor` (Origin's "divide by factor", e.g. `1e-9` to label
     /// seconds in ns). `None` labels the values as they are.
     pub factor: Option<f64>,
@@ -208,7 +210,23 @@ pub struct Axis {
     pub minor_count: u32,
     /// Axis title in Origin's rich-text escape syntax (`\g(m)`, `\+(2)`, `\-(i)`).
     pub title: String,
+    /// Font size of the title and of the tick labels in points; `0` means the default.
+    pub title_size: f64,
+    pub label_size: f64,
     pub breaks: Vec<AxisBreak>,
+}
+
+/// Where an axis line is drawn across the layer frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AxisPosition {
+    /// On its side of the frame ([`Axis::side`]).
+    #[default]
+    Frame,
+    /// Moved outward from its side by this fraction of the frame's size across the axis (its
+    /// height for an x axis, its width for a y axis): Origin's offset in percent, divided by 100.
+    Offset(f64),
+    /// Crossing the other axis at this value of it.
+    At(f64),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -303,10 +321,17 @@ pub struct TextLabel {
     /// the legend (its column's long name, else its short name). An empty legend text lists
     /// every plot.
     pub text: String,
-    /// Position in axis coordinates of the layer. For a legend, its top-left corner.
+    /// Where the text starts: the top-left corner of the text before it is rotated (for a
+    /// legend, of its box), as a fraction of the layer frame from its top-left corner (`0, 0`)
+    /// to its bottom-right corner (`1, 1`); values outside `0..=1` lie outside the frame. Like
+    /// Origin, the label stays at its place on the page when an axis range changes.
     pub x: f64,
     pub y: f64,
+    /// Font size in points; `0` means the default.
     pub size: f64,
+    /// Counter-clockwise, in degrees, around the start point.
+    pub rotation: f64,
+    pub color: Rgba,
 }
 
 #[cfg(test)]
