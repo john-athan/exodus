@@ -51,6 +51,7 @@ fn corpus_measurement() {
     }
     let (mut opened, mut decoded, mut cells, mut records) = (0, 0usize, 0usize, 0usize);
     let mut skipped: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut no_marker = 0;
     for p in &files {
         let b = std::fs::read(p).unwrap();
@@ -61,12 +62,17 @@ fn corpus_measurement() {
             assert!(!c.name.is_empty());
             records += 1;
             match &c.data {
-                Ok(ColumnData::Numeric(v)) => {
-                    assert_eq!(v.len(), c.rows as usize);
+                Ok(d) => {
+                    let (n, kind) = match d {
+                        ColumnData::Numeric(v) => (v.len(), "numeric"),
+                        ColumnData::Text(v) => (v.len(), "text"),
+                        ColumnData::Mixed(v) => (v.len(), "mixed"),
+                    };
+                    assert_eq!(n, c.rows as usize);
                     decoded += 1;
-                    cells += v.len();
+                    cells += n;
+                    *kinds.entry(kind).or_default() += 1;
                 }
-                Ok(_) => unreachable!(),
                 Err(s) => {
                     if *s == Skip::NoEndMarker {
                         no_marker += 1;
@@ -77,7 +83,7 @@ fn corpus_measurement() {
         }
     }
     eprintln!("opju corpus: {opened} files opened, {records} column records");
-    eprintln!("  decoded {decoded} columns ({cells} cells)");
+    eprintln!("  decoded {decoded} columns ({cells} cells): {kinds:?}");
     for (r, n) in &skipped {
         eprintln!("  skipped {n:5}  {r}");
     }
@@ -107,6 +113,126 @@ fn wavelength_column_is_190_to_1100() {
     let want: Vec<f64> = (190..=1100).map(f64::from).collect();
     assert_eq!(v, &want);
     assert_eq!(v.len(), 911);
+}
+
+/// The corpus file whose name starts with `prefix`, parsed; `None` without a corpus.
+fn corpus_file(prefix: &str) -> Option<Opju> {
+    let dir = corpus_dir()?;
+    let f = opju_files(&dir)
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
+        })
+        .unwrap_or_else(|| panic!("{prefix} is in the corpus"));
+    Some(Opju::parse(&std::fs::read(f).unwrap()).unwrap())
+}
+
+fn numeric<'a>(o: &'a Opju, name: &str) -> &'a [f64] {
+    let c = o
+        .columns()
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no column {name}"));
+    match &c.data {
+        Ok(ColumnData::Numeric(v)) => {
+            assert_eq!(v.len(), c.rows as usize);
+            v
+        }
+        other => panic!("{name} not numeric: {other:?}"),
+    }
+}
+
+fn is_missing(v: f64) -> bool {
+    v.to_bits() == ordinate_model::MISSING.to_bits()
+}
+
+/// Single cells (`00 00 <value code>`): the fitted Tm 70.0302925682178 stands in the
+/// parameter column as an 8-byte value code, and the fit curve column, FPC coded, holds the
+/// same 64 bits. The rows after the three values are empty texts, read as missing.
+#[test]
+fn single_cells_carry_the_same_bits_as_fpc() {
+    let Some(o) = corpus_file("10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit") else {
+        return;
+    };
+    let params = numeric(&o, "Book4A_F@4");
+    let curve = numeric(&o, "Book4A_E@3");
+    assert_eq!(params.len(), 17);
+    assert_eq!(params[2].to_bits(), 0x4051_81F0_503D_73AB);
+    assert_eq!(curve[52].to_bits(), params[2].to_bits());
+    assert!(params[3..].iter().all(|&v| is_missing(v)));
+}
+
+/// Repeated cells: a 12-bit detector saturates at 4095, and the column stores those rows as
+/// two repeat runs (6 and 4 cells) between FPC pieces of 79, 120 and 81 values.
+#[test]
+fn repeat_runs_hold_the_saturated_value() {
+    let Some(o) = corpus_file("11043571__Figure_3.opju") else {
+        return;
+    };
+    let v = numeric(&o, "Book1_C");
+    assert_eq!(v.len(), 290);
+    assert_eq!(v[79..85], [4095.0; 6]);
+    assert_eq!(v[205..209], [4095.0; 4]);
+    assert_ne!(v[78], 4095.0);
+    assert_ne!(v[85], 4095.0);
+    assert!(
+        v.iter()
+            .all(|&x| x.fract() == 0.0 && (0.0..=4095.0).contains(&x))
+    );
+}
+
+/// `0x64` is +0.0 and `0x65` the missing value: each run follows an FPC cell that holds the
+/// same value (the encoder does not pull the run's first equal cell into it).
+#[test]
+fn zero_and_missing_codes() {
+    if let Some(o) = corpus_file("12706180__Data_Access_-_Stability_Paper") {
+        let v = numeric(&o, "XPS24hours1_I");
+        assert_eq!(v[63].to_bits(), 0, "FPC +0.0");
+        assert!(v[64..70].iter().all(|x| x.to_bits() == 0), "0x64 run");
+    }
+    if let Some(o) = corpus_file("14780459__Transport_Data") {
+        let v = numeric(&o, "A15kOe_L");
+        assert!(is_missing(v[2]), "FPC missing value");
+        assert!(is_missing(v[3]), "0x65 run");
+    }
+    // a column whose header says no row is used: every cell is 0x65
+    if let Some(o) = corpus_file("13879849__UV-Vis") {
+        let v = numeric(&o, "Book1_C");
+        assert_eq!(v.len(), 30);
+        assert!(v.iter().all(|&x| is_missing(x)));
+    }
+}
+
+/// Text cells: a fit report's link column holds 11 `cell://` strings, then 14 empty cells.
+#[test]
+fn text_cells() {
+    let Some(o) = corpus_file("10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit") else {
+        return;
+    };
+    let c = o.columns().iter().find(|c| c.name == "Book1_C@2").unwrap();
+    let Ok(ColumnData::Text(t)) = &c.data else {
+        panic!("not text: {:?}", c.data)
+    };
+    assert_eq!(t.len(), 25);
+    assert_eq!(t[0], "cell://Notes.Description");
+    assert_eq!(t[1], "cell://Notes.UserName");
+    assert_eq!(t[10], "cell://Notes.DataFilter");
+    assert!(t[11..].iter().all(String::is_empty));
+}
+
+/// An empty single text cell (`01 00 00`) before an FPC segment: the column stays numeric with
+/// a missing first row, 304 values, and 17 empty rows.
+#[test]
+fn empty_text_cell_in_a_numeric_column() {
+    let Some(o) = corpus_file("11043571__Figure_2.opju") else {
+        return;
+    };
+    let v = numeric(&o, "Book1_A");
+    assert_eq!(v.len(), 322);
+    assert!(is_missing(v[0]));
+    assert!(v[1..305].iter().all(|&x| !is_missing(x)));
+    assert!(v[305..].iter().all(|&x| is_missing(x)));
 }
 
 /// The global header of an `.opju` is the `.opj` global header: the version double sits at

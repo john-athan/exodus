@@ -50,55 +50,107 @@ file it was seen in.
   worked out. The crate therefore finds columns by validating candidates: a token span that ends
   in a zero-run opcode, a trailer `u64 24`, `'\n'`, a blob length that fits the block, a blob that
   ends in `ce fa`. The `80` marker is first-byte only, so candidates are tried at every `0x80`
-  byte between records. Across the corpus this finds 34 674 column records where walking
-  record after record from the global header reaches only 446.
+  byte between records. A record without a trailer (`n = 0`) counts only when its blob decodes
+  by the layout below, since nothing else gives its length. Across the 138 public corpus files
+  this finds 32 586 column records where walking record after record from the global header
+  reaches only 446.
 - The expanded header with a canonical encoder (zero runs of 3 or more as tokens, the rest
-  literals, `n` after the final run) reproduces the stored bytes for 31 625 of 31 631 record
-  heads, so Origin's encoder is that greedy one; the six others differ in where a run is cut.
+  literals, `n` after the final run) reproduces the stored bytes for 32 585 of 32 586 record
+  heads, so Origin's encoder is that greedy one; the other differs in where a run is cut.
 
-## Column values: FPC
+## Column values
 
-The value blob after a column header holds the values **compressed with FPC** (Burtscher and
-Ratanaworabhan, "FPC: A High-Speed Compressor for Double-Precision Floating-Point Data", IEEE
-Transactions on Computers 58(1), 2009). Proven on `15485514__Abs_Spectrum_of_LAB_...opju`: a
-wavelength column 190 to 1100 nm decodes to exactly those 911 doubles and ends exactly at the
-blob's `ce fa` end marker. Decoder: `tools/re/fpc.py`.
+The value blob after a column header (implemented in `crates/opj/src/blob.rs`):
 
-- Per value a 4-bit code: bit 3 picks the predictor (0 FCM, 1 DFCM), bits 0 to 2 the number of
-  stored residual bytes (0, 1, 2, 3, 5, 6, 7, 8). Two codes per byte, the first value in the
-  low nibble, then the residual bytes of both, little-endian. Residual = value XOR prediction.
-- Hash updates as in the paper: `fhash = ((fhash << 6) ^ (val >> 48)) & mask`,
-  `dhash = ((dhash << 2) ^ (stride >> 40)) & mask`, table size `2^level`, level 12.
-- Blob layout (implemented in `crates/opj/src/blob.rs`): `05 <varint rows>`, then segments
-  `ff ff <varint count> <u8 kind> <varint k> [payload]`, then an optional `00` and `ce fa`.
-  Kind 0 with `k = 2*count - 1`: `<u8 level>` + FPC stream of `count` doubles (level 12 in
-  every file). Kind 1 with `k = 2*count` and nothing after it: `count` empty cells
-  (`model::MISSING`). In every complete layout the FPC stream ends exactly on `ce fa`; the
-  corpus test asserts that for all of them.
-- Corpus result (139 files, one private, 34 674 column records): 15 356 columns decode
-  (23.1 million cells); the others are left out with the reason:
+```
+05 <varint rows>                         codec 05; rows equal the header's
+<items until the rows are covered>
+ce fa                                    right after the last item, nothing between
+```
 
-  | Count | Reason | Seen in |
-  |---|---|---|
-  | 13 630 | segment is not `ff ff`: cells stored raw as `00 00 50 <8 bytes>` or `00 00 1a ...` (prefix then 8-byte double), or a `01 00 00` prefix | `10056580__Gtf2b...`, `14016517__Diffusion-related...`, `11043571__Figure_2.opju` |
-  | 3 345 | kind 0 with `k != 2*count - 1`: values in several pieces | `11043571__Figure_3.opju` |
-  | 1 753 | codec byte `04` instead of `05` (small integer-like columns, `05 ... 04 20 ff ff 20 01 09 01 07 0e ...`) | `11043571__Figure_3.opju` (`Book1_A@2`) |
-  | 589 | kind 1 followed by a payload (`cell://...` link strings) | `20425941__MDC_fits_set2.opju` |
-  | 1 | row count in the blob differs from the header | corpus |
+| Item | Cells |
+|---|---|
+| `ff ff <varint count> <u8 kind> <runs>` | a segment of `count` cells; kind 0 numbers, kind 1 text |
+| `00 00 <value code>` | one number |
+| `01 00 <varint len> <bytes>` | one text |
 
-- Pieces (`11043571__Figure_3.opju`, column `Book1_C`): the header segment says count 290, kind 0,
-  `k = 157`. FPC decodes `(k+1)/2 = 79` values, then comes `0c 23 fe af 40` (the byte is `0c` or
-  `08`, the other four are the same in every piece of the column), then `<varint k2> <level> <FPC
-  stream>` again: 79 + 120 + 81 = 280 values and then `ce fa`, but the header says 290 rows. The
-  ten missing cells and the place of each piece are unknown, so nothing is decoded. Open.
-- The 13 630 raw-cell columns look like 8-byte doubles with a 3-byte prefix per cell (`00 00 50`,
-  `00 00 1a`); not decoded because the prefix meaning is unknown. Open.
-- Decoder bounds (each has a crafted-file test): FPC level 1..=24, FPC count at most twice the
-  remaining bytes, a segment count at most the rows left, rows at most 2^22 (a run of empty
-  cells has no byte cost, so this one is a decoder limit, not a format fact), varints at most
-  10 bytes, a blob length at most the rest of the block, a block size at most the rest of the
-  file, a span of at most 255 bytes. Above level 16 the predictor tables are sparse so level 24
-  does not allocate 128 MiB per table.
+A run is `<varint x>`. Odd `x` stores `(x + 1) / 2` cells one after another, even `x` stores
+one cell that repeats `x / 2` times. In kind 0, several stored cells are `<u8 level>` and an
+FPC stream; every other number (a run of one, a repeat, a single item) is a value code. In
+kind 1 every text is `<varint len> <bytes>`, and an empty text is an empty cell.
+
+A value code is one byte:
+
+| Code | Value |
+|---|---|
+| `9n + 8`, n = 1..8 (`11 1a 23 2c 35 3e 47 50`) | the top `n` bytes of the double follow; the low bytes are zero |
+| `64` | `+0.0` |
+| `65` | the missing value `-1.23456789e-300` |
+
+Example, `11043571__Figure_3.opju` column `Book1_C` (290 rows, a 12-bit detector):
+
+```
+05 a2 02  ff ff a2 02 00            rows 290, one kind 0 segment of 290
+9d 01 0c <FPC>                      x 157: 79 values, level 12
+0c 23 fe af 40                      x 12: 6 times 4095.0 (3 bytes 40 af fe)
+ef 01 0c <FPC>                      x 239: 120 values
+08 23 fe af 40                      x 8: 4 times 4095.0
+a1 01 0c <FPC>                      x 161: 81 values
+ce fa
+```
+
+**FPC** (Burtscher and Ratanaworabhan, "FPC: A High-Speed Compressor for Double-Precision
+Floating-Point Data", IEEE Transactions on Computers 58(1), 2009). Per value a 4-bit code: bit
+3 picks the predictor (0 FCM, 1 DFCM), bits 0 to 2 the number of stored residual bytes (0, 1,
+2, 3, 5, 6, 7, 8). Two codes per byte, the first value in the low nibble, then the residual
+bytes of both, little-endian. Residual = value XOR prediction. Hashes as in the paper:
+`fhash = ((fhash << 6) ^ (val >> 48)) & mask`, `dhash = ((dhash << 2) ^ (stride >> 40)) & mask`,
+table size `2^level`; level 12 in every file. Decoder: `tools/re/fpc.py`.
+
+How each rule is proven (`tools/re/layout.py`, `tools/re/truth.py`, over a dump written by
+`tools/re/dump_columns.rs`; the corpus tests in `crates/opj/tests/opju.rs` check each one on
+the file named):
+
+| Rule | Proof |
+|---|---|
+| FPC | `15485514__Abs_Spectrum_of_LAB_...opju` `Book1_A`: the wavelengths 190 to 1100 nm, 911 values |
+| Items, runs, end marker | the items cover every codec 05 blob of the public corpus (30 983) exactly: `ce fa` follows the last item, and where a trailer announces the length, the blob ends there; one wrong length would shift every later byte |
+| A run of one is a value code, two or more FPC | all 30 runs of one start with a value code, all 94 889 longer stored runs with level `0c` |
+| Value code `9n + 8` | 9 363 repeat runs carry the same 64 bits as the FPC value just before them (Origin often leaves the run's first cell in the FPC piece); 6 444 single items of 4 or more bytes have their exact bits in an FPC cell of the same file, e.g. Tm 70.0302925682178 in `10056580__Gtf2b_..._truncated_and_fit.opju` `Book4A_F@4` row 2 and `Book4A_E@3` row 52 |
+| `64` is `+0.0` | 893 runs follow an FPC `+0.0`, none an FPC missing value; rounded XPS intensities fall 0.1, 0.1, then `64` (`12706180__Data_Access_-_Stability_Paper.opju` `XPS24hours1_I`) |
+| `65` is the missing value | 70 runs follow an FPC missing value, 14 an FPC `+0.0`; the code fills columns whose header (u32 at `0x21`, the used rows) says 0 (`13879849__UV-Vis.opju` `Book1_C`), and the missing value's 8 bytes never appear behind code `50`, the most common code |
+| Kind 1 text | the 11 link strings of a fit report column, `cell://Notes.Description` ... `cell://Notes.DataFilter`, then 14 empty cells (`10056580__..._truncated_and_fit.opju` `Book1_C@2`) |
+
+The model gets `Numeric` when no cell is a non-empty text (an empty text is
+`model::MISSING`, as in `.opj`), `Text` when no cell is a number, and `Mixed` otherwise. Every
+text in the corpus is ASCII (49 500 non-empty texts); a text with a byte above `0x7F` is a skip
+until its encoding is seen.
+
+Public corpus result (138 files, 32 586 column records): 30 982 columns decode, 19 818
+numeric and 11 164 text (51.9 million cells). Left out, with the reason:
+
+| Count | Reason | Seen in |
+|---|---|---|
+| 1 603 | codec byte `04` | `20425941__MDC_fits_set2.opju`, `10056580__..._truncated_and_fit.opju` `Book1_B@4` |
+| 1 | row count in the blob differs from the header (a false record named `\x01`) | `21494326__Fig5_6_7_8_9_11_12.opju` |
+
+- **Codec 04 is open.** Same items, but a kind 1 run holds varints instead of texts: 1 411 of
+  the 1 603 blobs parse exactly to `ce fa` that way, 155 more carry kind 0 FPC segments, the
+  rest start with single items. The numbers look like positions in a string set stored after
+  the blob: `Book1_B@4` above holds `1, 0, 0` and 13 repeats of `0`, and the record after it
+  carries `_MSER_STRINGS_PSET` with the one string `Bigaussian`; others hold rising numbers
+  (`1, 16, 31, 46, ...` in `17948755__Data_and_Graphs.opju` `Book1_C@3`). Until that string set
+  is read, the column is a skip.
+- Decoder bounds (each has a crafted test in `blob.rs`, `opju.rs` or `tests/opju.rs`): rows at
+  most 2^22 (a repeat has no byte cost, so this is a decoder limit, not a format fact), a
+  segment count and every run at most the cells left and never zero, FPC level 1..=24, FPC
+  count at most twice the remaining bytes, a text length at most the remaining bytes, varints
+  at most 10 bytes, a blob length at most the rest of the block, a block size at most the rest
+  of the file, a span of at most 255 bytes. The decoded values of one file may take at most
+  1 GiB (`blob::MAX_FILE_BYTES`; the largest public file takes about 100 MB): a repeated text
+  is charged its length once per cell before it is built, and a column over the budget is a
+  skip. Above level 16 the FPC tables are sparse so level 24 does not allocate 128 MiB per
+  table.
 
 ## Traps already seen
 

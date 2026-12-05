@@ -73,6 +73,13 @@ impl Opju {
     /// Parses `.opju` bytes. A file that does not have the layout is an error; a column that
     /// cannot be decoded is a [`Skip`] on that column and the rest carries on.
     pub fn parse(bytes: &[u8]) -> Result<Opju> {
+        Opju::parse_with_budget(bytes, blob::MAX_FILE_BYTES)
+    }
+
+    /// [`Opju::parse`] with the memory the decoded values of the whole file may take: once it
+    /// is spent, a column with a trailer is a [`Skip::MemoryLimit`] and one without (whose
+    /// length only its decoding gives) stays among the undecoded bytes.
+    fn parse_with_budget(bytes: &[u8], budget: usize) -> Result<Opju> {
         // Version line: `CPYUA 4.3551 171\n`, without the `#` the `.opj` line ends in.
         let nl = bytes
             .iter()
@@ -138,11 +145,11 @@ impl Opju {
             columns: Vec::new(),
             warnings: Vec::new(),
         };
-        o.read_block(start)?;
+        o.read_block(start, budget)?;
         Ok(o)
     }
 
-    fn read_block(&mut self, block_offset: usize) -> Result<()> {
+    fn read_block(&mut self, block_offset: usize, mut budget: usize) -> Result<()> {
         // The block opens like an `.opj`: `<u32 size> '\n'`, the global header, `<u32 0> '\n'`.
         let f = OpjFraming;
         let (size, p) = f
@@ -166,8 +173,11 @@ impl Opju {
         let mut i = p;
         while i < block.len() {
             if block[i] == 0x80
-                && let Some(rec) = candidate(&block, i, block_offset)
+                && let Some(rec) = candidate(&block, i, block_offset, budget)
             {
+                if let Ok(d) = &rec.column.data {
+                    budget -= blob::cost(d);
+                }
                 self.gap(&block, cursor, i, block_offset);
                 let end = rec.end;
                 self.columns.push(rec.column);
@@ -290,7 +300,7 @@ struct Candidate {
 }
 
 /// Tries to read a column record at `block[pos]`. Anything that does not fit is `None`.
-fn candidate(block: &[u8], pos: usize, base: usize) -> Option<Candidate> {
+fn candidate(block: &[u8], pos: usize, base: usize, budget: usize) -> Option<Candidate> {
     if block.get(pos + 1).is_none() || block[pos] != 0x80 {
         return None;
     }
@@ -313,8 +323,8 @@ fn candidate(block: &[u8], pos: usize, base: usize) -> Option<Candidate> {
             if b[len - 2..] != [0xCE, 0xFA] {
                 return None;
             }
-            let data = match blob::decode(b, rows) {
-                Ok((cells, used)) if used == len => Ok(ColumnData::Numeric(cells)),
+            let data = match blob::decode(b, rows, budget) {
+                Ok((cells, used)) if used == len => Ok(cells),
                 Ok((_, used)) => Err(Skip::LengthMismatch {
                     used,
                     announced: len,
@@ -325,8 +335,8 @@ fn candidate(block: &[u8], pos: usize, base: usize) -> Option<Candidate> {
         }
         None => {
             // No length is announced: only a blob that decodes by a known layout counts.
-            let (cells, used) = blob::decode(&block[after..], rows).ok()?;
-            (after, used, Ok(ColumnData::Numeric(cells)))
+            let (cells, used) = blob::decode(&block[after..], rows, budget).ok()?;
+            (after, used, Ok(cells))
         }
     };
     let rec = DatasetRec {
@@ -358,4 +368,59 @@ fn candidate(block: &[u8], pos: usize, base: usize) -> Option<Candidate> {
             data,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_with_columns(n: usize) -> Vec<u8> {
+        let mut block = Vec::new();
+        block.extend_from_slice(&0x30u32.to_le_bytes());
+        block.push(b'\n');
+        block.extend_from_slice(&[0u8; 0x30]);
+        block.push(b'\n');
+        block.extend_from_slice(&[0, 0, 0, 0, b'\n']);
+        // two values, both 0.0 by prediction
+        let blob = [
+            0x05, 0x02, 0xFF, 0xFF, 0x02, 0x00, 0x03, 12, 0x00, 0xCE, 0xFA,
+        ];
+        for _ in 0..n {
+            let mut header = vec![0u8; 0x7F];
+            header[ROWS_OFF..ROWS_OFF + 4].copy_from_slice(&2u32.to_le_bytes());
+            header[DS_NAME_OFF..DS_NAME_OFF + 7].copy_from_slice(b"Book1_A");
+            let mut tokens = vec![0x7F];
+            tokens.extend_from_slice(&header);
+            tokens.push(0x80 | 29);
+            block.extend([0x80, tokens.len() as u8]);
+            block.extend_from_slice(&tokens);
+            block.push(24);
+            block.extend_from_slice(&24u64.to_le_bytes());
+            block.extend_from_slice(&(blob.len() as u64).to_le_bytes());
+            block.extend_from_slice(&[0; 8]);
+            block.push(b'\n');
+            block.extend_from_slice(&blob);
+            block.extend_from_slice(&[0; 4]);
+        }
+        let mut b = b"CPYUA 4.3551 171\n".to_vec();
+        b.extend([2, b'a', b'b', b'\n']);
+        b.extend_from_slice(PREVIEW_TAG);
+        b.extend_from_slice(&(block.len() as u64).to_le_bytes());
+        b.extend_from_slice(&block);
+        b
+    }
+
+    #[test]
+    fn the_file_budget_is_shared_by_its_columns() {
+        let b = file_with_columns(3);
+        // each column takes 16 bytes: 40 hold two of them
+        let o = Opju::parse_with_budget(&b, 40).unwrap();
+        let got: Vec<_> = o.columns().iter().map(|c| c.data.clone()).collect();
+        assert_eq!(got.len(), 3);
+        assert!(got[0].is_ok() && got[1].is_ok());
+        assert_eq!(got[2], Err(Skip::MemoryLimit));
+        assert_eq!(o.to_bytes(), b, "the bytes are kept whatever is decoded");
+        let o = Opju::parse(&b).unwrap();
+        assert!(o.columns().iter().all(|c| c.data.is_ok()));
+    }
 }
