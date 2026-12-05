@@ -1,0 +1,23 @@
+[package]
+name = "ordinate-app"
+version = "0.1.0"
+description = "ordinate: open an Origin project and show its graphs"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "ordinate"
+path = "src/main.rs"
+
+[dependencies]
+ordinate-model = { path = "../model" }
+ordinate-scene = { path = "../scene" }
+ordinate-opj = { path = "../opj" }
+ordinate-plot = { path = "../plot" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ordinate-platform-mac = { path = "../platform-mac" }
+
+[lints]
+workspace = true

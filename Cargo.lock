@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "ordinate-app"
+version = "0.1.0"
+dependencies = [
+ "ordinate-model",
+ "ordinate-opj",
+ "ordinate-platform-mac",
+ "ordinate-plot",
+ "ordinate-scene",
+]
+
+[[package]]
 name = "ordinate-fit"
 version = "0.1.0"
 
