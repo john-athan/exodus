@@ -1191,6 +1191,7 @@ pub fn apply(
             ],
             texts: Vec::new(),
             legend: None,
+            shapes: Vec::new(),
         }],
     };
     folder.windows.push(Window::Workbook(curve));
@@ -1457,6 +1458,7 @@ pub(crate) mod tests {
                     text: "\\l(1) %(1)".into(),
                     ..TextLabel::default()
                 }),
+                shapes: Vec::new(),
             }],
         };
         Project {

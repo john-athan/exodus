@@ -343,24 +343,187 @@ fn with_labels(values: &[f64]) -> Vec<Tick> {
         .collect()
 }
 
-/// Labels with a fixed number of decimals and the separator of `format`; labels in scientific
-/// form keep their mantissa as it is.
-pub fn format_labels(ticks: &mut [Tick], scale_by: f64, format: &ordinate_model::NumberFormat) {
-    for t in ticks.iter_mut() {
-        if let Some(d) = format.decimals
-            && t.label.exponent.is_none()
-        {
-            let d = usize::from(d.min(15));
-            let v = round_sig(t.value / scale_by);
-            let mut s = format!("{v:.d$}");
-            if s.starts_with('-') && s.chars().all(|c| matches!(c, '-' | '0' | '.')) {
-                s.remove(0);
+/// Writes the labels as `format` says: its notation, fixed decimals and decimal separator.
+/// `Auto` keeps the labels [`ticks`] made, except for fixed decimals, which apply to labels
+/// without an exponent. On a log axis (`log`) `Decimal` writes every value as a decimal
+/// (`0.1 1 10 100 1000 10000`, as Origin labels the log axes of
+/// `19055200__All_Other_Data_All_Other_Figures_.opju` Graph6) and `Scientific` writes a power
+/// of ten as `10` with its exponent.
+pub fn format_labels(
+    ticks: &mut [Tick],
+    scale_by: f64,
+    format: &ordinate_model::NumberFormat,
+    log: bool,
+) {
+    use ordinate_model::Notation;
+    let values: Vec<f64> = ticks
+        .iter()
+        .map(|t| round_sig(t.value / scale_by))
+        .collect();
+    let fixed = format.decimals.map(|d| usize::from(d.min(15)));
+    let decimal = |v: f64, d: usize| {
+        let mut s = format!("{v:.d$}");
+        if s.starts_with('-') && s.chars().all(|c| matches!(c, '-' | '0' | '.')) {
+            s.remove(0);
+        }
+        s
+    };
+    match format.notation {
+        Notation::Auto => {
+            if let Some(d) = fixed {
+                for (t, v) in ticks.iter_mut().zip(&values) {
+                    if t.label.exponent.is_none() {
+                        t.label.text = fix_minus(&decimal(*v, d));
+                    }
+                }
             }
-            t.label.text = fix_minus(&s);
         }
-        if format.decimal_comma {
-            t.label.text = t.label.text.replace('.', ",");
+        Notation::Decimal | Notation::DecimalThousands => {
+            let all_decimal = log || ticks.iter().all(|t| t.label.exponent.is_none());
+            if all_decimal || fixed.is_some() {
+                let d = fixed.unwrap_or_else(|| {
+                    values
+                        .iter()
+                        .map(|&v| decimals(v))
+                        .max()
+                        .unwrap_or(0)
+                        .min(15)
+                });
+                for (t, v) in ticks.iter_mut().zip(&values) {
+                    // A label that cannot be written as a decimal keeps its scientific form.
+                    if t.label.exponent.is_some() && !log && fixed.is_none() {
+                        continue;
+                    }
+                    // A log axis writes each decade with its own decimals: 0.1 1 10.
+                    let d = if log && fixed.is_none() {
+                        decimals(*v)
+                    } else {
+                        d
+                    };
+                    t.label = TickLabel::plain(fix_minus(&decimal(*v, d)));
+                }
+            }
+            if format.notation == Notation::DecimalThousands {
+                for t in ticks.iter_mut() {
+                    if t.label.exponent.is_none() {
+                        t.label.text = thousands(&t.label.text);
+                    }
+                }
+            }
         }
+        Notation::Scientific => {
+            let parts: Vec<(f64, i32)> = values.iter().map(|&v| split_exp(v, 1)).collect();
+            let d = fixed.unwrap_or_else(|| {
+                parts
+                    .iter()
+                    .map(|(m, _)| decimals(round_sig(*m)))
+                    .max()
+                    .unwrap_or(0)
+                    .clamp(1, 15)
+            });
+            for ((t, v), (m, e)) in ticks.iter_mut().zip(&values).zip(parts) {
+                t.label = if *v == 0.0 {
+                    TickLabel::plain(decimal(0.0, d))
+                } else if log && round_sig(m).abs() == 1.0 && fixed.is_none() {
+                    let sign = if m < 0.0 { "\u{2212}" } else { "" };
+                    TickLabel {
+                        text: format!("{sign}10"),
+                        exponent: Some(fix_minus(&e.to_string())),
+                    }
+                } else {
+                    TickLabel {
+                        text: format!("{}×10", fix_minus(&decimal(m, d))),
+                        exponent: Some(fix_minus(&e.to_string())),
+                    }
+                };
+            }
+        }
+        Notation::Engineering => {
+            let parts: Vec<(f64, i32)> = values.iter().map(|&v| split_exp(v, 3)).collect();
+            let d = fixed.unwrap_or_else(|| {
+                parts
+                    .iter()
+                    .map(|(m, _)| decimals(round_sig(*m)))
+                    .max()
+                    .unwrap_or(0)
+                    .clamp(1, 15)
+            });
+            for ((t, v), (m, e)) in ticks.iter_mut().zip(&values).zip(parts) {
+                let text = match si_prefix(e) {
+                    Some(p) if *v != 0.0 => format!("{}{p}", decimal(m, d)),
+                    Some(_) => decimal(0.0, d),
+                    // Beyond the prefixes: as a decimal.
+                    None => decimal(*v, d),
+                };
+                t.label = TickLabel::plain(fix_minus(&text));
+            }
+        }
+    }
+    if format.decimal_comma {
+        for t in ticks.iter_mut() {
+            // Thousands get a point where the decimals get a comma.
+            t.label.text = t
+                .label
+                .text
+                .chars()
+                .map(|c| match c {
+                    '.' => ',',
+                    ',' => '.',
+                    c => c,
+                })
+                .collect();
+        }
+    }
+}
+
+/// `v` as a mantissa and an exponent that is a multiple of `step` (1 for scientific, 3 for
+/// engineering notation): `1500, 3` is `1.5, 3`. Zero and non-finite values are `v, 0`.
+fn split_exp(v: f64, step: i32) -> (f64, i32) {
+    if v == 0.0 || !v.is_finite() {
+        return (v, 0);
+    }
+    let e = round_sig(v.abs()).log10().floor() as i32;
+    let e = e.div_euclid(step) * step;
+    (round_sig(v / pow10(e)), e)
+}
+
+/// The SI prefix for a power of ten that is a multiple of 3, from 10⁻²⁴ to 10²⁴.
+fn si_prefix(e: i32) -> Option<&'static str> {
+    const P: [&str; 17] = [
+        "y", "z", "a", "f", "p", "n", "\u{b5}", "m", "", "k", "M", "G", "T", "P", "E", "Z", "Y",
+    ];
+    if e % 3 != 0 {
+        return None;
+    }
+    usize::try_from(e / 3 + 8)
+        .ok()
+        .and_then(|i| P.get(i))
+        .copied()
+}
+
+/// A decimal with a comma between each group of three digits before the point.
+fn thousands(s: &str) -> String {
+    let (sign, rest) = match s.strip_prefix(MINUS) {
+        Some(r) => (MINUS.to_string(), r),
+        None => (String::new(), s),
+    };
+    let (int, frac) = match rest.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (rest, None),
+    };
+    if !int.chars().all(|c| c.is_ascii_digit()) {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    match frac {
+        Some(f) => format!("{sign}{out}.{f}"),
+        None => format!("{sign}{out}"),
     }
 }
 
@@ -612,5 +775,78 @@ mod tests {
     fn ranges_not_aligned_to_the_step() {
         let t = lin(0.3, 9.7);
         assert_eq!(majors(&t), vec![2.0, 4.0, 6.0, 8.0]);
+    }
+
+    fn formatted(
+        scale: Scale,
+        from: f64,
+        to: f64,
+        notation: ordinate_model::Notation,
+        decimals: Option<u8>,
+    ) -> Vec<String> {
+        let mut t = ticks(scale, from, to, None, 0, 6).unwrap();
+        let f = ordinate_model::NumberFormat {
+            decimals,
+            decimal_comma: false,
+            notation,
+        };
+        format_labels(&mut t.majors, 1.0, &f, scale != Scale::Linear);
+        t.majors
+            .iter()
+            .map(|t| match &t.label.exponent {
+                Some(e) => format!("{}^{e}", t.label.text),
+                None => t.label.text.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn notations_of_origin_tick_labels() {
+        use ordinate_model::Notation as N;
+        // Decimal on a log axis writes every decade as a decimal, also beyond 1000.
+        assert_eq!(
+            formatted(Scale::Log10, 0.1, 1e4, N::Decimal, None),
+            ["0.1", "1", "10", "100", "1000", "10000"]
+        );
+        // Auto keeps powers of ten beyond 0.001 to 1000.
+        assert_eq!(formatted(Scale::Log10, 0.1, 1e4, N::Auto, None)[5], "10^4");
+        assert_eq!(
+            formatted(Scale::Log10, 1.0, 1e4, N::Scientific, None),
+            ["10^0", "10^1", "10^2", "10^3", "10^4"]
+        );
+        assert_eq!(
+            formatted(Scale::Linear, 0.0, 0.005, N::Scientific, None),
+            [
+                "0.0",
+                "1.0×10^\u{2212}3",
+                "2.0×10^\u{2212}3",
+                "3.0×10^\u{2212}3",
+                "4.0×10^\u{2212}3",
+                "5.0×10^\u{2212}3"
+            ]
+        );
+        assert_eq!(
+            formatted(Scale::Linear, 0.0, 60000.0, N::Engineering, None),
+            ["0.0", "10.0k", "20.0k", "30.0k", "40.0k", "50.0k", "60.0k"]
+        );
+        assert_eq!(
+            formatted(Scale::Linear, -250_000.0, 0.0, N::DecimalThousands, None),
+            [
+                "\u{2212}250,000",
+                "\u{2212}200,000",
+                "\u{2212}150,000",
+                "\u{2212}100,000",
+                "\u{2212}50,000",
+                "0"
+            ]
+        );
+        assert_eq!(
+            formatted(Scale::Linear, 0.0, 0.002, N::Engineering, Some(2))[1],
+            "500.00\u{b5}"
+        );
+        assert_eq!(thousands("1234567.25"), "1,234,567.25");
+        assert_eq!(si_prefix(-6), Some("\u{b5}"));
+        assert_eq!(si_prefix(27), None);
+        assert_eq!(split_exp(-1500.0, 3), (-1.5, 3));
     }
 }

@@ -10,8 +10,9 @@ use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
-    Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColumnRef, Connect, Graph,
-    Layer, Plot, PlotKind, PlotStyle, Rect, Rgba, Scale, Symbol, TextLabel, TickDir,
+    Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColumnRef,
+    Connect, Graph, Layer, Notation, Plot, PlotKind, PlotStyle, Rect, Rgba, Scale, Shape,
+    ShapeKind, Symbol, TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -47,37 +48,10 @@ fn scale_of(code: u8) -> Option<Scale> {
     })
 }
 
-/// Origin's 24 indexed colours, in index order (names as liborigin's `RegularColor`). The
-/// values are Origin's colour list; LabPlot's importer agrees on 0 to 17.
+/// Origin's 24 indexed colours (see [`ordinate_model::indexed_color`]). The values are Origin's
+/// colour list; LabPlot's importer agrees on 0 to 17.
 fn palette(index: u8) -> Option<Rgba> {
-    let (r, g, b) = match index {
-        0 => (0, 0, 0),        // black
-        1 => (255, 0, 0),      // red
-        2 => (0, 255, 0),      // green
-        3 => (0, 0, 255),      // blue
-        4 => (0, 255, 255),    // cyan
-        5 => (255, 0, 255),    // magenta
-        6 => (255, 255, 0),    // yellow
-        7 => (128, 128, 0),    // dark yellow
-        8 => (0, 0, 128),      // navy
-        9 => (128, 0, 128),    // purple
-        10 => (128, 0, 0),     // wine
-        11 => (0, 128, 0),     // olive (Origin's name for dark green)
-        12 => (0, 128, 128),   // dark cyan
-        13 => (0, 0, 160),     // royal
-        14 => (255, 128, 0),   // orange
-        15 => (128, 0, 255),   // violet
-        16 => (255, 0, 128),   // pink
-        17 => (255, 255, 255), // white
-        18 => (192, 192, 192), // light gray
-        19 => (128, 128, 128), // gray
-        20 => (255, 255, 128), // light yellow
-        21 => (128, 255, 255), // light cyan
-        22 => (255, 128, 255), // light magenta
-        23 => (64, 64, 64),    // dark gray
-        _ => return None,
-    };
-    Some(Rgba(r, g, b, 255))
+    ordinate_model::indexed_color(index)
 }
 
 enum Colour {
@@ -114,6 +88,26 @@ struct RawText {
     on_page: bool,
 }
 
+/// How a line is placed, and its begin and end.
+type LineEnds = (Anchor, (f64, f64), (f64, f64));
+
+/// A drawn object as stored: its geometry still in the file's terms.
+struct RawShape {
+    kind: ShapeKind,
+    /// Line ends in axis values (`Data`) or frame fractions (`Frame`); `None` for a rectangle
+    /// or ellipse, which takes its page rectangle.
+    ends: Option<LineEnds>,
+    /// Left, top, right, bottom in page units.
+    rect: [f64; 4],
+    color: Option<Rgba>,
+    width: f64,
+    dash: Vec<f64>,
+    fill: Option<Rgba>,
+    begin: ArrowHead,
+    end: ArrowHead,
+    on_page: bool,
+}
+
 /// What a layer's annotations say about its axes and legend.
 #[derive(Default)]
 struct LayerTexts {
@@ -128,6 +122,8 @@ struct LayerTexts {
     ternary: bool,
     /// Vertical line objects by name and the x value they stand at.
     vlines: Vec<(String, f64)>,
+    /// Lines, arrows, rectangles and ellipses, in the order stored.
+    shapes: Vec<RawShape>,
     /// Datasets named by `_X?UserTicks` and `_Y?UserTicks`: where the ticks of the x and y
     /// axis stand when their labels come from a tick-indexed dataset.
     user_ticks: [Option<String>; 2],
@@ -230,6 +226,32 @@ fn label_decimals(params: &[Record], side: AxisSide) -> Option<u8> {
     let r = &params.get(index)?.payload;
     let set = r.get(0x25)? & 0x80 != 0;
     set.then_some(r.get(0x26)? & 0x0F)
+}
+
+/// How the tick labels of the side an axis is drawn on write their numbers: bits 4 to 6 of
+/// byte 0x25 of record 2 or 4 (Origin's "Display"). 0 decimal, 1 scientific, 2 engineering, 3
+/// decimal with thousands separators; `Err` with the code for another value. Proof, against the
+/// thumbnails: 0 on the log x axes of `19055200__All_Other_Data_All_Other_Figures_.opju` Graph6
+/// ("10", "100") and 1 on those of its Graph16 (`10⁰ 10¹ ... 10⁴`); 1 on the y axis of
+/// `18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju` Graph2 ("5.0×10⁻³"),
+/// 2 on that of `21496582__Fig._3h.opju` Graph14 ("60.0k"), 3 on that of `20995634__Fig2.opju`
+/// Graph2 ("-250,000").
+fn label_notation(params: &[Record], side: AxisSide) -> std::result::Result<Notation, u8> {
+    let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+        4
+    } else {
+        2
+    };
+    let Some(b) = params.get(index).and_then(|r| r.payload.get(0x25)) else {
+        return Ok(Notation::Decimal);
+    };
+    match (b >> 4) & 7 {
+        0 => Ok(Notation::Decimal),
+        1 => Ok(Notation::Scientific),
+        2 => Ok(Notation::Engineering),
+        3 => Ok(Notation::DecimalThousands),
+        other => Err(other),
+    }
 }
 
 /// Whether the tick labels of the side an axis is drawn on are hidden: liborigin's
@@ -637,6 +659,142 @@ impl Decoder<'_> {
         }))
     }
 
+    /// A line or arrow (annotation kind 0x22, and 0x32 for the vertical and horizontal lines of
+    /// the peak tools), or a rectangle or ellipse (0x21, and 0x31 for the integration range of
+    /// the peak tools). `Ok(None)` for an object that draws nothing; `Err` says why one is not
+    /// drawn. The fields, each checked against Origin's thumbnails:
+    ///
+    /// | Field | Where | Proof |
+    /// | --- | --- | --- |
+    /// | Attachment | header 0x28, low nibble: 0 layer frame, 1 page, 2 axis scales | `22643708__AlGaAs_data.opju` figure3a: the dashed line at y = 0 stores 2 and 109.02 to 151.04, 0 to 0 |
+    /// | Line ends | block 1 f64 0x20 and 0x28 (x), 0x40 and 0x48 (y): axis values when attached to the scales, fractions of the page when attached to it, else fractions of the layer frame, each from the top-left corner | `22937353__AchE_docking.opju` Graph33: `Line21` (frame) 0.4876 to 0.8616 of the frame's 484 units from 179 is its rectangle 415 to 596; `Line2` (page) 0.3724 to 0.8096 of the 709 wide page is 264 to 574 |
+    /// | Colour | header 0x33, as other colours; `fc` no outline | figure4a: blue (3) and orange (0x0e) arrows |
+    /// | Line width, style | block 1 u16 0x13 / 500 pt, byte 0x12 as the plot line styles (lines); u16 0x05 / 500, byte 0x08 (rectangles) | figure3a: 750 and style 1, a 1.5 pt dashed line |
+    /// | Arrow heads | block 1 u32 0x60 (begin) and 0x6C (end): 0 none, 1 filled, 3 open, 7 bar; width u32 0x64 and 0x70, length 0x68 and 0x74, each / 500 pt | `19055200__All_Other_Data_All_Other_Figures_.opju` Graph21 (3, open arrows), `22106814__All_Data_and_Graphs.opju` Graph24 (7 at both ends: bars) |
+    /// | Shape | block 1 byte 0x00: 0 rectangle, 2 ellipse | `19342723___Supplementary_Material_Origin.opju` Graph4 `Circle19` and `Rect29` |
+    /// | Fill | block 1 0x42, a colour field; `fc ff ff ff` none | `13959907__NF_GapRadDam_Data.opju` Graph21: light yellow (0x14) integration range |
+    fn raw_shape(
+        &mut self,
+        a: &AnnotationRec,
+        kind: u8,
+        gname: &str,
+    ) -> std::result::Result<Option<RawShape>, String> {
+        let h = Fields::new(&a.header, "drawn object header");
+        let b = &a.block1.payload;
+        let short = |what: &str| format!("{what} beyond its {} bytes", b.len());
+        let rect = [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
+        if rect.iter().any(|v| !v.is_finite()) {
+            return Err("header too short for its rectangle".into());
+        }
+        let attach = h.u8(0x28).map_err(|_| "header too short".to_string())? & 0x0F;
+        if attach > 2 {
+            return Err(format!("attachment code {attach} not known"));
+        }
+        let colour_at = |bytes: Option<&[u8]>| match bytes.map(colour) {
+            Some(Colour::Rgb(c)) => Some(c),
+            _ => None,
+        };
+        let u16_at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+        let u32_at = |o: usize| {
+            b.get(o..o + 4)
+                .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+        };
+        let f64_at = |o: usize| {
+            b.get(o..o + 8)
+                .map(|x| f64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
+        };
+        let color = colour_at(h.bytes(0x33, 4).ok());
+        let line = matches!(kind, 0x22 | 0x32);
+        let (width_at, style_at) = if line { (0x13, 0x12) } else { (0x05, 0x08) };
+        let width = f64::from(u16_at(width_at).ok_or_else(|| short("line width"))?) / 500.0;
+        let style = *b.get(style_at).ok_or_else(|| short("line style"))?;
+        let dash = match dash_pattern(style) {
+            Some(units) => units.iter().map(|u| u * width.max(0.5)).collect(),
+            None => {
+                self.warn(
+                    a.header.offset,
+                    gname,
+                    format!("drawn object line style {style} not known; drawn solid"),
+                );
+                Vec::new()
+            }
+        };
+        if !line {
+            let shape = *b.first().ok_or_else(|| short("shape"))?;
+            let kind = match shape {
+                0 => ShapeKind::Rectangle,
+                2 => ShapeKind::Ellipse,
+                other => return Err(format!("shape code {other} not known")),
+            };
+            let fill = colour_at(b.get(0x42..0x46));
+            return Ok(Some(RawShape {
+                kind,
+                ends: None,
+                rect,
+                color,
+                width,
+                dash,
+                fill,
+                begin: ArrowHead::None,
+                end: ArrowHead::None,
+                on_page: attach == 1,
+            }));
+        }
+        let ends = [0x20, 0x28, 0x40, 0x48].map(|o| f64_at(o).unwrap_or(f64::NAN));
+        if ends.iter().any(|v| !v.is_finite()) {
+            return Err("line ends not stored as finite numbers".into());
+        }
+        let anchor = match attach {
+            1 => Anchor::Page,
+            2 => Anchor::Data,
+            _ => Anchor::Frame,
+        };
+        let mut head = |at: usize| {
+            let (Some(code), Some(w), Some(l)) = (u32_at(at), u32_at(at + 4), u32_at(at + 8))
+            else {
+                return ArrowHead::None;
+            };
+            let (w, l) = (head_size(w), head_size(l));
+            match code {
+                0 => ArrowHead::None,
+                1 => ArrowHead::Filled {
+                    width: w,
+                    length: l,
+                },
+                3 => ArrowHead::Open {
+                    width: w,
+                    length: l,
+                },
+                7 => ArrowHead::Bar { width: w },
+                other => {
+                    self.warn(
+                        a.header.offset,
+                        gname,
+                        format!("arrow head {other} not known; drawn filled"),
+                    );
+                    ArrowHead::Filled {
+                        width: w,
+                        length: l,
+                    }
+                }
+            }
+        };
+        let begin = head(0x60);
+        let end = head(0x6C);
+        Ok(Some(RawShape {
+            kind: ShapeKind::Line,
+            ends: Some((anchor, (ends[0], ends[2]), (ends[1], ends[3]))),
+            rect,
+            color,
+            width,
+            dash,
+            fill: None,
+            begin,
+            end,
+            on_page: attach == 1,
+        }))
+    }
+
     fn layer_texts(&mut self, layer: &LayerRec, gname: &str) -> Result<LayerTexts> {
         let mut all = Vec::new();
         flat(&layer.annotations, &mut all);
@@ -673,9 +831,22 @@ impl Decoder<'_> {
                     out.factors.push((name, text, a.block1.offset));
                 }
                 "ZF" | "ZB" => {}
-                _ if kind == 0x32 => {
-                    if let Some(x) = vertical_line_x(&a.block1.payload) {
-                        out.vlines.push((name, x));
+                _ if matches!(kind, 0x21 | 0x22 | 0x31 | 0x32) => {
+                    if kind == 0x32
+                        && let Some(x) = vertical_line_x(&a.block1.payload)
+                    {
+                        out.vlines.push((name.clone(), x));
+                    }
+                    if !hidden {
+                        match self.raw_shape(a, kind, gname) {
+                            Ok(Some(sh)) => out.shapes.push(sh),
+                            Ok(None) => {}
+                            Err(why) => self.warn(
+                                a.header.offset,
+                                gname,
+                                format!("drawn object {name:?} not drawn: {why}"),
+                            ),
+                        }
                     }
                 }
                 _ if kind != 0 || hidden => {}
@@ -961,6 +1132,19 @@ impl Decoder<'_> {
         (y.line, y.opposite) = axis_lines(&layer.axis_params[1], y.side);
         x.format.decimals = label_decimals(&layer.axis_params[0], x.side);
         y.format.decimals = label_decimals(&layer.axis_params[1], y.side);
+        for (k, (axis, which)) in [(&mut x, "x"), (&mut y, "y")].into_iter().enumerate() {
+            axis.format.notation = match label_notation(&layer.axis_params[k], axis.side) {
+                Ok(n) => n,
+                Err(code) => {
+                    self.warn(
+                        off,
+                        gname,
+                        format!("{which} tick label display {code} not known; labels as decimals"),
+                    );
+                    Notation::Decimal
+                }
+            };
+        }
         for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
             axis.categories = self.tick_dataset(
                 &layer.axis_params[k],
@@ -1161,6 +1345,35 @@ impl Decoder<'_> {
         };
         let mut legend = texts.legend.map(label);
         let mut text_labels: Vec<(TextLabel, bool)> = texts.texts.into_iter().map(label).collect();
+        let frac = |x: f64, y: f64| {
+            (
+                if r > l { (x - l) / (r - l) } else { 0.0 },
+                if b > t_ { (y - t_) / (b - t_) } else { 0.0 },
+            )
+        };
+        let mut shapes: Vec<(Shape, bool)> = texts
+            .shapes
+            .into_iter()
+            .map(|s| {
+                let [rl, rt, rr, rb] = s.rect;
+                let (anchor, from, to) =
+                    s.ends
+                        .unwrap_or((Anchor::Frame, frac(rl, rt), frac(rr, rb)));
+                let shape = Shape {
+                    kind: s.kind,
+                    anchor,
+                    from,
+                    to,
+                    color: s.color,
+                    width: s.width,
+                    dash: s.dash,
+                    fill: s.fill,
+                    begin: s.begin,
+                    end: s.end,
+                };
+                (shape, s.on_page)
+            })
+            .collect();
         // Origin's "scale elements by a fixed factor" (f64 at 0x8B, 1 in 1184 of the 1361
         // corpus layers): stored font sizes, line widths and symbol sizes are drawn times this.
         // 16144462 Fig-7 stores 60 pt titles with 0.26; its title rects are 177 page units of
@@ -1177,6 +1390,14 @@ impl Decoder<'_> {
                 for (t, on_page) in legend.iter_mut().chain(text_labels.iter_mut()) {
                     if !*on_page {
                         t.size *= f;
+                    }
+                }
+                for (sh, on_page) in &mut shapes {
+                    if !*on_page {
+                        sh.width *= f;
+                        for d in &mut sh.dash {
+                            *d *= f;
+                        }
                     }
                 }
                 for p in &mut plots {
@@ -1202,6 +1423,7 @@ impl Decoder<'_> {
                 plots,
                 texts: text_labels.into_iter().map(|(t, _)| t).collect(),
                 legend: legend.map(|(t, _)| t),
+                shapes: shapes.into_iter().map(|(s, _)| s).collect(),
             },
             model_index,
         )))
@@ -1465,6 +1687,12 @@ fn break_fraction(percent: f64) -> f64 {
     percent / 100.0
 }
 
+/// An arrow head's width or length in points from the stored u32 (points times 500). A
+/// crafted file can store up to 4e9; a head is at most 100 pt, which no corpus file nears.
+fn head_size(raw: u32) -> f64 {
+    f64::from(raw.min(50_000)) / 500.0
+}
+
 #[cfg(test)]
 mod break_tests {
     use super::{
@@ -1610,5 +1838,11 @@ mod break_tests {
     fn a_break_at_30_percent_is_0_3() {
         assert_eq!(break_fraction(30.0), 0.3);
         assert_eq!(break_fraction(100.0), 1.0);
+    }
+
+    #[test]
+    fn arrow_heads_are_bounded() {
+        assert_eq!(super::head_size(2500), 5.0);
+        assert_eq!(super::head_size(u32::MAX), 100.0);
     }
 }

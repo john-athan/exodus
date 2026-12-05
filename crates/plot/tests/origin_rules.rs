@@ -96,6 +96,43 @@ fn mixed_column_plots_its_numbers_and_names_the_text_cells() {
 }
 
 #[test]
+fn x_column_of_names_and_empty_cells_plots_at_row_numbers() {
+    // 22937353__AchE_docking.opju Graph33: x holds Control, PiB, Donepezil and empty cells.
+    let mut books = book(vec![
+        col("A", Designation::X, vec![]),
+        col("B", Designation::Y, vec![1.0, 3.0, 2.0]),
+    ]);
+    books[0].sheets[0].columns[0].data = ColumnData::Mixed(vec![
+        Cell::Text("Control".into()),
+        Cell::Text("PiB".into()),
+        Cell::Text("Donepezil".into()),
+        Cell::Empty,
+    ]);
+    let g = graph(vec![layer(
+        frame(),
+        axis(0.5, 3.5, "x"),
+        axis(0.0, 4.0, "y"),
+        vec![{
+            let mut p = plot(PlotKind::Column, "A", "B", (0, 0, 0), Symbol::None);
+            p.style.fill = Some(Rgba(9, 9, 9, 255));
+            p
+        }],
+    )]);
+    let l = lay(&g, &books);
+    assert!(
+        !l.warnings.iter().any(|w| w.message.contains("text cell")),
+        "{:?}",
+        l.warnings
+    );
+    assert_eq!(
+        filled_rects(&l.scene, (9, 9, 9)).len(),
+        3,
+        "{:?}",
+        l.warnings
+    );
+}
+
+#[test]
 fn text_only_y_column_is_a_warning_not_an_error() {
     let mut books = book(vec![
         col("A", Designation::X, vec![1.0, 2.0]),

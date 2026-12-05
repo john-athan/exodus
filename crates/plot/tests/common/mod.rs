@@ -63,6 +63,7 @@ pub fn layer(frame: (f64, f64, f64, f64), x: Axis, y: Axis, plots: Vec<Plot>) ->
         plots,
         texts: vec![],
         legend: None,
+        shapes: vec![],
     }
 }
 

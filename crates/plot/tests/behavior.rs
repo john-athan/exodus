@@ -275,7 +275,7 @@ fn axis_title_escapes_become_runs_and_unknown_ones_warn() {
     let books = book(vec![]);
     let mut l = layer(
         (40.0, 20.0, 200.0, 150.0),
-        axis(0.0, 5.0, "\\g(m)m\\+(2) \\q(x)"),
+        axis(0.0, 5.0, "\\g(m)m\\+(2) \\k(x)"),
         axis(0.0, 5.0, "y"),
         vec![],
     );

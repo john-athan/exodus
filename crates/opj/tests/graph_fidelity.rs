@@ -651,3 +651,157 @@ fn connections_boxes_and_stacks() {
         assert_eq!(stacked[0].style.fill, Some(Rgba(0x24, 0x35, 0x72, 255)));
     }
 }
+
+/// Tick label display (byte 0x25 bits 4 to 6 of the label record), each against Origin's
+/// thumbnail: log axes in decimals (Graph6) and as powers of ten (Graph16) of 19055200, the
+/// scientific "5.0×10⁻³" of 18551232 Graph2, the engineering "60.0k" of 21496582 Graph14 and the
+/// thousands "-250,000" of 20995634 Graph2.
+#[test]
+fn tick_label_notation() {
+    use ordinate_model::{Notation, Scale};
+    let cases: [(&str, &str, usize, bool, Notation); 5] = [
+        (
+            "19055200__All_Other_Data_All_Other_Figures_.opju",
+            "Graph6",
+            0,
+            true,
+            Notation::Decimal,
+        ),
+        (
+            "19055200__All_Other_Data_All_Other_Figures_.opju",
+            "Graph16",
+            1,
+            true,
+            Notation::Scientific,
+        ),
+        (
+            "18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju",
+            "Graph2",
+            0,
+            false,
+            Notation::Scientific,
+        ),
+        (
+            "21496582__Fig._3h.opju",
+            "Graph14",
+            0,
+            false,
+            Notation::Engineering,
+        ),
+        (
+            "20995634__Fig2.opju",
+            "Graph2",
+            0,
+            false,
+            Notation::DecimalThousands,
+        ),
+    ];
+    for (file, name, li, x_log, want) in cases {
+        let Some(d) = corpus_file(file) else {
+            return;
+        };
+        let l = &graph(&d, name).layers[li];
+        let axis = if x_log { &l.x } else { &l.y };
+        if x_log {
+            assert_eq!(axis.scale, Scale::Log10, "{file} {name}");
+        }
+        assert_eq!(axis.format.notation, want, "{file} {name}");
+    }
+}
+
+/// Drawn objects, each where Origin's thumbnail has it: the dashed 1.5 pt line at y = 0 of
+/// 22643708 figure3a (on the axis scales), the bars at both ends of the lines of 22106814 Graph24,
+/// the light yellow integration range of 13959907 Graph21, the page and frame lines over the
+/// columns of 22937353 Graph33 and the filled circles of 19342723 Graph4.
+#[test]
+fn drawn_objects() {
+    use ordinate_model::{Anchor, ArrowHead, ShapeKind};
+    let Some(d) = corpus_file("22643708__AlGaAs_data.opju") else {
+        return;
+    };
+    let l = &graph(&d, "figure3a").layers[0];
+    let dashed: Vec<_> = l
+        .shapes
+        .iter()
+        .filter(|s| s.anchor == Anchor::Data && s.from.1 == 0.0 && s.to.1 == 0.0)
+        .collect();
+    assert_eq!(dashed.len(), 1, "{:?}", l.shapes);
+    let s = dashed[0];
+    assert_eq!(s.kind, ShapeKind::Line);
+    assert!((s.from.0 - 109.02).abs() < 0.01 && (s.to.0 - 151.04).abs() < 0.01);
+    assert_eq!(
+        (s.width, s.dash.len(), s.color),
+        (1.5, 2, Some(Rgba(0, 0, 0, 255)))
+    );
+    let arrows: Vec<_> = graph(&d, "figure4a")
+        .layers
+        .iter()
+        .flat_map(|l| &l.shapes)
+        .collect();
+    assert!(
+        arrows
+            .iter()
+            .any(|s| matches!(s.end, ArrowHead::Filled { .. })
+                && s.color == Some(Rgba(0, 0, 255, 255))),
+        "{arrows:?}"
+    );
+
+    let Some(d) = corpus_file("22106814__All_Data_and_Graphs.opju") else {
+        return;
+    };
+    let bars = &graph(&d, "Graph24").layers[0].shapes;
+    assert_eq!(bars.len(), 3);
+    assert!(bars.iter().all(|s| matches!(
+        (s.begin, s.end),
+        (ArrowHead::Bar { .. }, ArrowHead::Bar { .. })
+    )));
+
+    let Some(d) = corpus_file("13959907__NF_GapRadDam_Data.opju") else {
+        return;
+    };
+    let range = &graph(&d, "Graph21").layers[0].shapes;
+    let r = range
+        .iter()
+        .find(|s| s.kind == ShapeKind::Rectangle)
+        .expect("integration range");
+    assert_eq!(r.fill, Some(Rgba(255, 255, 128, 255)));
+    // The full height of the frame, from about 0.3 to 0.8 of its width.
+    assert!(
+        r.from.1.abs() < 0.01 && (r.to.1 - 1.0).abs() < 0.01,
+        "{r:?}"
+    );
+
+    let Some(d) = corpus_file("22937353__AchE_docking.opju") else {
+        return;
+    };
+    let lines: Vec<_> = graph(&d, "Graph33")
+        .layers
+        .iter()
+        .flat_map(|l| l.shapes.iter())
+        .collect();
+    let anchors: Vec<Anchor> = lines.iter().map(|s| s.anchor).collect();
+    assert_eq!(
+        anchors,
+        [Anchor::Data, Anchor::Data, Anchor::Page, Anchor::Frame]
+    );
+    assert!((lines[2].from.0 - 0.3724).abs() < 1e-4 && (lines[3].to.0 - 0.8616).abs() < 1e-4);
+
+    let Some(d) = corpus_file("19342723___Supplementary_Material_Origin.opju") else {
+        return;
+    };
+    let marks = &graph(&d, "Graph4").layers[0].shapes;
+    let circles = marks
+        .iter()
+        .filter(|s| s.kind == ShapeKind::Ellipse)
+        .count();
+    let rects = marks
+        .iter()
+        .filter(|s| s.kind == ShapeKind::Rectangle)
+        .count();
+    assert!(circles > 5 && rects > 5, "{circles} {rects}");
+    assert!(
+        marks
+            .iter()
+            .any(|s| s.kind == ShapeKind::Ellipse && s.fill == Some(Rgba(0, 147, 0, 255)))
+    );
+}

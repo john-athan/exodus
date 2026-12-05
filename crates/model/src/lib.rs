@@ -157,6 +157,63 @@ pub struct Layer {
     pub plots: Vec<Plot>,
     pub texts: Vec<TextLabel>,
     pub legend: Option<TextLabel>,
+    /// Lines, arrows, rectangles and ellipses drawn on the layer, in the order stored.
+    pub shapes: Vec<Shape>,
+}
+
+/// A drawn object: a line or arrow from `from` to `to`, or a rectangle or ellipse in the box
+/// with the corners `from` and `to`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    pub anchor: Anchor,
+    /// `(x, y)` as [`Shape::anchor`] says.
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    /// Outline or line colour; `None` draws no outline.
+    pub color: Option<Rgba>,
+    /// Line width in points.
+    pub width: f64,
+    /// Dash pattern in points; empty is solid.
+    pub dash: Vec<f64>,
+    pub fill: Option<Rgba>,
+    /// The ends of a line.
+    pub begin: ArrowHead,
+    pub end: ArrowHead,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShapeKind {
+    #[default]
+    Line,
+    Rectangle,
+    Ellipse,
+}
+
+/// What a shape's coordinates mean.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Anchor {
+    /// Fractions of the layer frame from its top-left corner, like [`TextLabel::x`]: the shape
+    /// keeps its place when an axis range changes.
+    #[default]
+    Frame,
+    /// Values of the layer's x and y axes: the shape moves with the data.
+    Data,
+    /// Fractions of the page from its top-left corner.
+    Page,
+}
+
+/// The end of a line object. Sizes in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ArrowHead {
+    #[default]
+    None,
+    /// A filled triangle `width` wide at its base and `length` long, its tip at the end.
+    Filled { width: f64, length: f64 },
+    /// Two strokes from the tip back, an open arrow.
+    Open { width: f64, length: f64 },
+    /// A bar across the line, `width` long.
+    Bar { width: f64 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -313,6 +370,24 @@ pub struct NumberFormat {
     pub decimals: Option<u8>,
     /// The decimal separator is a comma (`0,05`), as the author's Origin wrote it.
     pub decimal_comma: bool,
+    pub notation: Notation,
+}
+
+/// The way a tick label writes its number (Origin's "Display" of tick labels).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notation {
+    /// Decimals, scientific for very large or small values; powers of ten on a log axis
+    /// beyond 0.001 to 1000.
+    #[default]
+    Auto,
+    /// Decimals: `0.1 1 10 100 1000 10000` also on a log axis.
+    Decimal,
+    /// `5.0×10⁻³`; a power of ten on a log axis is `10³`.
+    Scientific,
+    /// SI prefixes: `20.0k`, `1.5m`.
+    Engineering,
+    /// Decimals with a thousands separator: `-250,000`.
+    DecimalThousands,
 }
 
 /// Where an axis line is drawn across the layer frame.
@@ -370,6 +445,39 @@ pub struct Plot {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
+
+/// Origin's 24 indexed colours, in index order (names as liborigin's `RegularColor`): plots,
+/// objects name colours by these indices (the `\c<n>(...)` text escape by index + 1). `None` past 23.
+pub fn indexed_color(index: u8) -> Option<Rgba> {
+    let (r, g, b) = match index {
+        0 => (0, 0, 0),        // black
+        1 => (255, 0, 0),      // red
+        2 => (0, 255, 0),      // green
+        3 => (0, 0, 255),      // blue
+        4 => (0, 255, 255),    // cyan
+        5 => (255, 0, 255),    // magenta
+        6 => (255, 255, 0),    // yellow
+        7 => (128, 128, 0),    // dark yellow
+        8 => (0, 0, 128),      // navy
+        9 => (128, 0, 128),    // purple
+        10 => (128, 0, 0),     // wine
+        11 => (0, 128, 0),     // olive (Origin's name for dark green)
+        12 => (0, 128, 128),   // dark cyan
+        13 => (0, 0, 160),     // royal
+        14 => (255, 128, 0),   // orange
+        15 => (128, 0, 255),   // violet
+        16 => (255, 0, 128),   // pink
+        17 => (255, 255, 255), // white
+        18 => (192, 192, 192), // light gray
+        19 => (128, 128, 128), // gray
+        20 => (255, 255, 128), // light yellow
+        21 => (128, 255, 255), // light cyan
+        22 => (255, 128, 255), // light magenta
+        23 => (64, 64, 64),    // dark gray
+        _ => return None,
+    };
+    Some(Rgba(r, g, b, 255))
+}
 
 impl Default for Rgba {
     fn default() -> Self {

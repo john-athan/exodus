@@ -267,7 +267,7 @@ fn symbol_commands(
     shapes: &mut Vec<PathCommand>,
     strokes: &mut Vec<PathCommand>,
 ) {
-    use std::f64::consts::FRAC_PI_2;
+    use std::f64::consts::{FRAC_PI_2, PI, SQRT_2};
     let h = size / 2.0;
     let (x, y) = (c.x, c.y);
     match sym {
@@ -284,40 +284,21 @@ fn symbol_commands(
                 PathCommand::Close,
             ]);
         }
-        m::Symbol::TriangleUp => shapes.extend([
-            PathCommand::MoveTo(pt(x, y - h)),
-            PathCommand::LineTo(pt(x + h, y + h)),
-            PathCommand::LineTo(pt(x - h, y + h)),
-            PathCommand::Close,
-        ]),
-        m::Symbol::TriangleDown => shapes.extend([
-            PathCommand::MoveTo(pt(x, y + h)),
-            PathCommand::LineTo(pt(x - h, y - h)),
-            PathCommand::LineTo(pt(x + h, y - h)),
-            PathCommand::Close,
-        ]),
-        m::Symbol::TriangleLeft => shapes.extend([
-            PathCommand::MoveTo(pt(x - h, y)),
-            PathCommand::LineTo(pt(x + h, y - h)),
-            PathCommand::LineTo(pt(x + h, y + h)),
-            PathCommand::Close,
-        ]),
-        m::Symbol::TriangleRight => shapes.extend([
-            PathCommand::MoveTo(pt(x + h, y)),
-            PathCommand::LineTo(pt(x - h, y + h)),
-            PathCommand::LineTo(pt(x - h, y - h)),
-            PathCommand::Close,
-        ]),
-        m::Symbol::Diamond => shapes.extend([
-            PathCommand::MoveTo(pt(x, y - h)),
-            PathCommand::LineTo(pt(x + h, y)),
-            PathCommand::LineTo(pt(x, y + h)),
-            PathCommand::LineTo(pt(x - h, y)),
-            PathCommand::Close,
-        ]),
-        m::Symbol::Hexagon => shapes.extend(polygon(c, h, 6, 0.0, None)),
-        m::Symbol::Pentagon => shapes.extend(polygon(c, h, 5, FRAC_PI_2, None)),
-        m::Symbol::FivePointStar => shapes.extend(polygon(c, h, 5, FRAC_PI_2, Some(h * 0.4))),
+        // Origin draws its polygons inside the circle around the square of the same size (radius
+        // size / sqrt 2): its diamond is the square turned by 45 degrees, its triangles and
+        // pentagons reach past the square. Measured on the legends of
+        // `21966320__ProteinDenat_Analysis.opju` Graph8 and Graph9 (size 8 at 0.518 px per
+        // point): square and circle 5 px, triangle 6 px wide and 5 high, diamond 6 to 7 px.
+        m::Symbol::TriangleUp => shapes.extend(polygon(c, h * SQRT_2, 3, FRAC_PI_2, None)),
+        m::Symbol::TriangleDown => shapes.extend(polygon(c, h * SQRT_2, 3, -FRAC_PI_2, None)),
+        m::Symbol::TriangleLeft => shapes.extend(polygon(c, h * SQRT_2, 3, PI, None)),
+        m::Symbol::TriangleRight => shapes.extend(polygon(c, h * SQRT_2, 3, 0.0, None)),
+        m::Symbol::Diamond => shapes.extend(polygon(c, h * SQRT_2, 4, FRAC_PI_2, None)),
+        m::Symbol::Hexagon => shapes.extend(polygon(c, h * SQRT_2, 6, 0.0, None)),
+        m::Symbol::Pentagon => shapes.extend(polygon(c, h * SQRT_2, 5, FRAC_PI_2, None)),
+        m::Symbol::FivePointStar => {
+            shapes.extend(polygon(c, h * SQRT_2, 5, FRAC_PI_2, Some(h * SQRT_2 * 0.4)));
+        }
         m::Symbol::Plus => {
             strokes.extend(line(pt(x - h, y), pt(x + h, y)));
             strokes.extend(line(pt(x, y - h), pt(x, y + h)));
@@ -942,7 +923,17 @@ impl<'a> Ctx<'a> {
         let name = |r: &m::ColumnRef| format!("[{}]{}!{}", r.book, r.sheet, r.column);
         // A column of numbers with some text in it (a header line imported into row 1, notes
         // below the data) plots its numbers; Origin treats the text cells as missing.
-        for r in std::iter::once(&plot.y).chain(plot.x.as_ref()) {
+        // An x column whose cells are text and empty ones (no number at all) names categories,
+        // as a text column does: `22937353__AchE_docking.opju` Graph33 plots its columns at
+        // Control, PiB and Donepezil, rows 1 to 3.
+        let x_names_only = plot.x.as_ref().is_some_and(|r| {
+            self.data.text_cells(r) > 0
+                && self
+                    .data
+                    .values(r)
+                    .is_some_and(|v| v.iter().all(|&x| m::is_missing(x) || !x.is_finite()))
+        });
+        for r in std::iter::once(&plot.y).chain(plot.x.as_ref().filter(|_| !x_names_only)) {
             let n = self.data.text_cells(r);
             if n > 0 {
                 self.warn(
@@ -968,6 +959,7 @@ impl<'a> Ctx<'a> {
         };
         let rows = || (1..=y.len()).map(|i| i as f64).collect::<Vec<f64>>();
         let (x, n) = match &plot.x {
+            Some(_) if x_names_only => (rows(), y.len()),
             Some(r) => match self.data.values(r) {
                 Some(v) => {
                     let v = v.into_owned();
@@ -1088,6 +1080,9 @@ impl<'a> Ctx<'a> {
             prepared.push(self.prepare(li, pi, plot, xm.scale, ym.scale)?);
         }
         stack_and_place(layer, &mut prepared);
+        // Filled shapes lie behind the data (the integration range of Origin's peak tools,
+        // `13959907__NF_GapRadDam_Data.opju` Graph21, a light yellow box under the curve).
+        self.shapes(layer, &frame, &xm, &ym, true);
         // Columns and bars of one orientation sit side by side; the stacked columns of a
         // layer share one place.
         let mut groups = vec![(0usize, 1usize); layer.plots.len()];
@@ -1172,6 +1167,7 @@ impl<'a> Ctx<'a> {
             }
         }
         self.axes(li, layer, &frame, &xm, &ym)?;
+        self.shapes(layer, &frame, &xm, &ym, false);
         for (ti, t) in layer.texts.iter().enumerate() {
             self.text_label(li, ti, layer, t, &frame);
         }
@@ -1179,6 +1175,76 @@ impl<'a> Ctx<'a> {
             self.legend(&format!("layer {li} legend"), li, layer, l, &frame, true);
         }
         Ok(())
+    }
+
+    /// The layer's drawn objects: with `fills` the fills of rectangles and ellipses, else every
+    /// outline, line and arrow head. A shape whose place is not a finite point is skipped.
+    fn shapes(&mut self, layer: &m::Layer, frame: &Frame, xm: &AxisMap, ym: &AxisMap, fills: bool) {
+        let page = self.page;
+        for sh in &layer.shapes {
+            let place = |(x, y): (f64, f64)| -> Option<Point> {
+                let p = match sh.anchor {
+                    m::Anchor::Frame => pt(frame.x + x * frame.w, frame.y + y * frame.h),
+                    m::Anchor::Page => pt(x * page.0, y * page.1),
+                    m::Anchor::Data => pt(
+                        frame.x + xm.extrapolate(x)?,
+                        frame.y + frame.h - ym.extrapolate(y)?,
+                    ),
+                };
+                (p.x.is_finite() && p.y.is_finite()).then_some(p)
+            };
+            let (Some(a), Some(b)) = (place(sh.from), place(sh.to)) else {
+                continue;
+            };
+            let outline = |w: f64| Stroke {
+                width: w,
+                dash: sh.dash.clone(),
+                ..stroke(color(sh.color.unwrap_or_default()), w)
+            };
+            match sh.kind {
+                m::ShapeKind::Line => {
+                    if fills {
+                        continue;
+                    }
+                    let Some(c) = sh.color else { continue };
+                    let w = if sh.width > 0.0 { sh.width } else { 0.5 };
+                    // The line stops where a filled head begins, so its end does not poke out.
+                    let (a2, b2) = (trim_for_head(b, a, sh.begin), trim_for_head(a, b, sh.end));
+                    self.items.push(Item::Path {
+                        commands: line(a2, b2).to_vec(),
+                        stroke: Some(outline(w)),
+                        fill: None,
+                    });
+                    for (tip, from, head) in [(a, b, sh.begin), (b, a, sh.end)] {
+                        arrow_head(&mut self.items, tip, from, head, color(c), w);
+                    }
+                }
+                m::ShapeKind::Rectangle | m::ShapeKind::Ellipse => {
+                    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+                    let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+                    let commands = if sh.kind == m::ShapeKind::Rectangle {
+                        rect_commands(x0, y0, w, h)
+                    } else {
+                        ellipse_commands(x0 + w / 2.0, y0 + h / 2.0, w / 2.0, h / 2.0)
+                    };
+                    if fills {
+                        if let Some(f) = sh.fill {
+                            self.items.push(Item::Path {
+                                commands,
+                                stroke: None,
+                                fill: Some(color(f)),
+                            });
+                        }
+                    } else if sh.color.is_some() && sh.width > 0.0 {
+                        self.items.push(Item::Path {
+                            commands,
+                            stroke: Some(outline(sh.width)),
+                            fill: None,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     fn text_label(
@@ -1209,7 +1275,7 @@ impl<'a> Ctx<'a> {
             0.0
         };
         // Origin text may hold several lines (CR LF); each is drawn below the previous one.
-        for (i, line) in t.text.split('\n').enumerate() {
+        for (i, line) in t.text.split('\n').filter(|l| !spacing_only(l)).enumerate() {
             let runs = self.rich(line.trim_end_matches('\r'), &style, &context);
             let down = 1.2 * size * i as f64;
             let (s, c) = rotation.to_radians().sin_cos();
@@ -1379,7 +1445,7 @@ impl<'a> Ctx<'a> {
                 entries.push(vec![(Some(p), richtext::plain(&name, &style))]);
             }
         } else {
-            for raw in l.text.split('\n') {
+            for raw in l.text.split('\n').filter(|l| !spacing_only(l)) {
                 let row = self.legend_row(li, raw.trim_end_matches('\r'), &style, &context);
                 entries.push(row);
             }
@@ -1777,7 +1843,7 @@ impl<'a> Ctx<'a> {
                     *v *= k;
                 }
             }
-            ticks::format_labels(&mut set.majors, k, &axis.format);
+            ticks::format_labels(&mut set.majors, k, &axis.format, is_log(scale));
             // A stored step is a linear increment: it does not fix where a log axis is ticked
             // (16144462 Fig-7 (i) stores 2e7 on a log axis), so only linear axes keep it as is.
             let fixed = axis.major_step.is_some() && !is_log(scale);
@@ -1969,6 +2035,96 @@ fn label_size(axis: &m::Axis) -> f64 {
 }
 
 /// A label's start point on the page from its frame-relative position.
+/// A line that holds only Origin's `\sep:N` (spacing between legend lines, in percent; the
+/// lines of `22106814__All_Data_and_Graphs.opju` Graph24's legend are separated by
+/// `\sep:-20` lines). It is no line of its own.
+fn spacing_only(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("\\sep:")
+        .map(|r| r.strip_prefix(['-', '+']).unwrap_or(r))
+        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// An ellipse around `(cx, cy)` with the half axes `rx` and `ry`, as four cubic Beziers.
+fn ellipse_commands(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<PathCommand> {
+    let (kx, ky) = (KAPPA * rx, KAPPA * ry);
+    vec![
+        PathCommand::MoveTo(pt(cx + rx, cy)),
+        PathCommand::CubicTo(pt(cx + rx, cy + ky), pt(cx + kx, cy + ry), pt(cx, cy + ry)),
+        PathCommand::CubicTo(pt(cx - kx, cy + ry), pt(cx - rx, cy + ky), pt(cx - rx, cy)),
+        PathCommand::CubicTo(pt(cx - rx, cy - ky), pt(cx - kx, cy - ry), pt(cx, cy - ry)),
+        PathCommand::CubicTo(pt(cx + kx, cy - ry), pt(cx + rx, cy - ky), pt(cx + rx, cy)),
+        PathCommand::Close,
+    ]
+}
+
+/// Where a line ending at `tip` (coming from `from`) stops so that a filled head covers its
+/// end: at the base of the head, but never past `from`.
+fn trim_for_head(from: Point, tip: Point, head: m::ArrowHead) -> Point {
+    let m::ArrowHead::Filled { length, .. } = head else {
+        return tip;
+    };
+    let (dx, dy) = (tip.x - from.x, tip.y - from.y);
+    let d = dx.hypot(dy);
+    if d <= 0.0 || !length.is_finite() || length <= 0.0 {
+        return tip;
+    }
+    let k = (length / d).min(1.0);
+    pt(tip.x - dx * k, tip.y - dy * k)
+}
+
+/// Draws the head of a line at `tip`, the line coming from `from`.
+fn arrow_head(
+    items: &mut Vec<Item>,
+    tip: Point,
+    from: Point,
+    head: m::ArrowHead,
+    c: Color,
+    w: f64,
+) {
+    let (dx, dy) = (tip.x - from.x, tip.y - from.y);
+    let d = dx.hypot(dy);
+    if d <= 0.0 {
+        return;
+    }
+    // Unit vectors along the line (towards the tip) and across it.
+    let (ux, uy) = (dx / d, dy / d);
+    let (nx, ny) = (-uy, ux);
+    let wing = |length: f64, half: f64, side: f64| {
+        pt(
+            tip.x - ux * length + nx * half * side,
+            tip.y - uy * length + ny * half * side,
+        )
+    };
+    match head {
+        m::ArrowHead::None => {}
+        m::ArrowHead::Filled { width, length } => items.push(Item::Path {
+            commands: vec![
+                PathCommand::MoveTo(tip),
+                PathCommand::LineTo(wing(length, width / 2.0, 1.0)),
+                PathCommand::LineTo(wing(length, width / 2.0, -1.0)),
+                PathCommand::Close,
+            ],
+            stroke: None,
+            fill: Some(c),
+        }),
+        m::ArrowHead::Open { width, length } => items.push(Item::Path {
+            commands: vec![
+                PathCommand::MoveTo(wing(length, width / 2.0, 1.0)),
+                PathCommand::LineTo(tip),
+                PathCommand::LineTo(wing(length, width / 2.0, -1.0)),
+            ],
+            stroke: Some(stroke(c, w)),
+            fill: None,
+        }),
+        m::ArrowHead::Bar { width } => items.push(Item::Path {
+            commands: line(wing(0.0, width / 2.0, 1.0), wing(0.0, width / 2.0, -1.0)).to_vec(),
+            stroke: Some(stroke(c, w)),
+            fill: None,
+        }),
+    }
+}
+
 fn frame_point(frame: &Frame, t: &m::TextLabel) -> Option<Point> {
     let p = pt(frame.x + t.x * frame.w, frame.y + t.y * frame.h);
     (p.x.is_finite() && p.y.is_finite()).then_some(p)
@@ -2050,5 +2206,87 @@ impl Side {
             (false, false) => (HAlign::Right, VAlign::Middle),
             (false, true) => (HAlign::Left, VAlign::Middle),
         }
+    }
+}
+
+#[cfg(test)]
+mod symbol_tests {
+    use super::*;
+
+    /// Half the width and half the height of a symbol's outline around its centre.
+    fn extent(sym: m::Symbol, size: f64) -> (f64, f64) {
+        let (mut shapes, mut strokes) = (Vec::new(), Vec::new());
+        symbol_commands(sym, pt(0.0, 0.0), size, &mut shapes, &mut strokes);
+        let mut e = (0.0_f64, 0.0_f64);
+        for c in shapes.iter().chain(&strokes) {
+            if let PathCommand::MoveTo(p) | PathCommand::LineTo(p) = c {
+                e = (e.0.max(p.x.abs()), e.1.max(p.y.abs()));
+            }
+        }
+        e
+    }
+
+    /// Origin's polygons sit in the circle around the square of the same size, radius
+    /// size / sqrt 2 (see `symbol_commands`): at size 10 the square reaches 5 to each side,
+    /// the diamond 7.07, an upright triangle 7.07 up and 6.12 to the sides.
+    #[test]
+    fn polygon_symbols_reach_the_circle_around_the_square() {
+        let r = 10.0 / std::f64::consts::SQRT_2;
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert_eq!(extent(m::Symbol::Square, 10.0), (5.0, 5.0));
+        let (w, h) = extent(m::Symbol::Diamond, 10.0);
+        assert!(close(w, r) && close(h, r), "{w} {h}");
+        let (w, h) = extent(m::Symbol::TriangleUp, 10.0);
+        assert!(close(h, r) && close(w, r * 3f64.sqrt() / 2.0), "{w} {h}");
+        let (w, _) = extent(m::Symbol::TriangleLeft, 10.0);
+        assert!(close(w, r), "{w}");
+        let (_, h) = extent(m::Symbol::Pentagon, 10.0);
+        assert!(close(h, r), "{h}");
+        let (w, _) = extent(m::Symbol::Hexagon, 10.0);
+        assert!(close(w, r), "{w}");
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    #[test]
+    fn filled_heads_end_the_line_at_their_base() {
+        use super::{arrow_head, pt, trim_for_head};
+        use ordinate_model::ArrowHead;
+        let head = ArrowHead::Filled {
+            width: 4.0,
+            length: 6.0,
+        };
+        let end = trim_for_head(pt(0.0, 0.0), pt(10.0, 0.0), head);
+        assert!((end.x - 4.0).abs() < 1e-9 && end.y.abs() < 1e-9);
+        let mut items = Vec::new();
+        arrow_head(
+            &mut items,
+            pt(10.0, 0.0),
+            pt(0.0, 0.0),
+            head,
+            ordinate_scene::Color::BLACK,
+            1.0,
+        );
+        let ordinate_scene::Item::Path { commands, fill, .. } = &items[0] else {
+            panic!("{items:?}");
+        };
+        assert!(fill.is_some());
+        let ys: Vec<f64> = commands
+            .iter()
+            .filter_map(|c| match c {
+                ordinate_scene::PathCommand::LineTo(p) => Some(p.y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys, [2.0, -2.0]);
+    }
+
+    #[test]
+    fn spacing_lines_are_no_lines() {
+        assert!(super::spacing_only("\\sep:-20\r"));
+        assert!(super::spacing_only("\\sep:70"));
+        assert!(!super::spacing_only("\\sep:"));
+        assert!(!super::spacing_only("\\l(1) a \\sep:-20"));
     }
 }

@@ -588,6 +588,7 @@ pub(crate) mod tests {
                 }],
                 texts: Vec::new(),
                 legend: None,
+                shapes: Vec::new(),
             }],
         };
         let project = Project {

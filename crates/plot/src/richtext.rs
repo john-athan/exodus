@@ -1,7 +1,10 @@
 //! Origin's label escapes to [`TextRun`]s.
 //!
 //! `\+(x)` superscript, `\-(x)` subscript, `\g(x)` Greek, `\b(x)` bold, `\i(x)` italic,
-//! `\u(x)` underline, `\p<N>(x)` size N percent, `\f:Name(x)` font and `\c<N>(x)` colour (text kept), `\(<N>)` the character with decimal code N
+//! `\u(x)` underline, `\p<N>(x)` size N percent, `\f:Name(x)` font (serif and monospace names
+//! choose that family), `\c<N>(x)` Origin's indexed colour N (from 1), `\q(x)` a LaTeX formula (Greek
+//! letters, `_` and `^`, common symbols), `\sep:N` and `\z(N)` (line spacing of a legend and
+//! its buttons: nothing drawn), `\(<N>)` the character with decimal code N
 //! (the closing parenthesis is optional), `\(a<N>)` the character with code N in the current font
 //! (the Symbol font's are mapped, those of other fonts are kept as typed); groups nest. `\\` is a literal backslash. Any other escape stays in the
 //! text as typed and is reported in [`RichText::warnings`].
@@ -352,7 +355,8 @@ impl Parser {
             && if font {
                 head.starts_with(':') && head.len() > 1
             } else {
-                !head.is_empty() && head.chars().all(|c| c.is_ascii_digit())
+                let digits = head.strip_prefix('-').unwrap_or(&head);
+                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
             };
         if !valid {
             return false;
@@ -364,10 +368,159 @@ impl Parser {
             inner.font = head[1..].to_string();
             if head.eq_ignore_ascii_case(":symbol") {
                 inner.greek = true;
+            } else if let Some(f) = family_of_font(&head[1..]) {
+                inner.family = f;
             }
+        } else if let Some(c) = head
+            .parse::<u8>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(ordinate_model::indexed_color)
+        {
+            // The escape counts from 1: `19055200` SizeintPOPC draws `\c2(...)` red and
+            // `\c4(...)` blue, Graph3 `\c12(...)` dark green. A negative, zero or unknown index
+            // keeps the colour (`\c-8(...)` in 18745859, `\c23833912(...)` in 19055200).
+            inner.color = Color {
+                r: c.0,
+                g: c.1,
+                b: c.2,
+                a: c.3,
+            };
         }
         self.sequence(&inner, true);
         true
+    }
+
+    /// `\sep:N` (spacing between the lines of a legend, in percent) and `\z(N)` (a button of
+    /// Origin's peak tools): nothing to draw. False if it is not that form.
+    fn layout_escape(&mut self) -> bool {
+        let rest: String = self.chars[self.pos + 1..].iter().take(12).collect();
+        let skip = if let Some(r) = rest.strip_prefix("sep:") {
+            let r = r.strip_prefix(['-', '+']).unwrap_or(r);
+            let n = r.chars().take_while(char::is_ascii_digit).count();
+            (n > 0).then(|| 5 + rest.len() - 4 - r.len() + n)
+        } else if let Some(r) = rest.strip_prefix("z(") {
+            let n = r.chars().take_while(char::is_ascii_digit).count();
+            (n > 0 && r[n..].starts_with(')')).then_some(3 + n + 1)
+        } else {
+            None
+        };
+        match skip {
+            Some(k) => {
+                self.pos += k;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `\q(formula)`: a LaTeX formula, up to the parenthesis that closes the group.
+    fn latex_group(&mut self, buf: &mut String, style: &Style) -> bool {
+        let start = self.pos + 3;
+        let mut depth = 0usize;
+        let mut end = None;
+        for (i, &c) in self.chars.iter().enumerate().skip(start) {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    end = Some(i);
+                    break;
+                }
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            return false;
+        };
+        self.flush(buf, style);
+        let src: Vec<char> = self.chars[start..end].to_vec();
+        let mut i = 0;
+        self.latex(&src, &mut i, style, false);
+        self.pos = end + 1;
+        true
+    }
+
+    /// Reads LaTeX from `src[*i..]` until its end, or in a `{...}` group until its brace.
+    fn latex(&mut self, src: &[char], i: &mut usize, style: &Style, in_brace: bool) {
+        let mut buf = String::new();
+        while *i < src.len() {
+            let c = src[*i];
+            match c {
+                '}' if in_brace => {
+                    *i += 1;
+                    break;
+                }
+                '{' => {
+                    self.flush(&mut buf, style);
+                    *i += 1;
+                    self.latex(src, i, style, true);
+                }
+                '_' | '^' => {
+                    self.flush(&mut buf, style);
+                    *i += 1;
+                    let mut inner = style.clone();
+                    inner.shift = if c == '_' { Shift::Sub } else { Shift::Super };
+                    self.latex_atom(src, i, &inner);
+                }
+                '\\' => {
+                    let cmd = latex_command(src, i);
+                    match latex_symbol(&cmd) {
+                        Some(sym) => buf.push_str(sym),
+                        None if matches!(
+                            cmd.as_str(),
+                            "mathrm" | "text" | "mathit" | "textit" | "mathbf" | "textbf"
+                        ) =>
+                        {
+                            self.flush(&mut buf, style);
+                            let mut inner = style.clone();
+                            inner.bold |= cmd.ends_with("bf");
+                            inner.italic |= cmd.ends_with("it");
+                            self.latex_atom(src, i, &inner);
+                        }
+                        None => {
+                            self.warnings
+                                .push(format!("LaTeX command \\{cmd} kept as text"));
+                            buf.push('\\');
+                            buf.push_str(&cmd);
+                        }
+                    }
+                }
+                // Math mode: spaces are not drawn (`\ ` and `\,` are).
+                '$' | ' ' | '\t' => *i += 1,
+                _ => {
+                    buf.push(c);
+                    *i += 1;
+                }
+            }
+        }
+        self.flush(&mut buf, style);
+    }
+
+    /// One LaTeX argument: a `{...}` group, a command or one character.
+    fn latex_atom(&mut self, src: &[char], i: &mut usize, style: &Style) {
+        match src.get(*i) {
+            Some('{') => {
+                *i += 1;
+                self.latex(src, i, style, true);
+            }
+            Some('\\') => {
+                let one: Vec<char> = {
+                    let mut j = *i;
+                    let cmd = latex_command(src, &mut j);
+                    *i = j;
+                    std::iter::once('\\').chain(cmd.chars()).collect()
+                };
+                let mut k = 0;
+                self.latex(&one, &mut k, style, false);
+            }
+            Some(&c) => {
+                *i += 1;
+                let mut b = c.to_string();
+                self.flush(&mut b, style);
+            }
+            None => {}
+        }
     }
 
     /// Reads until the end, or in a group until its closing parenthesis (which it consumes).
@@ -385,6 +538,10 @@ impl Parser {
                     Some('(') if self.code_escape(&mut buf, style) => {}
                     Some('p') if self.size_group(&mut buf, style) => {}
                     Some('f' | 'c') if self.ignored_group(&mut buf, style) => {}
+                    Some('s' | 'z') if self.layout_escape() => {}
+                    Some('q')
+                        if self.chars.get(self.pos + 2) == Some(&'(')
+                            && self.latex_group(&mut buf, style) => {}
                     Some(k @ ('+' | '-' | 'g' | 'b' | 'i' | 'u'))
                         if self.chars.get(self.pos + 2) == Some(&'(') =>
                     {
@@ -444,6 +601,124 @@ impl Parser {
                 .push("group opened with \\x( is never closed".to_string());
         }
     }
+}
+
+/// The family a font name stands for, when it is a common serif or monospace font or a sans
+/// one; `None` keeps the family. `22643708__AlGaAs_data.opju` sets its titles in
+/// `\f:Times New Roman(...)`, which Origin's thumbnails draw with serifs.
+fn family_of_font(name: &str) -> Option<FontFamily> {
+    let n = name.trim().to_ascii_lowercase();
+    const SERIF: [&str; 12] = [
+        "times",
+        "georgia",
+        "cambria",
+        "garamond",
+        "palatino",
+        "book antiqua",
+        "century",
+        "serif",
+        "minion",
+        "computer modern",
+        "cmu",
+        "baskerville",
+    ];
+    const MONO: [&str; 6] = [
+        "courier",
+        "consolas",
+        "monaco",
+        "menlo",
+        "lucida console",
+        "mono",
+    ];
+    const SANS: [&str; 8] = [
+        "arial",
+        "helvetica",
+        "calibri",
+        "verdana",
+        "tahoma",
+        "segoe",
+        "sans",
+        "frutiger",
+    ];
+    if MONO.iter().any(|f| n.contains(f)) {
+        Some(FontFamily::Mono)
+    } else if SANS.iter().any(|f| n.contains(f)) {
+        Some(FontFamily::Sans)
+    } else if SERIF.iter().any(|f| n.contains(f)) {
+        Some(FontFamily::Serif)
+    } else {
+        None
+    }
+}
+
+/// The name of the LaTeX command at `src[*i]` (a backslash), and moves past it: letters, or one
+/// other character (`\,`).
+fn latex_command(src: &[char], i: &mut usize) -> String {
+    *i += 1;
+    let start = *i;
+    while src.get(*i).is_some_and(char::is_ascii_alphabetic) {
+        *i += 1;
+    }
+    if *i == start && *i < src.len() {
+        *i += 1;
+    }
+    src[start..*i].iter().collect()
+}
+
+/// What a LaTeX command without arguments stands for: Greek letters, spaces and common symbols.
+fn latex_symbol(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "alpha" => "\u{3b1}",
+        "beta" => "\u{3b2}",
+        "gamma" => "\u{3b3}",
+        "delta" => "\u{3b4}",
+        "epsilon" | "varepsilon" => "\u{3b5}",
+        "zeta" => "\u{3b6}",
+        "eta" => "\u{3b7}",
+        "theta" => "\u{3b8}",
+        "iota" => "\u{3b9}",
+        "kappa" => "\u{3ba}",
+        "lambda" => "\u{3bb}",
+        "mu" => "\u{3bc}",
+        "nu" => "\u{3bd}",
+        "xi" => "\u{3be}",
+        "pi" => "\u{3c0}",
+        "rho" => "\u{3c1}",
+        "sigma" => "\u{3c3}",
+        "tau" => "\u{3c4}",
+        "phi" | "varphi" => "\u{3c6}",
+        "chi" => "\u{3c7}",
+        "psi" => "\u{3c8}",
+        "omega" => "\u{3c9}",
+        "Gamma" => "\u{393}",
+        "Delta" => "\u{394}",
+        "Theta" => "\u{398}",
+        "Lambda" => "\u{39b}",
+        "Xi" => "\u{39e}",
+        "Pi" => "\u{3a0}",
+        "Sigma" => "\u{3a3}",
+        "Phi" => "\u{3a6}",
+        "Psi" => "\u{3a8}",
+        "Omega" => "\u{3a9}",
+        "cdot" => "\u{b7}",
+        "times" => "\u{d7}",
+        "pm" => "\u{b1}",
+        "infty" => "\u{221e}",
+        "le" | "leq" => "\u{2264}",
+        "ge" | "geq" => "\u{2265}",
+        "approx" => "\u{2248}",
+        "neq" | "ne" => "\u{2260}",
+        "partial" => "\u{2202}",
+        "circ" | "degree" => "\u{b0}",
+        "AA" => "\u{c5}",
+        "prime" => "\u{2032}",
+        "," | ";" | ":" | " " | "quad" | "!" => " ",
+        "%" => "%",
+        "{" => "{",
+        "}" => "}",
+        "_" => "_",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -517,10 +792,10 @@ mod tests {
 
     #[test]
     fn unknown_escape_stays_and_warns() {
-        let r = parse("a\\q(1)b", &base());
-        assert_eq!(r.runs[0].text, "a\\q(1)b");
+        let r = parse("a\\k(1)b", &base());
+        assert_eq!(r.runs[0].text, "a\\k(1)b");
         assert_eq!(r.warnings.len(), 1);
-        assert!(r.warnings[0].contains("\\q"));
+        assert!(r.warnings[0].contains("\\k"));
         let r = parse("end\\", &base());
         assert_eq!(r.runs[0].text, "end\\");
         assert_eq!(r.warnings.len(), 1);
@@ -591,5 +866,52 @@ mod tests {
         let t: String = r.runs.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(t, "\\(a200)");
         assert_eq!(r.warnings.len(), 1);
+    }
+
+    #[test]
+    fn colours_fonts_latex_and_layout_escapes() {
+        let r = parse("\\c2(red)\\c-8(same)\\c23833912(x)", &base());
+        assert_eq!(
+            r.runs[0].color,
+            Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255
+            }
+        );
+        assert_eq!(r.runs[1].color, Color::BLACK);
+        assert_eq!(r.runs.len(), 2, "{:?}", r.runs);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let r = parse(
+            "\\f:Times New Roman(T)\\f:Courier New(c)\\f:Arial(a)",
+            &base(),
+        );
+        let f: Vec<FontFamily> = r.runs.iter().map(|x| x.family).collect();
+        assert_eq!(f, [FontFamily::Serif, FontFamily::Mono, FontFamily::Sans]);
+        // 21966320 ProteinDenat: long names in LaTeX.
+        let r = parse("\\q(\\Delta H=\\beta_{0}+\\beta_1 x^2)", &base());
+        let t: Vec<(&str, Shift)> = texts(&r);
+        assert_eq!(
+            t,
+            [
+                ("\u{394}H=\u{3b2}", Shift::None),
+                ("0", Shift::Sub),
+                ("+\u{3b2}", Shift::None),
+                ("1", Shift::Sub),
+                ("x", Shift::None),
+                ("2", Shift::Super),
+            ]
+        );
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let r = parse("\\q(\\foo a) b", &base());
+        assert_eq!(r.warnings.len(), 1);
+        let r = parse("x\\sep:-20y\\z(12)z", &base());
+        let all: String = r.runs.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(all, "xyz");
+        assert!(r.warnings.is_empty());
+        // Unterminated forms stay text.
+        let r = parse("\\q(a \\sep: \\z(", &base());
+        assert!(!r.warnings.is_empty());
     }
 }
