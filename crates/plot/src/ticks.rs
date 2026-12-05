@@ -1,0 +1,577 @@
+//! Tick placement and tick labels.
+//!
+//! Tick values are computed as exact decimals (`k * n / 10^d` with integer `k` and `n`), never
+//! by repeated addition, so 0.1 + 0.2 style noise cannot reach a label.
+
+use crate::error::PlotError;
+use ordinate_model::Scale;
+use ordinate_scene::{Color, FontFamily, Shift, TextRun};
+
+const MINUS: char = '\u{2212}';
+const MAX_TICKS: f64 = 2000.0;
+
+/// A tick label: `text`, optionally followed by a superscript `exponent` (`1×10` + `3`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TickLabel {
+    pub text: String,
+    pub exponent: Option<String>,
+}
+
+impl TickLabel {
+    fn plain(text: String) -> Self {
+        TickLabel {
+            text,
+            exponent: None,
+        }
+    }
+
+    /// The label as `TextRun`s (the exponent as a superscript run).
+    pub fn to_runs(&self, size: f64, color: Color) -> Vec<TextRun> {
+        let run = |text: &str, shift| TextRun {
+            text: text.to_string(),
+            family: FontFamily::Sans,
+            size,
+            bold: false,
+            italic: false,
+            underline: false,
+            shift,
+            color,
+        };
+        let mut runs = vec![run(&self.text, Shift::None)];
+        if let Some(e) = &self.exponent {
+            runs.push(run(e, Shift::Super));
+        }
+        runs
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    pub value: f64,
+    pub label: TickLabel,
+}
+
+/// Ticks of one axis segment, ascending by value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TickSet {
+    pub majors: Vec<Tick>,
+    pub minors: Vec<f64>,
+}
+
+/// Ticks for the range `from..to` (either order). `target` is the wanted number of major ticks;
+/// `major_step` overrides the automatic step on linear axes; `minor_count` is the number of
+/// minor ticks between two majors (log axes with base 10 always use 2..9 when it is above 0).
+pub fn ticks(
+    scale: Scale,
+    from: f64,
+    to: f64,
+    major_step: Option<f64>,
+    minor_count: u32,
+    target: usize,
+) -> Result<TickSet, PlotError> {
+    if !from.is_finite() || !to.is_finite() {
+        return Err(PlotError::InvalidRange { from, to });
+    }
+    if from == to {
+        return Err(PlotError::EmptyRange { value: from });
+    }
+    if minor_count > 100 {
+        return Err(PlotError::InvalidMinorCount(minor_count));
+    }
+    let (lo, hi) = if from < to { (from, to) } else { (to, from) };
+    let target = target.max(2);
+    match scale {
+        Scale::Linear => linear(lo, hi, major_step, minor_count, target),
+        Scale::Reciprocal => {
+            if lo <= 0.0 && hi >= 0.0 {
+                return Err(PlotError::ScaleDomain { scale, from, to });
+            }
+            linear(lo, hi, major_step, minor_count, target)
+        }
+        Scale::Log10 | Scale::Ln | Scale::Log2 => {
+            if lo <= 0.0 {
+                return Err(PlotError::ScaleDomain { scale, from, to });
+            }
+            let base = if scale == Scale::Log2 { 2 } else { 10 };
+            log(lo, hi, base, major_step, minor_count, target)
+        }
+        Scale::Probability => Err(PlotError::UnsupportedScale(scale)),
+    }
+}
+
+/// Exact `10^e` (parsed, so correctly rounded).
+pub fn pow10(e: i32) -> f64 {
+    format!("1e{e}").parse().unwrap_or(f64::NAN)
+}
+
+/// Rounds to 11 significant digits, which removes accumulated float noise.
+fn round_sig(v: f64) -> f64 {
+    format!("{v:.10e}").parse().unwrap_or(v)
+}
+
+#[derive(Clone, Copy)]
+struct Grid {
+    n: f64,
+    p: f64,
+    exact: bool,
+}
+
+impl Grid {
+    fn step(&self) -> f64 {
+        self.n / self.p
+    }
+
+    fn value(&self, k: f64) -> f64 {
+        if self.exact {
+            k * self.n / self.p
+        } else {
+            round_sig(k * self.n)
+        }
+    }
+
+    /// The point `j / parts` of the way from tick `k` to tick `k + 1`.
+    fn between(&self, k: f64, j: f64, parts: f64) -> f64 {
+        if self.exact {
+            (k * parts + j) * self.n / parts / self.p
+        } else {
+            round_sig((k + j / parts) * self.n)
+        }
+    }
+
+    /// 1, 2 or 5 times a power of ten near `raw`.
+    fn nice(raw: f64) -> Grid {
+        let mut e = raw.log10().floor() as i32;
+        let mut f = raw / pow10(e);
+        if f >= 10.0 {
+            f /= 10.0;
+            e += 1;
+        } else if f < 1.0 {
+            f *= 10.0;
+            e -= 1;
+        }
+        let m = if f < 1.5 {
+            1.0
+        } else if f < 3.0 {
+            2.0
+        } else if f < 7.0 {
+            5.0
+        } else {
+            10.0
+        };
+        Grid {
+            n: m * pow10(e.max(0)),
+            p: pow10((-e).max(0)),
+            exact: true,
+        }
+    }
+
+    /// The decimal grid of a manual step such as 0.25, or an inexact grid when there is none.
+    fn from_step(s: f64) -> Grid {
+        for d in 0..=15 {
+            let p = pow10(d);
+            let n = (s * p).round();
+            if n >= 1.0 && (n / p - s).abs() <= s * 1e-12 {
+                return Grid { n, p, exact: true };
+            }
+        }
+        Grid {
+            n: s,
+            p: 1.0,
+            exact: false,
+        }
+    }
+}
+
+fn linear(
+    lo: f64,
+    hi: f64,
+    step: Option<f64>,
+    minors: u32,
+    target: usize,
+) -> Result<TickSet, PlotError> {
+    let grid = match step {
+        Some(s) if s.is_finite() && s > 0.0 => Grid::from_step(s),
+        Some(s) => return Err(PlotError::InvalidStep(s)),
+        None => Grid::nice((hi - lo) / target as f64),
+    };
+    let st = grid.step();
+    let count = (hi - lo) / st;
+    if count > MAX_TICKS {
+        return Err(PlotError::TooManyTicks { count });
+    }
+    let k0 = (lo / st - 1e-9).ceil();
+    let k1 = (hi / st + 1e-9).floor();
+    if k0.abs() > 1e15 || k1.abs() > 1e15 {
+        return Err(PlotError::TickPrecision { from: lo, to: hi });
+    }
+    let tol = (hi - lo) * 1e-9;
+    let inside = |v: f64| v >= lo - tol && v <= hi + tol;
+    let mut values = Vec::new();
+    let mut k = k0;
+    while k <= k1 {
+        let v = grid.value(k);
+        if inside(v) {
+            values.push(v);
+        }
+        k += 1.0;
+    }
+    let mut minor = Vec::new();
+    if minors > 0 {
+        let parts = f64::from(minors) + 1.0;
+        let mut k = k0 - 1.0;
+        while k <= k1 {
+            for j in 1..=minors {
+                let v = grid.between(k, f64::from(j), parts);
+                if inside(v) {
+                    minor.push(v);
+                }
+            }
+            k += 1.0;
+        }
+    }
+    Ok(TickSet {
+        majors: with_labels(&values),
+        minors: minor,
+    })
+}
+
+fn log(
+    lo: f64,
+    hi: f64,
+    base: u32,
+    step: Option<f64>,
+    minors: u32,
+    target: usize,
+) -> Result<TickSet, PlotError> {
+    let lb = if base == 2 { f64::log2 } else { f64::log10 };
+    let (ulo, uhi) = (lb(lo), lb(hi));
+    let kmin = (ulo - 1e-9).ceil() as i32;
+    let kmax = (uhi + 1e-9).floor() as i32;
+    let decades = i64::from(kmax) - i64::from(kmin) + 1;
+    if decades < 2 {
+        if base == 10 {
+            // Less than a decade: label 1..9 times the power of ten.
+            let mut values = Vec::new();
+            for k in (ulo.floor() as i32)..=(uhi.ceil() as i32) {
+                for m in 1..=9 {
+                    let v: f64 = format!("{m}e{k}").parse().unwrap_or(f64::NAN);
+                    if v >= lo && v <= hi {
+                        values.push(v);
+                    }
+                }
+            }
+            if values.len() >= 2 {
+                return Ok(TickSet {
+                    majors: with_labels(&values),
+                    minors: Vec::new(),
+                });
+            }
+        }
+        return linear(lo, hi, step, minors, target);
+    }
+    let every = if decades <= 8 {
+        1
+    } else {
+        Grid::nice((decades as f64 / target as f64).max(1.0)).n as i32
+    };
+    let mut exps = Vec::new();
+    let mut k = (f64::from(kmin) / f64::from(every)).ceil() as i32 * every;
+    while k <= kmax {
+        exps.push(k);
+        k += every;
+    }
+    let value = |k: i32| {
+        if base == 10 { pow10(k) } else { 2f64.powi(k) }
+    };
+    let plain_range = if base == 10 { -3..=3 } else { -3..=16 };
+    let plain = exps.iter().all(|k| plain_range.contains(k));
+    let majors = exps
+        .iter()
+        .map(|&k| {
+            let v = value(k);
+            let label = if plain {
+                TickLabel::plain(format!("{v}"))
+            } else {
+                TickLabel {
+                    text: base.to_string(),
+                    exponent: Some(k.to_string().replace('-', &MINUS.to_string())),
+                }
+            };
+            Tick { value: v, label }
+        })
+        .collect();
+    let mut minor = Vec::new();
+    if minors > 0 && every == 1 {
+        for k in (kmin - 1)..=kmax {
+            let lower = value(k);
+            let candidates: Vec<f64> = if base == 10 {
+                (2..=9).map(|m| f64::from(m) * lower).collect()
+            } else {
+                let upper = value(k + 1);
+                (1..=minors)
+                    .map(|j| lower + f64::from(j) * (upper - lower) / (f64::from(minors) + 1.0))
+                    .collect()
+            };
+            minor.extend(candidates.into_iter().filter(|&v| v >= lo && v <= hi));
+        }
+    }
+    Ok(TickSet {
+        majors,
+        minors: minor,
+    })
+}
+
+fn with_labels(values: &[f64]) -> Vec<Tick> {
+    let labels = auto_labels(values);
+    values
+        .iter()
+        .zip(labels)
+        .map(|(&value, label)| Tick { value, label })
+        .collect()
+}
+
+fn decimals(v: f64) -> usize {
+    let s = format!("{v}");
+    s.split_once('.').map_or(0, |(_, frac)| frac.len())
+}
+
+fn fix_minus(s: &str) -> String {
+    s.replace('-', &MINUS.to_string())
+}
+
+/// Labels for a set of tick values: one fixed number of decimals for the whole set (`0.0 0.5
+/// 1.0`), scientific (`1.5×10⁻⁹`, mantissa and exponent) when any value is 1e6 or more or
+/// any nonzero value is below 1e-3. Zero is `0`, never `-0`.
+pub fn auto_labels(values: &[f64]) -> Vec<TickLabel> {
+    let vals: Vec<f64> = values.iter().map(|&v| round_sig(v)).collect();
+    let amax = vals.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let amin = vals
+        .iter()
+        .filter(|v| **v != 0.0)
+        .fold(f64::INFINITY, |m, v| m.min(v.abs()));
+    if amax >= 1e6 || amin < 1e-3 {
+        return vals
+            .iter()
+            .map(|&v| {
+                if v == 0.0 {
+                    return TickLabel::plain("0".to_string());
+                }
+                let s = format!("{v:e}");
+                let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
+                TickLabel {
+                    text: format!("{}×10", fix_minus(mant)),
+                    exponent: Some(fix_minus(exp)),
+                }
+            })
+            .collect();
+    }
+    let d = vals.iter().map(|&v| decimals(v)).max().unwrap_or(0).min(9);
+    vals.iter()
+        .map(|&v| {
+            let mut s = format!("{v:.d$}");
+            if s.starts_with('-') && s.chars().all(|c| matches!(c, '-' | '0' | '.')) {
+                s.remove(0);
+            }
+            TickLabel::plain(fix_minus(&s))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn majors(t: &TickSet) -> Vec<f64> {
+        t.majors.iter().map(|t| t.value).collect()
+    }
+
+    fn labels(t: &TickSet) -> Vec<String> {
+        t.majors
+            .iter()
+            .map(|t| match &t.label.exponent {
+                Some(e) => format!("{}^{}", t.label.text, e),
+                None => t.label.text.clone(),
+            })
+            .collect()
+    }
+
+    fn lin(from: f64, to: f64) -> TickSet {
+        ticks(Scale::Linear, from, to, None, 0, 5).unwrap()
+    }
+
+    #[test]
+    fn zero_to_one() {
+        let t = lin(0.0, 1.0);
+        assert_eq!(majors(&t), vec![0.0, 0.2, 0.4, 0.6, 0.8, 1.0]);
+        assert_eq!(labels(&t), ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"]);
+    }
+
+    #[test]
+    fn zero_to_point_three_has_no_noise() {
+        let t = lin(0.0, 0.3);
+        assert_eq!(majors(&t), vec![0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3]);
+        assert_eq!(
+            labels(&t),
+            ["0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30"]
+        );
+    }
+
+    #[test]
+    fn manual_step_gives_clean_values() {
+        let t = ticks(Scale::Linear, 0.0, 0.5, Some(0.1), 0, 5).unwrap();
+        assert_eq!(majors(&t), vec![0.0, 0.1, 0.2, 0.3, 0.4, 0.5]);
+        assert_eq!(labels(&t)[3], "0.3");
+        let t = ticks(Scale::Linear, 0.0, 1.0, Some(0.25), 0, 5).unwrap();
+        assert_eq!(labels(&t), ["0.00", "0.25", "0.50", "0.75", "1.00"]);
+    }
+
+    #[test]
+    fn noisy_input_is_cleaned() {
+        assert_eq!(auto_labels(&[0.1 + 0.2])[0].text, "0.3");
+        assert_eq!(auto_labels(&[0.30000000000000004, 0.6])[1].text, "0.6");
+    }
+
+    #[test]
+    fn tiny_range_is_scientific() {
+        let t = lin(1e-9, 3e-9);
+        assert_eq!(majors(&t), vec![1e-9, 1.5e-9, 2e-9, 2.5e-9, 3e-9]);
+        let l = labels(&t);
+        assert_eq!(l[0], "1×10^\u{2212}9");
+        assert_eq!(l[1], "1.5×10^\u{2212}9");
+        assert_eq!(l[4], "3×10^\u{2212}9");
+    }
+
+    #[test]
+    fn symmetric_range_has_unsigned_zero() {
+        let t = lin(-5.0, 5.0);
+        assert_eq!(majors(&t), vec![-4.0, -2.0, 0.0, 2.0, 4.0]);
+        assert_eq!(labels(&t), ["\u{2212}4", "\u{2212}2", "0", "2", "4"]);
+    }
+
+    #[test]
+    fn negative_zero_never_prints() {
+        assert_eq!(auto_labels(&[-0.0, 1.0])[0].text, "0");
+        let l = auto_labels(&[-0.0, 0.5]);
+        assert_eq!(l[0].text, "0.0");
+        assert!(
+            !l.iter()
+                .any(|x| x.text.contains('-') || x.text.contains('\u{2212}'))
+        );
+    }
+
+    #[test]
+    fn large_values_switch_to_scientific() {
+        let t = lin(0.0, 3e6);
+        let l = labels(&t);
+        assert_eq!(l[0], "0");
+        assert!(l.iter().any(|s| s.starts_with("1×10^6")));
+        assert_eq!(labels(&lin(0.0, 3000.0))[1], "500");
+    }
+
+    #[test]
+    fn log_decades_and_minors() {
+        let t = ticks(Scale::Log10, 1.0, 1e6, None, 8, 5).unwrap();
+        assert_eq!(majors(&t), vec![1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6]);
+        assert_eq!(labels(&t)[0], "10^0");
+        assert_eq!(labels(&t)[6], "10^6");
+        assert_eq!(t.minors.len(), 8 * 6);
+        assert_eq!(t.minors[0], 2.0);
+        assert_eq!(t.minors[7], 9.0);
+        assert_eq!(t.minors[8], 20.0);
+    }
+
+    #[test]
+    fn log_small_range_uses_plain_labels() {
+        let t = ticks(Scale::Log10, 1.0, 1e3, None, 0, 5).unwrap();
+        assert_eq!(labels(&t), ["1", "10", "100", "1000"]);
+        let t = ticks(Scale::Log10, 0.01, 1.0, None, 0, 5).unwrap();
+        assert_eq!(labels(&t), ["0.01", "0.1", "1"]);
+    }
+
+    #[test]
+    fn log_many_decades_are_thinned() {
+        let t = ticks(Scale::Log10, 1e-20, 1e20, None, 8, 5).unwrap();
+        assert!(t.majors.len() <= 8, "{}", t.majors.len());
+        assert!(t.minors.is_empty());
+    }
+
+    #[test]
+    fn log_within_one_decade() {
+        let t = ticks(Scale::Log10, 2.0, 9.0, None, 0, 5).unwrap();
+        assert_eq!(majors(&t), vec![2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn log_rejects_non_positive_range() {
+        assert!(matches!(
+            ticks(Scale::Log10, 0.0, 10.0, None, 0, 5),
+            Err(PlotError::ScaleDomain { .. })
+        ));
+        assert!(matches!(
+            ticks(Scale::Ln, -1.0, 10.0, None, 0, 5),
+            Err(PlotError::ScaleDomain { .. })
+        ));
+    }
+
+    #[test]
+    fn log2_gives_powers_of_two() {
+        let t = ticks(Scale::Log2, 1.0, 64.0, None, 0, 5).unwrap();
+        assert_eq!(labels(&t), ["1", "2", "4", "8", "16", "32", "64"]);
+    }
+
+    #[test]
+    fn reversed_range_gives_the_same_ticks() {
+        assert_eq!(lin(1.0, 0.0), lin(0.0, 1.0));
+        assert_eq!(
+            ticks(Scale::Log10, 1e6, 1.0, None, 0, 5).unwrap(),
+            ticks(Scale::Log10, 1.0, 1e6, None, 0, 5).unwrap()
+        );
+    }
+
+    #[test]
+    fn single_value_range_is_an_error() {
+        assert_eq!(
+            ticks(Scale::Linear, 2.0, 2.0, None, 0, 5),
+            Err(PlotError::EmptyRange { value: 2.0 })
+        );
+    }
+
+    #[test]
+    fn non_finite_bounds_are_errors() {
+        for (a, b) in [
+            (f64::NAN, 1.0),
+            (0.0, f64::INFINITY),
+            (f64::NEG_INFINITY, 1.0),
+        ] {
+            assert!(matches!(
+                ticks(Scale::Linear, a, b, None, 0, 5),
+                Err(PlotError::InvalidRange { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn bad_steps_are_errors() {
+        for s in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(ticks(Scale::Linear, 0.0, 1.0, Some(s), 0, 5).is_err());
+        }
+        assert!(matches!(
+            ticks(Scale::Linear, 0.0, 1.0, Some(1e-9), 0, 5),
+            Err(PlotError::TooManyTicks { .. })
+        ));
+    }
+
+    #[test]
+    fn linear_minor_ticks_sit_between_majors() {
+        let t = ticks(Scale::Linear, 0.0, 1.0, Some(0.5), 4, 5).unwrap();
+        assert_eq!(t.minors.len(), 8);
+        assert!((t.minors[0] - 0.1).abs() < 1e-12);
+        assert!(!t.minors.iter().any(|m| (m * 2.0).fract() == 0.0));
+    }
+
+    #[test]
+    fn ranges_not_aligned_to_the_step() {
+        let t = lin(0.3, 9.7);
+        assert_eq!(majors(&t), vec![2.0, 4.0, 6.0, 8.0]);
+    }
+}

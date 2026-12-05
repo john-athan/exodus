@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="210" viewBox="0 0 500 210">
+<rect x="0" y="0" width="500" height="210" fill="#ffffff"/>
+<clipPath id="clip0"><rect x="50" y="20" width="180" height="150"/></clipPath>
+<g clip-path="url(#clip0)">
+<path d="M50 20L59 43.028L68 62.52L77 79.02L86 92.987L95 104.81L104 114.818L113 123.29L122 130.46L131 136.53L140 141.669L149 146.018L158 149.7L167 152.816L176 155.454L185 157.687L194 159.577L203 161.178L212 162.532L221 163.678L230 164.649" fill="none" stroke="#0046a0" stroke-width="1.5" stroke-linejoin="round"/>
+</g>
+<path d="M50 20L230 20M230 170L230 20" fill="none" stroke="#000000" stroke-width="1"/>
+<path d="M50 170L230 170M50 170L50 175M140 170L140 175M230 170L230 175" fill="none" stroke="#000000" stroke-width="1"/>
+<text x="50" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">0</tspan></text>
+<text x="140" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">5</tspan></text>
+<text x="230" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">10</tspan></text>
+<text x="140" y="193" text-anchor="middle"><tspan dy="9" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#000000">t (s)</tspan></text>
+<path d="M50 170L50 20M50 170L45 170M50 120L45 120M50 70L45 70M50 20L45 20" fill="none" stroke="#000000" stroke-width="1"/>
+<text x="42" y="170" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">0</tspan></text>
+<text x="42" y="120" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">1</tspan></text>
+<text x="42" y="70" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">2</tspan></text>
+<text x="42" y="20" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">3</tspan></text>
+<text x="31.5" y="95" text-anchor="middle" transform="rotate(-90 31.5 95)"><tspan dy="-3" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#000000">Decay</tspan></text>
+<clipPath id="clip1"><rect x="290" y="20" width="180" height="150"/></clipPath>
+<g clip-path="url(#clip1)">
+<path d="M466.4 170L473.6 170L473.6 170L466.4 170ZM457.4 117.804L464.6 117.804L464.6 170L457.4 170ZM448.4 76.001L455.6 76.001L455.6 170L448.4 170ZM439.4 52.913L446.6 52.913L446.6 170L439.4 170ZM430.4 53.138L437.6 53.138L437.6 170L430.4 170ZM421.4 76.631L428.6 76.631L428.6 170L421.4 170ZM412.4 118.714L419.6 118.714L419.6 170L412.4 170ZM403.4 168.991L410.6 168.991L410.6 170L403.4 170ZM394.4 116.898L401.6 116.898L401.6 170L394.4 170ZM385.4 75.377L392.6 75.377L392.6 170L385.4 170ZM376.4 52.696L383.6 52.696L383.6 170L376.4 170ZM367.4 53.372L374.6 53.372L374.6 170L367.4 170ZM358.4 77.268L365.6 77.268L365.6 170L358.4 170ZM349.4 119.628L356.6 119.628L356.6 170L349.4 170ZM340.4 167.982L347.6 167.982L347.6 170L340.4 170ZM331.4 115.995L338.6 115.995L338.6 170L331.4 170ZM322.4 74.76L329.6 74.76L329.6 170L322.4 170ZM313.4 52.488L320.6 52.488L320.6 170L313.4 170ZM304.4 53.613L311.6 53.613L311.6 170L304.4 170ZM295.4 77.912L302.6 77.912L302.6 170L295.4 170ZM286.4 120.546L293.6 120.546L293.6 170L286.4 170Z" fill="#e68c14" stroke="#000000" stroke-width="0.5"/>
+</g>
+<path d="M290 20L470 20M470 170L470 20" fill="none" stroke="#000000" stroke-width="1"/>
+<path d="M290 170L470 170M470 170L470 175M425 170L425 175M380 170L380 175M335 170L335 175M290 170L290 175" fill="none" stroke="#000000" stroke-width="1"/>
+<text x="470" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">0.0</tspan></text>
+<text x="425" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">2.5</tspan></text>
+<text x="380" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">5.0</tspan></text>
+<text x="335" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">7.5</tspan></text>
+<text x="290" y="178" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">10.0</tspan></text>
+<text x="380" y="193" text-anchor="middle"><tspan dy="9" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#000000">t (s)</tspan></text>
+<path d="M290 170L290 20M290 170L285 170M290 110L285 110M290 50L285 50" fill="none" stroke="#000000" stroke-width="1"/>
+<text x="282" y="170" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">0</tspan></text>
+<text x="282" y="110" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">1</tspan></text>
+<text x="282" y="50" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">2</tspan></text>
+<text x="271.5" y="95" text-anchor="middle" transform="rotate(-90 271.5 95)"><tspan dy="-3" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#000000">Rectified</tspan></text>
+<path d="M308 26L351.95 26L351.95 49.5L308 49.5Z" fill="#ffffff" stroke="#808080" stroke-width="0.5"/>
+<path d="M319 33.75L331 33.75L331 41.75L319 41.75Z" fill="#e68c14" stroke="#000000" stroke-width="0.5"/>
+<text x="342" y="37.75"><tspan dy="2.25" font-family="Helvetica, Arial, sans-serif" font-size="9" fill="#000000">C</tspan></text>
+</svg>
