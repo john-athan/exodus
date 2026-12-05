@@ -83,6 +83,13 @@ impl AxisMap {
         }
         let sign = if to > from { 1.0 } else { -1.0 };
         let mut breaks = axis.breaks.clone();
+        // The model says fraction, but the .opj codec hands over Origin's percent (30 for 30%).
+        // A fraction is below 1, so 1 up to 100 can only be a percent.
+        for b in &mut breaks {
+            if b.position >= 1.0 && b.position < 100.0 {
+                b.position /= 100.0;
+            }
+        }
         breaks.sort_by(|a, b| a.position.total_cmp(&b.position));
         // (data start, data end, position fraction of the gap after it)
         let mut pieces: Vec<(f64, f64)> = Vec::new();
@@ -217,6 +224,21 @@ mod tests {
         assert_eq!(m.locate(4.0), Some(47.0));
         assert_eq!(m.locate(96.0), Some(53.0));
         assert_eq!(m.locate(100.0), Some(100.0));
+    }
+
+    #[test]
+    fn break_position_in_percent_is_accepted() {
+        let a = Axis {
+            breaks: vec![AxisBreak {
+                from: 0.0,
+                to: 25.0,
+                position: 30.0,
+            }],
+            ..axis(-30.0, 100.0)
+        };
+        let m = AxisMap::new(&a, 100.0).unwrap();
+        assert_eq!(m.segs[0].a1, 27.0);
+        assert_eq!(m.segs[1].a0, 33.0);
     }
 
     #[test]

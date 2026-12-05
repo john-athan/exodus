@@ -169,6 +169,7 @@ fn column_substitution_in_titles() {
     let cols = &mut books[0].sheets[0].columns;
     cols[0].long_name = "Voltage".into();
     cols[0].units = "V".into();
+    cols[1].units = "(a.u.)".into();
     let l = layer(
         (40.0, 20.0, 200.0, 150.0),
         axis(0.0, 5.0, "%(?X)"),
@@ -186,8 +187,11 @@ fn column_substitution_in_titles() {
         })
         .collect();
     assert!(texts.contains(&"Voltage (V)".to_string()), "{texts:?}");
-    // B has no long name: the short name; no units: no parentheses.
-    assert!(texts.contains(&"B / Voltage (V)".to_string()), "{texts:?}");
+    // B has no long name (short name); its units already carry parentheses.
+    assert!(
+        texts.contains(&"B (a.u.) / Voltage (V)".to_string()),
+        "{texts:?}"
+    );
     assert!(out.warnings.is_empty());
 }
 

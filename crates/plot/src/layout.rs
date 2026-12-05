@@ -549,7 +549,12 @@ impl Ctx<'_> {
                 self.data.values(r)?;
                 let mut n = self.data.label(r).unwrap_or_else(|| r.column.clone());
                 if let Some(u) = self.data.units(r) {
-                    n = format!("{n} ({u})");
+                    // Some files store the units with their parentheses already.
+                    n = if u.starts_with('(') && u.ends_with(')') {
+                        format!("{n} {u}")
+                    } else {
+                        format!("{n} ({u})")
+                    };
                 }
                 Some(n)
             });
