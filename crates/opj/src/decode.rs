@@ -1,0 +1,928 @@
+//! From the record tree to [`ordinate_model::Project`].
+//!
+//! Everything here reads; nothing here writes. Structure that does not fit is an [`Error`]
+//! naming an offset. A field that is understood structurally but cannot be placed in the model
+//! (an unmapped colour, a plot kind the model has no word for) is left out and listed as a
+//! [`Warning`]; it is never replaced by a default without saying so.
+
+use crate::codepage::CodePage;
+use crate::error::{Error, ErrorKind, Result};
+use crate::fields::Fields;
+use crate::records::{AnnotationRec, DatasetRec, NoteRec, RecordFile, WindowRec};
+use ordinate_model::{
+    Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, MatrixBook, MatrixSheet,
+    Note, Project, Window, Workbook, Worksheet,
+};
+use std::collections::HashMap;
+
+/// Something the codec saw but did not put into the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    /// File offset of the record the warning is about.
+    pub offset: usize,
+    /// The window or object the warning belongs to.
+    pub subject: String,
+    pub message: String,
+}
+
+/// A decoded project plus what was left out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decoded {
+    pub project: Project,
+    pub warnings: Vec<Warning>,
+}
+
+/// Parses `CPYA 4.2878 724#` and `CPYA 4,3024 87 W64 #`: the build text is kept as written.
+pub fn parse_version_line(line: &[u8]) -> Result<FileVersion> {
+    let bad = |m: &str| {
+        Error::new(
+            0,
+            ErrorKind::BadVersionLine(format!("{m}: {:?}", String::from_utf8_lossy(line))),
+        )
+    };
+    let text = std::str::from_utf8(line).map_err(|_| bad("not ASCII"))?;
+    let text = text.trim_end_matches(['\n', '\r']);
+    let mut it = text.split(' ').filter(|s| !s.is_empty());
+    let unicode = match it.next() {
+        Some("CPYA") => false,
+        Some("CPYUA") => true,
+        _ => return Err(bad("does not start with CPYA or CPYUA")),
+    };
+    let build = it.next().ok_or_else(|| bad("no build"))?;
+    if !build
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b == b'.' || b == b',')
+        || build.is_empty()
+    {
+        return Err(bad("build is not digits with a decimal separator"));
+    }
+    let rev = it.next().ok_or_else(|| bad("no revision"))?;
+    let digits: String = rev.chars().take_while(char::is_ascii_digit).collect();
+    let revision = digits
+        .parse::<u32>()
+        .map_err(|_| bad("revision is not a number"))?;
+    if !text.ends_with('#') {
+        return Err(bad("does not end with #"));
+    }
+    Ok(FileVersion {
+        unicode,
+        build: build.to_string(),
+        revision,
+    })
+}
+
+/// What kind of data a dataset record holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DsKind {
+    /// A worksheet column: `Book_Column`.
+    Column,
+    /// A matrix sheet.
+    Matrix,
+    /// A function (`dtype` 0x6081): a formula, no data block we decode.
+    Function,
+}
+
+pub(crate) struct DsInfo<'a> {
+    pub rec: &'a DatasetRec,
+    pub dtype: u16,
+    pub dtype_u: u8,
+    pub valuesize: usize,
+    /// Raw name field (25 bytes at 0x58) as text.
+    pub name: String,
+    /// For columns: the part before the last `_`.
+    pub book: String,
+    pub kind: DsKind,
+}
+
+pub(crate) const DS_NAME_OFF: usize = 0x58;
+pub(crate) const DS_VALUESIZE_OFF: usize = 0x3D;
+
+pub(crate) fn lower(s: &str) -> String {
+    s.to_ascii_lowercase()
+}
+
+pub(crate) fn ds_info<'a>(rec: &'a DatasetRec, cp: CodePage) -> Result<DsInfo<'a>> {
+    let h = Fields::new(&rec.header, "dataset header");
+    let dtype = h.u16(0x16)?;
+    let dtype_u = h.u8(0x3F)?;
+    let mut valuesize = h.u8(DS_VALUESIZE_OFF)? as usize;
+    if valuesize == 0 {
+        valuesize = 8;
+    }
+    let name = cp.decode_cstr(h.bytes(DS_NAME_OFF, 25)?);
+    let (book, kind) = match name.rfind('_') {
+        Some(p) => (name[..p].to_string(), DsKind::Column),
+        None if dtype == 0x6081 => (name.clone(), DsKind::Function),
+        None => (name.clone(), DsKind::Matrix),
+    };
+    Ok(DsInfo {
+        rec,
+        dtype,
+        dtype_u,
+        valuesize,
+        name,
+        book,
+        kind,
+    })
+}
+
+/// A worksheet column's values, from its data block.
+pub(crate) fn column_values(
+    info: &DsInfo<'_>,
+    text_numeric: bool,
+    cp: CodePage,
+) -> Result<ColumnData> {
+    let d = &info.rec.data;
+    let vs = info.valuesize;
+    let n_bytes = d.payload.len();
+    let at = d.payload_offset();
+    if !n_bytes.is_multiple_of(vs) {
+        return Err(Error::bad_size(
+            d.offset,
+            "column data block",
+            format!("a multiple of the value size {vs}"),
+            n_bytes,
+        ));
+    }
+    let rows = n_bytes / vs;
+    let p = &d.payload;
+    if vs == 8 {
+        let v = (0..rows)
+            .map(|i| f64::from_le_bytes(p[i * 8..i * 8 + 8].try_into().expect("8 bytes")))
+            .collect();
+        return Ok(ColumnData::Numeric(v));
+    }
+    if vs < 8 {
+        // Float and integer columns (only seen in files written by newer builds).
+        return Ok(ColumnData::Numeric(matrix_values(info)?));
+    }
+    if info.dtype & 0x100 == 0x100 {
+        // Text & numeric cells: two prefix bytes, then either 8 bytes of double or text.
+        if vs < 10 {
+            return Err(Error::value(
+                at,
+                format!("text and numeric cell of {vs} bytes"),
+            ));
+        }
+        let mut cells = Vec::with_capacity(rows);
+        for i in 0..rows {
+            let c = &p[i * vs..(i + 1) * vs];
+            if c[0] == 1 {
+                let text = &c[2..];
+                // Origin leaves 0x0E in cells it could not fill; liborigin turns those into "".
+                if text.contains(&0x0E) {
+                    return Err(Error::value(
+                        at + i * vs,
+                        "text cell holds a 0x0E marker byte",
+                    ));
+                }
+                cells.push(Cell::Text(cp.decode_cstr(text)));
+            } else {
+                let v = f64::from_le_bytes(c[2..10].try_into().expect("8 bytes"));
+                cells.push(Cell::Number(v));
+            }
+        }
+        // A column whose cells are all text is a text column; one number among them (or a
+        // missing value, which is a number) makes it a mixed column, so a missing cell is never
+        // turned into an empty string.
+        if !text_numeric && cells.iter().all(|c| matches!(c, Cell::Text(_))) {
+            return Ok(ColumnData::Text(
+                cells
+                    .into_iter()
+                    .map(|c| match c {
+                        Cell::Text(s) => s,
+                        _ => unreachable!("checked above"),
+                    })
+                    .collect(),
+            ));
+        }
+        return Ok(ColumnData::Mixed(cells));
+    }
+    let v = (0..rows)
+        .map(|i| cp.decode_cstr(&p[i * vs..(i + 1) * vs]))
+        .collect();
+    Ok(ColumnData::Text(v))
+}
+
+fn designation(code: u8) -> Option<Designation> {
+    Some(match code {
+        0 => Designation::Y,
+        2 => Designation::YError,
+        3 => Designation::X,
+        4 => Designation::Label,
+        5 => Designation::Z,
+        6 => Designation::XError,
+        1 => Designation::Disregard,
+        _ => return None,
+    })
+}
+
+/// Splits a column's label block into long name, units and comments.
+pub(crate) fn column_label(data: &[u8], cp: CodePage) -> (String, String, String) {
+    let sigil = data
+        .windows(3)
+        .position(|w| w == b"@${")
+        .unwrap_or(data.len());
+    let nul = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+    let label = &data[..sigil.min(nul)];
+    let strip = |l: &[u8]| -> Vec<u8> {
+        let mut v = l.to_vec();
+        if v.last() == Some(&b'\r') {
+            v.pop();
+        }
+        v
+    };
+    let mut it = label.splitn(3, |&b| b == b'\n');
+    let long = it.next().map(strip).unwrap_or_default();
+    let units = it.next().map(strip).unwrap_or_default();
+    let comments = it.next().map(strip).unwrap_or_default();
+    (cp.decode(&long), cp.decode(&units), cp.decode(&comments))
+}
+
+pub(crate) struct Decoder<'a> {
+    pub rf: &'a RecordFile,
+    pub cp: CodePage,
+    pub ds: Vec<DsInfo<'a>>,
+    pub warnings: Vec<Warning>,
+    /// Which workbook column each dataset index became.
+    pub col_of_ds: HashMap<usize, ColumnRef>,
+    /// Dataset index of each worksheet column, for edits.
+    pub ds_of_col: HashMap<ColumnRef, usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WinKind {
+    Book,
+    Matrix,
+    Other,
+}
+
+impl<'a> Decoder<'a> {
+    pub fn new(rf: &'a RecordFile) -> Result<Self> {
+        let cp = CodePage::default();
+        let g = Fields::new(&rf.global, "global header");
+        let file_version = if g.len() > 0x1B {
+            let d = g.f64(0x1B)?;
+            if d > 8.5 {
+                (d * 100.0).trunc() as u32
+            } else {
+                10 * (d * 10.0).trunc() as u32
+            }
+        } else {
+            0
+        };
+        if file_version == 350 {
+            return Err(Error::value(
+                g.at(0x1B),
+                "Origin 3.5 files use a different dataset layout and are not supported",
+            ));
+        }
+        let ds = rf
+            .datasets
+            .iter()
+            .map(|d| ds_info(d, cp))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Decoder {
+            rf,
+            cp,
+            ds,
+            warnings: Vec::new(),
+            col_of_ds: HashMap::new(),
+            ds_of_col: HashMap::new(),
+        })
+    }
+
+    pub fn warn(&mut self, offset: usize, subject: &str, message: impl Into<String>) {
+        self.warnings.push(Warning {
+            offset,
+            subject: subject.to_string(),
+            message: message.into(),
+        });
+    }
+
+    pub fn window_name(&self, w: &WindowRec) -> Result<String> {
+        let h = Fields::new(&w.header, "window header");
+        Ok(self.cp.decode_cstr(h.bytes(2, 25)?))
+    }
+
+    fn classify(&self, name: &str) -> WinKind {
+        let key = lower(name);
+        if self
+            .ds
+            .iter()
+            .any(|d| d.kind == DsKind::Column && lower(&d.book) == key)
+        {
+            return WinKind::Book;
+        }
+        let matrix_name = |d: &DsInfo<'_>| lower(d.name.split('@').next().unwrap_or(""));
+        if self
+            .ds
+            .iter()
+            .any(|d| d.kind != DsKind::Column && d.dtype != 0x6081 && matrix_name(d) == key)
+        {
+            return WinKind::Matrix;
+        }
+        WinKind::Other
+    }
+
+    /// Window label: text from 0xC3 up to the first NUL, cut at the storage sigil.
+    pub(crate) fn window_label_pub(&self, w: &WindowRec) -> String {
+        self.window_label(w)
+    }
+
+    fn window_label(&self, w: &WindowRec) -> String {
+        let h = Fields::new(&w.header, "window header");
+        if h.len() <= 0xC3 {
+            return String::new();
+        }
+        let raw = h.cstr_to_end(0xC3);
+        let cut = raw
+            .windows(3)
+            .position(|x| x == b"@${")
+            .unwrap_or(raw.len());
+        self.cp.decode(&raw[..cut])
+    }
+
+    pub fn project(&mut self) -> Result<Project> {
+        let version = parse_version_line(&self.rf.version_line)?;
+        let mut windows: Vec<Option<Window>> = Vec::new();
+        let kinds: Vec<(String, WinKind)> = self
+            .rf
+            .windows
+            .iter()
+            .map(|w| {
+                let n = self.window_name(w)?;
+                let k = self.classify(&n);
+                Ok((n, k))
+            })
+            .collect::<Result<_>>()?;
+        // Workbooks and matrices first: graphs refer to their columns.
+        for (w, (name, kind)) in self.rf.windows.iter().zip(&kinds) {
+            windows.push(match kind {
+                WinKind::Book => Some(Window::Workbook(self.workbook(w, name)?)),
+                WinKind::Matrix => Some(Window::Matrix(self.matrix(w, name)?)),
+                WinKind::Other => None,
+            });
+        }
+        // Loose datasets before graphs: a graph may plot a column of a book with no window.
+        let loose = self.loose_workbooks()?;
+        for (i, (w, (name, kind))) in self.rf.windows.iter().zip(&kinds).enumerate() {
+            if *kind == WinKind::Other {
+                windows[i] = self.graph(w, name)?.map(Window::Graph);
+            }
+        }
+        let notes = self.notes()?;
+        let mut root = self.folders(windows, notes)?;
+        root.windows.extend(loose.into_iter().map(Window::Workbook));
+        Ok(Project {
+            version: Some(version),
+            description: String::new(),
+            root,
+        })
+    }
+
+    /// Worksheet datasets that no window shows (their book was closed or deleted, but the data
+    /// stayed in the file). They become workbooks of their own in the root folder. The file
+    /// stores no designation, long name, units or comments for them: designation is `Y` and the
+    /// texts are empty, and a warning says so.
+    fn loose_workbooks(&mut self) -> Result<Vec<Workbook>> {
+        let mut out: Vec<Workbook> = Vec::new();
+        let mut first_offset: Option<usize> = None;
+        for di in 0..self.ds.len() {
+            let info = &self.ds[di];
+            if info.kind != DsKind::Column || self.col_of_ds.contains_key(&di) {
+                continue;
+            }
+            let full = info.name.clone();
+            let cut = full.rfind('_').unwrap_or(0);
+            let (col, sheet_no) = {
+                let c = &full[cut + 1..];
+                match c.rfind('@') {
+                    Some(at) => match c[at + 1..].parse::<usize>() {
+                        // A sheet number cannot exceed the dataset count: bounds the loop below.
+                        Ok(n) if n >= 1 && n <= self.ds.len() => (c[..at].to_string(), n - 1),
+                        _ => (c.to_string(), 0),
+                    },
+                    None => (c.to_string(), 0),
+                }
+            };
+            let data = column_values(info, false, self.cp)?;
+            first_offset.get_or_insert(info.rec.header.offset);
+            let book = info.book.clone();
+            let wb = match out.iter().position(|w| lower(&w.name) == lower(&book)) {
+                Some(i) => i,
+                None => {
+                    out.push(Workbook {
+                        name: book.clone(),
+                        label: String::new(),
+                        sheets: Vec::new(),
+                    });
+                    out.len() - 1
+                }
+            };
+            let sheets = &mut out[wb].sheets;
+            while sheets.len() <= sheet_no {
+                sheets.push(Worksheet::default());
+            }
+            let cref = ColumnRef {
+                book: out[wb].name.clone(),
+                sheet: String::new(),
+                column: col.clone(),
+            };
+            self.col_of_ds.insert(di, cref.clone());
+            self.ds_of_col.insert(cref, di);
+            out[wb].sheets[sheet_no].columns.push(Column {
+                name: col,
+                data,
+                ..Column::default()
+            });
+        }
+        if let Some(off) = first_offset {
+            let names: Vec<String> = out.iter().map(|w| w.name.clone()).collect();
+            self.warn(
+                off,
+                "loose datasets",
+                format!(
+                    "{} workbook(s) have data but no window ({}); designation, long name, units and comments are not stored for them, designation is Y",
+                    out.len(),
+                    names.join(", ")
+                ),
+            );
+        }
+        Ok(out)
+    }
+
+    fn workbook(&mut self, w: &WindowRec, name: &str) -> Result<Workbook> {
+        // Sheets are ordered by the index in the layer header (0x12D), which is also the `@N`
+        // number in the dataset names; the order the layers are stored in is a different one
+        // (last used first). Layers of old files have no such byte and keep their file order.
+        let mut sheets: Vec<(usize, Worksheet)> = Vec::new();
+        for (pos, layer) in w.layers.iter().enumerate() {
+            let lh = Fields::new(&layer.header, "worksheet layer header");
+            let sheet_index = if lh.len() > 0x12D {
+                usize::from(lh.u8(0x12D)?)
+            } else {
+                pos
+            };
+            let sheet_name = if lh.len() >= 0xD2 + 32 {
+                self.cp.decode_cstr(lh.bytes(0xD2, 32)?)
+            } else {
+                String::new()
+            };
+            let mut columns = Vec::new();
+            for curve in &layer.curves {
+                let ch = Fields::new(&curve.header, "column header");
+                let id = ch.u16(4)? as usize;
+                if id == 0 || id > self.ds.len() {
+                    return Err(Error::value(
+                        ch.at(4),
+                        format!("column refers to dataset {id}, file has {}", self.ds.len()),
+                    ));
+                }
+                let di = id - 1;
+                let info = &self.ds[di];
+                if info.kind != DsKind::Column || lower(&info.book) != lower(name) {
+                    return Err(Error::structure(
+                        ch.at(4),
+                        format!(
+                            "column of workbook {name:?} refers to dataset {:?}",
+                            info.name
+                        ),
+                    ));
+                }
+                let mut col_name = self
+                    .cp
+                    .decode_cstr(ch.bytes(0x12, 12)?.split(|&b| b == 0).next().unwrap_or(&[]));
+                // The header field holds 11 characters; the dataset name keeps the full short
+                // name. When the header name is a prefix of it, the dataset's is the real one.
+                if let Some(p) = info.name.rfind('_') {
+                    let full = &info.name[p + 1..];
+                    let full = full.split('@').next().unwrap_or(full);
+                    if full.len() > col_name.len()
+                        && full.starts_with(&col_name)
+                        && col_name.len() == 11
+                    {
+                        col_name = full.to_string();
+                    }
+                }
+                let code = ch.u8(0x11)?;
+                let designation = designation(code).ok_or_else(|| {
+                    Error::value(ch.at(0x11), format!("unknown column designation {code}"))
+                })?;
+                let c1 = ch.u8(0x1E)?;
+                let text_numeric = c1 & 0x0F == 0x09;
+                let data = column_values(info, text_numeric, self.cp)?;
+                let (long_name, units, comments) = column_label(&curve.data.payload, self.cp);
+                let cref = ColumnRef {
+                    book: name.to_string(),
+                    sheet: sheet_name.clone(),
+                    column: col_name.clone(),
+                };
+                if self.col_of_ds.insert(di, cref.clone()).is_some() {
+                    return Err(Error::structure(
+                        ch.at(4),
+                        format!("dataset {} is used by two columns", di + 1),
+                    ));
+                }
+                self.ds_of_col.insert(cref, di);
+                columns.push(Column {
+                    name: col_name,
+                    long_name,
+                    units,
+                    comments,
+                    designation,
+                    data,
+                });
+            }
+            sheets.push((
+                sheet_index,
+                Worksheet {
+                    name: sheet_name,
+                    columns,
+                },
+            ));
+        }
+        sheets.sort_by_key(|(i, _)| *i);
+        let sheets = sheets.into_iter().map(|(_, s)| s).collect();
+        Ok(Workbook {
+            name: name.to_string(),
+            label: self.window_label(w),
+            sheets,
+        })
+    }
+
+    pub(crate) fn annotation_name(&self, a: &AnnotationRec) -> Result<String> {
+        let h = Fields::new(&a.header, "annotation header");
+        // Older files have a shorter header: the name field is whatever is left.
+        let n = h.len().saturating_sub(0x46).min(41);
+        Ok(self.cp.decode_cstr(h.bytes(0x46, n)?))
+    }
+
+    /// Reads the text of annotation block 1 as a number (matrix extents are stored as text).
+    fn annotation_number(&self, a: &AnnotationRec) -> Result<f64> {
+        let text = self.cp.decode_cstr(&a.block1.payload);
+        text.trim().parse::<f64>().map_err(|_| {
+            Error::value(
+                a.block1.payload_offset(),
+                format!("matrix extent {text:?} is not a number"),
+            )
+        })
+    }
+
+    fn matrix(&mut self, w: &WindowRec, name: &str) -> Result<MatrixBook> {
+        let key = lower(name);
+        // Sheets are stored as datasets `Name`, `Name@2`, ... in order.
+        let sheet_ds: Vec<usize> = self
+            .ds
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                d.kind != DsKind::Column
+                    && d.dtype != 0x6081
+                    && lower(d.name.split('@').next().unwrap_or("")) == key
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if sheet_ds.len() != w.layers.len() {
+            return Err(Error::structure(
+                w.header.offset,
+                format!(
+                    "matrix {name:?} has {} layers and {} datasets",
+                    w.layers.len(),
+                    sheet_ds.len()
+                ),
+            ));
+        }
+        let mut sheets = Vec::new();
+        for (layer, &di) in w.layers.iter().zip(&sheet_ds) {
+            let lh = Fields::new(&layer.header, "matrix layer header");
+            let columns = lh.u16(0x2B)? as usize;
+            let rows = lh.u16(0x52)? as usize;
+            let sheet_name = if lh.len() > 0xD2 {
+                self.cp
+                    .decode_cstr(lh.bytes(0xD2, (lh.len() - 0xD2).min(32))?)
+            } else {
+                self.ds[di].name.clone()
+            };
+            let values = matrix_values(&self.ds[di])?;
+            if values.len() != rows * columns {
+                return Err(Error::bad_size(
+                    self.ds[di].rec.data.offset,
+                    "matrix data block",
+                    format!(
+                        "{rows} rows x {columns} columns = {} values",
+                        rows * columns
+                    ),
+                    values.len(),
+                ));
+            }
+            let mut ext = [None::<f64>; 4];
+            for a in &layer.annotations {
+                let slot = match self.annotation_name(a)?.as_str() {
+                    "X1" => 0,
+                    "X2" => 1,
+                    "Y1" => 2,
+                    "Y2" => 3,
+                    _ => continue,
+                };
+                ext[slot] = Some(self.annotation_number(a)?);
+            }
+            let [x1, x2, y1, y2] = ext;
+            let (Some(x1), Some(x2), Some(y1), Some(y2)) = (x1, x2, y1, y2) else {
+                // No extent annotations: the matrix maps its columns and rows to 1..=n.
+                self.warn(
+                    layer.header.offset,
+                    name,
+                    format!("sheet {sheet_name:?} has no X1/X2/Y1/Y2 extent annotations; extents set to the index range 1..=n"),
+                );
+                sheets.push(MatrixSheet {
+                    name: sheet_name,
+                    rows,
+                    columns,
+                    values,
+                    x: (1.0, columns as f64),
+                    y: (1.0, rows as f64),
+                });
+                continue;
+            };
+            sheets.push(MatrixSheet {
+                name: sheet_name,
+                rows,
+                columns,
+                values,
+                x: (x1, x2),
+                y: (y1, y2),
+            });
+        }
+        Ok(MatrixBook {
+            name: name.to_string(),
+            label: self.window_label(w),
+            sheets,
+        })
+    }
+
+    fn notes(&mut self) -> Result<Vec<Note>> {
+        let mut out = Vec::new();
+        let Some(list) = &self.rf.notes else {
+            return Ok(out);
+        };
+        for n in list {
+            if let Some(note) = self.note(n)? {
+                out.push(note);
+            }
+        }
+        Ok(out)
+    }
+
+    fn note(&self, n: &NoteRec) -> Result<Option<Note>> {
+        let h = Fields::new(&n.header, "note header");
+        let right = h.i32(8)?;
+        let bottom = h.i32(12)?;
+        // The Results Log has an all-zero frame and is not a window of the project.
+        if right as i16 == 0 || bottom as i16 == 0 {
+            return Ok(None);
+        }
+        let name = self.cp.decode_cstr(&n.label.payload);
+        let c = &n.contents.payload;
+        let labellen = if h.len() >= 0x3F {
+            h.u32(0x3C)? as usize
+        } else {
+            0
+        };
+        let body: &[u8] = if labellen > 1 {
+            c.get(labellen..).ok_or_else(|| {
+                Error::bad_size(
+                    n.contents.offset,
+                    "note contents",
+                    format!("at least the label length {labellen}"),
+                    c.len(),
+                )
+            })?
+        } else {
+            c
+        };
+        Ok(Some(Note {
+            name,
+            text: self.cp.decode_cstr(body),
+        }))
+    }
+
+    fn folders(&mut self, windows: Vec<Option<Window>>, notes: Vec<Note>) -> Result<Folder> {
+        let mut pl = Placement {
+            seen_w: vec![false; windows.len()],
+            windows,
+            seen_n: vec![false; notes.len()],
+            notes: notes.into_iter().map(Some).collect(),
+        };
+        let Some(tree) = &self.rf.tree else {
+            // Old files have no project tree: every window sits in one root folder.
+            let mut root = Folder::default();
+            root.windows.extend(pl.windows.into_iter().flatten());
+            root.windows
+                .extend(pl.notes.into_iter().flatten().map(Window::Note));
+            return Ok(root);
+        };
+        let mut root = self.folder(&tree.root, &mut pl)?;
+        for i in 0..pl.windows.len() {
+            if pl.seen_w[i] {
+                continue;
+            }
+            if let Some(w) = pl.windows[i].take() {
+                let off = self.rf.windows[i].header.offset;
+                self.warn(
+                    off,
+                    "project tree",
+                    "window is not listed in the project tree; placed in the root folder",
+                );
+                root.windows.push(w);
+            }
+        }
+        for i in 0..pl.notes.len() {
+            if pl.seen_n[i] {
+                continue;
+            }
+            if let Some(n) = pl.notes[i].take() {
+                self.warn(
+                    0,
+                    "project tree",
+                    format!(
+                        "note {:?} is not listed in the project tree; placed in the root folder",
+                        n.name
+                    ),
+                );
+                root.windows.push(Window::Note(n));
+            }
+        }
+        Ok(root)
+    }
+
+    fn folder(&mut self, f: &crate::records::FolderRec, pl: &mut Placement) -> Result<Folder> {
+        let mut out = Folder {
+            name: self.cp.decode_cstr(&f.name.payload),
+            ..Folder::default()
+        };
+        for leaf in &f.files {
+            let d = Fields::new(&leaf.data, "project tree leaf");
+            let kind = d.u32(0)?;
+            let id = d.u32(4)? as usize;
+            if kind == 0x10_0000 {
+                if id >= pl.notes.len() {
+                    return Err(Error::value(
+                        d.at(4),
+                        format!("tree refers to note {id}, file has {}", pl.notes.len()),
+                    ));
+                }
+                if std::mem::replace(&mut pl.seen_n[id], true) {
+                    return Err(Error::structure(
+                        d.at(4),
+                        format!("note {id} is listed twice in the project tree"),
+                    ));
+                }
+                if let Some(n) = pl.notes[id].take() {
+                    out.windows.push(Window::Note(n));
+                }
+            } else {
+                if id >= pl.windows.len() {
+                    return Err(Error::value(
+                        d.at(4),
+                        format!("tree refers to window {id}, file has {}", pl.windows.len()),
+                    ));
+                }
+                if std::mem::replace(&mut pl.seen_w[id], true) {
+                    return Err(Error::structure(
+                        d.at(4),
+                        format!("window {id} is listed twice in the project tree"),
+                    ));
+                }
+                // A window that did not decode was skipped with a warning of its own.
+                if let Some(w) = pl.windows[id].take() {
+                    out.windows.push(w);
+                }
+            }
+        }
+        for sub in &f.folders {
+            out.folders.push(self.folder(sub, pl)?);
+        }
+        Ok(out)
+    }
+}
+
+struct Placement {
+    windows: Vec<Option<Window>>,
+    seen_w: Vec<bool>,
+    notes: Vec<Option<Note>>,
+    seen_n: Vec<bool>,
+}
+
+/// A matrix sheet's values as doubles, from the data block and the dataset's value type.
+pub(crate) fn matrix_values(info: &DsInfo<'_>) -> Result<Vec<f64>> {
+    let d = &info.rec.data;
+    let vs = info.valuesize;
+    let p = &d.payload;
+    if !p.len().is_multiple_of(vs) {
+        return Err(Error::bad_size(
+            d.offset,
+            "matrix data block",
+            format!("a multiple of the value size {vs}"),
+            p.len(),
+        ));
+    }
+    let n = p.len() / vs;
+    let unsigned = info.dtype_u == 8;
+    let want = |size: usize| -> Result<()> {
+        if vs == size {
+            Ok(())
+        } else {
+            Err(Error::value(
+                d.payload_offset(),
+                format!(
+                    "matrix data type 0x{:04x} with value size {vs}, expected {size}",
+                    info.dtype
+                ),
+            ))
+        }
+    };
+    let chunk = |i: usize| &p[i * vs..(i + 1) * vs];
+    Ok(match info.dtype {
+        0x6001 => {
+            want(8)?;
+            (0..n)
+                .map(|i| f64::from_le_bytes(chunk(i).try_into().expect("8")))
+                .collect()
+        }
+        0x6003 => {
+            want(4)?;
+            (0..n)
+                .map(|i| f64::from(f32::from_le_bytes(chunk(i).try_into().expect("4"))))
+                .collect()
+        }
+        0x6801 => {
+            want(4)?;
+            (0..n)
+                .map(|i| {
+                    let b: [u8; 4] = chunk(i).try_into().expect("4");
+                    if unsigned {
+                        f64::from(u32::from_le_bytes(b))
+                    } else {
+                        f64::from(i32::from_le_bytes(b))
+                    }
+                })
+                .collect()
+        }
+        0x6803 => {
+            want(2)?;
+            (0..n)
+                .map(|i| {
+                    let b: [u8; 2] = chunk(i).try_into().expect("2");
+                    if unsigned {
+                        f64::from(u16::from_le_bytes(b))
+                    } else {
+                        f64::from(i16::from_le_bytes(b))
+                    }
+                })
+                .collect()
+        }
+        0x6821 => {
+            want(1)?;
+            (0..n)
+                .map(|i| {
+                    if unsigned {
+                        f64::from(chunk(i)[0])
+                    } else {
+                        f64::from(chunk(i)[0] as i8)
+                    }
+                })
+                .collect()
+        }
+        t => {
+            return Err(Error::value(
+                d.payload_offset(),
+                format!("unknown matrix data type 0x{t:04x}"),
+            ));
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_label_splits_name_units_comments() {
+        let cp = CodePage::Windows1252;
+        let (l, u, c) = column_label(b"Capacity\r\nwt%\r\n25 \xb0C@${[0|4|x]}", cp);
+        assert_eq!((l.as_str(), u.as_str()), ("Capacity", "wt%"));
+        assert_eq!(
+            c,
+            "25 \u{b0}C\r\n".trim_end_matches("\r\n").to_string() + ""
+        );
+    }
+
+    #[test]
+    fn empty_label_is_three_empty_strings() {
+        assert_eq!(
+            column_label(b"", CodePage::Windows1252),
+            (String::new(), String::new(), String::new())
+        );
+    }
+}

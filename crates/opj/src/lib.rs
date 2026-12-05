@@ -1,0 +1,137 @@
+//! Reader and writer for Origin `.opj` project files.
+//!
+//! Two layers:
+//!
+//! * [`RecordFile`] reads a file into the tree of records it is made of, with their exact
+//!   bytes, and writes it back. An unchanged tree reproduces the input byte for byte; whatever
+//!   the codec does not understand (attachments at the end of the file, every header field it
+//!   does not read) is kept as it was.
+//! * [`Opj`] wraps a `RecordFile` and decodes it into an [`ordinate_model::Project`], and lets
+//!   a column's values be replaced so that only that column's dataset records change.
+//!
+//! The record framing is a seam ([`Framing`]): `.opj` frames records raw, `.opju` will plug in
+//! its zero-run compressed framing and reuse the layers above.
+
+pub mod codepage;
+pub mod decode;
+pub mod error;
+mod fields;
+pub mod framing;
+mod graph;
+pub mod records;
+
+pub use codepage::CodePage;
+pub use decode::{Decoded, Warning, parse_version_line};
+pub use error::{Error, ErrorKind, Result};
+pub use framing::{Framing, OpjFraming};
+pub use records::RecordFile;
+
+use decode::{Decoder, DsKind};
+use ordinate_model::{ColumnData, ColumnRef, MISSING};
+
+/// A parsed `.opj` file.
+#[derive(Debug)]
+pub struct Opj {
+    records: RecordFile,
+}
+
+impl Opj {
+    /// Parses `.opj` bytes with the raw `.opj` framing.
+    pub fn parse(bytes: &[u8]) -> Result<Opj> {
+        Ok(Opj {
+            records: RecordFile::parse(bytes)?,
+        })
+    }
+
+    /// Parses bytes with another framing (the seam `.opju` uses).
+    pub fn parse_with(bytes: &[u8], framing: Box<dyn Framing>) -> Result<Opj> {
+        Ok(Opj {
+            records: RecordFile::parse_with(bytes, framing)?,
+        })
+    }
+
+    /// The record tree.
+    pub fn records(&self) -> &RecordFile {
+        &self.records
+    }
+
+    /// Writes the file. Unchanged, this is the input byte for byte.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.records.to_bytes()
+    }
+
+    /// Decodes the project into the model.
+    pub fn project(&self) -> Result<Decoded> {
+        let mut d = Decoder::new(&self.records)?;
+        let project = d.project()?;
+        Ok(Decoded {
+            project,
+            warnings: d.warnings,
+        })
+    }
+
+    /// Replaces the values of one worksheet column and nothing else: only that column's
+    /// dataset (its header row counts and its data block) changes; every other byte of the
+    /// file stays as it was.
+    ///
+    /// Only 8-byte numeric columns can be edited. Text and mixed columns, and any change the
+    /// column's stored layout cannot hold, are refused with [`ErrorKind::Edit`].
+    pub fn set_column(&mut self, target: &ColumnRef, data: &ColumnData) -> Result<()> {
+        let di = {
+            let mut d = Decoder::new(&self.records)?;
+            d.project()?;
+            *d.ds_of_col.get(target).ok_or_else(|| {
+                Error::new(
+                    0,
+                    ErrorKind::Edit(format!(
+                        "no column {} in sheet {:?} of workbook {:?}",
+                        target.column, target.sheet, target.book
+                    )),
+                )
+            })?
+        };
+        let ColumnData::Numeric(values) = data else {
+            return Err(Error::new(
+                0,
+                ErrorKind::Edit("only numeric column data can be written back".into()),
+            ));
+        };
+        let rec = &mut self.records.datasets[di];
+        let info = decode::ds_info(rec, CodePage::default())?;
+        if info.kind != DsKind::Column || info.valuesize != 8 {
+            return Err(Error::new(
+                rec.header.offset,
+                ErrorKind::Edit(format!(
+                    "column is stored with value size {}; only 8-byte numeric columns can be edited",
+                    info.valuesize
+                )),
+            ));
+        }
+        let n = i32::try_from(values.len())
+            .map_err(|_| Error::new(rec.header.offset, ErrorKind::Edit("too many rows".into())))?;
+        let valid = |v: &&f64| v.to_bits() != MISSING.to_bits();
+        let first = values
+            .iter()
+            .position(|v| valid(&v))
+            .map_or(0, |i| i as i32);
+        let last = values
+            .iter()
+            .rposition(|v| valid(&v))
+            .map_or(0, |i| i as i32 + 1);
+        let mut bytes = Vec::with_capacity(values.len() * 8);
+        for v in values {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        let h = &mut rec.header.payload;
+        h[0x19..0x1D].copy_from_slice(&n.to_le_bytes());
+        h[0x1D..0x21].copy_from_slice(&first.to_le_bytes());
+        h[0x21..0x25].copy_from_slice(&last.to_le_bytes());
+        rec.data.payload = bytes;
+        Ok(())
+    }
+}
+
+/// Decodes `.opj` bytes into a project (and what was left out).
+pub fn read_project(bytes: &[u8]) -> Result<Decoded> {
+    Opj::parse(bytes)?.project()
+}

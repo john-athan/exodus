@@ -1,26 +1,25 @@
 # ordinate
 
-One sentence saying what this is and who it is for.
+A fast native app for scientific plotting and curve fitting that reads and writes Origin
+projects (`.opj`, `.opju`). No dependencies: Rust's standard library and the system's own
+frameworks. Work in progress; macOS first.
 
-## Install
+## What works
+
+- Reading and writing `.opj`, byte-identical for unchanged projects (124 of 124 real files).
+- Fitting and statistics checked against the full NIST StRD reference suite.
+- Graph layout and SVG export; a native macOS drawing layer.
+- `.opju`: the format is being worked out in [`docs/format/opju.md`](docs/format/opju.md).
+
+## What it does not do yet
+
+- Open `.opju` files, edit in a window, or run on Windows and Linux.
+
+## Develop
 
 ```sh
-brew install john-athan/tap/ordinate
+tools/validate.sh            # every check
+tools/validate.sh --corpus   # also require the corpus of real Origin files
 ```
 
-## What it does not do
-
-Every project here says this out loud. The limits are the differentiator, not a
-disclaimer.
-
-## Development
-
-```sh
-tools/validate.sh     # every check CI runs, run locally
-oss check ordinate      # the same thing, through the fleet tool
-oss release ordinate    # cut a release, stopping before the push
-```
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the rules every part keeps.
