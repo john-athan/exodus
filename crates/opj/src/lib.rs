@@ -22,6 +22,7 @@ pub mod fpc;
 pub mod framing;
 mod graph;
 pub mod opju;
+pub mod opju_placement;
 mod opju_project;
 mod opju_strings;
 pub mod opju_tree;
@@ -33,6 +34,7 @@ pub use decode::{Decoded, Warning, parse_version_line};
 pub use error::{Error, ErrorKind, Result};
 pub use framing::{Framing, OpjFraming, OpjuFraming};
 pub use opju::{Opju, OpjuColumn};
+pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, WindowState};
 pub use records::RecordFile;
 
 use decode::{Decoder, DsKind};
@@ -140,10 +142,28 @@ impl Opj {
     }
 }
 
+/// Whether bytes are `.opju`: the first line starts `CPYUA` and, unlike a Unicode `.opj`,
+/// does not end with `#`.
+fn is_opju(bytes: &[u8]) -> bool {
+    let line = &bytes[..bytes.len().min(64)];
+    let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    line.starts_with(b"CPYUA") && !line.ends_with(b"#")
+}
+
+/// Where each window and note of an `.opj` or `.opju` file sat in Origin's MDI area, its
+/// state and its folder (see [`WindowPlacement`]).
+pub fn read_placements(bytes: &[u8]) -> Result<Vec<WindowPlacement>> {
+    if is_opju(bytes) {
+        return Ok(Opju::parse(bytes)?.placements());
+    }
+    Ok(opju_placement::placements_opj(Opj::parse(bytes)?.records()))
+}
+
 /// Decodes `.opj` or `.opju` bytes (told apart by the first line) into a project, and what
 /// was left out.
 pub fn read_project(bytes: &[u8]) -> Result<Decoded> {
-    if bytes.starts_with(b"CPYUA") {
+    if is_opju(bytes) {
         return opju_project::project(&Opju::parse(bytes)?);
     }
     Opj::parse(bytes)?.project()

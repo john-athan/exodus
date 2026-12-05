@@ -38,7 +38,9 @@ walker is `crates/opj/src/opju_tree.rs`; `tools/re/grammar.py` is the same gramm
 bytes. `0xC0..=0xFF`: `(b & 0x3F) + 3` copies of the next byte. Proof: the folder property
 `01 47 c0 11 01 01 9c` expands to `G 11 11 11 01` and 31 zeros, the 36 bytes the `.opj` record
 holds; window headers start `c1 ff` (four `ff`). The earlier reading (`0x80 | k` is `k + 3` zeros
-followed by one count) is wrong and only held for column headers; `framing.rs` still has it.
+followed by one count) only held for column headers, and only while the span length fit one
+byte; `framing.rs` reads the true rule since 2026-12-05 (`80 <varint LL>`, zero runs of at most
+66 in the encoder).
 
 **Raw slots.** A raw record whose length is 128k or 128k + 1 starts with `80` or `81` too
 (`80 54` is a raw record of 10 752 bytes, the window tail of `10056580__..._truncated_and_fit`).
@@ -103,7 +105,8 @@ file (kept, a warning names the offset).
 
 **Columns found without the walk.** `crates/opj/src/opju.rs` also finds column records by
 validating candidates (a token span, a trailer `u64 24`, `'\n'`, a blob that ends in `ce fa`),
-as before the grammar was known: 32 586 records. The walk uses them to resync after a blob
+as before the grammar was known: 32 766 records (180 more than with the old rule, whose
+one-byte span length missed spans of 128 token bytes or more). The walk uses them to resync after a blob
 without a length.
 
 ## As a project
@@ -124,6 +127,27 @@ Public corpus: all 138 files open, with 454 folders, 1 759 workbooks, 3 420 shee
 32 955 columns, 9 matrices (empty), 1 106 graphs (1 507 layers, 6 802 plots) and 16 notes (the
 other 138 note records are the Results Log, which is not a window). 337 windows are not in the
 project tree (`Table1` in `11181663__LocakThickness.opju`); they go to the root folder.
+
+## Window placement
+
+`ordinate_opj::read_placements(bytes)` (`crates/opj/src/opju_placement.rs`) gives, for every
+window and note of an `.opj` or `.opju`, its rectangle, state, hidden flag, title mode, dates
+and folder path. The window header fields are those of `.opj` (liborigin,
+`getWindowProperties`), checked on the corpus:
+
+| Field | Where | Proof |
+|---|---|---|
+| Rectangle | four `i16` at 0x1B: left, top, right, bottom, pixels of the MDI client area | `10056580__..._truncated_and_fit`: 16 workbooks in two columns (left 37 to 62 and 906 to 1121), each about 800 wide and 650 to 715 high; negative tops for windows scrolled above the area |
+| State | low bits of 0x32: `01` minimized, else `02` maximized; the rest is the window type (`50` workbook, `54` and `56` matrix, `10` graph, `18` layout) | .opju: 1 664 normal, 375 minimized, 370 maximized; .opj: 615, 163, 130 |
+| Hidden, title | 0x69: `08` hidden; `01` label, `02` name, neither both | 327 of the 337 windows the project tree does not list are hidden (`Table1` in `11181663__LocakThickness`, a fit report table); 143 hidden windows are listed |
+| Created, modified | `f64` Julian days at 0x73 and 0x7B | all 2 409 .opju and 908 .opj windows: plausible dates, created never after modified (2023-07-07 in `10056580__...`) |
+| Note rectangle and dates | a note header has its own layout: four `i32` at 0, dates at 0x20 and 0x28 | the CIF notes of `13959907__NF_GapRadDam_Data` sit at left 72, 96, 120, 168, 273, 275, each about 240 x 200; 140 of 154 .opju notes carry dates |
+
+What Windows stores for a minimized or maximized window is the rectangle it returns to, not
+the icon or the full area: the maximized `Graph2` of `10056580__...` keeps 144, 144, 1160,
+842. The MDI area's own size is not located (0x23 and 0x25 hold 1920 x 1080 in workbooks, the
+page size in graphs). No z-order field is known (liborigin reads none); the modification date
+is the closest stored order. Note state and hidden flag are not located.
 
 ## Column values
 
@@ -193,12 +217,13 @@ The model gets `Numeric` when no cell is a non-empty text (an empty text is
 text in the corpus is ASCII (49 500 non-empty texts); a text with a byte above `0x7F` is a skip
 until its encoding is seen.
 
-Validation scan result (138 files, 32 586 column records, codec 05 only): 30 982 columns decode, 19 818
-numeric and 11 164 text (51.9 million cells). Left out, with the reason:
+Validation scan result (138 files, 32 766 column records, codec 05 only): 31 157 columns decode,
+19 958 numeric and 11 199 text (51.9 million cells); the canonical encoder reproduces 32 585 of
+the 32 766 stored heads. Left out, with the reason:
 
 | Count | Reason | Seen in |
 |---|---|---|
-| 1 603 | codec byte `04` | `20425941__MDC_fits_set2.opju`, `10056580__..._truncated_and_fit.opju` `Book1_B@4` |
+| 1 608 | codec byte `04` (the project path decodes them, below) | `20425941__MDC_fits_set2.opju`, `10056580__..._truncated_and_fit.opju` `Book1_B@4` |
 | 1 | row count in the blob differs from the header (a false record named `\x01`) | `21494326__Fig5_6_7_8_9_11_12.opju` |
 
 - **Codec 04** (`blob::decode_with`, `opju_strings.rs`): the same items, but a text cell is
@@ -236,7 +261,7 @@ numeric and 11 164 text (51.9 million cells). Left out, with the reason:
 | A table size read from the file drove an allocation: a misread byte took all memory | `tools/re/fpc.py`, 2026-12-05; every size from a file is now bounded first |
 | A raw record of 128k bytes starts with `80` and reads as a token record | window tails, note contents; raw-only slots and a raw retry fix it |
 | The first resync point after a blob without a length can skip datasets | `17853876__Figure_4_IOP_origin_flie.opju`; the nearest landing point wins |
-| `tools/re/span.py`, `tokens.py`, `walk_opju.py`, `scan_records.py`, `survey_records.py`, `items.py` use the old token rule | use `grammar.py` |
+| Research scripts built on the old token rule | deleted 2026-12-05 (`span.py`, `tokens.py`, `walk_opju.py`, `scan_records.py`, `survey_records.py`, `items.py`, `span_ends.py`); `expand.py` fixed; use `grammar.py` |
 
 Walker bounds (crafted tests in `opju_tree.rs` and `opju_strings.rs`): a token or LZ4 record
 expands to at most 64 MiB, an LZ4 size above 255 times its input is refused before any

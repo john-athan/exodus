@@ -1,10 +1,11 @@
-"""Expand the zero-run encoded records of an .opju.
+"""Expand the token-coded records of an .opju.
 
-Encoding (worked out against the .opj column header, see docs/format/opju.md):
-  n < 0x80            n literal bytes follow
-  0x80 | k, n         k + 3 zero bytes, then n literal bytes
-A record is framed as 80 <LL> <tokens>; the first record after the global header in nearly
-every corpus file is a column header.
+Tokens (docs/format/opju.md; the same rule as crates/opj/src/opju_tree.rs and grammar.py):
+  0x00-0x7f   that many literal bytes follow
+  0x80-0xbf   (b & 0x3f) + 3 zero bytes
+  0xc0-0xff   (b & 0x3f) + 3 copies of the next byte
+A record is framed as 80 <varint LL> <tokens>; the first record after the global header in
+nearly every corpus file is a column header (its LL fits one byte there).
 
 Usage:
   python3 -I expand.py <file.opju>                  check the first record of one file
@@ -21,12 +22,15 @@ def expand(data, pos, want):
     out = bytearray()
     while len(out) < want:
         c = data[pos]
-        if c & 0x80:
-            out += bytes((c & 0x7F) + 3)
+        pos += 1
+        if c < 0x80:
+            out += data[pos:pos + c]
+            pos += c
+        elif c < 0xC0:
+            out += bytes((c & 0x3F) + 3)
+        else:
+            out += bytes([data[pos]]) * ((c & 0x3F) + 3)
             pos += 1
-        n = data[pos]
-        out += data[pos + 1:pos + 1 + n]
-        pos += 1 + n
     return bytes(out), pos
 
 

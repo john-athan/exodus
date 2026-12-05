@@ -105,6 +105,32 @@ fn dump_one_file() {
                 }
             }
         }
+        if std::env::var_os("ORDINATE_DUMP_WHDR").is_some() {
+            for n in &t.notes {
+                eprintln!(
+                    "nhdr {:20} {}",
+                    String::from_utf8_lossy(&n.label),
+                    n.header
+                        .payload
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+            for w in &t.windows {
+                let h = &w.header.payload;
+                eprintln!(
+                    "whdr {:14} {}",
+                    name(h, 2),
+                    h[0x18..0x80.min(h.len())]
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+        }
         for (i, w) in t.windows.iter().enumerate() {
             let ids: Vec<u16> = w
                 .layers
@@ -485,4 +511,195 @@ fn proving_files_decode_as_documented() {
     let mut c = BTreeMap::new();
     count(&d.project.root, &mut c);
     assert!(c.get("notes").copied().unwrap_or(0) >= 7, "{c:?}");
+}
+
+/// `ORDINATE_SURVEY_WIN=<hex offsets>`: the values of window header bytes across the corpus.
+#[test]
+fn survey_window_bytes() {
+    let Some(dir) = corpus_dir() else { return };
+    let Ok(offs) = std::env::var("ORDINATE_SURVEY_WIN") else {
+        return;
+    };
+    let offs: Vec<usize> = offs
+        .split(',')
+        .map(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).unwrap())
+        .collect();
+    let mut tally: BTreeMap<(usize, u8), (usize, String)> = BTreeMap::new();
+    for p in opju_files(&dir) {
+        let b = std::fs::read(&p).unwrap();
+        let o = Opju::parse(&b).unwrap();
+        let f = p.file_name().unwrap().to_string_lossy().to_string();
+        for w in &o.tree().windows {
+            let h = &w.header.payload;
+            let n: String = String::from_utf8_lossy(&h[2..27])
+                .split('\0')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            for &at in &offs {
+                if let Some(&v) = h.get(at) {
+                    tally.entry((at, v)).or_insert((0, format!("{f} {n}"))).0 += 1;
+                }
+            }
+        }
+    }
+    for ((at, v), (n, e)) in tally {
+        eprintln!("{at:#x} = {v:02x}: {n:5}  (e.g. {e})");
+    }
+}
+
+fn all_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for d in [dir.to_path_buf(), dir.join("reader-tests")] {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| {
+                    x.eq_ignore_ascii_case("opju") || x.eq_ignore_ascii_case("opj")
+                }) {
+                    v.push(p);
+                }
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+/// Window placement over both formats: the state bits, the hidden flag against the project
+/// tree, the rectangles and the dates.
+#[test]
+fn window_placement_over_the_corpus() {
+    use ordinate_opj::{PlacedKind, WindowState};
+    let Some(dir) = corpus_dir() else { return };
+    let mut t: BTreeMap<String, usize> = BTreeMap::new();
+    let mut example: BTreeMap<String, String> = BTreeMap::new();
+    let show = std::env::var("ORDINATE_SHOW_PLACEMENT").ok();
+    for p in all_files(&dir) {
+        let b = std::fs::read(&p).unwrap();
+        let f = p.file_name().unwrap().to_string_lossy().to_string();
+        let ext = if f.ends_with(".opju") { "opju" } else { "opj" };
+        let Ok(pl) = ordinate_opj::read_placements(&b) else {
+            *t.entry(format!("{ext} unreadable")).or_default() += 1;
+            continue;
+        };
+        let has_tree = pl.iter().any(|x| !x.folder.is_empty());
+        for x in &pl {
+            if show.as_deref().is_some_and(|s| f.contains(s)) {
+                eprintln!("{f}: {x:?}");
+            }
+            let mut add = |k: String| {
+                example
+                    .entry(k.clone())
+                    .or_insert_with(|| format!("{f} {}", x.name));
+                *t.entry(k).or_default() += 1;
+            };
+            let kind = if x.kind == PlacedKind::Note {
+                "note"
+            } else {
+                "window"
+            };
+            add(format!("{ext} {kind} {:?}", x.state));
+            if x.kind == PlacedKind::Window && has_tree {
+                add(format!(
+                    "{ext} hidden={} in_tree={}",
+                    x.hidden,
+                    !x.folder.is_empty()
+                ));
+            }
+            let r = x.rect;
+            if x.kind == PlacedKind::Window && (r.right <= r.left || r.bottom <= r.top) {
+                add(format!("{ext} empty rect {:?}", x.state));
+            }
+            match (x.created, x.modified) {
+                (Some(c), Some(m)) if c <= m + 1e-6 => {
+                    add(format!("{ext} {kind} created <= modified"))
+                }
+                (Some(_), Some(_)) => add(format!("{ext} {kind} created > modified")),
+                _ => add(format!("{ext} {kind} no dates")),
+            }
+            if x.state == WindowState::Maximized {
+                assert!(x.kind == PlacedKind::Window);
+            }
+            if x.kind == PlacedKind::Window {
+                let (c, m) = (
+                    x.created.expect("window date"),
+                    x.modified.expect("window date"),
+                );
+                assert!(c <= m + 1e-6, "{f} {}", x.name);
+            }
+        }
+    }
+    for (k, n) in &t {
+        eprintln!(
+            "{n:6} {k}  (e.g. {})",
+            example.get(k).map_or("", String::as_str)
+        );
+    }
+}
+
+/// Placement facts of `docs/format/opju.md`, on the files that show them.
+#[test]
+fn window_placement_on_proving_files() {
+    use ordinate_opj::{PixelRect, PlacedKind, WindowState};
+    let Some(dir) = corpus_dir() else { return };
+    let read =
+        |n: &str| ordinate_opj::read_placements(&std::fs::read(dir.join(n)).unwrap()).unwrap();
+    let pl = read("10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit.opju");
+    let get = |n: &str| pl.iter().find(|p| p.name == n).unwrap();
+    let g2 = get("Graph2");
+    assert_eq!(g2.state, WindowState::Maximized);
+    assert!(g2.hidden);
+    assert_eq!(
+        g2.rect,
+        PixelRect {
+            left: 144,
+            top: 144,
+            right: 1160,
+            bottom: 842
+        }
+    );
+    assert_eq!(get("Graph1").state, WindowState::Minimized);
+    let b1 = get("Book1");
+    assert_eq!((b1.state, b1.hidden), (WindowState::Normal, false));
+    assert_eq!(
+        b1.rect,
+        PixelRect {
+            left: 40,
+            top: -528,
+            right: 846,
+            bottom: 126
+        }
+    );
+    assert_eq!(
+        b1.folder,
+        ["Gtf2b Pdpr Prpf19-2 Tm data truncated and fit", "Gtf2b"]
+    );
+    // 2023-07-07 in Julian days, created before modified.
+    let (c, m) = (b1.created.unwrap(), b1.modified.unwrap());
+    assert!((2_460_132.5..2_460_133.5).contains(&m), "{m}");
+    assert!(c <= m);
+    // A hidden window the project tree does not list.
+    let pl = read("11181663__LocakThickness.opju");
+    let t1 = pl.iter().find(|p| p.name == "Table1").unwrap();
+    assert!(t1.hidden && t1.folder.is_empty());
+    // Notes: their own header layout.
+    let pl = read("13959907__NF_GapRadDam_Data.opju");
+    let n = pl
+        .iter()
+        .find(|p| p.kind == PlacedKind::Note && p.name.starts_with("Ir_3s_89MGy"))
+        .unwrap();
+    assert_eq!(
+        n.rect,
+        PixelRect {
+            left: 168,
+            top: 168,
+            right: 408,
+            bottom: 368
+        }
+    );
+    assert!(n.created.is_some());
+    // An .opj through the same function.
+    let pl = read("reader-tests/labplot__origin8_test_tree_import.opj");
+    assert!(pl.iter().any(|p| p.folder.len() > 1), "{pl:?}");
 }

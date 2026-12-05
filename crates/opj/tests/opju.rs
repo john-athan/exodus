@@ -347,7 +347,9 @@ fn column_record(blob: &[u8], announced_len: u64, rows: u32) -> Vec<u8> {
     let mut tokens = vec![0x7F];
     tokens.extend_from_slice(&header);
     tokens.push(0x80 | 29);
-    let mut v = vec![0x80, tokens.len() as u8];
+    // `80 <varint LL>`: 129 tokens take two bytes.
+    let ll = tokens.len();
+    let mut v = vec![0x80, (ll as u8 & 0x7F) | 0x80, (ll >> 7) as u8];
     v.extend_from_slice(&tokens);
     v.push(24);
     v.extend_from_slice(&24u64.to_le_bytes());

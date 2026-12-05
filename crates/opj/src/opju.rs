@@ -268,6 +268,11 @@ impl Opju {
         &self.tree
     }
 
+    /// Where each window and note sat in Origin's MDI area, its state and its folder.
+    pub fn placements(&self) -> Vec<crate::opju_placement::WindowPlacement> {
+        crate::opju_placement::placements(&self.tree)
+    }
+
     /// Every column record found, in file order.
     pub fn columns(&self) -> &[OpjuColumn] {
         &self.columns
@@ -315,7 +320,7 @@ fn candidate(block: &[u8], pos: usize, base: usize, budget: usize) -> Option<Can
     if block.get(pos + 1).is_none() || block[pos] != 0x80 {
         return None;
     }
-    let (header, trailer, after) = read_record(block, pos + 2).ok()?;
+    let (header, trailer, after) = read_record(block, pos).ok()?;
     if header.len() < MIN_HEADER {
         return None;
     }
@@ -403,7 +408,9 @@ mod tests {
             let mut tokens = vec![0x7F];
             tokens.extend_from_slice(&header);
             tokens.push(0x80 | 29);
-            block.extend([0x80, tokens.len() as u8]);
+            // `80 <varint LL>`: 129 tokens take two bytes.
+            let ll = tokens.len();
+            block.extend([0x80, (ll as u8 & 0x7F) | 0x80, (ll >> 7) as u8]);
             block.extend_from_slice(&tokens);
             block.push(24);
             block.extend_from_slice(&24u64.to_le_bytes());
