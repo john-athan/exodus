@@ -1,0 +1,16 @@
+[package]
+name = "ordinate-platform-mac"
+version = "0.1.0"
+description = "macOS platform layer of ordinate: window, input, CoreGraphics and CoreText drawing of a scene"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ordinate-scene = { path = "../scene" }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

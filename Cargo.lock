@@ -25,5 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordinate-plot"
+version = "0.1.0"
+dependencies = [
+ "ordinate-model",
+ "ordinate-scene",
+]
+
+[[package]]
 name = "ordinate-scene"
 version = "0.1.0"

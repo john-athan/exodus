@@ -38,16 +38,28 @@ file it was seen in.
 - The blob length was checked in `15130472__Figure4_c_.opju` (81 and 80 bytes). If the
   checksum can be identified, it proves any value decoding right or wrong.
 
-## Column values
+## Column values: FPC
 
-- `05 1d ff ff 1d` is a general object tag, not a compressor header: `05 1d ff ff 1d 01 <u8>
-  <len> 'cell://...'` carries strings, `05 1d ff ff 1d 00 <u8> 0c <control> <double> ...`
-  carries numbers. Only 11 numeric blobs of that kind exist in the whole corpus, so most column
-  values are stored some other way. Open.
-- In those blobs the **first value is a literal little-endian double** (127.266 and 1.349 in
-  `15130472__Figure4_c_.opju`, 88.93 in `20592622__Lead_Removal_Studies.opju`); the rest is
-  bit-packed at about 2.7 bytes per value. Ruled out: deflate, zlib, LZ4 block, LZF, and
-  Gorilla XOR coding (MSB and LSB bit order, 5 and 6 leading-zero bits).
+The value blob after a column header holds the values **compressed with FPC** (Burtscher and
+Ratanaworabhan, "FPC: A High-Speed Compressor for Double-Precision Floating-Point Data", IEEE
+Transactions on Computers 58(1), 2009). Proven on `15485514__Abs_Spectrum_of_LAB_...opju`: a
+wavelength column 190 to 1100 nm decodes to exactly those 911 doubles and ends exactly at the
+blob's `ce fa` end marker. Decoder: `tools/re/fpc.py`.
+
+- Per value a 4-bit code: bit 3 picks the predictor (0 FCM, 1 DFCM), bits 0 to 2 the number of
+  stored residual bytes (0, 1, 2, 3, 5, 6, 7, 8). Two codes per byte, the first value in the
+  low nibble, then the residual bytes of both, little-endian. Residual = value XOR prediction.
+- Hash updates as in the paper: `fhash = ((fhash << 6) ^ (val >> 48)) & mask`,
+  `dhash = ((dhash << 2) ^ (stride >> 40)) & mask`, table size `2^level`, level 12.
+- Blob layout so far: `05 <varint rows>`, then segments `<u16 flag> <varint count> <u8 kind>
+  <varint k> [payload]`, then `ce fa`. Kind 0: `<u8 level>` + FPC stream of `count` values.
+  Kind 1: `count` empty cells. `ff ff` is the flag of plain cells; `k` is `2*count-1` (kind 0)
+  or `2*count` (kind 1), meaning unknown.
+- 81 of 101 corpus files with a standard first column decode completely (all rows, finite).
+  Open variants: a `01 00 00` prefix before the first flag, 8-byte cells with no flag
+  (`05 07 0d 0c ...`), codec `04` (looks like integers or text), and blobs where the level
+  byte is not where expected.
+- `05 1d ff ff 1d ...` seen earlier is this same layout (29 rows), not an object tag.
 
 ## Traps already seen
 
@@ -56,3 +68,4 @@ file it was seen in.
 | Version in the header with a decimal comma | 22 of 266 corpus files |
 | Strings in a Windows code page, not UTF-8 (`Glättungsfaktor` as one byte for `ä`) | XML after the block, German project |
 | The zlib streams in a file are the PNG preview, not project data | every `.opju` |
+| A table size read from the file drove an allocation: a misread byte took all memory | `tools/re/fpc.py`, 2026-12-05; every size from a file is now bounded first |
