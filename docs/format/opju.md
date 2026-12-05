@@ -53,13 +53,16 @@ blob's `ce fa` end marker. Decoder: `tools/re/fpc.py`.
   `dhash = ((dhash << 2) ^ (stride >> 40)) & mask`, table size `2^level`, level 12.
 - Blob layout so far: `05 <varint rows>`, then segments `<u16 flag> <varint count> <u8 kind>
   <varint k> [payload]`, then `ce fa`. Kind 0: `<u8 level>` + FPC stream of `count` values.
-  Kind 1: `count` empty cells. `ff ff` is the flag of plain cells; `k` is `2*count-1` (kind 0)
-  or `2*count` (kind 1), meaning unknown.
+  Kind 1 with nothing after `k`: `count` empty cells (seen at the end of
+  `10715905__Fig2b.opju`). But kind 1 can also carry payload: `05 1d ff ff 1d 01 05 22
+  'cell://Summary.R1...'` in `20425941__MDC_fits_set2.opju` holds link strings, so kind 1 is
+  not simply "empty". `ff ff` is the flag of plain cells; `k` is `2*count-1` (kind 0) or
+  `2*count` (kind 1), meaning unknown.
 - 81 of 101 corpus files with a standard first column decode completely (all rows, finite).
   Open variants: a `01 00 00` prefix before the first flag, 8-byte cells with no flag
   (`05 07 0d 0c ...`), codec `04` (looks like integers or text), and blobs where the level
   byte is not where expected.
-- `05 1d ff ff 1d ...` seen earlier is this same layout (29 rows), not an object tag.
+- `05 1d ff ff 1d ...` seen earlier is this same layout (29 rows).
 
 ## Traps already seen
 
