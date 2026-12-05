@@ -9,6 +9,11 @@ if [ "${1:-}" = "--corpus" ]; then
   export ORDINATE_REQUIRE_CORPUS=1
 fi
 
+# Platform crates only build on their own OS: elsewhere they are left out, and CI runs this
+# script once per OS so each is checked where it compiles.
+skip=""
+[ "$(uname)" = "Darwin" ] || skip="--exclude ordinate-platform-mac"
+
 fail=0
 step() { printf '\n== %s\n' "$1"; }
 check() { if "$@"; then echo "ok"; else echo "FAILED: $*"; fail=1; fi; }
@@ -17,10 +22,10 @@ step "format"
 check cargo fmt --all --check
 
 step "clippy, all warnings denied"
-check cargo clippy --workspace --all-targets --quiet -- -D warnings
+check cargo clippy --workspace $skip --all-targets --quiet -- -D warnings
 
 step "tests"
-check cargo test --workspace --quiet
+check cargo test --workspace $skip --quiet
 
 step "no dependencies outside the workspace"
 check sh -c 'cargo metadata --format-version 1 --no-deps | python3 -I -c "
