@@ -3,18 +3,22 @@
 
 mod common;
 
-use ordinate_platform_mac::{App, Event, Redraw, Size};
-use ordinate_scene::Scene;
+use ordinate_platform_mac::{App, Event, Frame, Redraw, Size};
 
 struct Demo {
     draws: u32,
 }
 
 impl App for Demo {
-    fn scene(&mut self, size: Size) -> Scene {
+    fn frame(&mut self, size: Size) -> Frame {
         self.draws += 1;
         eprintln!("draw #{} at {} x {}", self.draws, size.width, size.height);
-        common::demo_scene(size.width, size.height)
+        let scene = common::demo_scene(size.width, size.height);
+        // The demo scene is a figure: all of it in the document's fonts.
+        Frame {
+            document: std::iter::once(0..scene.items.len()).collect(),
+            scene,
+        }
     }
 
     fn event(&mut self, event: Event) -> Redraw {

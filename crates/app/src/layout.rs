@@ -245,9 +245,159 @@ impl Grid {
     }
 }
 
+/// A place in the axis inspector a refusal can be shown under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Field(crate::edit::Field),
+    Scale,
+}
+
+/// Inset of the inspector's content.
+pub const INSPECTOR_PAD: f64 = 16.0;
+/// Height of the AXIS caption and title above the fields.
+pub const HEADING_H: f64 = 48.0;
+pub const FIELD_H: f64 = 30.0;
+/// A field's label sits this far above its box.
+pub const FIELD_LABEL: f64 = 16.0;
+pub const NOTE_LINE: f64 = 15.0;
+
+/// The boxes of the axis inspector: shared by drawing and clicking.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisPanel {
+    pub from: Rect,
+    pub to: Rect,
+    pub scale: Rect,
+    pub step: Rect,
+    pub minor: Rect,
+    pub title: Rect,
+    /// Where a refusal is written, under the row of its slot.
+    pub note: Option<Rect>,
+    /// First free y below the title field.
+    pub bottom: f64,
+}
+
+impl AxisPanel {
+    pub fn field(&self, f: crate::edit::Field) -> Rect {
+        use crate::edit::Field;
+        match f {
+            Field::From => self.from,
+            Field::To => self.to,
+            Field::MajorStep => self.step,
+            Field::MinorTicks => self.minor,
+            Field::Title => self.title,
+        }
+    }
+
+    /// The field box under `p`.
+    pub fn field_at(&self, p: Point) -> Option<crate::edit::Field> {
+        use crate::edit::Field;
+        [
+            Field::From,
+            Field::To,
+            Field::MajorStep,
+            Field::MinorTicks,
+            Field::Title,
+        ]
+        .into_iter()
+        .find(|&f| contains(self.field(f), p))
+    }
+}
+
+/// The axis inspector in `ins`, with `note_lines` lines of refusal under the row of `note`.
+pub fn axis_panel(ins: Rect, note: Option<Slot>, note_lines: usize) -> AxisPanel {
+    use crate::edit::Field;
+    let x = ins.x + INSPECTOR_PAD;
+    let w = ins.width - 2.0 * INSPECTOR_PAD;
+    let half = ((w - 10.0) / 2.0).floor();
+    let mut y = ins.y + INSPECTOR_PAD + HEADING_H;
+    let mut note_rect = None;
+    let note_h = note_lines.max(1) as f64 * NOTE_LINE + 6.0;
+    let mut row_end = |y: &mut f64, slots: &[Slot]| {
+        if let Some(n) = note
+            && slots.contains(&n)
+        {
+            note_rect = Some(Rect {
+                x,
+                y: *y - 4.0,
+                width: w,
+                height: note_h,
+            });
+            *y += note_h;
+        }
+    };
+    let boxed = |x: f64, y: f64, w: f64| Rect {
+        x,
+        y: y + FIELD_LABEL,
+        width: w,
+        height: FIELD_H,
+    };
+    let from = boxed(x, y, half);
+    let to = boxed(x + w - half, y, half);
+    y += FIELD_LABEL + FIELD_H + 12.0;
+    row_end(&mut y, &[Slot::Field(Field::From), Slot::Field(Field::To)]);
+    let scale = Rect {
+        x,
+        y,
+        width: w,
+        height: FIELD_H,
+    };
+    y += FIELD_H + 14.0;
+    row_end(&mut y, &[Slot::Scale]);
+    let step = boxed(x, y, half);
+    let minor = boxed(x + w - half, y, half);
+    y += FIELD_LABEL + FIELD_H + 12.0;
+    row_end(
+        &mut y,
+        &[
+            Slot::Field(Field::MajorStep),
+            Slot::Field(Field::MinorTicks),
+        ],
+    );
+    let title = boxed(x, y, w);
+    y += FIELD_LABEL + FIELD_H + 12.0;
+    row_end(&mut y, &[Slot::Field(Field::Title)]);
+    AxisPanel {
+        from,
+        to,
+        scale,
+        step,
+        minor,
+        title,
+        note: note_rect,
+        bottom: y,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_pushes_only_the_rows_below_it() {
+        use crate::edit::Field;
+        let ins = Rect {
+            x: 1140.0,
+            y: 40.0,
+            width: 300.0,
+            height: 800.0,
+        };
+        let plain = axis_panel(ins, None, 0);
+        assert_eq!(plain.from.y, 40.0 + 16.0 + 48.0 + 16.0);
+        assert_eq!(plain.to.x + plain.to.width, 1440.0 - 16.0);
+        assert!(plain.note.is_none());
+        let noted = axis_panel(ins, Some(Slot::Field(Field::From)), 2);
+        assert_eq!(noted.from, plain.from);
+        let note = noted.note.unwrap();
+        assert!(note.y >= plain.from.y + plain.from.height);
+        assert!(noted.scale.y >= note.y + note.height);
+        assert_eq!(noted.scale.y - plain.scale.y, 2.0 * NOTE_LINE + 6.0);
+        let p = Point {
+            x: noted.title.x + 5.0,
+            y: noted.title.y + 5.0,
+        };
+        assert_eq!(noted.field_at(p), Some(Field::Title));
+        assert_eq!(plain.field_at(Point { x: 0.0, y: 0.0 }), None);
+    }
 
     #[test]
     fn the_window_is_cut_like_the_mockup() {

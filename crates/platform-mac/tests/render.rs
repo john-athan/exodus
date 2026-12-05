@@ -1,6 +1,8 @@
 //! Renders scenes offscreen and checks pixels.
 
-use ordinate_platform_mac::{CoreTextMetrics, Error, Image, render_png, render_rgba};
+use ordinate_platform_mac::{
+    CoreTextMetrics, Error, Frame, Image, render_frame_png, render_png, render_rgba,
+};
 use ordinate_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Shift,
     Stroke, TextMetrics, TextRun, VAlign,
@@ -532,4 +534,39 @@ fn a_transparent_background_stays_transparent() {
     let img = render_rgba(&s, 1.0).unwrap();
     assert_eq!(img.pixel(8, 8)[3], 0);
     assert_eq!(img.pixel(2, 2), [255, 0, 0, 255]);
+}
+
+#[test]
+fn interface_text_uses_the_system_font_and_figures_keep_theirs() {
+    let doc = CoreTextMetrics::new();
+    let ui = CoreTextMetrics::interface();
+    let r = run("Wavenumber 1234567890", 13.0);
+    let (wd, wu) = (doc.width(&r), ui.width(&r));
+    assert!(wd > 50.0 && wu > 50.0);
+    // Helvetica and the system font set the same words to different widths.
+    assert!((wd - wu).abs() > 0.5, "document {wd} vs interface {wu}");
+    let bold = TextRun {
+        bold: true,
+        ..r.clone()
+    };
+    assert!(ui.width(&bold) > wu);
+    let mono = TextRun {
+        family: FontFamily::Mono,
+        ..run("0000", 12.0)
+    };
+    let ones = TextRun {
+        text: "1111".into(),
+        ..mono.clone()
+    };
+    assert_eq!(ui.width(&mono), ui.width(&ones));
+    // A frame draws its document range with document fonts: the same text, two widths.
+    let item = |y: f64| text_item(p(4.0, y), vec![r.clone()], HAlign::Left, VAlign::Top, 0.0);
+    let frame = Frame {
+        scene: scene(300.0, 60.0, vec![item(4.0), item(30.0)]),
+        document: std::iter::once(1..2).collect(),
+    };
+    let png = render_frame_png(&frame, 1.0).unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(frame.fonts_of(0), ordinate_platform_mac::Fonts::Interface);
+    assert_eq!(frame.fonts_of(1), ordinate_platform_mac::Fonts::Document);
 }

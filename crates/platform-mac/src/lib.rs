@@ -14,11 +14,10 @@ mod ffi;
 mod render;
 mod text;
 
-use ordinate_scene::Scene;
 use std::fmt;
 
-pub use app::{App, Appearance, Event, Modifiers, MouseButton, Redraw, Size};
-pub use render::{Image, render_png, render_rgba};
+pub use app::{App, Appearance, Cursor, Event, Fonts, Frame, Modifiers, MouseButton, Redraw, Size};
+pub use render::{Image, render_frame_png, render_png, render_rgba};
 pub use text::CoreTextMetrics;
 
 #[derive(Debug)]
@@ -53,28 +52,37 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-struct Adapter<A: App>(A);
+struct Adapter<A: App> {
+    app: A,
+    cursor: Cursor,
+}
 
 impl<A: App> ffi::Host for Adapter<A> {
     fn title(&self) -> String {
-        self.0.title()
+        self.app.title()
     }
     fn initial_size(&self) -> Size {
-        self.0.initial_size()
+        self.app.initial_size()
     }
     fn draw(&mut self, ctx: &ffi::Context<'_>, size: Size) {
-        let scene: Scene = self.0.scene(size);
+        let frame = self.app.frame(size);
         // AppKit's context is y up and in points; flip once so the scene's y runs down.
         ctx.save();
         ctx.translate(0.0, size.height);
         ctx.scale(1.0, -1.0);
-        if let Err(e) = draw::draw_items(&scene, ctx, size) {
+        if let Err(e) = draw::draw_frame(&frame, ctx, size) {
             eprintln!("ordinate: cannot draw scene: {e}");
         }
         ctx.restore();
     }
     fn event(&mut self, event: Event) -> bool {
-        self.0.event(event) == Redraw::Yes
+        let redraw = self.app.event(event) == Redraw::Yes;
+        let c = self.app.cursor();
+        if c != self.cursor {
+            self.cursor = c;
+            ffi::set_cursor(c);
+        }
+        redraw
     }
 }
 
@@ -82,7 +90,10 @@ impl<A: App> ffi::Host for Adapter<A> {
 /// main thread. Cmd-Q or closing the last window ends the process, so this does not return in
 /// practice.
 pub fn run(app: impl App + 'static) -> Result<(), Error> {
-    ffi::run(Box::new(Adapter(app)))
+    ffi::run(Box::new(Adapter {
+        app,
+        cursor: Cursor::Arrow,
+    }))
 }
 
 /// Makes the process quit `seconds` after the loop starts. For demos and checks that must not

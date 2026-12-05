@@ -93,6 +93,7 @@ unsafe extern "C" {}
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
+    fn CFRetain(cf: *const c_void) -> *const c_void;
     fn CFStringCreateWithBytes(
         alloc: *const c_void,
         bytes: *const u8,
@@ -175,6 +176,18 @@ unsafe extern "C" {
     static kCTForegroundColorFromContextAttributeName: *const c_void;
     fn CTFontCreateWithName(name: *const c_void, size: f64, matrix: *const c_void)
     -> *const c_void;
+    fn CTFontCreateUIFontForLanguage(
+        ui_type: u32,
+        size: f64,
+        language: *const c_void,
+    ) -> *const c_void;
+    fn CTFontCreateCopyWithSymbolicTraits(
+        font: *const c_void,
+        size: f64,
+        matrix: *const c_void,
+        value: u32,
+        mask: u32,
+    ) -> *const c_void;
     fn CTFontGetUnderlinePosition(font: *const c_void) -> f64;
     fn CTFontGetUnderlineThickness(font: *const c_void) -> f64;
     fn CTLineCreateWithAttributedString(string: *const c_void) -> *const c_void;
@@ -200,6 +213,12 @@ unsafe extern "C" {
 }
 
 const kCFStringEncodingUTF8: u32 = 0x0800_0100;
+const kCTFontUIFontSystem: u32 = 2;
+const kCTFontUIFontUserFixedPitch: u32 = 1;
+const kCTFontItalicTrait: u32 = 1;
+/// NSFontWeightRegular and NSFontWeightSemibold.
+const WEIGHT_REGULAR: f64 = 0.0;
+const WEIGHT_SEMIBOLD: f64 = 0.3;
 const kCGImageAlphaPremultipliedLast: u32 = 1;
 
 // ---------------------------------------------------------------------------------------------
@@ -483,6 +502,25 @@ impl Bitmap {
 
 pub struct Font(Cf);
 
+impl Clone for Font {
+    fn clone(&self) -> Font {
+        // SAFETY: the font is live; the extra retain count is owned by the new `Cf`.
+        let p = unsafe { CFRetain(self.0.ptr()) };
+        Font(Cf(
+            NonNull::new(p.cast_mut()).expect("CFRetain returns its argument")
+        ))
+    }
+}
+
+/// Which face of the system's interface fonts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiFace {
+    /// The system UI font (SF Pro on current macOS).
+    Text,
+    /// The system monospaced font (SF Mono), for numbers in grids.
+    Mono,
+}
+
 impl Font {
     /// `name` is a PostScript name such as `Helvetica-Bold`. CoreText substitutes a default face
     /// for an unknown name, so this fails only when it is out of memory.
@@ -640,6 +678,79 @@ fn ns_string(s: Id) -> String {
         } else {
             CStr::from_ptr(p).to_string_lossy().into_owned()
         }
+    }
+}
+
+impl Font {
+    /// The macOS interface font: `systemFontOfSize:weight:` or its monospaced sibling, in
+    /// semibold when `bold`, slanted when `italic`. Falls back to
+    /// `CTFontCreateUIFontForLanguage` when AppKit gives no font.
+    pub fn interface(face: UiFace, size: f64, bold: bool, italic: bool) -> Result<Font, Error> {
+        let weight = if bold {
+            WEIGHT_SEMIBOLD
+        } else {
+            WEIGHT_REGULAR
+        };
+        // SAFETY: NSFont's class methods take a CGFloat size and an NSFontWeight (CGFloat) and
+        // return an autoreleased NSFont, which is toll-free bridged to CTFont. The pool drains
+        // only after CFRetain gave us our own count.
+        let ns = unsafe {
+            let pool = msg!(Id, class("NSAutoreleasePool\0"), "new");
+            let f = match face {
+                UiFace::Text => msg!(
+                    Id,
+                    class("NSFont\0"),
+                    "systemFontOfSize:weight:",
+                    f64 => size,
+                    f64 => weight
+                ),
+                UiFace::Mono => msg!(
+                    Id,
+                    class("NSFont\0"),
+                    "monospacedSystemFontOfSize:weight:",
+                    f64 => size,
+                    f64 => weight
+                ),
+            };
+            let owned = if f.is_null() {
+                ptr::null()
+            } else {
+                CFRetain(f.cast_const())
+            };
+            msg!((), pool, "drain");
+            owned
+        };
+        let base = match Cf::own(ns, "NSFont systemFontOfSize:weight:") {
+            Ok(f) => f,
+            Err(_) => {
+                let kind = match face {
+                    UiFace::Text => kCTFontUIFontSystem,
+                    UiFace::Mono => kCTFontUIFontUserFixedPitch,
+                };
+                // SAFETY: a documented UI font type, a plain size and a null language.
+                Cf::own(
+                    unsafe { CTFontCreateUIFontForLanguage(kind, size, ptr::null()) },
+                    "CTFontCreateUIFontForLanguage",
+                )?
+            }
+        };
+        if !italic {
+            return Ok(Font(base));
+        }
+        // SAFETY: `base` is live; the call returns a new font or null when the family has no
+        // slanted face, in which case the upright one is kept.
+        let slanted = unsafe {
+            CTFontCreateCopyWithSymbolicTraits(
+                base.ptr(),
+                0.0,
+                ptr::null(),
+                kCTFontItalicTrait,
+                kCTFontItalicTrait,
+            )
+        };
+        Ok(Font(
+            Cf::own(slanted, "CTFontCreateCopyWithSymbolicTraits").unwrap_or(base),
+        ))
     }
 }
 
@@ -937,6 +1048,32 @@ fn make_delegate_class() -> Class {
         unsafe { objc_registerClassPair(cls) };
     }
     cls
+}
+
+/// The pointer shapes AppKit offers that the application asks for.
+pub fn set_cursor(c: crate::app::Cursor) {
+    use crate::app::Cursor;
+    let name: &'static str = match c {
+        Cursor::Arrow => "arrowCursor\0",
+        Cursor::PointingHand => "pointingHandCursor\0",
+        Cursor::OpenHand => "openHandCursor\0",
+        Cursor::ClosedHand => "closedHandCursor\0",
+        Cursor::IBeam => "IBeamCursor\0",
+        Cursor::ResizeLeftRight => "resizeLeftRightCursor\0",
+        Cursor::ResizeUpDown => "resizeUpDownCursor\0",
+        Cursor::Crosshair => "crosshairCursor\0",
+    };
+    // SAFETY: each name is a class method of NSCursor that returns a shared cursor (never
+    // nil); `set` takes no arguments. Called on the main thread from an event callback.
+    unsafe {
+        let f = std::mem::transmute::<unsafe extern "C" fn(), unsafe extern "C" fn(Id, Sel) -> Id>(
+            objc_msgSend,
+        );
+        let cur = f(class("NSCursor\0"), sel(name));
+        if !cur.is_null() {
+            msg!((), cur, "set");
+        }
+    }
 }
 
 fn shared_app() -> Id {

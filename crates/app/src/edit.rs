@@ -1,0 +1,580 @@
+//! Editing axes: what an input means, whether it is allowed, and the commands that carry it out
+//! on an undo stack. Pure: no drawing, no window. The view turns clicks and keys into calls here.
+//!
+//! A command stores every axis it touches before and after, so undo and redo are plain
+//! assignments and a linked edit over several graphs is one step.
+
+use crate::figure::AxisKind;
+use crate::table::number;
+use ordinate_model::{Axis, Scale};
+use ordinate_plot::{AxisMap, transform};
+use std::collections::BTreeSet;
+
+/// One axis of one layer of the graph shown by tree row `graph`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AxisId {
+    pub graph: usize,
+    pub layer: usize,
+    pub kind: AxisKind,
+}
+
+/// The editable fields of the axis inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    From,
+    To,
+    MajorStep,
+    MinorTicks,
+    Title,
+}
+
+impl Field {
+    /// The field Tab moves to.
+    pub fn next(self) -> Field {
+        match self {
+            Field::From => Field::To,
+            Field::To => Field::MajorStep,
+            Field::MajorStep => Field::MinorTicks,
+            Field::MinorTicks => Field::Title,
+            Field::Title => Field::From,
+        }
+    }
+
+    pub fn prev(self) -> Field {
+        match self {
+            Field::From => Field::Title,
+            Field::To => Field::From,
+            Field::MajorStep => Field::To,
+            Field::MinorTicks => Field::MajorStep,
+            Field::Title => Field::MinorTicks,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub axis: AxisId,
+    pub before: Axis,
+    pub after: Axis,
+}
+
+/// One undoable step: every axis it changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    /// What the step did, for the status bar ("Undo X range").
+    pub label: String,
+    pub changes: Vec<Change>,
+}
+
+impl Command {
+    /// The graphs (tree rows) the command touches, each once.
+    pub fn graphs(&self) -> Vec<usize> {
+        let set: BTreeSet<usize> = self.changes.iter().map(|c| c.axis.graph).collect();
+        set.into_iter().collect()
+    }
+}
+
+/// Where axes are read. The view implements it over the open project; tests over a map.
+pub trait AxisRead {
+    fn axis(&self, id: AxisId) -> Option<&Axis>;
+    /// Number of layers of the graph at tree row `graph` (0 when it is not a graph).
+    fn layers(&self, graph: usize) -> usize;
+}
+
+/// Where axes are changed.
+pub trait AxisStore: AxisRead {
+    fn axis_mut(&mut self, id: AxisId) -> Option<&mut Axis>;
+}
+
+/// Sets every axis of `cmd` to its `after` (or, undoing, its `before`) value.
+pub fn apply(store: &mut dyn AxisStore, cmd: &Command, forward: bool) {
+    let changes: Box<dyn Iterator<Item = &Change>> = if forward {
+        Box::new(cmd.changes.iter())
+    } else {
+        Box::new(cmd.changes.iter().rev())
+    };
+    for c in changes {
+        if let Some(a) = store.axis_mut(c.axis) {
+            *a = if forward {
+                c.after.clone()
+            } else {
+                c.before.clone()
+            };
+        }
+    }
+}
+
+/// The undo and redo stacks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+    undo: Vec<Command>,
+    redo: Vec<Command>,
+}
+
+impl History {
+    /// Applies `cmd` and records it; anything undone before can no longer be redone.
+    pub fn run(&mut self, store: &mut dyn AxisStore, cmd: Command) {
+        apply(store, &cmd, true);
+        self.record(cmd);
+    }
+
+    /// Records a command whose changes are already in the store (a drag shown live).
+    pub fn record(&mut self, cmd: Command) {
+        if cmd.changes.iter().all(|c| c.before == c.after) {
+            return;
+        }
+        self.undo.push(cmd);
+        self.redo.clear();
+    }
+
+    /// Undoes the last command and returns it.
+    pub fn undo(&mut self, store: &mut dyn AxisStore) -> Option<&Command> {
+        let cmd = self.undo.pop()?;
+        apply(store, &cmd, false);
+        self.redo.push(cmd);
+        self.redo.last()
+    }
+
+    pub fn redo(&mut self, store: &mut dyn AxisStore) -> Option<&Command> {
+        let cmd = self.redo.pop()?;
+        apply(store, &cmd, true);
+        self.undo.push(cmd);
+        self.undo.last()
+    }
+}
+
+fn is_log(s: Scale) -> bool {
+    matches!(s, Scale::Log10 | Scale::Ln | Scale::Log2)
+}
+
+/// Whether `axis` can be drawn. The reason is written for the person who typed the value.
+pub fn validate(axis: &Axis) -> Result<(), String> {
+    let (a, b) = (axis.from, axis.to);
+    if !a.is_finite() || !b.is_finite() {
+        return Err("From and To must be finite numbers".into());
+    }
+    if a == b {
+        return Err("From and To are equal: the axis would have no length".into());
+    }
+    if is_log(axis.scale) && (a <= 0.0 || b <= 0.0) {
+        return Err(format!(
+            "A log scale cannot show {} to {}: From and To must be above 0",
+            number(a),
+            number(b)
+        ));
+    }
+    if axis.scale == Scale::Reciprocal && a.min(b) <= 0.0 && a.max(b) >= 0.0 {
+        return Err("A 1/x scale cannot include 0".into());
+    }
+    if let Some(s) = axis.major_step
+        && !(s.is_finite() && s > 0.0)
+    {
+        return Err("Major step must be a number above 0, or Auto".into());
+    }
+    if axis.minor_count > 100 {
+        return Err("Minor ticks must be 100 or fewer".into());
+    }
+    // Whatever the plot crate still refuses (a break the new range leaves outside, a step
+    // that makes too many ticks) is refused here too, in its words.
+    AxisMap::new(axis, 100.0).map_err(|e| e.to_string())?;
+    ordinate_plot::ticks(
+        axis.scale,
+        axis.from,
+        axis.to,
+        axis.major_step,
+        axis.minor_count,
+        6,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// A number as typed: the fixed format, no locale (a comma is not a decimal point). A leading
+/// `+`, surrounding spaces and the minus sign U+2212 are accepted.
+pub fn parse_number(s: &str) -> Result<f64, String> {
+    let t = s.trim().replace('\u{2212}', "-");
+    let t = t.strip_prefix('+').unwrap_or(&t);
+    if t.is_empty() {
+        return Err("Type a number".into());
+    }
+    if t.contains(',') {
+        return Err(format!("{s:?} is not a number: use a point for decimals"));
+    }
+    match t.parse::<f64>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        _ => Err(format!("{:?} is not a number", s.trim())),
+    }
+}
+
+/// The text a field starts editing with.
+pub fn field_text(axis: &Axis, f: Field) -> String {
+    match f {
+        Field::From => number(axis.from),
+        Field::To => number(axis.to),
+        Field::MajorStep => axis.major_step.map_or_else(|| "Auto".into(), number),
+        Field::MinorTicks => axis.minor_count.to_string(),
+        Field::Title => axis.title.clone(),
+    }
+}
+
+/// `axis` with field `f` set from `text`, or why `text` cannot go there. The result is
+/// validated as a whole: From typed above a log axis's To is fine, a log range down to 0 not.
+pub fn with_field(axis: &Axis, f: Field, text: &str) -> Result<Axis, String> {
+    let mut a = axis.clone();
+    match f {
+        Field::From => a.from = parse_number(text)?,
+        Field::To => a.to = parse_number(text)?,
+        Field::MajorStep => {
+            let t = text.trim();
+            a.major_step = if t.is_empty() || t.eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                Some(parse_number(t)?)
+            };
+        }
+        Field::MinorTicks => {
+            let t = text.trim();
+            a.minor_count = t
+                .parse::<u32>()
+                .map_err(|_| format!("{t:?} is not a whole number of ticks"))?;
+        }
+        Field::Title => a.title = text.to_string(),
+    }
+    validate(&a)?;
+    Ok(a)
+}
+
+pub fn with_scale(axis: &Axis, scale: Scale) -> Result<Axis, String> {
+    let a = Axis {
+        scale,
+        ..axis.clone()
+    };
+    validate(&a)?;
+    Ok(a)
+}
+
+/// The command that sets axis `id` to `after`. When it is the X axis of a graph in `linked`,
+/// its range also goes to the X axis of every layer of the other linked graphs, in the same
+/// command; if any of them cannot take it, nothing changes and the reason names that graph.
+pub fn command(
+    store: &dyn AxisRead,
+    id: AxisId,
+    after: Axis,
+    linked: &BTreeSet<usize>,
+    names: &dyn Fn(usize) -> String,
+    label: &str,
+) -> Result<Command, String> {
+    let before = store
+        .axis(id)
+        .cloned()
+        .ok_or_else(|| "The axis is no longer there".to_string())?;
+    let range_moved = before.from != after.from || before.to != after.to;
+    let mut changes = vec![Change {
+        axis: id,
+        before,
+        after: after.clone(),
+    }];
+    if id.kind == AxisKind::X && range_moved && linked.contains(&id.graph) {
+        for &g in linked.iter().filter(|&&g| g != id.graph) {
+            for layer in 0..store.layers(g) {
+                let other = AxisId {
+                    graph: g,
+                    layer,
+                    kind: AxisKind::X,
+                };
+                let Some(b) = store.axis(other) else { continue };
+                let a = Axis {
+                    from: after.from,
+                    to: after.to,
+                    ..b.clone()
+                };
+                validate(&a).map_err(|e| format!("Linked {}: {e}", names(g)))?;
+                if a != *b {
+                    changes.push(Change {
+                        axis: other,
+                        before: b.clone(),
+                        after: a,
+                    });
+                }
+            }
+        }
+    }
+    let mut cmd = Command {
+        label: label.to_string(),
+        changes,
+    };
+    let n = cmd.graphs().len();
+    if n > 1 {
+        cmd.label = format!("{label} of {n} linked graphs");
+    }
+    Ok(cmd)
+}
+
+/// Which end of an axis a handle moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The `from` end (where the axis line starts).
+    From,
+    To,
+}
+
+/// `v` rounded to about three significant digits of `span`, so a dragged range reads 523, not
+/// 523.4517. Rounding never reaches the other end: a zero span leaves `v` alone.
+fn tidy(v: f64, span: f64) -> f64 {
+    if !(span.is_finite() && span > 0.0) || v == 0.0 {
+        return v;
+    }
+    let step = 10f64.powf(span.log10().floor() - 2.0);
+    let r = (v / step).round() * step;
+    // Printing goes through the fixed number format, so only the float noise needs removing.
+    format!("{r:.12e}").parse().unwrap_or(r)
+}
+
+fn untransform(scale: Scale, t: f64) -> Option<f64> {
+    let v = match scale {
+        Scale::Linear => t,
+        Scale::Log10 | Scale::Ln | Scale::Log2 => t.exp(),
+        Scale::Reciprocal => 1.0 / t,
+        Scale::Probability => return None,
+    };
+    v.is_finite().then_some(v)
+}
+
+/// The range after the `end` handle of an axis was dragged to fraction `t` of the axis line
+/// (0 at `from`, 1 at `to`): the value that was at the end now sits under the pointer and the
+/// other end stays. Pulling the end handle inwards (t < 1) zooms out, outwards zooms in.
+/// `None` when the scale cannot be dragged; `t` is kept away from the fixed end.
+pub fn drag_range(axis: &Axis, end: End, t: f64) -> Option<(f64, f64)> {
+    let s = axis.scale;
+    let (f0, t0) = (transform(s, axis.from)?, transform(s, axis.to)?);
+    match end {
+        End::To => {
+            let t = t.max(0.08);
+            let to = untransform(s, f0 + (t0 - f0) / t)?;
+            let span = (to - axis.from).abs();
+            let to = if is_log(s) {
+                tidy_log(to)
+            } else {
+                tidy(to, span)
+            };
+            Some((axis.from, to))
+        }
+        End::From => {
+            let t = t.min(0.92);
+            let from = untransform(s, (f0 - t * t0) / (1.0 - t))?;
+            let span = (axis.to - from).abs();
+            let from = if is_log(s) {
+                tidy_log(from)
+            } else {
+                tidy(from, span)
+            };
+            Some((from, axis.to))
+        }
+    }
+}
+
+/// Three significant digits of a positive value.
+fn tidy_log(v: f64) -> f64 {
+    if !(v.is_finite() && v > 0.0) {
+        return v;
+    }
+    tidy(v, 10f64.powf(v.log10().floor()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Map(HashMap<AxisId, Axis>);
+
+    impl AxisStore for Map {
+        fn axis_mut(&mut self, id: AxisId) -> Option<&mut Axis> {
+            self.0.get_mut(&id)
+        }
+    }
+
+    impl AxisRead for Map {
+        fn axis(&self, id: AxisId) -> Option<&Axis> {
+            self.0.get(&id)
+        }
+        fn layers(&self, graph: usize) -> usize {
+            self.0
+                .keys()
+                .filter(|k| k.graph == graph)
+                .map(|k| k.layer + 1)
+                .max()
+                .unwrap_or(0)
+        }
+    }
+
+    fn x(graph: usize) -> AxisId {
+        AxisId {
+            graph,
+            layer: 0,
+            kind: AxisKind::X,
+        }
+    }
+
+    fn axis(from: f64, to: f64) -> Axis {
+        Axis {
+            from,
+            to,
+            ..Axis::default()
+        }
+    }
+
+    fn store() -> Map {
+        let mut m = Map::default();
+        m.0.insert(x(1), axis(0.0, 10.0));
+        m.0.insert(x(2), axis(0.0, 12.0));
+        m.0.insert(
+            AxisId {
+                kind: AxisKind::Y,
+                ..x(2)
+            },
+            axis(0.0, 1.0),
+        );
+        m.0.insert(AxisId { layer: 1, ..x(2) }, axis(0.0, 5.0));
+        m.0.insert(x(3), axis(1.0, 1000.0));
+        m
+    }
+
+    fn name(g: usize) -> String {
+        format!("Graph{g}")
+    }
+
+    #[test]
+    fn undo_and_redo_restore_exactly() {
+        let mut s = store();
+        let mut h = History::default();
+        let after = with_field(&s.0[&x(1)], Field::To, "20").unwrap();
+        let cmd = command(&s, x(1), after, &BTreeSet::new(), &name, "X range").unwrap();
+        h.run(&mut s, cmd);
+        assert_eq!(s.0[&x(1)].to, 20.0);
+        let after = with_field(&s.0[&x(1)], Field::Title, "Time (ns)").unwrap();
+        let cmd = command(&s, x(1), after, &BTreeSet::new(), &name, "X title").unwrap();
+        h.run(&mut s, cmd);
+        assert_eq!(h.undo(&mut s).unwrap().label, "X title");
+        assert_eq!(s.0[&x(1)].title, "");
+        assert_eq!(h.undo(&mut s).unwrap().label, "X range");
+        assert_eq!(s.0[&x(1)], axis(0.0, 10.0));
+        assert!(h.undo(&mut s).is_none());
+        h.redo(&mut s);
+        assert_eq!(s.0[&x(1)].to, 20.0);
+        // A new command drops what could be redone.
+        let after = with_field(&s.0[&x(1)], Field::From, "-5").unwrap();
+        let cmd = command(&s, x(1), after, &BTreeSet::new(), &name, "X range").unwrap();
+        h.run(&mut s, cmd);
+        assert!(h.redo(&mut s).is_none());
+    }
+
+    #[test]
+    fn invalid_input_is_refused_with_a_reason() {
+        let a = axis(0.0, 10.0);
+        assert!(
+            with_field(&a, Field::To, "0")
+                .unwrap_err()
+                .contains("equal")
+        );
+        assert!(
+            with_scale(&a, Scale::Log10)
+                .unwrap_err()
+                .contains("above 0")
+        );
+        assert!(
+            with_field(&a, Field::To, "1,5")
+                .unwrap_err()
+                .contains("point")
+        );
+        assert!(with_field(&a, Field::From, "abc").is_err());
+        assert!(with_field(&a, Field::MajorStep, "-1").is_err());
+        assert!(with_field(&a, Field::MinorTicks, "2.5").is_err());
+        let log = Axis {
+            scale: Scale::Log10,
+            ..axis(1.0, 100.0)
+        };
+        assert!(with_field(&log, Field::From, "0").is_err());
+        assert_eq!(with_field(&log, Field::From, "0.1").unwrap().from, 0.1);
+        assert_eq!(
+            with_field(&a, Field::MajorStep, " auto ")
+                .unwrap()
+                .major_step,
+            None
+        );
+        assert_eq!(with_field(&a, Field::From, "\u{2212}2").unwrap().from, -2.0);
+        // Nothing is clamped: the value either goes in as typed or not at all.
+        assert_eq!(with_field(&a, Field::To, "1e6").unwrap().to, 1e6);
+    }
+
+    #[test]
+    fn a_linked_range_moves_every_linked_x_in_one_command() {
+        let mut s = store();
+        let mut h = History::default();
+        let linked = BTreeSet::from([1, 2]);
+        let after = with_field(&s.0[&x(1)], Field::To, "4").unwrap();
+        let cmd = command(&s, x(1), after, &linked, &name, "X range").unwrap();
+        // Graph 1, and both layers of graph 2; not its Y, not unlinked graph 3.
+        assert_eq!(cmd.changes.len(), 3);
+        assert_eq!(cmd.graphs(), vec![1, 2]);
+        assert_eq!(cmd.label, "X range of 2 linked graphs");
+        h.run(&mut s, cmd);
+        assert_eq!(s.0[&x(2)].to, 4.0);
+        assert_eq!(s.0[&AxisId { layer: 1, ..x(2) }].to, 4.0);
+        assert_eq!(
+            s.0[&AxisId {
+                kind: AxisKind::Y,
+                ..x(2)
+            }]
+                .to,
+            1.0
+        );
+        assert_eq!(s.0[&x(3)].to, 1000.0);
+        h.undo(&mut s);
+        assert_eq!(s.0[&x(2)].to, 12.0);
+        assert_eq!(s.0[&AxisId { layer: 1, ..x(2) }].to, 5.0);
+        // A title is not a range: it stays with its graph.
+        let after = with_field(&s.0[&x(1)], Field::Title, "t").unwrap();
+        let cmd = command(&s, x(1), after, &linked, &name, "X title").unwrap();
+        assert_eq!(cmd.changes.len(), 1);
+    }
+
+    #[test]
+    fn a_linked_graph_that_cannot_take_the_range_stops_the_command() {
+        let mut s = store();
+        s.0.get_mut(&x(3)).unwrap().scale = Scale::Log10;
+        let linked = BTreeSet::from([1, 3]);
+        let after = with_field(&s.0[&x(1)], Field::From, "-1").unwrap();
+        let err = command(&s, x(1), after, &linked, &name, "X range").unwrap_err();
+        assert!(err.starts_with("Linked Graph3"), "{err}");
+    }
+
+    #[test]
+    fn dragging_an_end_keeps_the_other_and_tidies() {
+        let a = axis(0.0, 600.0);
+        // The 600 end pulled to the middle: 600 now sits half way, so the axis ends at 1200.
+        assert_eq!(drag_range(&a, End::To, 0.5), Some((0.0, 1200.0)));
+        assert_eq!(drag_range(&a, End::To, 1.5), Some((0.0, 400.0)));
+        let (from, to) = drag_range(&a, End::From, 0.25).unwrap();
+        assert_eq!(to, 600.0);
+        assert_eq!(from, -200.0);
+        // Rounded to three digits of the span.
+        let (_, to) = drag_range(&a, End::To, 0.7).unwrap();
+        assert_eq!(to, 857.0);
+        // Log: the drag works in decades.
+        let log = Axis {
+            scale: Scale::Log10,
+            ..axis(1.0, 100.0)
+        };
+        let (_, to) = drag_range(&log, End::To, 0.5).unwrap();
+        assert_eq!(to, 10000.0);
+        // The pointer on the fixed end does not divide by zero.
+        assert!(drag_range(&a, End::To, 0.0).unwrap().1.is_finite());
+        let prob = Axis {
+            scale: Scale::Probability,
+            ..axis(1.0, 99.0)
+        };
+        assert_eq!(drag_range(&prob, End::To, 0.5), None);
+    }
+}

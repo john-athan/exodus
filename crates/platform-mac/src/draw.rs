@@ -1,7 +1,7 @@
 //! Draws a `Scene` into a CoreGraphics context.
 
 use crate::Error;
-use crate::app::Size;
+use crate::app::{Fonts, Frame, Size};
 use crate::ffi::Context;
 use crate::text::draw_text;
 use ordinate_scene::{Item, PathCommand, Point, Rect, Scene, Stroke};
@@ -9,6 +9,20 @@ use ordinate_scene::{Item, PathCommand, Point, Rect, Scene, Stroke};
 /// Draws `scene` into a context whose user space is already in points with y pointing down and
 /// the origin at the top-left. `bounds` is the area the background covers.
 pub(crate) fn draw_items(scene: &Scene, ctx: &Context<'_>, bounds: Size) -> Result<(), Error> {
+    draw_with(scene, &|_| Fonts::Document, ctx, bounds)
+}
+
+/// Draws `frame` as [`draw_items`] does, with each item's text in the fonts the frame names.
+pub(crate) fn draw_frame(frame: &Frame, ctx: &Context<'_>, bounds: Size) -> Result<(), Error> {
+    draw_with(&frame.scene, &|i| frame.fonts_of(i), ctx, bounds)
+}
+
+fn draw_with(
+    scene: &Scene,
+    fonts: &dyn Fn(usize) -> Fonts,
+    ctx: &Context<'_>,
+    bounds: Size,
+) -> Result<(), Error> {
     if let Some(bg) = scene.background {
         ctx.save();
         ctx.set_fill(bg);
@@ -21,7 +35,7 @@ pub(crate) fn draw_items(scene: &Scene, ctx: &Context<'_>, bounds: Size) -> Resu
         ctx.restore();
     }
     let mut depth = 0_usize;
-    let result = run_items(scene, ctx, &mut depth);
+    let result = run_items(scene, fonts, ctx, &mut depth);
     let unbalanced = depth > 0;
     for _ in 0..depth {
         ctx.restore();
@@ -33,8 +47,13 @@ pub(crate) fn draw_items(scene: &Scene, ctx: &Context<'_>, bounds: Size) -> Resu
     Ok(())
 }
 
-fn run_items(scene: &Scene, ctx: &Context<'_>, depth: &mut usize) -> Result<(), Error> {
-    for item in &scene.items {
+fn run_items(
+    scene: &Scene,
+    fonts: &dyn Fn(usize) -> Fonts,
+    ctx: &Context<'_>,
+    depth: &mut usize,
+) -> Result<(), Error> {
+    for (i, item) in scene.items.iter().enumerate() {
         match item {
             Item::Path {
                 commands,
@@ -61,7 +80,7 @@ fn run_items(scene: &Scene, ctx: &Context<'_>, depth: &mut usize) -> Result<(), 
                 h,
                 v,
                 rotation,
-            } => draw_text(ctx, *at, runs, *h, *v, *rotation)?,
+            } => draw_text(ctx, *at, runs, *h, *v, *rotation, fonts(i))?,
             Item::PushClip(r) => {
                 if ![r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()) {
                     return Err(Error::NonFinite("clip rectangle"));

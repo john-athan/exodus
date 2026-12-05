@@ -7,12 +7,18 @@
 
 #[cfg(target_os = "macos")]
 mod draw;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod edit;
 #[cfg(target_os = "macos")]
 mod export;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod figure;
+#[cfg(target_os = "macos")]
+mod interact;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layout;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod layoutfile;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod paint;
 #[cfg(target_os = "macos")]
@@ -25,6 +31,8 @@ mod selection;
 mod split;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod table;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod textedit;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod theme;
 #[cfg(target_os = "macos")]

@@ -1,8 +1,8 @@
 //! Offscreen rendering: a scene into pixels or a PNG, with no window and no screen.
 
 use crate::Error;
-use crate::app::Size;
-use crate::draw::draw_items;
+use crate::app::{Frame, Size};
+use crate::draw::{draw_frame, draw_items};
 use crate::ffi::Bitmap;
 use ordinate_scene::Scene;
 
@@ -31,6 +31,14 @@ impl Image {
 const MAX_SIDE: f64 = 16384.0;
 
 fn render(scene: &Scene, scale: f64) -> Result<Bitmap, Error> {
+    render_with(scene, scale, &|scene, ctx, size| {
+        draw_items(scene, ctx, size)
+    })
+}
+
+type DrawFn<'a> = dyn Fn(&Scene, &crate::ffi::Context<'_>, Size) -> Result<(), Error> + 'a;
+
+fn render_with(scene: &Scene, scale: f64, draw: &DrawFn<'_>) -> Result<Bitmap, Error> {
     let w = (scene.width * scale).ceil();
     let h = (scene.height * scale).ceil();
     let valid = scale.is_finite()
@@ -52,7 +60,7 @@ fn render(scene: &Scene, scale: f64) -> Result<Bitmap, Error> {
     // is bottom-left, so move it to the top edge and mirror y while scaling to pixels.
     ctx.translate(0.0, h);
     ctx.scale(scale, -scale);
-    draw_items(
+    draw(
         scene,
         &ctx,
         // The background covers every pixel, including the partial one at a fractional edge.
@@ -77,4 +85,13 @@ pub fn render_rgba(scene: &Scene, scale: f64) -> Result<Image, Error> {
 /// Renders `scene` at `scale` pixels per point and returns a PNG file.
 pub fn render_png(scene: &Scene, scale: f64) -> Result<Vec<u8>, Error> {
     render(scene, scale)?.png()
+}
+
+/// Renders a window frame (interface and document fonts as it names them) at `scale` pixels
+/// per point and returns a PNG file.
+pub fn render_frame_png(frame: &Frame, scale: f64) -> Result<Vec<u8>, Error> {
+    render_with(&frame.scene, scale, &|_, ctx, size| {
+        draw_frame(frame, ctx, size)
+    })?
+    .png()
 }

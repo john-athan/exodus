@@ -1,0 +1,867 @@
+//! What the window does with edits: inspector fields, the undo stack, axis handles, linked X
+//! axes, page zoom and pan, the pointer shape and the saved layout. The rules themselves are
+//! pure and tested in `edit.rs`, `textedit.rs`, `figure.rs` and `layoutfile.rs`; this file
+//! connects them to the viewer's state.
+
+use crate::edit::{self, AxisId, AxisRead, AxisStore, Command, End, Field};
+use crate::figure::{AxisKind, Placement, Zoom};
+use crate::layout::{self, Slot};
+use crate::layoutfile;
+use crate::rows::{self, Row};
+use crate::split::{Dir, PaneId};
+use crate::textedit::{Outcome, TextEdit};
+use crate::view::{Drag, Hover, Viewer};
+use ordinate_model::{Axis, Project, Scale, Window};
+use ordinate_platform_mac::{Cursor, Modifiers};
+use ordinate_plot::ProjectData;
+use ordinate_scene::{Point, Rect, TextMetrics};
+use std::path::{Path, PathBuf};
+
+/// The project's axes, by tree row.
+pub struct ProjectAxes<'a> {
+    pub project: &'a mut Project,
+    pub rows: &'a [Row],
+}
+
+fn pick(l: &ordinate_model::Layer, k: AxisKind) -> &Axis {
+    match k {
+        AxisKind::X => &l.x,
+        AxisKind::Y => &l.y,
+    }
+}
+
+/// The project's axes, read only.
+pub struct ReadAxes<'a> {
+    pub project: &'a Project,
+    pub rows: &'a [Row],
+}
+
+fn read_axis<'a>(project: &'a Project, rows: &[Row], id: AxisId) -> Option<&'a Axis> {
+    match rows::window(project, rows.get(id.graph)?)? {
+        Window::Graph(g) => g.layers.get(id.layer).map(|l| pick(l, id.kind)),
+        _ => None,
+    }
+}
+
+fn read_layers(project: &Project, rows: &[Row], graph: usize) -> usize {
+    match rows.get(graph).and_then(|r| rows::window(project, r)) {
+        Some(Window::Graph(g)) => g.layers.len(),
+        _ => 0,
+    }
+}
+
+impl AxisRead for ReadAxes<'_> {
+    fn axis(&self, id: AxisId) -> Option<&Axis> {
+        read_axis(self.project, self.rows, id)
+    }
+    fn layers(&self, graph: usize) -> usize {
+        read_layers(self.project, self.rows, graph)
+    }
+}
+
+impl AxisRead for ProjectAxes<'_> {
+    fn axis(&self, id: AxisId) -> Option<&Axis> {
+        read_axis(self.project, self.rows, id)
+    }
+    fn layers(&self, graph: usize) -> usize {
+        read_layers(self.project, self.rows, graph)
+    }
+}
+
+impl AxisStore for ProjectAxes<'_> {
+    fn axis_mut(&mut self, id: AxisId) -> Option<&mut Axis> {
+        match rows::window_mut(self.project, self.rows.get(id.graph)?)? {
+            Window::Graph(g) => g.layers.get_mut(id.layer).map(|l| match id.kind {
+                AxisKind::X => &mut l.x,
+                AxisKind::Y => &mut l.y,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A field being typed into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Editing {
+    pub axis: AxisId,
+    pub field: Field,
+    pub edit: TextEdit,
+    /// Typed over the figure (a double-clicked title) in this pane, not in the inspector.
+    pub on_figure: Option<PaneId>,
+}
+
+/// Input that was not applied, and why. Shown under the slot it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub axis: AxisId,
+    pub slot: Slot,
+    pub text: String,
+}
+
+/// The companion layout file of a project file.
+pub fn layout_path_for(file: &Path) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".ordinate-layout");
+    file.with_file_name(name)
+}
+
+/// Lines a refusal takes in the inspector, at about 5.6 points per character of 11 pt text.
+pub fn note_lines(text: &str, width: f64) -> Vec<String> {
+    crate::paint::wrap(text, (width / 5.7).max(8.0) as usize)
+}
+
+impl Viewer {
+    fn axes(&mut self) -> ProjectAxes<'_> {
+        ProjectAxes {
+            project: &mut self.project,
+            rows: &self.rows,
+        }
+    }
+
+    pub fn axis_of(&self, id: AxisId) -> Option<&Axis> {
+        match self.window(id.graph)? {
+            Window::Graph(g) => g.layers.get(id.layer).map(|l| pick(l, id.kind)),
+            _ => None,
+        }
+    }
+
+    pub fn selected_axis(&self) -> Option<AxisId> {
+        match self.sel {
+            crate::selection::Selection::Axis { graph, layer, kind } => {
+                Some(AxisId { graph, layer, kind })
+            }
+            _ => None,
+        }
+    }
+
+    fn graph_name(&self, row: usize) -> String {
+        match self.window(row) {
+            Some(Window::Graph(g)) => g.name.clone(),
+            _ => self
+                .rows
+                .get(row)
+                .map(|r| r.text.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Lays the graphs out again at the next frame.
+    pub fn relayout(&mut self, graphs: &[usize]) {
+        for g in graphs {
+            self.graphs.remove(g);
+        }
+    }
+
+    fn label_for(id: AxisId, what: &str) -> String {
+        let k = match id.kind {
+            AxisKind::X => "X",
+            AxisKind::Y => "Y",
+        };
+        format!("{k} {what}")
+    }
+
+    /// Runs the edit of axis `id` to `after` as one command (with linked axes). A refusal is
+    /// kept for the inspector to show under `slot`.
+    pub fn run_axis(&mut self, id: AxisId, after: Axis, what: &str, slot: Slot) -> bool {
+        let linked = self.linked_x.clone();
+        let names = |g: usize| self.graph_name(g);
+        let label = Viewer::label_for(id, what);
+        let store = ReadAxes {
+            project: &self.project,
+            rows: &self.rows,
+        };
+        let made = edit::command(&store, id, after, &linked, &names, &label);
+        match made {
+            Err(text) => {
+                self.refusal = Some(Refusal {
+                    axis: id,
+                    slot,
+                    text,
+                });
+                false
+            }
+            Ok(cmd) => {
+                self.refusal = None;
+                let graphs = cmd.graphs();
+                let mut store = ProjectAxes {
+                    project: &mut self.project,
+                    rows: &self.rows,
+                };
+                self.history.run(&mut store, cmd);
+                self.relayout(&graphs);
+                self.flash = Some(label);
+                true
+            }
+        }
+    }
+
+    /// Starts typing into field `f` of axis `id`; a field being typed into is applied first.
+    pub fn begin_edit(&mut self, id: AxisId, f: Field, on_figure: Option<PaneId>) {
+        if let Some(e) = &self.editing
+            && e.axis == id
+            && e.field == f
+            && e.on_figure == on_figure
+        {
+            return;
+        }
+        if self.editing.is_some() {
+            self.commit_edit();
+            self.editing = None;
+        }
+        let Some(axis) = self.axis_of(id) else { return };
+        self.editing = Some(Editing {
+            axis: id,
+            field: f,
+            edit: TextEdit::new(&edit::field_text(axis, f)),
+            on_figure,
+        });
+    }
+
+    /// Applies what was typed. On a refusal the field stays open with the reason under it.
+    pub fn commit_edit(&mut self) -> bool {
+        let Some(e) = self.editing.clone() else {
+            return true;
+        };
+        let Some(axis) = self.axis_of(e.axis).cloned() else {
+            self.editing = None;
+            return true;
+        };
+        let slot = Slot::Field(e.field);
+        match edit::with_field(&axis, e.field, &e.edit.text) {
+            Err(text) => {
+                self.refusal = Some(Refusal {
+                    axis: e.axis,
+                    slot,
+                    text,
+                });
+                false
+            }
+            Ok(after) => {
+                self.editing = None;
+                if after == axis {
+                    self.refusal = None;
+                    return true;
+                }
+                let what = match e.field {
+                    Field::From | Field::To => "range",
+                    Field::MajorStep => "major step",
+                    Field::MinorTicks => "minor ticks",
+                    Field::Title => "title",
+                };
+                let ok = self.run_axis(e.axis, after, what, slot);
+                if !ok {
+                    // Refused by a linked graph: keep the text so it can be changed.
+                    self.editing = Some(e);
+                }
+                ok
+            }
+        }
+    }
+
+    /// Drops what was typed.
+    pub fn cancel_edit(&mut self) {
+        self.editing = None;
+        self.refusal = None;
+    }
+
+    /// A key while a field is open. Returns false when the field does not take it.
+    pub fn edit_key(&mut self, text: &str, key: u16, mods: Modifiers) -> bool {
+        let Some(e) = self.editing.as_mut() else {
+            return false;
+        };
+        if mods.cmd && key == crate::view::KEY_Z {
+            e.edit.revert();
+            return true;
+        }
+        match e.edit.key(text, key, mods.shift, mods.cmd) {
+            Outcome::Edited => true,
+            Outcome::Ignored => false,
+            Outcome::Commit => {
+                self.commit_edit();
+                true
+            }
+            Outcome::Cancel => {
+                self.cancel_edit();
+                true
+            }
+            Outcome::Next { back } => {
+                let (id, f, fig) = (e.axis, e.field, e.on_figure);
+                if self.commit_edit() && fig.is_none() {
+                    let next = if back { f.prev() } else { f.next() };
+                    self.begin_edit(id, next, None);
+                }
+                true
+            }
+        }
+    }
+
+    pub fn set_scale(&mut self, id: AxisId, scale: Scale) {
+        let Some(axis) = self.axis_of(id).cloned() else {
+            return;
+        };
+        if axis.scale == scale {
+            return;
+        }
+        match edit::with_scale(&axis, scale) {
+            Ok(after) => {
+                self.run_axis(id, after, "scale", Slot::Scale);
+            }
+            Err(text) => {
+                self.refusal = Some(Refusal {
+                    axis: id,
+                    slot: Slot::Scale,
+                    text,
+                })
+            }
+        }
+    }
+
+    pub fn undo(&mut self, redo: bool) {
+        self.editing = None;
+        self.refusal = None;
+        let mut store = ProjectAxes {
+            project: &mut self.project,
+            rows: &self.rows,
+        };
+        let done: Option<Command> = if redo {
+            self.history.redo(&mut store).cloned()
+        } else {
+            self.history.undo(&mut store).cloned()
+        };
+        match done {
+            Some(cmd) => {
+                self.relayout(&cmd.graphs());
+                let verb = if redo { "Redid" } else { "Undid" };
+                self.flash = Some(format!("{verb} {}", cmd.label));
+            }
+            None => {
+                self.flash = Some(if redo {
+                    "Nothing to redo".into()
+                } else {
+                    "Nothing to undo".into()
+                })
+            }
+        }
+    }
+
+    /// The scales the inspector's segmented control offers for `axis`: the three common
+    /// ones, and the axis's own when it is a rarer one.
+    pub fn scale_options(axis: &Axis) -> Vec<Scale> {
+        let mut v = vec![Scale::Linear, Scale::Log10, Scale::Ln];
+        if !v.contains(&axis.scale) {
+            v.push(axis.scale);
+        }
+        v
+    }
+
+    pub fn press_inspector(&mut self, ins: Rect, p: Point) {
+        let Some(id) = self.selected_axis() else {
+            return;
+        };
+        let panel = self.axis_panel_rects(ins, id);
+        if let Some(f) = panel.field_at(p) {
+            self.begin_edit(id, f, None);
+            return;
+        }
+        if layout::contains(panel.scale, p)
+            && let Some(axis) = self.axis_of(id).cloned()
+        {
+            let opts = Viewer::scale_options(&axis);
+            let k = ((p.x - panel.scale.x) / (panel.scale.width / opts.len() as f64)).floor();
+            if let Some(&s) = opts.get(k.max(0.0) as usize) {
+                self.set_scale(id, s);
+            }
+        }
+    }
+
+    /// The box the open field is drawn in.
+    pub fn editing_box(&mut self) -> Option<Rect> {
+        let e = self.editing.as_ref()?;
+        if e.on_figure.is_some() {
+            return self.figure_field();
+        }
+        let ins = self.chrome().inspector?;
+        Some(self.axis_panel_rects(ins, e.axis).field(e.field))
+    }
+
+    /// How far the open field's text is scrolled left so the caret stays inside `inner`.
+    pub fn edit_scroll(&self, e: &TextEdit, inner: f64) -> f64 {
+        let before: String = e.text.chars().take(e.caret).collect();
+        let x = self.ui.width(&crate::paint::sans(
+            &before,
+            13.0,
+            false,
+            ordinate_scene::Color::BLACK,
+        ));
+        (x - inner + 2.0).max(0.0)
+    }
+
+    /// Puts the caret of the open field where `p` is.
+    pub fn place_caret(&mut self, p: Point) {
+        let Some(b) = self.editing_box() else { return };
+        let Some(e) = self.editing.as_ref() else {
+            return;
+        };
+        let inner = b.width - 18.0;
+        let x = p.x - (b.x + 9.0) + self.edit_scroll(&e.edit, inner);
+        let ui = self.ui;
+        if let Some(e) = self.editing.as_mut() {
+            e.edit.place(x, &|s: &str| {
+                ui.width(&crate::paint::sans(
+                    s,
+                    13.0,
+                    false,
+                    ordinate_scene::Color::BLACK,
+                ))
+            });
+        }
+    }
+
+    // -- axis handles ------------------------------------------------------------------------
+
+    /// The handle of the selected axis under `p` in pane `pane` showing graph `t`.
+    pub fn handle_at(&self, pane: PaneId, t: usize, body: Rect, p: Point) -> Option<(AxisId, End)> {
+        let id = self.selected_axis().filter(|id| id.graph == t)?;
+        let pl = self.placement(pane, t, body)?;
+        let ax = self
+            .graphs
+            .get(&t)?
+            .geom
+            .axes
+            .iter()
+            .find(|a| a.layer == id.layer && a.kind == id.kind)?;
+        let near = |q: Point| (q.x - p.x).abs() <= 7.0 && (q.y - p.y).abs() <= 7.0;
+        if near(pl.to_screen(ax.b)) {
+            Some((id, End::To))
+        } else if near(pl.to_screen(ax.a)) {
+            Some((id, End::From))
+        } else {
+            None
+        }
+    }
+
+    /// Moves a held handle to `pos`: the range changes live, linked graphs with it. The
+    /// command is recorded when the button is released.
+    pub fn drag_handle(&mut self, pane: PaneId, id: AxisId, end: End, start: &Axis, pos: Point) {
+        let views = self.pane_views();
+        let Some(v) = views.iter().find(|v| v.id == pane) else {
+            return;
+        };
+        let Some(pl) = self.placement(pane, id.graph, v.parts.body) else {
+            return;
+        };
+        let Some(ax) = self.graphs.get(&id.graph).and_then(|g| {
+            g.geom
+                .axes
+                .iter()
+                .find(|a| a.layer == id.layer && a.kind == id.kind)
+                .copied()
+        }) else {
+            return;
+        };
+        let q = pl.to_page(pos);
+        let (vx, vy) = (ax.b.x - ax.a.x, ax.b.y - ax.a.y);
+        let len2 = vx * vx + vy * vy;
+        if len2 <= 0.0 {
+            return;
+        }
+        let t = ((q.x - ax.a.x) * vx + (q.y - ax.a.y) * vy) / len2;
+        let Some((from, to)) = edit::drag_range(start, end, t) else {
+            self.refusal = Some(Refusal {
+                axis: id,
+                slot: Slot::Field(Field::From),
+                text: "This scale cannot be dragged; type the range instead".into(),
+            });
+            return;
+        };
+        let after = Axis {
+            from,
+            to,
+            ..start.clone()
+        };
+        // Back to where the drag started, then the whole change again from there.
+        self.revert_live();
+        let linked = self.linked_x.clone();
+        let label = Viewer::label_for(id, "range");
+        let names = |g: usize| self.graph_name(g);
+        let probe = ReadAxes {
+            project: &self.project,
+            rows: &self.rows,
+        };
+        let made = edit::validate(&after)
+            .and_then(|()| edit::command(&probe, id, after, &linked, &names, &label));
+        match made {
+            Ok(cmd) => {
+                self.refusal = None;
+                let mut store = self.axes();
+                edit::apply(&mut store, &cmd, true);
+                self.relayout(&cmd.graphs());
+                self.live = Some(cmd);
+            }
+            Err(text) => {
+                self.refusal = Some(Refusal {
+                    axis: id,
+                    slot: Slot::Field(Field::From),
+                    text,
+                });
+            }
+        }
+    }
+
+    /// Undoes a live drag's changes without recording anything.
+    pub fn revert_live(&mut self) {
+        if let Some(cmd) = self.live.take() {
+            let mut store = self.axes();
+            edit::apply(&mut store, &cmd, false);
+            self.relayout(&cmd.graphs());
+        }
+    }
+
+    /// The button came up on a handle: what the drag did becomes one undoable command.
+    pub fn finish_handle(&mut self) {
+        if let Some(cmd) = self.live.take() {
+            self.flash = Some(cmd.label.clone());
+            self.history.record(cmd);
+        }
+    }
+
+    // -- linked X axes --------------------------------------------------------------------
+
+    pub fn toggle_link(&mut self, graph: usize) {
+        if !self.linked_x.remove(&graph) {
+            self.linked_x.insert(graph);
+            self.flash = Some(format!(
+                "{}: X linked with {} other graph{}",
+                self.graph_name(graph),
+                self.linked_x.len() - 1,
+                if self.linked_x.len() == 2 { "" } else { "s" }
+            ));
+        } else {
+            self.flash = Some(format!("{}: X no longer linked", self.graph_name(graph)));
+        }
+    }
+
+    // -- zoom and pan ------------------------------------------------------------------------
+
+    /// The pane, graph and body under `p`, if it shows a laid-out figure.
+    pub fn figure_under(&mut self, p: Point) -> Option<(PaneId, usize, Rect)> {
+        let views = self.pane_views();
+        let v = views
+            .into_iter()
+            .find(|v| layout::contains(v.parts.body, p))?;
+        let t = v.tab?;
+        self.placement(v.id, t, v.parts.body)?;
+        Some((v.id, t, v.parts.body))
+    }
+
+    fn set_view(&mut self, pane: PaneId, t: usize, body: Rect, pl: Placement) {
+        let Some(g) = self.graphs.get(&t) else { return };
+        let (w, h) = (g.width, g.height);
+        let pl = pl.keep_in(w, h, body, 40.0);
+        self.zooms.insert((pane, t), Zoom::of(pl, w, h, body));
+    }
+
+    pub fn zoom_at(&mut self, p: Point, factor: f64) -> bool {
+        let Some((pane, t, body)) = self.figure_under(p) else {
+            return false;
+        };
+        let Some(pl) = self.placement(pane, t, body) else {
+            return false;
+        };
+        self.set_view(pane, t, body, pl.zoom_at(p, factor));
+        true
+    }
+
+    pub fn pan_at(&mut self, p: Point, dx: f64, dy: f64) -> bool {
+        let Some((pane, t, body)) = self.figure_under(p) else {
+            return false;
+        };
+        let Some(pl) = self.placement(pane, t, body) else {
+            return false;
+        };
+        self.set_view(pane, t, body, pl.pan(dx, dy));
+        true
+    }
+
+    /// Back to the whole page in the focused pane.
+    pub fn fit_focused(&mut self) {
+        let f = self.ws.focus;
+        if let Some(t) = self.ws.focused().current() {
+            self.zooms.remove(&(f, t));
+        }
+    }
+
+    // -- pointer -------------------------------------------------------------------------------
+
+    /// The pointer shape for `p` when no button is held.
+    pub fn cursor_at(&mut self, p: Point) -> Cursor {
+        let ch = self.chrome();
+        if let Some(z) = self.zoom_pill
+            && layout::contains(z, p)
+        {
+            return Cursor::PointingHand;
+        }
+        if let Some(ins) = ch.inspector
+            && layout::contains(ins, p)
+        {
+            if let Some(id) = self.selected_axis() {
+                let panel = self.axis_panel_rects(ins, id);
+                if panel.field_at(p).is_some() {
+                    return Cursor::IBeam;
+                }
+                if layout::contains(panel.scale, p) {
+                    return Cursor::PointingHand;
+                }
+            }
+            return Cursor::Arrow;
+        }
+        if !layout::contains(ch.center, p) || self.show_warnings {
+            return Cursor::Arrow;
+        }
+        if let Some(d) = self.ws.divider_at(ch.center, p) {
+            return match d.dir {
+                Dir::Row => Cursor::ResizeLeftRight,
+                Dir::Column => Cursor::ResizeUpDown,
+            };
+        }
+        let views = self.pane_views();
+        let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, p)) else {
+            return Cursor::Arrow;
+        };
+        if v.tabs.iter().any(|(_, r)| layout::contains(*r, p))
+            || v.badge.is_some_and(|b| layout::contains(b, p))
+        {
+            return Cursor::PointingHand;
+        }
+        if let Some(t) = v.tab
+            && let Some((id, _)) = self.handle_at(v.id, t, v.parts.body, p)
+        {
+            return match id.kind {
+                AxisKind::X => Cursor::ResizeLeftRight,
+                AxisKind::Y => Cursor::ResizeUpDown,
+            };
+        }
+        if let Some(e) = &self.editing
+            && e.on_figure == Some(v.id)
+            && self.figure_field().is_some_and(|r| layout::contains(r, p))
+        {
+            return Cursor::IBeam;
+        }
+        if matches!(self.hover, Hover::Figure(_, crate::figure::Hit::Axis(_))) {
+            return Cursor::PointingHand;
+        }
+        Cursor::Arrow
+    }
+
+    /// The pointer shape while a button is held.
+    pub fn cursor_dragging(&self) -> Option<Cursor> {
+        Some(match &self.drag {
+            Drag::Divider(d) => match d.dir {
+                Dir::Row => Cursor::ResizeLeftRight,
+                Dir::Column => Cursor::ResizeUpDown,
+            },
+            Drag::Moving { .. } => Cursor::ClosedHand,
+            Drag::Handle { axis, .. } => match axis.kind {
+                AxisKind::X => Cursor::ResizeLeftRight,
+                AxisKind::Y => Cursor::ResizeUpDown,
+            },
+            Drag::Band { .. } => Cursor::Crosshair,
+            _ => return None,
+        })
+    }
+
+    /// The inspector boxes for axis `id`, with room for its refusal if there is one.
+    pub fn axis_panel_rects(&self, ins: Rect, id: AxisId) -> layout::AxisPanel {
+        let note = self
+            .refusal
+            .as_ref()
+            .filter(|r| r.axis == id)
+            .map(|r| (r.slot, note_lines(&r.text, ins.width - 32.0).len()));
+        layout::axis_panel(ins, note.map(|n| n.0), note.map_or(0, |n| n.1))
+    }
+
+    // -- axis titles on the page ------------------------------------------------------------
+
+    /// The page rectangle of the title of axis `id`, as drawn.
+    pub fn title_rect(&self, id: AxisId) -> Option<Rect> {
+        let Some(Window::Graph(g)) = self.window(id.graph) else {
+            return None;
+        };
+        let axis = self.axis_of(id)?;
+        let data = ProjectData::from_project(&self.project);
+        let text = crate::figure::resolve_title(g, id.layer, &axis.title, &data);
+        let style = ordinate_plot::Style::new(
+            12.0,
+            ordinate_scene::FontFamily::Sans,
+            ordinate_scene::Color::BLACK,
+        );
+        let runs = ordinate_plot::parse_rich_text(&text, &style).runs;
+        let scene = self.graphs.get(&id.graph)?.scene.as_ref()?;
+        crate::figure::find_text(&scene.items, &runs, &self.metrics)
+    }
+
+    /// The axis whose title is under page point `q` of graph `t`.
+    pub fn title_at(&self, t: usize, q: Point) -> Option<AxisId> {
+        let g = self.graphs.get(&t)?;
+        g.geom.axes.iter().find_map(|a| {
+            let id = AxisId {
+                graph: t,
+                layer: a.layer,
+                kind: a.kind,
+            };
+            let r = self.title_rect(id)?;
+            let grown = crate::paint::inset(r, -4.0);
+            layout::contains(grown, q).then_some(id)
+        })
+    }
+
+    /// Where the field over a double-clicked title is on screen.
+    pub fn figure_field(&mut self) -> Option<Rect> {
+        let e = self.editing.clone()?;
+        let pane = e.on_figure?;
+        let views = self.pane_views();
+        let v = views.iter().find(|v| v.id == pane)?;
+        let pl = self.placement(pane, e.axis.graph, v.parts.body)?;
+        let r = self.title_rect(e.axis).unwrap_or_else(|| {
+            // A title that is empty is not drawn; the field goes where it would be.
+            let ax = self.graphs.get(&e.axis.graph).and_then(|g| {
+                g.geom
+                    .axes
+                    .iter()
+                    .find(|a| a.layer == e.axis.layer && a.kind == e.axis.kind)
+                    .copied()
+            });
+            match ax {
+                Some(a) if e.axis.kind == AxisKind::X => Rect {
+                    x: (a.a.x + a.b.x) / 2.0,
+                    y: a.a.y + 30.0,
+                    width: 0.0,
+                    height: 14.0,
+                },
+                Some(a) => Rect {
+                    x: a.a.x - 40.0,
+                    y: (a.a.y + a.b.y) / 2.0,
+                    width: 0.0,
+                    height: 0.0,
+                },
+                None => Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                },
+            }
+        });
+        let c = pl.to_screen(Point {
+            x: r.x + r.width / 2.0,
+            y: r.y + r.height / 2.0,
+        });
+        let w = (r.width.max(r.height) * pl.scale + 40.0).clamp(180.0, 420.0);
+        Some(Rect {
+            x: (c.x - w / 2.0).round(),
+            y: (c.y - 15.0).round(),
+            width: w.round(),
+            height: 30.0,
+        })
+    }
+
+    // -- the layout file ---------------------------------------------------------------------
+
+    fn window_name(&self, row: usize) -> Option<String> {
+        Some(match self.window(row)? {
+            Window::Workbook(b) => b.name.clone(),
+            Window::Matrix(m) => m.name.clone(),
+            Window::Graph(g) => g.name.clone(),
+            Window::Note(n) => n.name.clone(),
+        })
+    }
+
+    pub fn layout_text(&self) -> String {
+        let linked: Vec<usize> = self.linked_x.iter().copied().collect();
+        let saved = layoutfile::save(&self.ws, &linked, &|r| self.window_name(r));
+        layoutfile::print(&saved)
+    }
+
+    /// Writes the layout file when the layout changed since it was last read or written.
+    pub fn persist_layout(&mut self) {
+        let Some(path) = self.layout_path.clone() else {
+            return;
+        };
+        let text = self.layout_text();
+        if text == self.saved_layout {
+            return;
+        }
+        // Written beside and renamed, so a crash never leaves half a file.
+        let tmp = path.with_extension("ordinate-layout.tmp");
+        let res = std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, &path));
+        match res {
+            Ok(()) => self.saved_layout = text,
+            Err(e) => {
+                self.status_note = Some(format!("Layout not saved: {}: {e}", path.display()));
+                // Do not try again on every event.
+                self.saved_layout = text;
+            }
+        }
+    }
+
+    /// Reads the layout file at `path`, if there is one. A file that cannot be used is left
+    /// alone and named in the status bar; the layout stays as it is.
+    pub fn read_layout(&mut self, path: &Path) {
+        let text = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                self.layout_warning(format!("cannot read {}: {e}", path.display()));
+                return;
+            }
+        };
+        let Ok(text) = String::from_utf8(text) else {
+            self.layout_warning("it is not UTF-8 text".into());
+            return;
+        };
+        let saved = match layoutfile::parse(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                self.layout_warning(e);
+                return;
+            }
+        };
+        let row_of = |name: &str| {
+            (0..self.rows.len())
+                .find(|&r| self.rows[r].is_window && self.window_name(r).as_deref() == Some(name))
+        };
+        match layoutfile::restore(&saved, &row_of) {
+            None => self.layout_warning("its panes do not form one layout".into()),
+            Some((ws, linked, missing)) => {
+                self.ws = ws;
+                self.linked_x = linked.into_iter().collect();
+                self.saved_layout = self.layout_text();
+                if !missing.is_empty() {
+                    let mut m = missing;
+                    m.dedup();
+                    self.status_note = Some(format!(
+                        "Layout: {} no longer in the project, left out",
+                        m.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+
+    fn layout_warning(&mut self, why: String) {
+        let s = format!("Layout file ignored: {why}");
+        self.reader_warnings.push(s.clone());
+        self.status_note = Some(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_layout_file_sits_beside_the_project() {
+        let p = layout_path_for(Path::new("/data/run 3/R0-2.opj"));
+        assert_eq!(p, Path::new("/data/run 3/R0-2.opj.ordinate-layout"));
+    }
+}

@@ -6,9 +6,10 @@
 
 use ordinate_model::{Graph, PlotKind, Scale};
 use ordinate_plot::{AxisMap, DataSource};
+use ordinate_scene::{Item, TextMetrics, TextRun};
 use ordinate_scene::{Point, Rect};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AxisKind {
     /// The bottom axis.
     X,
@@ -236,6 +237,181 @@ impl Placement {
     }
 }
 
+/// Smallest and largest zoom of a page, as screen points per page point.
+pub const MIN_ZOOM: f64 = 0.1;
+pub const MAX_ZOOM: f64 = 16.0;
+
+impl Placement {
+    /// Zoomed by `factor` around screen point `p`: the page point under `p` stays under it.
+    /// The zoom stays between [`MIN_ZOOM`] and [`MAX_ZOOM`].
+    pub fn zoom_at(self, p: Point, factor: f64) -> Placement {
+        if !(factor.is_finite() && factor > 0.0) {
+            return self;
+        }
+        let s = (self.scale * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let k = s / self.scale;
+        Placement {
+            scale: s,
+            x: p.x - (p.x - self.x) * k,
+            y: p.y - (p.y - self.y) * k,
+        }
+    }
+
+    pub fn pan(self, dx: f64, dy: f64) -> Placement {
+        Placement {
+            x: self.x + dx,
+            y: self.y + dy,
+            ..self
+        }
+    }
+
+    /// Moved so that at least `keep` points of the `w` x `h` page stay inside `area` on each
+    /// axis (all of it when it is smaller): a pan never loses the page.
+    pub fn keep_in(self, w: f64, h: f64, area: Rect, keep: f64) -> Placement {
+        let fit = |pos: f64, len: f64, a0: f64, alen: f64| {
+            let k = keep.min(len).min(alen);
+            pos.clamp(a0 + k - len, a0 + alen - k)
+        };
+        Placement {
+            x: fit(self.x, w * self.scale, area.x, area.width),
+            y: fit(self.y, h * self.scale, area.y, area.height),
+            ..self
+        }
+    }
+}
+
+/// A zoom the person chose, kept apart from the pane's size: the page centre's offset from the
+/// body centre and the scale. Resizing the pane keeps what is in the middle in the middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    pub scale: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+impl Zoom {
+    pub fn of(pl: Placement, w: f64, h: f64, body: Rect) -> Zoom {
+        Zoom {
+            scale: pl.scale,
+            dx: pl.x + w * pl.scale / 2.0 - (body.x + body.width / 2.0),
+            dy: pl.y + h * pl.scale / 2.0 - (body.y + body.height / 2.0),
+        }
+    }
+
+    pub fn placement(self, w: f64, h: f64, body: Rect) -> Placement {
+        Placement {
+            scale: self.scale,
+            x: body.x + body.width / 2.0 + self.dx - w * self.scale / 2.0,
+            y: body.y + body.height / 2.0 + self.dy - h * self.scale / 2.0,
+        }
+    }
+}
+
+/// `title` with `%(?X)` and `%(?Y)` replaced by the layer's first plot's column long name (or
+/// short name) and units, as the plot crate draws it. A tag that cannot be resolved stays.
+pub fn resolve_title(graph: &Graph, layer: usize, title: &str, data: &dyn DataSource) -> String {
+    let first = graph.layers.get(layer).and_then(|l| l.plots.first());
+    let mut out = title.to_string();
+    for (tag, which) in [("%(?X)", 0usize), ("%(?Y)", 1)] {
+        if !out.contains(tag) {
+            continue;
+        }
+        let r = first.and_then(|p| {
+            if which == 0 {
+                p.x.clone()
+            } else {
+                Some(p.y.clone())
+            }
+        });
+        let name = r.as_ref().and_then(|r| {
+            data.values(r)?;
+            let mut n = data.label(r).unwrap_or_else(|| r.column.clone());
+            if let Some(u) = data.units(r) {
+                n = if u.starts_with('(') && u.ends_with(')') {
+                    format!("{n} {u}")
+                } else {
+                    format!("{n} ({u})")
+                };
+            }
+            Some(n)
+        });
+        if let Some(n) = name {
+            out = out.replace(tag, &n);
+        }
+    }
+    out
+}
+
+/// Where the text `runs` (an axis title as drawn) sits in `items`: the page rectangle around
+/// the first text item with the same characters. Rotation by 90 degrees swaps the sides.
+pub fn find_text(items: &[Item], runs: &[TextRun], m: &dyn TextMetrics) -> Option<Rect> {
+    let want: String = runs.iter().map(|r| r.text.as_str()).collect();
+    if want.trim().is_empty() {
+        return None;
+    }
+    items.iter().find_map(|it| {
+        let Item::Text {
+            at,
+            runs,
+            h,
+            v,
+            rotation,
+        } = it
+        else {
+            return None;
+        };
+        let got: String = runs.iter().map(|r| r.text.as_str()).collect();
+        if got != want {
+            return None;
+        }
+        let w: f64 = runs.iter().map(|r| m.width(r)).sum();
+        let asc = runs.iter().map(|r| m.ascent(r)).fold(0.0, f64::max);
+        let desc = runs.iter().map(|r| m.descent(r)).fold(0.0, f64::max);
+        let x0 = match h {
+            ordinate_scene::HAlign::Left => 0.0,
+            ordinate_scene::HAlign::Center => -w / 2.0,
+            ordinate_scene::HAlign::Right => -w,
+        };
+        let top = match v {
+            ordinate_scene::VAlign::Top => 0.0,
+            ordinate_scene::VAlign::Baseline => -asc,
+            ordinate_scene::VAlign::Middle => -(asc + desc) / 2.0,
+            ordinate_scene::VAlign::Bottom => -(asc + desc),
+        };
+        let upright = Rect {
+            x: x0,
+            y: top,
+            width: w,
+            height: asc + desc,
+        };
+        // Counter-clockwise in degrees around `at`, y down: turn the four corners.
+        let (sn, cs) = (-rotation.to_radians()).sin_cos();
+        let corners = [
+            (upright.x, upright.y),
+            (upright.x + w, upright.y),
+            (upright.x, upright.y + upright.height),
+            (upright.x + w, upright.y + upright.height),
+        ]
+        .map(|(x, y)| (at.x + x * cs - y * sn, at.y + x * sn + y * cs));
+        let xs = corners.map(|c| c.0);
+        let ys = corners.map(|c| c.1);
+        let (x0, x1) = (
+            xs.iter().copied().fold(f64::MAX, f64::min),
+            xs.iter().copied().fold(f64::MIN, f64::max),
+        );
+        let (y0, y1) = (
+            ys.iter().copied().fold(f64::MAX, f64::min),
+            ys.iter().copied().fold(f64::MIN, f64::max),
+        );
+        Some(Rect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        })
+    })
+}
+
 /// The scale names the inspector offers, and which one is active.
 pub fn scale_name(s: Scale) -> &'static str {
     match s {
@@ -391,6 +567,72 @@ pub(crate) mod tests {
         let g = geometry(&graph, &ProjectData::from_project(&project));
         assert!(g.points.iter().all(|p| p.row != 5));
         assert_eq!(g.points.len(), 10);
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        let area = Rect {
+            x: 240.0,
+            y: 40.0,
+            width: 900.0,
+            height: 600.0,
+        };
+        let pl = Placement::fit(600.0, 400.0, area, 24.0);
+        let at = Point { x: 500.0, y: 300.0 };
+        let page = pl.to_page(at);
+        let z = pl.zoom_at(at, 2.0);
+        assert!((z.scale - 2.0 * pl.scale).abs() < 1e-12);
+        let back = z.to_screen(page);
+        assert!((back.x - at.x).abs() < 1e-9 && (back.y - at.y).abs() < 1e-9);
+        // Limits hold, and the pointer still holds its page point at the limit.
+        let far = pl.zoom_at(at, 1e9);
+        assert_eq!(far.scale, MAX_ZOOM);
+        let back = far.to_screen(page);
+        assert!((back.x - at.x).abs() < 1e-6);
+        assert_eq!(pl.zoom_at(at, 1e-9).scale, MIN_ZOOM);
+        assert_eq!(pl.zoom_at(at, f64::NAN), pl);
+        // A pane resize keeps the zoom and the centre offset.
+        let zm = Zoom::of(z, 600.0, 400.0, area);
+        let again = zm.placement(600.0, 400.0, area);
+        assert!((again.x - z.x).abs() < 1e-9 && (again.y - z.y).abs() < 1e-9);
+    }
+
+    #[test]
+    fn panning_never_loses_the_page() {
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let pl = Placement {
+            scale: 2.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let gone = pl.pan(-5000.0, 9000.0).keep_in(600.0, 400.0, area, 40.0);
+        // The page is 1200 x 800 on screen: 40 of it stays at the left and at the bottom.
+        assert_eq!(gone.x, 40.0 - 1200.0);
+        assert_eq!(gone.y, 600.0 - 40.0);
+        let near = pl.pan(10.0, 10.0).keep_in(600.0, 400.0, area, 40.0);
+        assert_eq!((near.x, near.y), (10.0, 10.0));
+    }
+
+    #[test]
+    fn titles_resolve_column_tags() {
+        let (mut project, mut graph) = sample();
+        if let Window::Workbook(b) = &mut project.root.windows[0] {
+            b.sheets[0].columns[0].long_name = "Time".into();
+            b.sheets[0].columns[0].units = "ns".into();
+        }
+        graph.layers[0].x.title = "%(?X)".into();
+        let data = ProjectData::from_project(&project);
+        assert_eq!(resolve_title(&graph, 0, "%(?X)", &data), "Time (ns)");
+        assert_eq!(
+            resolve_title(&graph, 0, "%(?Y) of %(?X)", &data),
+            "B of Time (ns)"
+        );
+        assert_eq!(resolve_title(&graph, 3, "%(?X)", &data), "%(?X)");
     }
 
     #[test]

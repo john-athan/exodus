@@ -48,11 +48,7 @@ fn walk(folder: &Folder, depth: usize, path: &mut Vec<usize>, out: &mut Vec<Row>
             Window::Graph(g) => (Kind::Graph, &g.name, &g.label),
             Window::Note(n) => (Kind::Note, &n.name, &n.name),
         };
-        let text = if label.is_empty() || label == name {
-            name.clone()
-        } else {
-            format!("{name}  {label}")
-        };
+        let text = display_name(name, label);
         let mut p = path.clone();
         p.push(i);
         out.push(Row {
@@ -82,6 +78,30 @@ pub fn window<'a>(project: &'a Project, row: &Row) -> Option<&'a Window> {
         f = f.folders.get(i)?;
     }
     f.windows.get(*last)
+}
+
+/// The window of a row, to change it.
+pub fn window_mut<'a>(project: &'a mut Project, row: &Row) -> Option<&'a mut Window> {
+    if !row.is_window {
+        return None;
+    }
+    let (last, folders) = row.path.split_last()?;
+    let mut f = &mut project.root;
+    for &i in folders {
+        f = f.folders.get_mut(i)?;
+    }
+    f.windows.get_mut(*last)
+}
+
+/// A window's name with its long name after it, the long name only when it says something
+/// the name does not (Origin often stores the name again as the long name).
+pub fn display_name(name: &str, label: &str) -> String {
+    let l = label.trim();
+    if l.is_empty() || l == name.trim() {
+        name.to_string()
+    } else {
+        format!("{name}  {l}")
+    }
 }
 
 /// Every graph in project order (what the exporters walk).
@@ -174,6 +194,14 @@ mod tests {
                 ],
             },
         }
+    }
+
+    #[test]
+    fn a_long_name_that_repeats_the_name_is_not_shown_twice() {
+        assert_eq!(display_name("Graph2", "Graph2"), "Graph2");
+        assert_eq!(display_name("Graph2", " Graph2 "), "Graph2");
+        assert_eq!(display_name("Graph2", ""), "Graph2");
+        assert_eq!(display_name("Book1", "Decay"), "Book1  Decay");
     }
 
     #[test]

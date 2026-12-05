@@ -1,6 +1,9 @@
 //! Drawing the window: every pixel of chrome is a scene item.
 
+use crate::edit::{AxisId, Field};
 use crate::figure::{AxisKind, Hit, scale_name};
+use crate::interact::{Editing, note_lines};
+use crate::layout::Slot;
 use crate::layout::{self, Grid};
 use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
 use crate::rows::{self, Kind};
@@ -9,7 +12,8 @@ use crate::split::Edge;
 use crate::table::{self, number};
 use crate::view::{Drag, DragSrc, GridKey, Hover, PaneView, Viewer, tab_label};
 use ordinate_model::{Designation, PlotKind, Window};
-use ordinate_scene::{Color, HAlign, Point, Rect, Scene};
+use ordinate_platform_mac::Frame;
+use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect, Scene};
 use std::collections::BTreeSet;
 
 const PAD: f64 = 16.0;
@@ -70,9 +74,9 @@ fn is_number(s: &str) -> bool {
 }
 
 impl Viewer {
-    pub fn paint(&mut self) -> Scene {
+    pub fn paint(&mut self) -> Frame {
         let th = self.theme();
-        let metrics = self.metrics;
+        let metrics = self.ui;
         let mut p = Painter::new(th, &metrics);
         let ch = self.chrome();
         let (w, h) = (self.size.width, self.size.height);
@@ -109,11 +113,14 @@ impl Viewer {
             self.ghost(&mut p, at.x + 14.0, at.y + 10.0, &label, false);
         }
         self.reveal = false;
-        Scene {
-            width: w,
-            height: h,
-            background: Some(th.win),
-            items: p.items,
+        Frame {
+            scene: Scene {
+                width: w,
+                height: h,
+                background: Some(th.win),
+                items: p.items,
+            },
+            document: p.doc,
         }
     }
 
@@ -178,10 +185,12 @@ impl Viewer {
         );
         // Zoom of the focused figure, as the page is shown now.
         let zoom = self.focused_zoom();
+        self.zoom_pill = None;
         if let Some(z) = zoom {
             let s = format!("{:.0} %", z * 100.0);
             let tw = p.text_width(&s, 12.0, false);
             let pill = r(a.x + a.width - 14.0 - tw - 20.0, cy - 11.0, tw + 20.0, 22.0);
+            self.zoom_pill = Some(pill);
             p.round(pill, 6.0, Some(th.field), Some(th.line));
             p.text(
                 pill.x + pill.width / 2.0,
@@ -199,7 +208,7 @@ impl Viewer {
         let views = self.pane_views();
         let v = views.iter().find(|v| v.focused)?;
         let t = v.tab?;
-        self.placement(t, v.parts.body).map(|pl| pl.scale)
+        self.placement(v.id, t, v.parts.body).map(|pl| pl.scale)
     }
 
     fn status_bar(&self, p: &mut Painter<'_>, a: Rect) {
@@ -208,6 +217,13 @@ impl Viewer {
         p.hline(a.x, a.x + a.width, a.y, th.line);
         let cy = a.y + a.height / 2.0 + 0.5;
         let (g, b, n) = rows::counts(&self.rows);
+        let mut lead: Vec<(String, Color)> = Vec::new();
+        if let Some(n) = &self.status_note {
+            lead.push((n.clone(), th.warn));
+        }
+        if let Some(f) = &self.flash {
+            lead.push((f.clone(), th.text));
+        }
         let mut parts = vec![
             format!("Read in {:.0} ms", self.read_ms.max(1.0)),
             [
@@ -234,8 +250,11 @@ impl Viewer {
         };
         let ww = p.text_width(&warn, 11.0, warn_n > 0);
         let limit = a.x + a.width - 14.0 - ww - 24.0;
-        for s in parts {
-            let run = p.fit_run(sans(&s, 11.0, false, th.muted), limit - x);
+        let all = lead
+            .into_iter()
+            .chain(parts.into_iter().map(|s| (s, th.muted)));
+        for (s, col) in all {
+            let run = p.fit_run(sans(&s, 11.0, false, col), limit - x);
             let w = p.width(&run);
             p.runs(x, cy, vec![run], HAlign::Left);
             x += w + 16.0;
@@ -517,18 +536,31 @@ impl Viewer {
             }),
             _ => None,
         };
+        let right = match (v.badge, v.tab) {
+            (Some(b), Some(t)) => {
+                let on = self.linked_x.contains(&t);
+                let col = if on { th.accent } else { th.muted };
+                if !on && self.hover == Hover::Badge(v.id) {
+                    p.fill(b, with_alpha(th.text, 0.05));
+                }
+                link_icon(
+                    p,
+                    Point {
+                        x: b.x + 19.0,
+                        y: cy,
+                    },
+                    col,
+                );
+                let label = if on { "X linked" } else { "Link X" };
+                p.text(b.x + 32.0, cy, label, 11.0, true, col, HAlign::Left);
+                b.x
+            }
+            _ => bar.x + bar.width - 12.0,
+        };
         if let Some(s) = info {
             let end = v.tabs.last().map_or(bar.x, |(_, r)| r.x + r.width);
-            if bar.x + bar.width - 12.0 - p.text_width(&s, 11.0, false) > end + 8.0 {
-                p.text(
-                    bar.x + bar.width - 12.0,
-                    cy,
-                    &s,
-                    11.0,
-                    false,
-                    th.muted,
-                    HAlign::Right,
-                );
+            if right - p.text_width(&s, 11.0, false) > end + 8.0 {
+                p.text(right, cy, &s, 11.0, false, th.muted, HAlign::Right);
             }
         }
     }
@@ -564,7 +596,7 @@ impl Viewer {
             }
             return;
         };
-        let Some(pl) = self.placement(t, body) else {
+        let Some(pl) = self.placement(v.id, t, body) else {
             return;
         };
         p.clip(body);
@@ -572,7 +604,7 @@ impl Viewer {
         p.shadow(page);
         p.fill(page, th.page);
         p.clip(page);
-        paint::place(&scene.items, pl.scale, pl.x, pl.y, &mut p.items);
+        p.document(&scene.items, pl.scale, pl.x, pl.y);
         p.unclip();
         p.path(
             paint::rect_path(inset(page, -0.5)),
@@ -599,11 +631,22 @@ impl Viewer {
         {
             let (a, b) = (pl.to_screen(ax.a), pl.to_screen(ax.b));
             p.line(a, b, stroke(with_alpha(th.accent, 0.55), 3.0));
-            for c in [a, b] {
-                let h = r(c.x - 4.0, c.y - 4.0, 8.0, 8.0);
+            let held = match self.drag {
+                Drag::Handle { end, .. } => Some(end),
+                _ => None,
+            };
+            for (c, end) in [(a, crate::edit::End::From), (b, crate::edit::End::To)] {
+                // The held handle, or the one under the pointer, grows to show it can move.
+                let big = held == Some(end) || self.hover == Hover::Handle(v.id, end);
+                let k = if big { 5.5 } else { 4.0 };
+                let h = r(c.x - k, c.y - k, 2.0 * k, 2.0 * k);
                 p.path(
                     paint::rect_path(inset(h, 0.75)),
-                    Some(th.page),
+                    Some(if held == Some(end) {
+                        th.accent
+                    } else {
+                        th.page
+                    }),
                     Some(stroke(th.accent, 1.5)),
                 );
             }
@@ -665,6 +708,69 @@ impl Viewer {
                 Some(th.soft),
                 Some(stroke(th.accent, 1.0)),
             );
+        }
+        // A title being typed into where it is on the page.
+        if let Some(e) = self.editing.clone()
+            && e.on_figure == Some(v.id)
+            && let Some(b) = self.figure_field()
+        {
+            p.shadow(b);
+            let err = self.refusal.as_ref().is_some_and(|r| r.axis == e.axis);
+            self.edit_box(p, b, &e, err);
+            if let Some(rf) = self.refusal.clone().filter(|r| r.axis == e.axis) {
+                let lines = note_lines(&rf.text, b.width.max(260.0));
+                let nb = r(
+                    b.x,
+                    b.y + b.height + 6.0,
+                    b.width.max(260.0),
+                    lines.len() as f64 * 15.0 + 10.0,
+                );
+                p.round(nb, 6.0, Some(th.field), Some(th.warn));
+                for (i, l) in lines.iter().enumerate() {
+                    p.text(
+                        nb.x + 9.0,
+                        nb.y + 12.0 + i as f64 * 15.0,
+                        l,
+                        11.0,
+                        false,
+                        th.warn,
+                        HAlign::Left,
+                    );
+                }
+            }
+        }
+        p.unclip();
+    }
+
+    /// A field being typed into: the text, the selection, the caret, an accent ring (a warning
+    /// ring while its input is refused).
+    fn edit_box(&self, p: &mut Painter<'_>, b: Rect, e: &Editing, refused: bool) {
+        let th = p.th;
+        let ring = if refused { th.warn } else { th.accent };
+        p.round(inset(b, -3.0), 9.0, None, Some(with_alpha(ring, 0.3)));
+        p.round(b, 6.0, Some(th.field), None);
+        p.path(
+            paint::round_path(inset(b, 0.75), 5.25),
+            None,
+            Some(stroke(ring, 1.5)),
+        );
+        let inner = b.width - 18.0;
+        let shift = self.edit_scroll(&e.edit, inner);
+        let x0 = b.x + 9.0 - shift;
+        let cy = b.y + b.height / 2.0;
+        let w_of = |p: &Painter<'_>, n: usize| {
+            let s: String = e.edit.text.chars().take(n).collect();
+            p.text_width(&s, 13.0, false)
+        };
+        p.clip(inset(b, 2.0));
+        if let Some((a, z)) = e.edit.selection() {
+            let (xa, xz) = (x0 + w_of(p, a), x0 + w_of(p, z));
+            p.fill(r(xa, cy - 9.0, xz - xa, 18.0), with_alpha(th.accent, 0.28));
+        }
+        p.text(x0, cy, &e.edit.text, 13.0, false, th.text, HAlign::Left);
+        if e.edit.selection().is_none() {
+            let cx = (x0 + w_of(p, e.edit.caret)).round();
+            p.fill(r(cx, cy - 8.0, 1.5, 16.0), th.accent);
         }
         p.unclip();
     }
@@ -890,7 +996,7 @@ impl Viewer {
         let w = a.width - 2.0 * PAD;
         match self.sel.clone() {
             Selection::Axis { graph, layer, kind } => {
-                self.inspect_axis(p, x, &mut y, w, graph, layer, kind)
+                self.inspect_axis(p, a, AxisId { graph, layer, kind })
             }
             Selection::Rows { book, sheet, rows } => {
                 self.inspect_rows(p, x, &mut y, w, &book, &sheet, &rows)
@@ -903,52 +1009,104 @@ impl Viewer {
         p.unclip();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn inspect_axis(
-        &self,
-        p: &mut Painter<'_>,
-        x: f64,
-        y: &mut f64,
-        w: f64,
-        graph: usize,
-        layer: usize,
-        kind: AxisKind,
-    ) {
+    /// The axis inspector: every value can be typed into; a refusal is written under the row
+    /// it belongs to.
+    fn inspect_axis(&mut self, p: &mut Painter<'_>, ins: Rect, id: AxisId) {
         let th = p.th;
-        let Some(Window::Graph(g)) = self.window(graph) else {
+        let (x, w) = (
+            ins.x + layout::INSPECTOR_PAD,
+            ins.width - 2.0 * layout::INSPECTOR_PAD,
+        );
+        let mut y = ins.y + layout::INSPECTOR_PAD;
+        let Some(Window::Graph(g)) = self.window(id.graph) else {
             return;
         };
-        let Some(l) = g.layers.get(layer) else { return };
-        let axis = if kind == AxisKind::X { &l.x } else { &l.y };
-        let side = if kind == AxisKind::X {
+        let Some(axis) = self.axis_of(id).cloned() else {
+            return;
+        };
+        let side = if id.kind == AxisKind::X {
             "Bottom \u{b7} X"
         } else {
             "Left \u{b7} Y"
         };
         let title = if g.layers.len() > 1 {
-            format!("{side} \u{b7} layer {}", layer + 1)
+            format!("{side} \u{b7} layer {}", id.layer + 1)
         } else {
             side.to_string()
         };
-        heading(p, x, y, "AXIS", &title);
-        let half = (w - 10.0) / 2.0;
-        field(p, x, *y, half, "From", &num(axis.from));
-        field(p, x + half + 10.0, *y, half, "To", &num(axis.to));
-        *y += 58.0;
-        // Scale: the three common ones as a segmented control, a rarer one as a fourth.
-        let mut opts = vec![
-            ordinate_model::Scale::Linear,
-            ordinate_model::Scale::Log10,
-            ordinate_model::Scale::Ln,
-        ];
-        if !opts.contains(&axis.scale) {
-            opts.push(axis.scale);
+        let data = ordinate_plot::ProjectData::from_project(&self.project);
+        let resolved = crate::figure::resolve_title(g, id.layer, &axis.title, &data);
+        heading(p, x, &mut y, "AXIS", &title);
+        let panel = self.axis_panel_rects(ins, id);
+        let refusal = self.refusal.clone().filter(|r| r.axis == id);
+        let refused = |s: Slot| refusal.as_ref().is_some_and(|r| r.slot == s);
+        let editing = self
+            .editing
+            .clone()
+            .filter(|e| e.axis == id && e.on_figure.is_none());
+        for (f, label) in [
+            (Field::From, "From"),
+            (Field::To, "To"),
+            (Field::MajorStep, "Major step"),
+            (Field::MinorTicks, "Minor ticks"),
+            (Field::Title, "Title"),
+        ] {
+            let b = panel.field(f);
+            p.text(b.x, b.y - 10.0, label, 11.0, false, th.muted, HAlign::Left);
+            if f == Field::Title && resolved != axis.title {
+                // The field shows the title as drawn; its source is named beside the label.
+                let src = p.fit_run(mono(&axis.title, 11.0, th.muted), b.width - 60.0);
+                p.runs(b.x + b.width, b.y - 10.0, vec![src], HAlign::Right);
+            }
+            match &editing {
+                Some(e) if e.field == f => {
+                    self.edit_box(p, b, e, refused(Slot::Field(f)));
+                }
+                _ => {
+                    let border = if refused(Slot::Field(f)) {
+                        th.warn
+                    } else {
+                        th.line
+                    };
+                    p.round(b, 6.0, Some(th.field), Some(border));
+                    let runs = if f == Field::Title {
+                        let style = ordinate_plot::Style::new(
+                            13.0,
+                            ordinate_scene::FontFamily::Sans,
+                            th.text,
+                        );
+                        // Sizes in the title are the page's; a field shows every run at 13.
+                        ordinate_plot::parse_rich_text(&resolved, &style)
+                            .runs
+                            .into_iter()
+                            .map(|r| ordinate_scene::TextRun {
+                                size: 13.0,
+                                color: th.text,
+                                ..r
+                            })
+                            .collect()
+                    } else {
+                        let v = crate::edit::field_text(&axis, f);
+                        vec![p.fit_run(sans(&v, 13.0, false, th.text), b.width - 18.0)]
+                    };
+                    p.clip(inset(b, 2.0));
+                    p.runs(b.x + 9.0, b.y + b.height / 2.0, runs, HAlign::Left);
+                    p.unclip();
+                }
+            }
         }
-        let seg = r(x, *y, w, 30.0);
-        p.round(seg, 6.0, Some(th.field), Some(th.line));
-        let sw = w / opts.len() as f64;
+        // Scale: the three common ones as a segmented control, a rarer one as a fourth.
+        let opts = Viewer::scale_options(&axis);
+        let seg = panel.scale;
+        let border = if refused(Slot::Scale) {
+            th.warn
+        } else {
+            th.line
+        };
+        p.round(seg, 6.0, Some(th.field), Some(border));
+        let sw = seg.width / opts.len() as f64;
         for (i, s) in opts.iter().enumerate() {
-            let cell = r(x + i as f64 * sw, *y, sw, 30.0);
+            let cell = r(seg.x + i as f64 * sw, seg.y, sw, seg.height);
             let on = *s == axis.scale;
             if on {
                 let shape = if i == 0 {
@@ -965,7 +1123,7 @@ impl Viewer {
             let fg = if on { th.on_accent } else { th.text };
             p.text(
                 cell.x + sw / 2.0,
-                *y + 15.0,
+                seg.y + seg.height / 2.0,
                 scale_name(*s),
                 13.0,
                 on,
@@ -973,34 +1131,20 @@ impl Viewer {
                 HAlign::Center,
             );
         }
-        *y += 44.0;
-        let step = match axis.major_step {
-            Some(s) => num(s),
-            None => "Auto".to_string(),
-        };
-        field(p, x, *y, half, "Major step", &step);
-        field(
-            p,
-            x + half + 10.0,
-            *y,
-            half,
-            "Minor ticks",
-            &axis.minor_count.to_string(),
-        );
-        *y += 58.0;
-        let style = ordinate_plot::Style::new(13.0, ordinate_scene::FontFamily::Sans, th.text);
-        // Sizes in the title are the page's; a field shows every run at field size.
-        let runs = ordinate_plot::parse_rich_text(&axis.title, &style)
-            .runs
-            .into_iter()
-            .map(|r| ordinate_scene::TextRun {
-                size: 13.0,
-                color: th.text,
-                ..r
-            })
-            .collect();
-        field_rich(p, x, *y, w, "Title", runs);
-        *y += 58.0;
+        if let (Some(rf), Some(nb)) = (&refusal, panel.note) {
+            for (i, l) in note_lines(&rf.text, nb.width).iter().enumerate() {
+                p.text(
+                    nb.x,
+                    nb.y + 8.0 + i as f64 * layout::NOTE_LINE,
+                    l,
+                    11.0,
+                    false,
+                    th.warn,
+                    HAlign::Left,
+                );
+            }
+        }
+        y = panel.bottom;
         for (i, b) in axis.breaks.iter().enumerate() {
             let s = format!(
                 "Break {}: {} to {} at {:.0} %",
@@ -1009,20 +1153,40 @@ impl Viewer {
                 num(b.to),
                 b.position * 100.0
             );
-            p.text(x, *y + 6.0, &s, 12.0, false, th.text, HAlign::Left);
-            *y += 20.0;
+            p.text(x, y + 6.0, &s, 12.0, false, th.text, HAlign::Left);
+            y += 20.0;
         }
-        p.hline(x, x + w, *y + 2.0, th.line);
-        *y += 16.0;
-        p.text(
-            x,
-            *y + 6.0,
-            "Read-only for now. Esc clears the selection.",
-            11.0,
-            false,
-            th.muted,
-            HAlign::Left,
-        );
+        if id.kind == AxisKind::X && self.linked_x.contains(&id.graph) {
+            let n = self.linked_x.len() - 1;
+            p.text(
+                x,
+                y + 6.0,
+                &format!(
+                    "Range linked with {}",
+                    plural(n, "other graph", "other graphs")
+                ),
+                12.0,
+                false,
+                th.accent,
+                HAlign::Left,
+            );
+            y += 20.0;
+        }
+        p.hline(x, x + w, y + 2.0, th.line);
+        y += 18.0;
+        let hints: &[&str] = if editing.is_some() {
+            &["Return applies, Tab moves on, Esc cancels."]
+        } else {
+            &[
+                "Click a value to change it, or drag an axis end.",
+                "Double-click a title on the page to type there.",
+                "Cmd-Z undoes, Cmd-Shift-Z redoes.",
+            ]
+        };
+        for h in hints {
+            p.text(x, y + 6.0, h, 11.0, false, th.muted, HAlign::Left);
+            y += 17.0;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1125,12 +1289,7 @@ impl Viewer {
         let th = p.th;
         match self.window(t) {
             Some(Window::Graph(g)) => {
-                let title = if g.label.is_empty() {
-                    g.name.clone()
-                } else {
-                    format!("{}  {}", g.name, g.label)
-                };
-                heading(p, x, y, "GRAPH", &title);
+                heading(p, x, y, "GRAPH", &rows::display_name(&g.name, &g.label));
                 kv(
                     p,
                     x,
@@ -1215,12 +1374,7 @@ impl Viewer {
                 );
             }
             Some(Window::Workbook(b)) => {
-                let title = if b.label.is_empty() {
-                    b.name.clone()
-                } else {
-                    format!("{}  {}", b.name, b.label)
-                };
-                heading(p, x, y, "WORKBOOK", &title);
+                heading(p, x, y, "WORKBOOK", &rows::display_name(&b.name, &b.label));
                 for s in &b.sheets {
                     let rows_n = s
                         .columns
@@ -1389,32 +1543,28 @@ fn heading(p: &mut Painter<'_>, x: f64, y: &mut f64, caption: &str, title: &str)
     *y += 48.0;
 }
 
-/// A labelled read-only field, 58 high with its label.
-fn field(p: &mut Painter<'_>, x: f64, y: f64, w: f64, label: &str, value: &str) {
-    let th = p.th;
-    p.text(x, y + 6.0, label, 11.0, false, th.muted, HAlign::Left);
-    let b = r(x, y + 16.0, w, 30.0);
-    p.round(b, 6.0, Some(th.field), Some(th.line));
-    let run = p.fit_run(sans(value, 13.0, false, th.text), w - 18.0);
-    p.runs(x + 9.0, b.y + 15.0, vec![run], HAlign::Left);
-}
-
-/// A labelled read-only field showing rich text, clipped to the field.
-fn field_rich(
-    p: &mut Painter<'_>,
-    x: f64,
-    y: f64,
-    w: f64,
-    label: &str,
-    runs: Vec<ordinate_scene::TextRun>,
-) {
-    let th = p.th;
-    p.text(x, y + 6.0, label, 11.0, false, th.muted, HAlign::Left);
-    let b = r(x, y + 16.0, w, 30.0);
-    p.round(b, 6.0, Some(th.field), Some(th.line));
-    p.clip(inset(b, 2.0));
-    p.runs(x + 9.0, b.y + 15.0, runs, HAlign::Left);
-    p.unclip();
+/// Two chain links on a diagonal, the mockup's link glyph, centred on `c`.
+fn link_icon(p: &mut Painter<'_>, c: Point, col: Color) {
+    let (sn, cs) = (-45f64).to_radians().sin_cos();
+    for off in [-2.4, 2.4] {
+        let shape = paint::round_path(r(-4.2 + off, -2.4, 8.4, 4.8), 2.4);
+        let turned = shape
+            .into_iter()
+            .map(|cmd| {
+                let t = |q: Point| Point {
+                    x: c.x + q.x * cs - q.y * sn,
+                    y: c.y + q.x * sn + q.y * cs,
+                };
+                match cmd {
+                    PathCommand::MoveTo(a) => PathCommand::MoveTo(t(a)),
+                    PathCommand::LineTo(a) => PathCommand::LineTo(t(a)),
+                    PathCommand::CubicTo(a, b, d) => PathCommand::CubicTo(t(a), t(b), t(d)),
+                    PathCommand::Close => PathCommand::Close,
+                }
+            })
+            .collect();
+        p.path(turned, None, Some(stroke(col, 1.3)));
+    }
 }
 
 /// A key and value on one line.

@@ -139,6 +139,16 @@ fn walk(
     }
 }
 
+fn leaf_ids(n: &Node, out: &mut Vec<PaneId>) {
+    match n {
+        Node::Leaf(id) => out.push(*id),
+        Node::Split { a, b, .. } => {
+            leaf_ids(a, out);
+            leaf_ids(b, out);
+        }
+    }
+}
+
 /// Replaces the leaf `id` with what `f` makes of it. Returns whether the leaf was found.
 fn replace_leaf(n: &mut Node, id: PaneId, f: &mut dyn FnMut(Node) -> Node) -> bool {
     match n {
@@ -217,10 +227,6 @@ pub fn drop_rect(r: Rect, edge: Edge) -> Rect {
     }
 }
 
-pub fn contains(r: Rect, p: Point) -> bool {
-    p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
-}
-
 impl Workspace {
     /// One pane holding `tab`, or empty.
     pub fn new(tab: Option<usize>) -> Workspace {
@@ -241,6 +247,44 @@ impl Workspace {
         }
     }
 
+    /// A workspace from a split tree and its panes, as a saved layout gives them. Every leaf
+    /// must have a pane and the other way round; `focus` falls back to the first pane.
+    pub fn restore(
+        root: Node,
+        panes: BTreeMap<PaneId, Pane>,
+        focus: PaneId,
+        maximized: Option<PaneId>,
+    ) -> Option<Workspace> {
+        let mut ids = Vec::new();
+        leaf_ids(&root, &mut ids);
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != ids.len() || !sorted.iter().copied().eq(panes.keys().copied()) {
+            return None;
+        }
+        let first = *sorted.first()?;
+        let focus = if panes.contains_key(&focus) {
+            focus
+        } else {
+            first
+        };
+        Some(Workspace {
+            root,
+            next: sorted.last().copied().unwrap_or(0) + 1,
+            maximized: maximized.filter(|m| panes.contains_key(m) && panes.len() > 1),
+            panes,
+            focus,
+        })
+    }
+
+    /// Pane ids in tree order.
+    pub fn leaves(&self) -> Vec<PaneId> {
+        let mut ids = Vec::new();
+        leaf_ids(&self.root, &mut ids);
+        ids
+    }
+
     pub fn focused(&self) -> &Pane {
         &self.panes[&self.focus]
     }
@@ -256,19 +300,26 @@ impl Workspace {
         (panes, divs)
     }
 
+    /// The divider within grabbing reach of `p`; where two meet, the nearer line wins.
     pub fn divider_at(&self, area: Rect, p: Point) -> Option<Divider> {
-        self.layout(area).1.into_iter().find(|d| {
-            let g = DIVIDER_GRAB;
-            contains(
-                Rect {
-                    x: d.line.x - g,
-                    y: d.line.y - g,
-                    width: d.line.width + 2.0 * g,
-                    height: d.line.height + 2.0 * g,
-                },
-                p,
-            )
-        })
+        let dist = |d: &Divider| {
+            let dx = (d.line.x - p.x)
+                .max(p.x - (d.line.x + d.line.width))
+                .max(0.0);
+            let dy = (d.line.y - p.y)
+                .max(p.y - (d.line.y + d.line.height))
+                .max(0.0);
+            dx.max(dy)
+        };
+        self.layout(area)
+            .1
+            .into_iter()
+            .filter(|d| dist(d) <= DIVIDER_GRAB)
+            // A tie at a junction goes to the longer line, the split that holds the other.
+            .min_by(|a, b| {
+                let len = |d: &Divider| d.line.width.max(d.line.height);
+                dist(a).total_cmp(&dist(b)).then(len(b).total_cmp(&len(a)))
+            })
     }
 
     /// The pane showing `tab`, the focused one first.
@@ -585,6 +636,17 @@ mod tests {
         ws.set_ratio(&d.path, 0.0);
         assert_eq!(ws.layout(AREA).0[0].1.width, 120.0);
         assert!(ws.divider_at(AREA, Point { x: 400.0, y: 300.0 }).is_none());
+        // Where a stacked split meets the side-by-side one, the line under the pointer wins.
+        let right = ws.find(11).unwrap().0;
+        ws.split(right, Edge::Bottom, 12);
+        let divs = ws.layout(AREA).1;
+        let col = divs.iter().find(|d| d.dir == Dir::Column).unwrap();
+        let row = divs.iter().find(|d| d.dir == Dir::Row).unwrap();
+        let p = Point {
+            x: row.line.x + 2.0,
+            y: col.line.y + 3.0,
+        };
+        assert_eq!(ws.divider_at(AREA, p).unwrap().dir, Dir::Row);
     }
 
     #[test]

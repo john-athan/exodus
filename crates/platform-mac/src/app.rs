@@ -2,6 +2,7 @@
 //! No AppKit type appears here, so a Windows or Linux platform crate can offer the same trait.
 
 use ordinate_scene::{Point, Scene};
+use std::ops::Range;
 
 /// A size in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +88,55 @@ pub enum Event {
     AppearanceChanged(Appearance),
 }
 
+/// The pointer's shape. The window shows what [`App::cursor`] answers after each event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    /// Something that acts on a click: a tab, a badge, a button.
+    PointingHand,
+    OpenHand,
+    ClosedHand,
+    /// Text that can be edited.
+    IBeam,
+    /// A divider between panes side by side, or a handle that moves sideways.
+    ResizeLeftRight,
+    /// A divider between stacked panes, or a handle that moves up and down.
+    ResizeUpDown,
+    Crosshair,
+}
+
+/// Which fonts a scene's text is drawn with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fonts {
+    /// The fonts a document names: Helvetica for sans, Times, Menlo, Symbol. Figures use these,
+    /// so the screen matches the export.
+    #[default]
+    Document,
+    /// The system interface fonts: sans is the system UI font (bold is its semibold), mono the
+    /// system monospaced font. Window chrome uses these.
+    Interface,
+}
+
+/// One frame of a window: a scene whose text is interface text, except the items in
+/// `document`, which keep the fonts of the document they come from (the figures).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub scene: Scene,
+    /// Item index ranges drawn with [`Fonts::Document`], in increasing order.
+    pub document: Vec<Range<usize>>,
+}
+
+impl Frame {
+    pub fn fonts_of(&self, item: usize) -> Fonts {
+        if self.document.iter().any(|r| r.contains(&item)) {
+            Fonts::Document
+        } else {
+            Fonts::Interface
+        }
+    }
+}
+
 /// What an event handler asks of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redraw {
@@ -95,9 +145,13 @@ pub enum Redraw {
 }
 
 pub trait App {
-    /// The scene for a drawing area of `size` points. Called for every redraw.
-    fn scene(&mut self, size: Size) -> Scene;
+    /// The frame for a drawing area of `size` points. Called for every redraw.
+    fn frame(&mut self, size: Size) -> Frame;
     fn event(&mut self, event: Event) -> Redraw;
+    /// The pointer shape to show now; asked after every event.
+    fn cursor(&self) -> Cursor {
+        Cursor::Arrow
+    }
     fn title(&self) -> String {
         "ordinate".to_string()
     }

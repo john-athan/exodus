@@ -105,6 +105,8 @@ pub fn circle_path(c: Point, r: f64) -> Vec<PathCommand> {
 /// Collects the items of one frame.
 pub struct Painter<'a> {
     pub items: Vec<Item>,
+    /// Item ranges that are figure content, drawn in the document's own fonts.
+    pub doc: Vec<std::ops::Range<usize>>,
     pub th: Theme,
     pub metrics: &'a dyn TextMetrics,
 }
@@ -113,6 +115,7 @@ impl<'a> Painter<'a> {
     pub fn new(th: Theme, metrics: &'a dyn TextMetrics) -> Painter<'a> {
         Painter {
             items: Vec::new(),
+            doc: Vec::new(),
             th,
             metrics,
         }
@@ -223,6 +226,13 @@ impl<'a> Painter<'a> {
     pub fn fit_run(&self, mut r: TextRun, max: f64) -> TextRun {
         r.text = fit_text(self.metrics, &r, max);
         r
+    }
+
+    /// Figure items scaled by `s` and moved by (`ox`, `oy`), marked as document text.
+    pub fn document(&mut self, items: &[Item], s: f64, ox: f64, oy: f64) {
+        let start = self.items.len();
+        place(items, s, ox, oy, &mut self.items);
+        self.doc.push(start..self.items.len());
     }
 
     pub fn clip(&mut self, r: Rect) {

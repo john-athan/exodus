@@ -1,22 +1,29 @@
 //! The window's state and its input handling. Drawing is in `draw.rs`; geometry in
 //! `layout.rs`, `split.rs` and `figure.rs`.
 
-use crate::figure::{self, FigureGeom, Hit, Placement};
+use crate::edit::{AxisId, Command, End, History};
+use crate::figure::{self, FigureGeom, Hit, Placement, Zoom};
+use crate::interact::{Editing, Refusal};
 use crate::layout::{self, Chrome, Grid, PaneParts};
 use crate::rows::{self, Kind, Row};
 use crate::selection::{Click, Selection};
 use crate::split::{self, Divider, Edge, PaneId, Workspace};
 use crate::table;
 use crate::theme::{Mode, Theme};
+use ordinate_model::Axis;
 use ordinate_model::{Project, Window};
 use ordinate_platform_mac::{
-    App, Appearance, CoreTextMetrics, Event, Modifiers, MouseButton, Redraw, Size, quit_after, run,
+    App, Appearance, CoreTextMetrics, Cursor, Event, Frame, Modifiers, MouseButton, Redraw, Size,
+    quit_after, run,
 };
 use ordinate_plot::{ProjectData, layout_with_warnings};
 use ordinate_scene::{Point, Rect, Scene, TextMetrics};
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 const KEY_W: u16 = 13;
+pub const KEY_Z: u16 = 6;
+const KEY_0: u16 = 29;
 const KEY_I: u16 = 34;
 const KEY_BACKSLASH: u16 = 42;
 const KEY_ESC: u16 = 53;
@@ -58,6 +65,13 @@ pub enum Drag {
         at: Point,
     },
     Divider(Divider),
+    /// An end handle of the selected axis, held. `start` is the axis when it was pressed.
+    Handle {
+        pane: PaneId,
+        axis: AxisId,
+        end: End,
+        start: Axis,
+    },
     /// Rubber band over a figure.
     Band {
         pane: PaneId,
@@ -76,6 +90,8 @@ pub enum Hover {
     Tab(PaneId, usize),
     Figure(PaneId, Hit),
     Row(PaneId, bool, usize),
+    Badge(PaneId),
+    Handle(PaneId, End),
 }
 
 /// Which grid of a pane: its body (a workbook tab) or the sheet linked under a graph.
@@ -98,6 +114,8 @@ pub struct PaneView {
     pub focused: bool,
     /// The grid in the body or in the linked sheet: tree row of the book, sheet index.
     pub grid: Option<(GridKey, usize, Grid)>,
+    /// The "X linked" toggle in the tab bar of a graph pane.
+    pub badge: Option<Rect>,
 }
 
 pub struct Viewer {
@@ -123,7 +141,30 @@ pub struct Viewer {
     pub drag: Drag,
     /// Bring the first selected row into view in every grid at the next frame.
     pub reveal: bool,
+    /// Document fonts: figures are laid out with these.
     pub metrics: CoreTextMetrics,
+    /// Interface fonts: the chrome is measured with these.
+    pub ui: CoreTextMetrics,
+    pub history: History,
+    pub editing: Option<Editing>,
+    pub refusal: Option<Refusal>,
+    /// A handle drag's changes, applied but not yet recorded.
+    pub live: Option<Command>,
+    /// Graphs (tree rows) whose X axes move together.
+    pub linked_x: BTreeSet<usize>,
+    /// Zoom and pan chosen per pane and graph; absent means the page fits.
+    pub zooms: HashMap<(PaneId, usize), Zoom>,
+    /// Where the layout is saved; `None` saves nothing (offscreen renders of corpus files).
+    pub layout_path: Option<PathBuf>,
+    /// The layout text last read or written.
+    pub saved_layout: String,
+    /// Something the status bar must say until the next one (an ignored layout file).
+    pub status_note: Option<String>,
+    /// What the last command did, for the status bar.
+    pub flash: Option<String>,
+    pub cursor: Cursor,
+    /// The zoom pill as drawn in the last frame.
+    pub zoom_pill: Option<Rect>,
     /// Offscreen render: draw stand-ins for the window buttons AppKit draws on screen.
     pub preview: bool,
 }
@@ -186,8 +227,33 @@ impl Viewer {
             drag: Drag::None,
             reveal: false,
             metrics: CoreTextMetrics::new(),
+            ui: CoreTextMetrics::interface(),
+            history: History::default(),
+            editing: None,
+            refusal: None,
+            live: None,
+            linked_x: BTreeSet::new(),
+            zooms: HashMap::new(),
+            layout_path: None,
+            saved_layout: String::new(),
+            status_note: None,
+            flash: None,
+            cursor: Cursor::Arrow,
+            zoom_pill: None,
             preview: false,
         })
+    }
+
+    /// Opens `file` and, for the window, its saved layout, which is kept up to date from then on.
+    pub fn open_with_layout(file: &str) -> Result<Viewer, String> {
+        let mut v = Viewer::load(file)?;
+        let path = crate::interact::layout_path_for(std::path::Path::new(file));
+        // What is on screen now counts as saved: the file is written only once the layout
+        // changes, so opening and closing never rewrites (or replaces an ignored) file.
+        v.saved_layout = v.layout_text();
+        v.read_layout(&path);
+        v.layout_path = Some(path);
+        Ok(v)
     }
 
     pub fn theme(&self) -> Theme {
@@ -252,7 +318,7 @@ impl Viewer {
 
     fn label_width(&self, row: usize) -> f64 {
         let label = tab_label(&self.project, &self.rows[row]);
-        self.metrics
+        self.ui
             .width(&crate::paint::sans(&label, 13.0, true, self.theme().text))
     }
 
@@ -336,6 +402,29 @@ impl Viewer {
                 }
                 _ => None,
             };
+            let badge = match (kind, parts.bar) {
+                (Some(Kind::Graph), Some(bar)) => {
+                    let w = self.ui.width(&crate::paint::sans(
+                        "X linked",
+                        11.0,
+                        true,
+                        self.theme().text,
+                    )) + 14.0
+                        + 6.0
+                        + 24.0;
+                    let end = tabs
+                        .last()
+                        .map_or(bar.x, |(_, r): &(usize, Rect)| r.x + r.width);
+                    let r = Rect {
+                        x: bar.x + bar.width - w.ceil(),
+                        width: w.ceil(),
+                        height: bar.height - 1.0,
+                        ..bar
+                    };
+                    (r.x > end + 8.0).then_some(r)
+                }
+                _ => None,
+            };
             out.push(PaneView {
                 id,
                 rect,
@@ -344,20 +433,31 @@ impl Viewer {
                 tabs,
                 focused: id == self.ws.focus,
                 grid,
+                badge,
             });
         }
         out
     }
 
-    pub fn placement(&self, row: usize, body: Rect) -> Option<Placement> {
+    /// Where graph `row` sits in the body of `pane`: as zoomed there, or fitted.
+    pub fn placement(&self, pane: PaneId, row: usize, body: Rect) -> Option<Placement> {
         let g = self.graphs.get(&row)?;
         g.scene.as_ref()?;
-        Some(Placement::fit(g.width, g.height, body, layout::PAGE_MARGIN))
+        Some(match self.zooms.get(&(pane, row)) {
+            Some(z) => z.placement(g.width, g.height, body),
+            None => Placement::fit(g.width, g.height, body, layout::PAGE_MARGIN),
+        })
     }
 
     /// What a press at `p` on a figure hits: page tolerance from a fixed screen reach.
-    fn figure_hit(&self, row: usize, body: Rect, p: Point) -> Option<(Hit, Placement)> {
-        let pl = self.placement(row, body)?;
+    fn figure_hit(
+        &self,
+        pane: PaneId,
+        row: usize,
+        body: Rect,
+        p: Point,
+    ) -> Option<(Hit, Placement)> {
+        let pl = self.placement(pane, row, body)?;
         let g = self.graphs.get(&row)?;
         let q = pl.to_page(p);
         Some((g.geom.hit(q, 6.0 / pl.scale, 26.0), pl))
@@ -459,6 +559,40 @@ impl Viewer {
 
     fn press(&mut self, pos: Point, mods: Modifiers, clicks: u32) {
         let ch = self.chrome();
+        // A click anywhere but the open field applies what was typed there. A refusal stays
+        // on screen under its field; the field itself closes.
+        if self.editing.is_some() {
+            let on_field = match self.editing.as_ref().and_then(|e| e.on_figure) {
+                Some(_) => self
+                    .figure_field()
+                    .is_some_and(|r| layout::contains(r, pos)),
+                None => match (ch.inspector, self.editing.as_ref()) {
+                    (Some(ins), Some(e)) => {
+                        layout::contains(self.axis_panel_rects(ins, e.axis).field(e.field), pos)
+                    }
+                    _ => false,
+                },
+            };
+            if on_field {
+                self.place_caret(pos);
+                return;
+            }
+            if !self.commit_edit() {
+                self.editing = None;
+            }
+        }
+        if let Some(z) = self.zoom_pill
+            && layout::contains(z, pos)
+        {
+            self.fit_focused();
+            return;
+        }
+        if let Some(ins) = ch.inspector
+            && layout::contains(ins, pos)
+        {
+            self.press_inspector(ins, pos);
+            return;
+        }
         if layout::contains(ch.status, pos) {
             self.show_warnings = !self.show_warnings;
             self.warn_scroll = 0.0;
@@ -494,6 +628,12 @@ impl Viewer {
             return;
         };
         self.ws.focus = v.id;
+        if let (Some(b), Some(t)) = (v.badge, v.tab)
+            && layout::contains(b, pos)
+        {
+            self.toggle_link(t);
+            return;
+        }
         if let Some(bar) = v.parts.bar
             && layout::contains(bar, pos)
         {
@@ -526,9 +666,34 @@ impl Viewer {
         if self.rows[tab].kind != Kind::Graph || !layout::contains(v.parts.body, pos) {
             return;
         }
-        let Some((hit, _)) = self.figure_hit(tab, v.parts.body, pos) else {
+        if let Some((axis, end)) = self.handle_at(v.id, tab, v.parts.body, pos)
+            && let Some(start) = self.axis_of(axis).cloned()
+        {
+            self.drag = Drag::Handle {
+                pane: v.id,
+                axis,
+                end,
+                start,
+            };
+            return;
+        }
+        let Some((hit, pl)) = self.figure_hit(v.id, tab, v.parts.body, pos) else {
             return;
         };
+        // A title selects its axis; a double click types into it where it is.
+        if !matches!(hit, Hit::Point(_))
+            && let Some(id) = self.title_at(tab, pl.to_page(pos))
+        {
+            self.sel = Selection::Axis {
+                graph: tab,
+                layer: id.layer,
+                kind: id.kind,
+            };
+            if clicks >= 2 {
+                self.begin_edit(id, crate::edit::Field::Title, Some(v.id));
+            }
+            return;
+        }
         let add = mods.shift || mods.cmd;
         match hit {
             Hit::Point(i) => {
@@ -600,6 +765,12 @@ impl Viewer {
                 let r = Workspace::ratio_for(&d, pos);
                 self.ws.set_ratio(&d.path, r);
             }
+            Drag::Handle {
+                pane,
+                axis,
+                end,
+                start,
+            } => self.drag_handle(pane, axis, end, &start, pos),
             Drag::Band {
                 pane,
                 graph,
@@ -622,6 +793,7 @@ impl Viewer {
     fn release(&mut self, pos: Point) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
+            Drag::Handle { .. } => self.finish_handle(),
             Drag::Pending {
                 src: DragSrc::Tree { row },
                 cmd,
@@ -658,7 +830,7 @@ impl Viewer {
                 let Some(v) = views.iter().find(|v| v.id == pane) else {
                     return;
                 };
-                let Some(pl) = self.placement(graph, v.parts.body) else {
+                let Some(pl) = self.placement(pane, graph, v.parts.body) else {
                     return;
                 };
                 let (a, b) = (pl.to_page(from), pl.to_page(at));
@@ -698,6 +870,14 @@ impl Viewer {
         if let Some(i) = v.tabs.iter().position(|(_, r)| layout::contains(*r, pos)) {
             return Hover::Tab(v.id, i);
         }
+        if v.badge.is_some_and(|b| layout::contains(b, pos)) {
+            return Hover::Badge(v.id);
+        }
+        if let Some(t) = v.tab
+            && let Some((_, end)) = self.handle_at(v.id, t, v.parts.body, pos)
+        {
+            return Hover::Handle(v.id, end);
+        }
         if let Some((key, _, g)) = v.grid {
             let sy = self.scroll.get(&key).map_or(0.0, |s| s.1);
             if let Some(r) = g.row_at(pos, sy) {
@@ -706,13 +886,13 @@ impl Viewer {
         }
         match v.tab {
             Some(t) if layout::contains(v.parts.body, pos) => self
-                .figure_hit(t, v.parts.body, pos)
+                .figure_hit(v.id, t, v.parts.body, pos)
                 .map_or(Hover::None, |(h, _)| Hover::Figure(v.id, h)),
             _ => Hover::None,
         }
     }
 
-    fn scroll_by(&mut self, pos: Point, dx: f64, dy: f64) {
+    fn scroll_by(&mut self, pos: Point, dx: f64, dy: f64, cmd: bool) {
         let ch = self.chrome();
         if layout::contains(ch.tree, pos) {
             self.tree_scroll -= dy;
@@ -721,6 +901,20 @@ impl Viewer {
         if self.show_warnings && layout::contains(ch.center, pos) {
             self.warn_scroll -= dy;
             return;
+        }
+        // Over a figure: Cmd zooms around the pointer, plain scrolling pans the page.
+        if !self.show_warnings && layout::contains(ch.center, pos) {
+            let on_figure = self
+                .figure_under(pos)
+                .is_some_and(|(_, t, _)| self.rows[t].kind == Kind::Graph);
+            if on_figure {
+                if cmd {
+                    self.zoom_at(pos, (dy * 0.01).exp());
+                } else {
+                    self.pan_at(pos, dx, dy);
+                }
+                return;
+            }
         }
         let views = self.pane_views();
         for v in views {
@@ -741,8 +935,13 @@ impl Viewer {
     }
 
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
+        if self.edit_key(text, key, mods) {
+            return Redraw::Yes;
+        }
         let center = self.chrome().center;
         match key {
+            KEY_Z if mods.cmd => self.undo(mods.shift),
+            KEY_0 if !mods.alt && !mods.ctrl => self.fit_focused(),
             KEY_BACKSLASH if mods.cmd => {
                 let f = self.ws.focus;
                 if let Some(t) = self.ws.focused().current() {
@@ -778,7 +977,12 @@ impl Viewer {
                 self.step(1);
             }
             KEY_ESC => {
-                if self.drag != Drag::None {
+                if matches!(self.drag, Drag::Handle { .. }) {
+                    self.revert_live();
+                    self.drag = Drag::None;
+                } else if self.refusal.is_some() {
+                    self.refusal = None;
+                } else if self.drag != Drag::None {
                     self.drag = Drag::None;
                 } else if self.show_warnings {
                     self.show_warnings = false;
@@ -814,7 +1018,12 @@ impl Viewer {
                 mods,
                 clicks,
             } => {
+                self.flash = None;
                 self.press(pos, mods, clicks);
+                if let Some(c) = self.cursor_dragging() {
+                    self.cursor = c;
+                }
+                self.persist_layout();
                 Redraw::Yes
             }
             Event::MouseDrag {
@@ -831,10 +1040,14 @@ impl Viewer {
                 ..
             } => {
                 self.release(pos);
+                self.hover = self.hover_at(pos);
+                self.cursor = self.cursor_at(pos);
+                self.persist_layout();
                 Redraw::Yes
             }
             Event::MouseMove { pos, .. } => {
                 let h = self.hover_at(pos);
+                self.cursor = self.cursor_at(pos);
                 if h == self.hover {
                     Redraw::No
                 } else {
@@ -842,33 +1055,48 @@ impl Viewer {
                     Redraw::Yes
                 }
             }
+            Event::Magnify { pos, delta, .. } => {
+                if self.zoom_at(pos, 1.0 + delta) {
+                    Redraw::Yes
+                } else {
+                    Redraw::No
+                }
+            }
             Event::Scroll {
                 pos,
                 dx,
                 dy,
                 precise,
-                ..
+                mods,
             } => {
                 let k = if precise { 1.0 } else { 18.0 };
-                self.scroll_by(pos, dx * k, dy * k);
+                self.scroll_by(pos, dx * k, dy * k, mods.cmd);
                 Redraw::Yes
             }
             Event::KeyDown {
                 text, key, mods, ..
-            } => self.key(&text, key, mods),
+            } => {
+                let r = self.key(&text, key, mods);
+                self.persist_layout();
+                r
+            }
             _ => Redraw::No,
         }
     }
 }
 
 impl App for Viewer {
-    fn scene(&mut self, size: Size) -> Scene {
+    fn frame(&mut self, size: Size) -> Frame {
         self.size = size;
         self.paint()
     }
 
     fn event(&mut self, event: Event) -> Redraw {
         self.handle(event)
+    }
+
+    fn cursor(&self) -> Cursor {
+        self.cursor
     }
 
     fn title(&self) -> String {
@@ -885,7 +1113,7 @@ impl App for Viewer {
 
 /// Opens `file` in a window and runs until it is closed. Returns the exit code.
 pub fn open(file: &str) -> i32 {
-    let viewer = match Viewer::load(file) {
+    let viewer = match Viewer::open_with_layout(file) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("ordinate: {e}");
