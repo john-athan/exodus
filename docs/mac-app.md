@@ -1,0 +1,54 @@
+# ordinate as a Mac app
+
+Everything in the window is drawn through `scene`. Native are the menu bar, the open panel,
+the alert for a file that cannot be opened, and text input.
+
+## Menus
+
+The menu bar is data in `crates/platform-mac/src/menu.rs`; AppKit builds it from there and
+`ordinate --ui` prints it with each item's state into `menus.txt`, since menus cannot be
+rendered offscreen. Items that act on a window go to `App::menu_state` and `App::perform`
+(`crates/app/src/menus.rs`).
+
+| Item | Key | Does |
+|---|---|---|
+| Open..., Open Recent | Cmd-O | Open panel for .opj and .opju; the system's recent list |
+| Close Tab | Cmd-W | Closes the open tab; with none, the window (the title says so) |
+| Close Window | Shift-Cmd-W | Closes the window |
+| Undo, Redo | Cmd-Z, Shift-Cmd-Z | The history, titled with the step ("Undo X range of 2 linked graphs"); in a field, "Undo Typing" |
+| Cut, Copy, Paste, Select All | Cmd-X, C, V, A | The open field; else Copy puts the selected worksheet rows on the pasteboard as tab-separated values (numbers as the shortest text that reads back as the same double, no locale, missing values empty) and Select All takes every row of the focused grid |
+| Show/Hide Inspector | Cmd-Opt-I | |
+| Fit Page, Zoom In, Zoom Out | Cmd-0, Cmd-=, Cmd-- | The focused graph's page (plain `0` still fits too) |
+
+Cmd-W closed a tab before the menu bar existed, so it still does; the window has Shift-Cmd-W.
+
+## Documents
+
+Each file is its own window. More open from File > Open, Open Recent, the Finder, the Dock
+icon and a file dropped on a window; a file that is already open brings its window forward.
+From a shell, `ordinate a.opj b.opju` opens both; a file that cannot be read stops the process
+with its reason, as before. Started from the Finder with no file, the open panel asks for one.
+
+## Text input
+
+While a field has the keyboard (`App::text_field` answers its caret box), keys go through the
+system's input methods (`NSTextInputClient` on the view): dead keys, Chinese and Japanese input
+methods, the emoji picker. A composition arrives as `Event::Compose` and is drawn at the caret,
+underlined, the clause being converted underlined heavily; committed text arrives as
+`Event::Text`. Return, Tab, arrows and Escape still arrive as keys. Command and Control keys
+never go to the input methods.
+
+## Zoom to a rectangle
+
+Option-drag over a plot draws a rectangle; on release it becomes the X and Y range of the layer
+the drag started in, one undoable step, the X range carried to linked graphs. A double click on
+the empty plot area puts both back to the file's ranges, also undoable. Axes with a break or a
+probability scale are not zoomed this way.
+
+## The bundle
+
+`tools/bundle.sh` builds release, draws the icon with `ordinate --icon` (an ordinate axis, a
+peak and its points), packs it with `iconutil`, writes `Info.plist` (bundle id
+`dev.kaleve.ordinate`; .opj and .opju as imported types `com.originlab.opj` and
+`com.originlab.opju`, role Viewer, since ordinate cannot save yet) and installs into
+`~/Applications` through the fleet's `install-app.sh` from oss-kit.

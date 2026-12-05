@@ -11,12 +11,18 @@ mod app;
 mod draw;
 #[allow(unsafe_code)]
 mod ffi;
+mod menu;
 mod render;
 mod text;
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
-pub use app::{App, Appearance, Cursor, Event, Fonts, Frame, Modifiers, MouseButton, Redraw, Size};
+pub use app::{
+    Action, App, Appearance, Cursor, Event, Fonts, Frame, MenuState, Modifiers, MouseButton,
+    Performed, Redraw, Size,
+};
+pub use menu::menu_outline;
 pub use render::{Image, render_frame_png, render_png, render_rgba};
 pub use text::CoreTextMetrics;
 
@@ -52,12 +58,29 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-struct Adapter<A: App> {
-    app: A,
+struct Adapter {
+    app: Box<dyn App>,
     cursor: Cursor,
 }
 
-impl<A: App> ffi::Host for Adapter<A> {
+impl Adapter {
+    fn new(app: Box<dyn App>) -> Adapter {
+        Adapter {
+            app,
+            cursor: Cursor::Arrow,
+        }
+    }
+
+    fn update_cursor(&mut self) {
+        let c = self.app.cursor();
+        if c != self.cursor {
+            self.cursor = c;
+            ffi::set_cursor(c);
+        }
+    }
+}
+
+impl ffi::Host for Adapter {
     fn title(&self) -> String {
         self.app.title()
     }
@@ -77,12 +100,19 @@ impl<A: App> ffi::Host for Adapter<A> {
     }
     fn event(&mut self, event: Event) -> bool {
         let redraw = self.app.event(event) == Redraw::Yes;
-        let c = self.app.cursor();
-        if c != self.cursor {
-            self.cursor = c;
-            ffi::set_cursor(c);
-        }
+        self.update_cursor();
         redraw
+    }
+    fn menu_state(&mut self, action: Action) -> MenuState {
+        self.app.menu_state(action)
+    }
+    fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed {
+        let done = self.app.perform(action, pasted);
+        self.update_cursor();
+        done
+    }
+    fn text_field(&mut self) -> Option<ordinate_scene::Rect> {
+        self.app.text_field()
     }
 }
 
@@ -90,10 +120,51 @@ impl<A: App> ffi::Host for Adapter<A> {
 /// main thread. Cmd-Q or closing the last window ends the process, so this does not return in
 /// practice.
 pub fn run(app: impl App + 'static) -> Result<(), Error> {
-    ffi::run(Box::new(Adapter {
-        app,
-        cursor: Cursor::Arrow,
-    }))
+    let launch = ffi::Launch {
+        name: app.title(),
+        extensions: Vec::new(),
+        panel_if_empty: false,
+    };
+    ffi::run(
+        launch,
+        None,
+        vec![(None, Box::new(Adapter::new(Box::new(app))))],
+    )
+}
+
+/// How a document application starts: see [`run_documents`].
+pub struct Documents {
+    /// The application's name in its menus ("Quit ordinate").
+    pub name: String,
+    /// File name extensions it opens, lower case without the dot.
+    pub extensions: Vec<String>,
+    /// Documents already opened, each with its file, one window each.
+    pub initial: Vec<(PathBuf, Box<dyn App>)>,
+    /// Shows the open panel when the launch opened no window (a start from the Finder).
+    pub panel_if_empty: bool,
+}
+
+/// Runs a document application: one window per open file. `open` makes the application of a
+/// file opened later, from File > Open, Open Recent, the Finder, the Dock icon or a file
+/// dropped on a window; when it fails, its text is shown in an alert. A file already open
+/// brings its window forward. Runs on the main thread until the application quits.
+pub fn run_documents(
+    docs: Documents,
+    mut open: impl FnMut(&Path) -> Result<Box<dyn App>, String> + 'static,
+) -> Result<(), Error> {
+    let launch = ffi::Launch {
+        name: docs.name,
+        extensions: docs.extensions,
+        panel_if_empty: docs.panel_if_empty,
+    };
+    let opener: ffi::Opener =
+        Box::new(move |p: &Path| open(p).map(|a| Box::new(Adapter::new(a)) as Box<dyn ffi::Host>));
+    let initial = docs
+        .initial
+        .into_iter()
+        .map(|(p, a)| (Some(p), Box::new(Adapter::new(a)) as Box<dyn ffi::Host>))
+        .collect();
+    ffi::run(launch, Some(opener), initial)
 }
 
 /// Makes the process quit `seconds` after the loop starts. For demos and checks that must not

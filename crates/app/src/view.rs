@@ -13,8 +13,8 @@ use crate::theme::{Mode, Theme};
 use ordinate_model::Axis;
 use ordinate_model::{Project, Window};
 use ordinate_platform_mac::{
-    App, Appearance, CoreTextMetrics, Cursor, Event, Frame, Modifiers, MouseButton, Redraw, Size,
-    quit_after, run,
+    Action, App, Appearance, CoreTextMetrics, Cursor, Documents, Event, Frame, MenuState,
+    Modifiers, MouseButton, Performed, Redraw, Size, quit_after, run_documents,
 };
 use ordinate_plot::{DataSource, ProjectData, layout_with_warnings};
 use ordinate_scene::{Point, Rect, Scene, TextMetrics};
@@ -71,6 +71,13 @@ pub enum Drag {
         axis: AxisId,
         end: End,
         start: Axis,
+    },
+    /// Option-drag over a figure: the rectangle becomes both axis ranges of its layer.
+    Zoom {
+        pane: PaneId,
+        graph: usize,
+        from: Point,
+        at: Point,
     },
     /// Rubber band over a figure.
     Band {
@@ -187,6 +194,8 @@ pub struct Viewer {
     pub placements: HashMap<String, crate::folders::Placement>,
     /// The other folders' workspaces, as they were left.
     pub shelved: std::collections::BTreeMap<crate::folderview::FolderId, crate::folderview::Shelf>,
+    /// Every axis range as the file has it, for a double click that resets a zoom.
+    pub file_ranges: HashMap<AxisId, (f64, f64)>,
 }
 
 pub fn tab_label(project: &Project, row: &Row) -> String {
@@ -276,7 +285,9 @@ impl Viewer {
             report_hits: Vec::new(),
             folder: Vec::new(),
             shelved: std::collections::BTreeMap::new(),
+            file_ranges: HashMap::new(),
         };
+        v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
         v.folder = v.opening_folder();
         v.ws = v.arrange_folder(&v.folder);
@@ -742,6 +753,16 @@ impl Viewer {
         if self.rows[tab].kind != Kind::Graph || !layout::contains(v.parts.body, pos) {
             return;
         }
+        // Option-drag draws a rectangle to zoom the axes to.
+        if mods.alt && !mods.cmd && self.placement(v.id, tab, v.parts.body).is_some() {
+            self.drag = Drag::Zoom {
+                pane: v.id,
+                graph: tab,
+                from: pos,
+                at: pos,
+            };
+            return;
+        }
         if let Some((axis, end)) = self.handle_at(v.id, tab, v.parts.body, pos)
             && let Some(start) = self.axis_of(axis).cloned()
         {
@@ -803,6 +824,10 @@ impl Viewer {
                     kind: ax.kind,
                 };
             }
+            // A double click on the empty plot area puts its axes back to the file's ranges.
+            Hit::Nothing if clicks >= 2 && !add => {
+                self.reset_zoom(tab, pl.to_page(pos));
+            }
             Hit::Nothing => {
                 if !add {
                     self.sel = Selection::None;
@@ -853,6 +878,16 @@ impl Viewer {
                 end,
                 start,
             } => self.drag_handle(pane, axis, end, &start, pos),
+            Drag::Zoom {
+                pane, graph, from, ..
+            } => {
+                self.drag = Drag::Zoom {
+                    pane,
+                    graph,
+                    from,
+                    at: pos,
+                }
+            }
             Drag::Band {
                 pane,
                 graph,
@@ -876,6 +911,9 @@ impl Viewer {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
             Drag::Handle { .. } => self.finish_handle(),
+            Drag::Zoom {
+                pane, graph, from, ..
+            } => self.finish_zoom(pane, graph, from, pos),
             Drag::Pending {
                 src: DragSrc::Tree { row },
                 cmd,
@@ -1191,6 +1229,20 @@ impl Viewer {
                 self.persist_layout();
                 r
             }
+            Event::Text(text) => match self.field_mut() {
+                Some(e) => {
+                    e.commit(&text);
+                    Redraw::Yes
+                }
+                None => Redraw::No,
+            },
+            Event::Compose { text, selected } => match self.field_mut() {
+                Some(e) => {
+                    e.compose(&text, selected);
+                    Redraw::Yes
+                }
+                None => Redraw::No,
+            },
             _ => Redraw::No,
         }
     }
@@ -1220,17 +1272,50 @@ impl App for Viewer {
             height: 900.0,
         }
     }
+
+    fn menu_state(&mut self, action: Action) -> MenuState {
+        self.menu_item(action)
+    }
+
+    fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed {
+        let done = self.act(action, pasted);
+        self.persist_layout();
+        done
+    }
+
+    fn text_field(&mut self) -> Option<Rect> {
+        self.caret_box()
+    }
 }
 
-/// Opens `file` in a window and runs until it is closed. Returns the exit code.
-pub fn open(file: &str) -> i32 {
-    let viewer = match Viewer::open_with_layout(file) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("ordinate: {e}");
-            return 1;
+/// Whether this process runs from an application bundle (started by the Finder, the Dock or
+/// `open`), not from a shell.
+pub fn bundled() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok())
+        .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+/// The file name extensions ordinate opens.
+pub const EXTENSIONS: [&str; 2] = ["opj", "opju"];
+
+/// Opens each of `files` in a window of its own and runs until the last window is closed (or
+/// the application quits). Files opened later (File > Open, Open Recent, the Finder, the Dock,
+/// a drop on a window) get windows of their own. From a shell, a file that cannot be read
+/// ends the process with its reason before any window opens; in the bundle with no file, the
+/// open panel asks for one. Returns the exit code.
+pub fn open_files(files: &[&str]) -> i32 {
+    let mut initial: Vec<(PathBuf, Box<dyn App>)> = Vec::new();
+    for file in files {
+        match Viewer::open_with_layout(file) {
+            Ok(v) => initial.push((PathBuf::from(file), Box::new(v))),
+            Err(e) => {
+                eprintln!("ordinate: {e}");
+                return 1;
+            }
         }
-    };
+    }
     // For checks that must not leave a window open.
     if let Some(secs) = std::env::var("ORDINATE_QUIT_AFTER")
         .ok()
@@ -1238,7 +1323,16 @@ pub fn open(file: &str) -> i32 {
     {
         quit_after(secs);
     }
-    match run(viewer) {
+    let docs = Documents {
+        name: "ordinate".into(),
+        extensions: EXTENSIONS.iter().map(|e| e.to_string()).collect(),
+        initial,
+        panel_if_empty: bundled(),
+    };
+    let open = |p: &std::path::Path| {
+        Viewer::open_with_layout(&p.to_string_lossy()).map(|v| Box::new(v) as Box<dyn App>)
+    };
+    match run_documents(docs, open) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("ordinate: {e}");

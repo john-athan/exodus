@@ -83,6 +83,17 @@ pub enum Event {
         mods: Modifiers,
         repeat: bool,
     },
+    /// Text the system's input methods committed while [`App::text_field`] answered a box:
+    /// a typed character, the result of a dead key (Option-e e gives "\u{e9}"), a word from
+    /// an input method, an emoji from the picker. Never control characters.
+    Text(String),
+    /// Text an input method is still composing, shown at the caret and underlined until a
+    /// [`Event::Text`] replaces it. `selected` is the part the input method marks, in
+    /// characters of `text`. An empty `text` ends the composition without committing.
+    Compose {
+        text: String,
+        selected: Range<usize>,
+    },
     /// The drawing area changed size.
     Resize(Size),
     AppearanceChanged(Appearance),
@@ -144,6 +155,76 @@ pub enum Redraw {
     No,
 }
 
+/// What a menu item asks of the window it acts on. The menu bar is native; what the items do
+/// and whether they are enabled is the application's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    /// The text on the pasteboard comes with it.
+    Paste,
+    SelectAll,
+    ToggleInspector,
+    FitPage,
+    ZoomIn,
+    ZoomOut,
+    /// Close the open tab; with none open, the window.
+    CloseTab,
+}
+
+impl Action {
+    pub const ALL: [Action; 11] = [
+        Action::Undo,
+        Action::Redo,
+        Action::Cut,
+        Action::Copy,
+        Action::Paste,
+        Action::SelectAll,
+        Action::ToggleInspector,
+        Action::FitPage,
+        Action::ZoomIn,
+        Action::ZoomOut,
+        Action::CloseTab,
+    ];
+}
+
+/// How a menu item shows for an [`Action`] right now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuState {
+    pub enabled: bool,
+    /// Replaces the item's title ("Undo X range of 2 linked graphs").
+    pub title: Option<String>,
+    /// A check mark beside the item.
+    pub checked: bool,
+}
+
+/// What performing an [`Action`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Performed {
+    pub redraw: Redraw,
+    /// Text for the pasteboard (Copy, Cut).
+    pub copied: Option<String>,
+    /// The window should close (Close Tab with no tab open).
+    pub close_window: bool,
+}
+
+impl Performed {
+    pub const NOTHING: Performed = Performed {
+        redraw: Redraw::No,
+        copied: None,
+        close_window: false,
+    };
+
+    pub fn redraw() -> Performed {
+        Performed {
+            redraw: Redraw::Yes,
+            ..Performed::NOTHING
+        }
+    }
+}
+
 pub trait App {
     /// The frame for a drawing area of `size` points. Called for every redraw.
     fn frame(&mut self, size: Size) -> Frame;
@@ -160,5 +241,20 @@ pub trait App {
             width: 900.0,
             height: 600.0,
         }
+    }
+    /// How the menu item of `action` shows now. Asked each time a menu opens and before a key
+    /// equivalent fires.
+    fn menu_state(&mut self, _action: Action) -> MenuState {
+        MenuState::default()
+    }
+    /// Carries out `action`; `pasted` is the pasteboard's text for [`Action::Paste`].
+    fn perform(&mut self, _action: Action, _pasted: Option<&str>) -> Performed {
+        Performed::NOTHING
+    }
+    /// While a text field has the keyboard: where its caret (or the text being composed)
+    /// sits, in scene coordinates. Keys then go through the system's input methods and arrive
+    /// as [`Event::Text`] and [`Event::Compose`]; the candidate window opens below this box.
+    fn text_field(&mut self) -> Option<ordinate_scene::Rect> {
+        None
     }
 }

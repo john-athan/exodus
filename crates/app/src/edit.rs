@@ -143,6 +143,15 @@ impl History {
         self.redo.last()
     }
 
+    /// What Undo would undo now, for the menu ("X range of 2 linked graphs").
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|c| c.label.as_str())
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|c| c.label.as_str())
+    }
+
     pub fn redo(&mut self, store: &mut dyn AxisStore) -> Option<&Command> {
         let cmd = self.redo.pop()?;
         apply(store, &cmd, true);
@@ -317,6 +326,61 @@ pub fn command(
         cmd.label = format!("{label} of {n} linked graphs");
     }
     Ok(cmd)
+}
+
+/// The command that sets the X and Y axis of one layer at once (a zoom rectangle, a reset to
+/// the file's ranges): one undoable step, the X range carried to linked graphs as in
+/// [`command`]. Either axis that cannot take its range refuses the whole command.
+pub fn command_xy(
+    store: &dyn AxisRead,
+    x: (AxisId, Axis),
+    y: (AxisId, Axis),
+    linked: &BTreeSet<usize>,
+    names: &dyn Fn(usize) -> String,
+    label: &str,
+) -> Result<Command, String> {
+    validate(&x.1).map_err(|e| format!("X: {e}"))?;
+    validate(&y.1).map_err(|e| format!("Y: {e}"))?;
+    let cx = command(store, x.0, x.1, linked, names, label)?;
+    let cy = command(store, y.0, y.1, &BTreeSet::new(), names, label)?;
+    let mut cmd = Command {
+        label: label.to_string(),
+        changes: cx
+            .changes
+            .into_iter()
+            .chain(cy.changes)
+            .filter(|c| c.before != c.after)
+            .collect(),
+        fit: None,
+    };
+    let n = cmd.graphs().len();
+    if n > 1 {
+        cmd.label = format!("{label} of {n} linked graphs");
+    }
+    Ok(cmd)
+}
+
+/// The range of `axis` between fractions `t0` and `t1` of its line (0 at `from`, 1 at `to`,
+/// in either order), in the axis's direction and on its scale, rounded to about three
+/// significant digits of the new span. `None` when a rectangle cannot set it: a probability
+/// scale, or an axis with a break.
+pub fn zoom_range(axis: &Axis, t0: f64, t1: f64) -> Option<(f64, f64)> {
+    if !axis.breaks.is_empty() || !(t0.is_finite() && t1.is_finite()) {
+        return None;
+    }
+    let s = axis.scale;
+    let (f0, f1) = (transform(s, axis.from)?, transform(s, axis.to)?);
+    let (lo, hi) = (t0.min(t1), t0.max(t1));
+    let a = untransform(s, f0 + lo * (f1 - f0))?;
+    let b = untransform(s, f0 + hi * (f1 - f0))?;
+    let (ta, tb) = if is_log(s) {
+        (tidy_log(a), tidy_log(b))
+    } else {
+        let span = (b - a).abs();
+        (tidy(a, span), tidy(b, span))
+    };
+    // Rounding must never make the range empty: then the exact values stay.
+    Some(if ta == tb { (a, b) } else { (ta, tb) })
 }
 
 /// Which end of an axis a handle moves.
@@ -557,6 +621,62 @@ mod tests {
         let after = with_field(&s.0[&x(1)], Field::From, "-1").unwrap();
         let err = command(&s, x(1), after, &linked, &name, "X range").unwrap_err();
         assert!(err.starts_with("Linked Graph3"), "{err}");
+    }
+
+    #[test]
+    fn a_zoom_rectangle_sets_both_ranges_in_one_command() {
+        let mut s = store();
+        let y2 = AxisId {
+            kind: AxisKind::Y,
+            ..x(2)
+        };
+        // Graph 2's X from 3 to 6 of its 0..12, its Y from 0.25 to 0.5 (a band drawn from the
+        // top down gives the fractions in the other order).
+        let (xf, xt) = zoom_range(&s.0[&x(2)], 0.25, 0.5).unwrap();
+        let (yf, yt) = zoom_range(&s.0[&y2], 0.5, 0.25).unwrap();
+        assert_eq!((xf, xt, yf, yt), (3.0, 6.0, 0.25, 0.5));
+        let ax = Axis {
+            from: xf,
+            to: xt,
+            ..s.0[&x(2)].clone()
+        };
+        let ay = Axis {
+            from: yf,
+            to: yt,
+            ..s.0[&y2].clone()
+        };
+        let linked = BTreeSet::from([1, 2]);
+        let cmd = command_xy(&s, (x(2), ax), (y2, ay), &linked, &name, "X and Y range").unwrap();
+        assert_eq!(cmd.label, "X and Y range of 2 linked graphs");
+        let mut h = History::default();
+        h.run(&mut s, cmd);
+        assert_eq!(h.undo_label(), Some("X and Y range of 2 linked graphs"));
+        assert_eq!((s.0[&x(1)].from, s.0[&x(1)].to), (3.0, 6.0));
+        assert_eq!(s.0[&y2].to, 0.5);
+        h.undo(&mut s);
+        assert_eq!(s.0[&x(1)], axis(0.0, 10.0));
+        assert_eq!(s.0[&y2], axis(0.0, 1.0));
+        assert_eq!(h.redo_label(), Some("X and Y range of 2 linked graphs"));
+    }
+
+    #[test]
+    fn a_zoom_keeps_direction_and_scale() {
+        // A reversed axis stays reversed.
+        assert_eq!(zoom_range(&axis(10.0, 0.0), 0.0, 0.5).unwrap(), (10.0, 5.0));
+        // Log: the middle of 1..100 is 10.
+        let log = Axis {
+            scale: Scale::Log10,
+            ..axis(1.0, 100.0)
+        };
+        assert_eq!(zoom_range(&log, 0.0, 0.5).unwrap(), (1.0, 10.0));
+        let (a, b) = zoom_range(&axis(0.0, 600.0), 0.1234567, 0.4567891).unwrap();
+        assert_eq!((a, b), (74.0, 274.0));
+        let prob = Axis {
+            scale: Scale::Probability,
+            ..axis(1.0, 99.0)
+        };
+        assert_eq!(zoom_range(&prob, 0.2, 0.4), None);
+        assert_eq!(zoom_range(&axis(0.0, 1.0), f64::NAN, 0.4), None);
     }
 
     #[test]

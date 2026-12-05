@@ -1,5 +1,8 @@
 //! One line of editable text, drawn by the app: the characters, a caret and a selection.
-//! Pure; keys arrive as the platform's key codes and characters.
+//! Pure; keys arrive as the platform's key codes and characters, text from the input system
+//! as committed strings and compositions.
+
+use std::ops::Range;
 
 pub const KEY_A: u16 = 0;
 pub const KEY_RETURN: u16 = 36;
@@ -38,6 +41,10 @@ pub struct TextEdit {
     pub anchor: Option<usize>,
     /// The text the field started with, for Cmd-Z inside the field.
     pub original: String,
+    /// Text an input method is composing at the caret (a dead key's accent, a word being
+    /// converted), not yet part of `text`, and the part of it the input method marks, in
+    /// characters.
+    pub marked: Option<(String, Range<usize>)>,
 }
 
 impl TextEdit {
@@ -49,6 +56,7 @@ impl TextEdit {
             caret: n,
             anchor: (n > 0).then_some(0),
             original: text.to_string(),
+            marked: None,
         }
     }
 
@@ -88,6 +96,45 @@ impl TextEdit {
         let b = self.byte(self.caret);
         self.text.insert_str(b, &clean);
         self.caret += clean.chars().count();
+    }
+
+    /// An input method's composition changed. The first one replaces the selection, as typing
+    /// would; an empty `text` ends the composition and keeps nothing of it.
+    pub fn compose(&mut self, text: &str, selected: Range<usize>) {
+        if text.is_empty() {
+            self.marked = None;
+            return;
+        }
+        if self.marked.is_none() {
+            self.delete_selection();
+        }
+        let n = text.chars().count();
+        let selected = selected.start.min(n)..selected.end.min(n);
+        self.marked = Some((text.to_string(), selected));
+    }
+
+    /// Text the input system committed (a key, an accented letter, a converted word, an
+    /// emoji): it replaces the composition, or the selection when there is none.
+    pub fn commit(&mut self, text: &str) {
+        self.marked = None;
+        self.insert(text);
+    }
+
+    /// The text as shown: with the composition at the caret. Gives the text, where the caret
+    /// is drawn, and the composition's character range in it.
+    pub fn shown(&self) -> (String, usize, Option<Range<usize>>) {
+        let Some((m, sel)) = &self.marked else {
+            return (self.text.clone(), self.caret, None);
+        };
+        let b = self.byte(self.caret);
+        let mut s = self.text.clone();
+        s.insert_str(b, m);
+        let n = m.chars().count();
+        (
+            s,
+            self.caret + sel.end.max(sel.start).min(n),
+            Some(self.caret..self.caret + n),
+        )
     }
 
     /// Moves the caret, extending the selection with `shift`.
@@ -213,6 +260,41 @@ mod tests {
             t.key("", KEY_TAB, true, false),
             Outcome::Next { back: true }
         );
+    }
+
+    #[test]
+    fn a_dead_key_composes_then_commits_the_accented_letter() {
+        let mut t = TextEdit::new("cafe");
+        t.key("", KEY_END, false, false);
+        t.key("", KEY_BACKSPACE, false, false);
+        // Option-e: the accent waits at the caret, shown but not yet in the text.
+        t.compose("\u{b4}", 1..1);
+        assert_eq!(t.text, "caf");
+        let (shown, caret, marked) = t.shown();
+        assert_eq!(
+            (shown.as_str(), caret, marked),
+            ("caf\u{b4}", 4, Some(3..4))
+        );
+        // e: the input system commits the letter in its place.
+        t.commit("\u{e9}");
+        assert_eq!(t.text, "caf\u{e9}");
+        assert_eq!((t.caret, t.marked.clone()), (4, None));
+    }
+
+    #[test]
+    fn a_composition_replaces_the_selection_and_can_be_dropped() {
+        let mut t = TextEdit::new("abc");
+        t.compose("\u{306b}", 1..1);
+        assert_eq!(t.text, "");
+        t.compose("\u{306b}\u{307b}", 2..2);
+        assert_eq!(t.shown().0, "\u{306b}\u{307b}");
+        t.compose("", 0..0);
+        assert_eq!((t.text.as_str(), t.marked.is_none()), ("", true));
+        t.commit("\u{65e5}\u{672c}");
+        assert_eq!(t.text, "\u{65e5}\u{672c}");
+        // An emoji from the picker is one character.
+        t.commit("\u{1f600}");
+        assert_eq!((t.text.chars().count(), t.caret), (3, 3));
     }
 
     #[test]

@@ -10,11 +10,15 @@
 )]
 
 use crate::Error;
-use crate::app::{Appearance, Event, Modifiers, MouseButton, Size};
+use crate::app::{
+    Action, Appearance, Event, MenuState, Modifiers, MouseButton, Performed, Redraw, Size,
+};
+use crate::menu;
 use ordinate_scene::{Color, LineCap, LineJoin, Point, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
 // ---------------------------------------------------------------------------------------------
@@ -81,10 +85,18 @@ unsafe extern "C" {
     fn objc_allocateClassPair(superclass: Class, name: *const c_char, extra: usize) -> Class;
     fn objc_registerClassPair(class: Class);
     fn class_addMethod(class: Class, sel: Sel, imp: Imp, types: *const c_char) -> bool;
+    fn objc_getProtocol(name: *const c_char) -> *mut c_void;
+    fn class_addProtocol(class: Class, protocol: *mut c_void) -> bool;
 }
 
 // Linked so the classes exist at run time; `objc_getClass` finds them by name.
 #[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    static NSPasteboardURLReadingFileURLsOnlyKey: Id;
+}
+
+// UTType, for the open panel's file types.
+#[link(name = "UniformTypeIdentifiers", kind = "framework")]
 unsafe extern "C" {}
 
 #[link(name = "Foundation", kind = "framework")]
@@ -755,44 +767,93 @@ impl Font {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The window
+// Windows, menus, documents and text input
 // ---------------------------------------------------------------------------------------------
 
-/// What the window needs from the application; implemented in `lib.rs` on top of `App`.
+/// What a window needs from the application; implemented in `lib.rs` on top of `App`.
 pub trait Host {
     fn title(&self) -> String;
     fn initial_size(&self) -> Size;
     fn draw(&mut self, ctx: &Context<'_>, size: Size);
     /// Returns whether the window should redraw.
     fn event(&mut self, event: Event) -> bool;
+    fn menu_state(&mut self, action: Action) -> MenuState;
+    fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed;
+    fn text_field(&mut self) -> Option<Rect>;
 }
 
-struct State {
-    host: Box<dyn Host>,
+/// Makes the window for a document, or says why it cannot.
+pub type Opener = Box<dyn FnMut(&Path) -> Result<Box<dyn Host>, String>>;
+
+/// How the application starts.
+pub struct Launch {
+    /// The application's name in its menus ("About ordinate", "Quit ordinate").
+    pub name: String,
+    /// File name extensions it opens, lower case without the dot: the open panel shows only
+    /// these, and only these are taken when dropped on a window.
+    pub extensions: Vec<String>,
+    /// Shows the open panel when the launch opened no window (a start from the Finder).
+    pub panel_if_empty: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NSRange {
+    location: usize,
+    length: usize,
+}
+
+/// NSNotFound.
+const NOT_FOUND: usize = isize::MAX as usize;
+
+/// Text an input method is composing in a window.
+struct Marked {
+    text: String,
+    /// The input method's selection inside `text`, in UTF-16 units.
+    selected: NSRange,
+}
+
+struct Win {
+    window: Id,
     view: Id,
+    path: Option<PathBuf>,
+    host: Box<dyn Host>,
+    marked: Option<Marked>,
 }
 
 thread_local! {
     /// All AppKit callbacks arrive on the main thread, so the state is thread-local.
-    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static WINDOWS: RefCell<Vec<Win>> = const { RefCell::new(Vec::new()) };
+    static OPENER: RefCell<Option<Opener>> = const { RefCell::new(None) };
+    static LAUNCH: RefCell<Option<Launch>> = const { RefCell::new(None) };
+    /// The application delegate, which is also every window's delegate.
+    static DELEGATE: Cell<Id> = const { Cell::new(ptr::null_mut()) };
+    /// Where the next window's top-left corner goes, so new windows cascade.
+    static CASCADE: Cell<Option<CGPoint>> = const { Cell::new(None) };
+    /// The key being handed to the input system, sent as a plain key if it turns out to be a
+    /// command (Return, an arrow, Escape) rather than text.
+    static PENDING_KEY: RefCell<Option<Event>> = const { RefCell::new(None) };
 }
 
-fn dispatch(event: Event) {
-    let view = STATE.with(|s| {
-        // A callback that arrives while another one runs (a redraw inside an event, say) is
-        // dropped instead of aliasing the host.
-        let mut guard = s.try_borrow_mut().ok()?;
-        let st = guard.as_mut()?;
-        st.host.event(event).then_some(st.view)
-    });
-    if let Some(v) = view {
-        // SAFETY: `v` is our live view; setNeedsDisplay: takes a BOOL.
-        unsafe { msg!((), v, "setNeedsDisplay:", bool => true) }
+/// Runs `f` on the window whose view is `view`. A callback that arrives while another one runs
+/// (a redraw inside an event, say) gets `None` instead of aliasing the host.
+fn with_win<R>(view: Id, f: impl FnOnce(&mut Win) -> R) -> Option<R> {
+    WINDOWS.with(|w| {
+        let mut guard = w.try_borrow_mut().ok()?;
+        let win = guard.iter_mut().find(|x| x.view == view)?;
+        Some(f(win))
+    })
+}
+
+fn redraw(view: Id) {
+    // SAFETY: `view` is one of our live views; setNeedsDisplay: takes a BOOL.
+    unsafe { msg!((), view, "setNeedsDisplay:", bool => true) }
+}
+
+fn dispatch(view: Id, event: Event) {
+    if with_win(view, |w| w.host.event(event)) == Some(true) {
+        redraw(view);
     }
-}
-
-fn view_of_state() -> Option<Id> {
-    STATE.with(|s| s.try_borrow().ok()?.as_ref().map(|st| st.view))
 }
 
 fn view_size(view: Id) -> Size {
@@ -869,7 +930,7 @@ fn mouse_event(view: Id, ev: Id, kind: Kind, button: MouseButton) {
         Kind::Drag => Event::MouseDrag { pos, button, mods },
         Kind::Move => Event::MouseMove { pos, mods },
     };
-    dispatch(event);
+    dispatch(view, event);
 }
 
 macro_rules! mouse_fn {
@@ -900,26 +961,35 @@ extern "C" fn scroll_wheel(this: Id, _sel: Sel, ev: Id) {
             msg!(bool, ev, "hasPreciseScrollingDeltas"),
         )
     };
-    dispatch(Event::Scroll {
-        pos: pos_of(this, ev),
-        dx,
-        dy,
-        precise,
-        mods: mods_of(ev),
-    });
+    dispatch(
+        this,
+        Event::Scroll {
+            pos: pos_of(this, ev),
+            dx,
+            dy,
+            precise,
+            mods: mods_of(ev),
+        },
+    );
 }
 
 extern "C" fn magnify(this: Id, _sel: Sel, ev: Id) {
     // SAFETY: `ev` is a magnify NSEvent.
     let delta = unsafe { msg!(f64, ev, "magnification") };
-    dispatch(Event::Magnify {
-        pos: pos_of(this, ev),
-        delta,
-        mods: mods_of(ev),
-    });
+    dispatch(
+        this,
+        Event::Magnify {
+            pos: pos_of(this, ev),
+            delta,
+            mods: mods_of(ev),
+        },
+    );
 }
 
-extern "C" fn key_down(_this: Id, _sel: Sel, ev: Id) {
+/// A key goes to the input system while a text field has the keyboard (or a composition is
+/// open), so dead keys and input methods work; otherwise it is sent as it is. Command and
+/// Control keys are shortcuts and always go as they are.
+extern "C" fn key_down(this: Id, _sel: Sel, ev: Id) {
     // SAFETY: `ev` is a key-down NSEvent.
     let (text, key, repeat) = unsafe {
         (
@@ -928,16 +998,202 @@ extern "C" fn key_down(_this: Id, _sel: Sel, ev: Id) {
             msg!(bool, ev, "isARepeat"),
         )
     };
-    dispatch(Event::KeyDown {
+    let mods = mods_of(ev);
+    let event = Event::KeyDown {
         text,
         key,
-        mods: mods_of(ev),
+        mods,
         repeat,
+    };
+    let to_input = !mods.cmd
+        && !mods.ctrl
+        && with_win(this, |w| {
+            w.marked.is_some() || w.host.text_field().is_some()
+        })
+        .unwrap_or(false);
+    if !to_input {
+        dispatch(this, event);
+        return;
+    }
+    PENDING_KEY.with(|k| *k.borrow_mut() = Some(event));
+    // SAFETY: `this` is our view, which conforms to NSTextInputClient, so AppKit gives it an
+    // NSTextInputContext (or nil); handleEvent: takes the NSEvent and answers a BOOL.
+    let handled = unsafe {
+        let ctx = msg!(Id, this, "inputContext");
+        !ctx.is_null() && msg!(bool, ctx, "handleEvent:", Id => ev)
+    };
+    let left = PENDING_KEY.with(|k| k.borrow_mut().take());
+    if let Some(e) = left
+        && !handled
+    {
+        dispatch(this, e);
+    }
+}
+
+/// The text of an NSString or NSAttributedString.
+fn text_of(obj: Id) -> String {
+    if obj.is_null() {
+        return String::new();
+    }
+    // SAFETY: input methods pass an NSString or an NSAttributedString; both answer
+    // isKindOfClass:, and an attributed string's `string` is an NSString.
+    unsafe {
+        let attributed = msg!(bool, obj, "isKindOfClass:", Class => class("NSAttributedString\0"));
+        ns_string(if attributed {
+            msg!(Id, obj, "string")
+        } else {
+            obj
+        })
+    }
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// The character index at UTF-16 offset `u` of `s` (the end when past it).
+fn char_at_utf16(s: &str, u: usize) -> usize {
+    let mut seen = 0;
+    for (i, c) in s.chars().enumerate() {
+        if seen >= u {
+            return i;
+        }
+        seen += c.len_utf16();
+    }
+    s.chars().count()
+}
+
+extern "C" fn insert_text(this: Id, _sel: Sel, s: Id, _replace: NSRange) {
+    let text: String = text_of(s).chars().filter(|c| !c.is_control()).collect();
+    with_win(this, |w| w.marked = None);
+    PENDING_KEY.with(|k| k.borrow_mut().take());
+    if !text.is_empty() {
+        dispatch(this, Event::Text(text));
+    } else {
+        dispatch(
+            this,
+            Event::Compose {
+                text: String::new(),
+                selected: 0..0,
+            },
+        );
+    }
+}
+
+extern "C" fn set_marked_text(this: Id, _sel: Sel, s: Id, sel: NSRange, _replace: NSRange) {
+    let text = text_of(s);
+    let start = char_at_utf16(&text, sel.location);
+    let end = char_at_utf16(&text, sel.location.saturating_add(sel.length));
+    let marked = (!text.is_empty()).then(|| Marked {
+        text: text.clone(),
+        selected: sel,
     });
+    with_win(this, |w| w.marked = marked);
+    PENDING_KEY.with(|k| k.borrow_mut().take());
+    dispatch(
+        this,
+        Event::Compose {
+            text,
+            selected: start..end.max(start),
+        },
+    );
+}
+
+/// The input system asks for the composition to be taken as it stands.
+extern "C" fn unmark_text(this: Id, _sel: Sel) {
+    if let Some(m) = with_win(this, |w| w.marked.take()).flatten() {
+        dispatch(this, Event::Text(m.text));
+    }
+}
+
+extern "C" fn selected_range(this: Id, _sel: Sel) -> NSRange {
+    with_win(this, |w| w.marked.as_ref().map(|m| m.selected))
+        .flatten()
+        .unwrap_or(NSRange {
+            location: 0,
+            length: 0,
+        })
+}
+
+extern "C" fn marked_range(this: Id, _sel: Sel) -> NSRange {
+    with_win(this, |w| {
+        w.marked.as_ref().map(|m| NSRange {
+            location: 0,
+            length: utf16_len(&m.text),
+        })
+    })
+    .flatten()
+    .unwrap_or(NSRange {
+        location: NOT_FOUND,
+        length: 0,
+    })
+}
+
+extern "C" fn has_marked_text(this: Id, _sel: Sel) -> bool {
+    with_win(this, |w| w.marked.is_some()).unwrap_or(false)
+}
+
+extern "C" fn attributed_substring(_this: Id, _sel: Sel, _r: NSRange, _actual: *mut NSRange) -> Id {
+    ptr::null_mut()
+}
+
+extern "C" fn valid_attributes(_this: Id, _sel: Sel) -> Id {
+    // SAFETY: an empty, autoreleased NSArray; the caller retains what it keeps.
+    unsafe { msg!(Id, class("NSArray\0"), "array") }
+}
+
+extern "C" fn character_index(_this: Id, _sel: Sel, _p: CGPoint) -> usize {
+    NOT_FOUND
+}
+
+/// Where the composition is on screen, for the candidate window: the box the application
+/// names, converted from the view's y-down points to screen coordinates.
+extern "C" fn first_rect(this: Id, _sel: Sel, range: NSRange, actual: *mut NSRange) -> CGRect {
+    if !actual.is_null() {
+        // SAFETY: AppKit passes either null (checked) or a pointer to an NSRange it owns.
+        unsafe { *actual = range };
+    }
+    let Some(r) = with_win(this, |w| w.host.text_field()).flatten() else {
+        return CGRect::default();
+    };
+    let h = view_size(this).height;
+    let local = CGRect {
+        origin: CGPoint {
+            x: r.x,
+            y: h - r.y - r.height,
+        },
+        size: CGSize {
+            width: r.width,
+            height: r.height,
+        },
+    };
+    // SAFETY: `this` is our view inside a window; a nil view converts to window coordinates,
+    // and the window converts those to the screen's.
+    unsafe {
+        let in_window =
+            msg!(CGRect, this, "convertRect:toView:", CGRect => local, Id => ptr::null_mut());
+        let window = msg!(Id, this, "window");
+        if window.is_null() {
+            return in_window;
+        }
+        msg!(CGRect, window, "convertRectToScreen:", CGRect => in_window)
+    }
+}
+
+/// A key the input system did not turn into text (Return, Tab, an arrow, Delete, Escape): it
+/// goes to the application as the key it was.
+extern "C" fn do_command(this: Id, _sel: Sel, _command: Sel) {
+    if let Some(e) = PENDING_KEY.with(|k| k.borrow_mut().take()) {
+        dispatch(this, e);
+    }
 }
 
 extern "C" fn yes(_this: Id, _sel: Sel) -> bool {
     true
+}
+
+extern "C" fn no_arg(_this: Id, _sel: Sel, _arg: Id) -> bool {
+    false
 }
 
 extern "C" fn yes_arg(_this: Id, _sel: Sel, _arg: Id) -> bool {
@@ -945,7 +1201,7 @@ extern "C" fn yes_arg(_this: Id, _sel: Sel, _arg: Id) -> bool {
 }
 
 extern "C" fn appearance_changed(this: Id, _sel: Sel) {
-    dispatch(Event::AppearanceChanged(appearance_of(this)));
+    dispatch(this, Event::AppearanceChanged(appearance_of(this)));
 }
 
 extern "C" fn draw_rect(this: Id, _sel: Sel, _dirty: CGRect) {
@@ -962,20 +1218,528 @@ extern "C" fn draw_rect(this: Id, _sel: Sel, _dirty: CGRect) {
     if cg.is_null() {
         return;
     }
-    STATE.with(|s| {
-        if let Ok(mut guard) = s.try_borrow_mut()
-            && let Some(st) = guard.as_mut()
-        {
-            st.host.draw(&Context::borrowed(cg), size);
-        }
-    });
+    with_win(this, |w| w.host.draw(&Context::borrowed(cg), size));
 }
 
-extern "C" fn window_did_resize(_this: Id, _sel: Sel, _note: Id) {
-    if let Some(view) = view_of_state() {
-        dispatch(Event::Resize(view_size(view)));
+// -- menus -------------------------------------------------------------------------------------
+
+fn action_of(selector: Sel) -> Option<Action> {
+    Action::ALL
+        .into_iter()
+        .find(|&a| sel(menu::selector(a)) == selector)
+}
+
+fn pasteboard() -> Id {
+    // SAFETY: the shared general pasteboard; never nil in a GUI session.
+    unsafe { msg!(Id, class("NSPasteboard\0"), "generalPasteboard") }
+}
+
+const PLAIN_TEXT: &str = "public.utf8-plain-text";
+
+fn pasteboard_text() -> Option<String> {
+    let pb = pasteboard();
+    let ty = cf_string(PLAIN_TEXT).ok()?;
+    if pb.is_null() {
+        return None;
+    }
+    // SAFETY: `pb` is an NSPasteboard and `ty` a live CFString (an NSString); the answer is an
+    // autoreleased NSString or nil, copied right away.
+    let s = unsafe { msg!(Id, pb, "stringForType:", *const c_void => ty.ptr()) };
+    (!s.is_null()).then(|| ns_string(s))
+}
+
+fn set_pasteboard_text(text: &str) {
+    let pb = pasteboard();
+    let (Ok(s), Ok(ty)) = (cf_string(text), cf_string(PLAIN_TEXT)) else {
+        return;
+    };
+    if pb.is_null() {
+        return;
+    }
+    // SAFETY: `pb` is an NSPasteboard; both strings are live CFStrings, which the pasteboard
+    // copies.
+    unsafe {
+        msg!(isize, pb, "clearContents");
+        msg!(bool, pb, "setString:forType:", *const c_void => s.ptr(), *const c_void => ty.ptr());
     }
 }
+
+/// Every application item of the menu bar sends this to the key window's view.
+extern "C" fn menu_action(this: Id, selector: Sel, _sender: Id) {
+    let Some(action) = action_of(selector) else {
+        return;
+    };
+    let pasted = if action == Action::Paste {
+        pasteboard_text()
+    } else {
+        None
+    };
+    let Some(done) = with_win(this, |w| w.host.perform(action, pasted.as_deref())) else {
+        return;
+    };
+    if let Some(t) = &done.copied {
+        set_pasteboard_text(t);
+    }
+    if done.redraw == Redraw::Yes {
+        redraw(this);
+    }
+    if done.close_window {
+        // SAFETY: `this` is our view; its window answers performClose:, which may close it
+        // after this callback returns.
+        unsafe {
+            let window = msg!(Id, this, "window");
+            if !window.is_null() {
+                msg!((), window, "performClose:", Id => ptr::null_mut());
+            }
+        }
+    }
+}
+
+extern "C" fn validate_menu_item(this: Id, _sel: Sel, item: Id) -> bool {
+    // SAFETY: `item` is an NSMenuItem; `action` answers its selector.
+    let selector = unsafe { msg!(Sel, item, "action") };
+    let Some(action) = action_of(selector) else {
+        return true;
+    };
+    let state = with_win(this, |w| w.host.menu_state(action)).unwrap_or_default();
+    let fallback = menu::menu_bar("")
+        .into_iter()
+        .flat_map(|m| m.items)
+        .find_map(|i| match i {
+            menu::Item::App {
+                title, action: a, ..
+            } if a == action => Some(title),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let title = state.title.unwrap_or_else(|| fallback.to_string());
+    if let Ok(t) = cf_string(&title) {
+        // SAFETY: `item` is an NSMenuItem; setTitle: copies the string; setState: takes an
+        // NSControlStateValue (NSInteger).
+        unsafe {
+            msg!((), item, "setTitle:", *const c_void => t.ptr());
+            msg!((), item, "setState:", isize => isize::from(state.checked));
+        }
+    }
+    state.enabled
+}
+
+/// A new NSMenuItem, retained once (the caller releases it after adding it to a menu).
+fn new_item(title: &str, action: Sel, key: Option<menu::Key>) -> Result<Id, Error> {
+    let t = cf_string(title)?;
+    let k = cf_string(key.map_or("", |k| k.key))?;
+    let mask = key.map_or(0usize, |k| {
+        (usize::from(k.cmd) << 20) | (usize::from(k.alt) << 19) | (usize::from(k.shift) << 17)
+    });
+    // SAFETY: plain construction; the title and key strings are copied by the item.
+    unsafe {
+        let item = msg!(
+            Id,
+            msg!(Id, class("NSMenuItem\0"), "alloc"),
+            "initWithTitle:action:keyEquivalent:",
+            *const c_void => t.ptr(),
+            Sel => action,
+            *const c_void => k.ptr()
+        );
+        msg!((), item, "setKeyEquivalentModifierMask:", usize => mask);
+        Ok(item)
+    }
+}
+
+fn new_menu(title: &str) -> Result<Id, Error> {
+    let t = cf_string(title)?;
+    // SAFETY: plain construction; the title is copied.
+    unsafe {
+        Ok(msg!(
+            Id,
+            msg!(Id, class("NSMenu\0"), "alloc"),
+            "initWithTitle:",
+            *const c_void => t.ptr()
+        ))
+    }
+}
+
+fn build_menus(app: Id, name: &str, delegate: Id) -> Result<(), Error> {
+    let main = new_menu("")?;
+    for m in menu::menu_bar(name) {
+        let sub = new_menu(&m.title)?;
+        for item in &m.items {
+            let made = match item {
+                menu::Item::Separator => {
+                    // SAFETY: separatorItem returns an autoreleased item the menu retains.
+                    unsafe {
+                        let s = msg!(Id, class("NSMenuItem\0"), "separatorItem");
+                        msg!((), sub, "addItem:", Id => s);
+                    }
+                    continue;
+                }
+                menu::Item::App { title, action, key } => {
+                    new_item(title, sel(menu::selector(*action)), *key)?
+                }
+                menu::Item::System {
+                    title,
+                    selector,
+                    key,
+                } => new_item(title, sel(selector), *key)?,
+                menu::Item::Open => {
+                    let it = new_item(
+                        "Open\u{2026}",
+                        sel("ordinateOpen:\0"),
+                        Some(menu::Key {
+                            key: "o",
+                            cmd: true,
+                            shift: false,
+                            alt: false,
+                        }),
+                    )?;
+                    // SAFETY: `it` is an NSMenuItem; the delegate lives for the process.
+                    unsafe { msg!((), it, "setTarget:", Id => delegate) };
+                    it
+                }
+                menu::Item::Recent => {
+                    let it = new_item("Open Recent", ptr::null_mut(), None)?;
+                    let recent = new_menu("Open Recent")?;
+                    // SAFETY: both are fresh objects; the menu keeps a weak delegate, which
+                    // lives for the process; setSubmenu: retains the submenu.
+                    unsafe {
+                        msg!((), recent, "setDelegate:", Id => delegate);
+                        msg!((), it, "setSubmenu:", Id => recent);
+                        msg!((), recent, "release");
+                    }
+                    it
+                }
+            };
+            // SAFETY: `made` is a fresh item retained once; the menu retains it too.
+            unsafe {
+                msg!((), sub, "addItem:", Id => made);
+                msg!((), made, "release");
+            }
+        }
+        let top = new_item(&m.title, ptr::null_mut(), None)?;
+        // SAFETY: plain AppKit calls on fresh objects; the menus retain what is added and we
+        // release our own counts.
+        unsafe {
+            msg!((), top, "setSubmenu:", Id => sub);
+            msg!((), main, "addItem:", Id => top);
+            match m.role {
+                menu::Role::Windows => msg!((), app, "setWindowsMenu:", Id => sub),
+                menu::Role::Help => msg!((), app, "setHelpMenu:", Id => sub),
+                menu::Role::Plain => {}
+            }
+            msg!((), top, "release");
+            msg!((), sub, "release");
+        }
+    }
+    // SAFETY: `app` is NSApp; it retains the main menu.
+    unsafe {
+        msg!((), app, "setMainMenu:", Id => main);
+        msg!((), main, "release");
+    }
+    Ok(())
+}
+
+fn document_controller() -> Id {
+    // SAFETY: NSDocumentController's shared instance; created on first use.
+    unsafe {
+        msg!(
+            Id,
+            class("NSDocumentController\0"),
+            "sharedDocumentController"
+        )
+    }
+}
+
+/// Elements of an NSArray.
+fn array_items(arr: Id) -> Vec<Id> {
+    if arr.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `arr` is an NSArray; indices stay below its count.
+    unsafe {
+        let n = msg!(usize, arr, "count");
+        (0..n)
+            .map(|i| msg!(Id, arr, "objectAtIndex:", usize => i))
+            .collect()
+    }
+}
+
+fn url_path(url: Id) -> Option<PathBuf> {
+    if url.is_null() {
+        return None;
+    }
+    // SAFETY: `url` is an NSURL; `path` is an NSString or nil.
+    let p = ns_string(unsafe { msg!(Id, url, "path") });
+    (!p.is_empty()).then(|| PathBuf::from(p))
+}
+
+/// The Open Recent submenu is rebuilt from the system's list each time it opens.
+extern "C" fn menu_needs_update(this: Id, _sel: Sel, menu: Id) {
+    let dc = document_controller();
+    // SAFETY: `menu` is the Open Recent NSMenu; `dc` the shared document controller, whose
+    // recentDocumentURLs is an NSArray of NSURL.
+    let urls = unsafe {
+        msg!((), menu, "removeAllItems");
+        array_items(msg!(Id, dc, "recentDocumentURLs"))
+    };
+    for url in &urls {
+        // SAFETY: `url` is an NSURL; lastPathComponent is an NSString.
+        let name = ns_string(unsafe { msg!(Id, *url, "lastPathComponent") });
+        let Ok(item) = new_item(&name, sel("ordinateOpenRecent:\0"), None) else {
+            continue;
+        };
+        // SAFETY: `item` is fresh; the item retains its represented object; the menu retains
+        // the item, so our count is released.
+        unsafe {
+            msg!((), item, "setTarget:", Id => this);
+            msg!((), item, "setRepresentedObject:", Id => *url);
+            msg!((), menu, "addItem:", Id => item);
+            msg!((), item, "release");
+        }
+    }
+    // SAFETY: as above; clearRecentDocuments: is the document controller's own action.
+    unsafe {
+        if !urls.is_empty() {
+            msg!((), menu, "addItem:", Id => msg!(Id, class("NSMenuItem\0"), "separatorItem"));
+        }
+        if let Ok(clear) = new_item("Clear Menu", sel("clearRecentDocuments:\0"), None) {
+            msg!((), clear, "setTarget:", Id => dc);
+            msg!((), menu, "addItem:", Id => clear);
+            msg!((), clear, "release");
+        }
+    }
+}
+
+extern "C" fn open_recent(_this: Id, _sel: Sel, sender: Id) {
+    // SAFETY: `sender` is the NSMenuItem whose represented object is the NSURL set above.
+    let url = unsafe { msg!(Id, sender, "representedObject") };
+    if let Some(p) = url_path(url) {
+        open_path(&p);
+    }
+}
+
+extern "C" fn open_action(_this: Id, _sel: Sel, _sender: Id) {
+    run_open_panel();
+}
+
+// -- documents ---------------------------------------------------------------------------------
+
+fn extensions() -> Vec<String> {
+    LAUNCH.with(|l| {
+        l.borrow()
+            .as_ref()
+            .map(|l| l.extensions.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn takes(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    extensions().contains(&ext)
+}
+
+/// The native open panel, showing only the files the application opens.
+fn run_open_panel() {
+    // SAFETY: NSOpenPanel and UTType are used on the main thread as documented; every object
+    // here is autoreleased or owned by AppKit, and the URLs are copied into paths before the
+    // pool drains.
+    let paths = unsafe {
+        let panel = msg!(Id, class("NSOpenPanel\0"), "openPanel");
+        if panel.is_null() {
+            return;
+        }
+        msg!((), panel, "setCanChooseFiles:", bool => true);
+        msg!((), panel, "setCanChooseDirectories:", bool => false);
+        msg!((), panel, "setAllowsMultipleSelection:", bool => true);
+        let types = msg!(Id, class("NSMutableArray\0"), "array");
+        let ut = class("UTType\0");
+        if !ut.is_null() {
+            for ext in extensions() {
+                if let Ok(e) = cf_string(&ext) {
+                    let t = msg!(Id, ut, "typeWithFilenameExtension:", *const c_void => e.ptr());
+                    if !t.is_null() {
+                        msg!((), types, "addObject:", Id => t);
+                    }
+                }
+            }
+            if msg!(usize, types, "count") > 0 {
+                msg!((), panel, "setAllowedContentTypes:", Id => types);
+            }
+        }
+        // NSModalResponseOK.
+        if msg!(isize, panel, "runModal") != 1 {
+            return;
+        }
+        array_items(msg!(Id, panel, "URLs"))
+            .into_iter()
+            .filter_map(url_path)
+            .collect::<Vec<_>>()
+    };
+    for p in paths {
+        open_path(&p);
+    }
+}
+
+fn alert(message: &str, detail: &str) {
+    let (Ok(m), Ok(d)) = (cf_string(message), cf_string(detail)) else {
+        return;
+    };
+    // SAFETY: a fresh NSAlert on the main thread, run modally and released; the strings are
+    // copied.
+    unsafe {
+        let a = msg!(Id, class("NSAlert\0"), "new");
+        msg!((), a, "setMessageText:", *const c_void => m.ptr());
+        msg!((), a, "setInformativeText:", *const c_void => d.ptr());
+        msg!(isize, a, "runModal");
+        msg!((), a, "release");
+    }
+}
+
+fn note_recent(path: &Path) {
+    let Ok(p) = cf_string(&path.to_string_lossy()) else {
+        return;
+    };
+    // SAFETY: fileURLWithPath: returns an autoreleased NSURL; the document controller keeps
+    // its own list.
+    unsafe {
+        let url = msg!(Id, class("NSURL\0"), "fileURLWithPath:", *const c_void => p.ptr());
+        if !url.is_null() {
+            msg!((), document_controller(), "noteNewRecentDocumentURL:", Id => url);
+        }
+    }
+}
+
+/// Opens `path` in a window of its own, or brings its window forward when it is open already.
+pub fn open_path(path: &Path) {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let open = WINDOWS.with(|w| {
+        w.borrow()
+            .iter()
+            .find(|x| x.path.as_deref() == Some(path.as_path()))
+            .map(|x| x.window)
+    });
+    if let Some(window) = open {
+        // SAFETY: `window` is one of our live windows.
+        unsafe { msg!((), window, "makeKeyAndOrderFront:", Id => ptr::null_mut()) };
+        return;
+    }
+    let made = OPENER.with(|o| o.borrow_mut().as_mut().map(|f| f(&path)));
+    match made {
+        None => {}
+        Some(Ok(host)) => {
+            if open_window(host, Some(path.clone())).is_ok() {
+                note_recent(&path);
+            }
+        }
+        Some(Err(e)) => {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into(),
+            );
+            alert(&format!("\u{201c}{name}\u{201d} cannot be opened"), &e);
+        }
+    }
+}
+
+extern "C" fn open_urls(_this: Id, _sel: Sel, _app: Id, urls: Id) {
+    for p in array_items(urls).into_iter().filter_map(url_path) {
+        open_path(&p);
+    }
+}
+
+extern "C" fn did_finish_launching(_this: Id, _sel: Sel, _note: Id) {
+    let empty = WINDOWS.with(|w| w.borrow().is_empty());
+    let panel = LAUNCH.with(|l| l.borrow().as_ref().is_some_and(|l| l.panel_if_empty));
+    if empty && panel {
+        run_open_panel();
+    }
+}
+
+// -- dropping files on a window --------------------------------------------------------------
+
+fn dragged_paths(info: Id) -> Vec<PathBuf> {
+    // SAFETY: `info` is an NSDraggingInfo; its pasteboard reads NSURL objects with the
+    // file-URLs-only option, an NSDictionary of a constant NSString key and an NSNumber.
+    let urls = unsafe {
+        let pb = msg!(Id, info, "draggingPasteboard");
+        if pb.is_null() {
+            return Vec::new();
+        }
+        let classes = msg!(Id, class("NSArray\0"), "arrayWithObject:", Class => class("NSURL\0"));
+        let yes = msg!(Id, class("NSNumber\0"), "numberWithBool:", bool => true);
+        let opts = msg!(
+            Id,
+            class("NSDictionary\0"),
+            "dictionaryWithObject:forKey:",
+            Id => yes,
+            Id => NSPasteboardURLReadingFileURLsOnlyKey
+        );
+        msg!(Id, pb, "readObjectsForClasses:options:", Id => classes, Id => opts)
+    };
+    array_items(urls)
+        .into_iter()
+        .filter_map(url_path)
+        .filter(|p| takes(p))
+        .collect()
+}
+
+extern "C" fn dragging_entered(_this: Id, _sel: Sel, info: Id) -> usize {
+    // NSDragOperationCopy, or none.
+    if dragged_paths(info).is_empty() { 0 } else { 1 }
+}
+
+extern "C" fn perform_drag(_this: Id, _sel: Sel, info: Id) -> bool {
+    let paths = dragged_paths(info);
+    for p in &paths {
+        open_path(p);
+    }
+    !paths.is_empty()
+}
+
+// -- window delegate -------------------------------------------------------------------------
+
+fn view_of_window(window: Id) -> Option<Id> {
+    WINDOWS.with(|w| {
+        w.try_borrow()
+            .ok()?
+            .iter()
+            .find(|x| x.window == window)
+            .map(|x| x.view)
+    })
+}
+
+extern "C" fn window_did_resize(_this: Id, _sel: Sel, note: Id) {
+    // SAFETY: `note` is an NSNotification whose object is the window.
+    let window = unsafe { msg!(Id, note, "object") };
+    if let Some(view) = view_of_window(window) {
+        dispatch(view, Event::Resize(view_size(view)));
+    }
+}
+
+/// A closing window drops its application state and is released once AppKit is done with it.
+extern "C" fn window_will_close(_this: Id, _sel: Sel, note: Id) {
+    // SAFETY: `note` is an NSNotification whose object is the window.
+    let window = unsafe { msg!(Id, note, "object") };
+    let gone = WINDOWS.with(|w| {
+        let mut g = w.try_borrow_mut().ok()?;
+        let i = g.iter().position(|x| x.window == window)?;
+        Some(g.remove(i))
+    });
+    if let Some(win) = gone {
+        // SAFETY: the window is ours and still alive during this notification; it no longer
+        // needs a delegate, and autorelease gives back the count `alloc` gave us once AppKit
+        // has finished closing it.
+        unsafe {
+            msg!((), win.window, "setDelegate:", Id => ptr::null_mut());
+            msg!(Id, win.window, "autorelease");
+        }
+        drop(win.host);
+    }
+}
+
+// -- classes ---------------------------------------------------------------------------------
 
 fn make_view_class() -> Class {
     let (cls, fresh) = subclass("NSView\0", "OrdinateView\0");
@@ -1021,6 +1785,132 @@ fn make_view_class() -> Class {
         add_method!(cls, "scrollWheel:", "v@:@", scroll_wheel, EvFn);
         add_method!(cls, "magnifyWithEvent:", "v@:@", magnify, EvFn);
         add_method!(cls, "keyDown:", "v@:@", key_down, EvFn);
+        // NSTextInputClient.
+        add_method!(
+            cls,
+            "insertText:replacementRange:",
+            "v@:@{_NSRange=QQ}",
+            insert_text,
+            extern "C" fn(Id, Sel, Id, NSRange)
+        );
+        add_method!(
+            cls,
+            "setMarkedText:selectedRange:replacementRange:",
+            "v@:@{_NSRange=QQ}{_NSRange=QQ}",
+            set_marked_text,
+            extern "C" fn(Id, Sel, Id, NSRange, NSRange)
+        );
+        add_method!(
+            cls,
+            "unmarkText",
+            "v@:",
+            unmark_text,
+            extern "C" fn(Id, Sel)
+        );
+        add_method!(
+            cls,
+            "selectedRange",
+            "{_NSRange=QQ}@:",
+            selected_range,
+            extern "C" fn(Id, Sel) -> NSRange
+        );
+        add_method!(
+            cls,
+            "markedRange",
+            "{_NSRange=QQ}@:",
+            marked_range,
+            extern "C" fn(Id, Sel) -> NSRange
+        );
+        add_method!(
+            cls,
+            "hasMarkedText",
+            "B@:",
+            has_marked_text,
+            extern "C" fn(Id, Sel) -> bool
+        );
+        add_method!(
+            cls,
+            "attributedSubstringForProposedRange:actualRange:",
+            "@@:{_NSRange=QQ}^{_NSRange=QQ}",
+            attributed_substring,
+            extern "C" fn(Id, Sel, NSRange, *mut NSRange) -> Id
+        );
+        add_method!(
+            cls,
+            "validAttributesForMarkedText",
+            "@@:",
+            valid_attributes,
+            extern "C" fn(Id, Sel) -> Id
+        );
+        add_method!(
+            cls,
+            "firstRectForCharacterRange:actualRange:",
+            "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}",
+            first_rect,
+            extern "C" fn(Id, Sel, NSRange, *mut NSRange) -> CGRect
+        );
+        add_method!(
+            cls,
+            "characterIndexForPoint:",
+            "Q@:{CGPoint=dd}",
+            character_index,
+            extern "C" fn(Id, Sel, CGPoint) -> usize
+        );
+        add_method!(
+            cls,
+            "doCommandBySelector:",
+            "v@::",
+            do_command,
+            extern "C" fn(Id, Sel, Sel)
+        );
+        // The application's menu items.
+        for a in Action::ALL {
+            add_method(
+                cls,
+                menu::selector(a),
+                // SAFETY: fn pointers of the same size; the runtime calls it as `v@:@`, which
+                // matches its type.
+                unsafe { std::mem::transmute::<EvFn, Imp>(menu_action) },
+                "v@:@\0",
+            );
+        }
+        add_method!(
+            cls,
+            "validateMenuItem:",
+            "B@:@",
+            validate_menu_item,
+            extern "C" fn(Id, Sel, Id) -> bool
+        );
+        // Files dropped on the window.
+        add_method!(
+            cls,
+            "draggingEntered:",
+            "Q@:@",
+            dragging_entered,
+            extern "C" fn(Id, Sel, Id) -> usize
+        );
+        add_method!(
+            cls,
+            "draggingUpdated:",
+            "Q@:@",
+            dragging_entered,
+            extern "C" fn(Id, Sel, Id) -> usize
+        );
+        add_method!(
+            cls,
+            "performDragOperation:",
+            "B@:@",
+            perform_drag,
+            extern "C" fn(Id, Sel, Id) -> bool
+        );
+        // SAFETY: the protocol is AppKit's, looked up by its nul-terminated name; declaring it
+        // is what makes AppKit give the view an input context.
+        unsafe {
+            let proto = objc_getProtocol(c"NSTextInputClient".as_ptr());
+            if !proto.is_null() {
+                class_addProtocol(cls, proto);
+            }
+        }
         // SAFETY: the class is fully set up.
         unsafe { objc_registerClassPair(cls) };
     }
@@ -1039,11 +1929,49 @@ fn make_delegate_class() -> Class {
         );
         add_method!(
             cls,
+            "windowWillClose:",
+            "v@:@",
+            window_will_close,
+            extern "C" fn(Id, Sel, Id)
+        );
+        add_method!(
+            cls,
             "applicationShouldTerminateAfterLastWindowClosed:",
             "B@:@",
             yes_arg,
             extern "C" fn(Id, Sel, Id) -> bool
         );
+        add_method!(
+            cls,
+            "applicationShouldOpenUntitledFile:",
+            "B@:@",
+            no_arg,
+            extern "C" fn(Id, Sel, Id) -> bool
+        );
+        add_method!(
+            cls,
+            "applicationSupportsSecureRestorableState:",
+            "B@:@",
+            yes_arg,
+            extern "C" fn(Id, Sel, Id) -> bool
+        );
+        add_method!(
+            cls,
+            "application:openURLs:",
+            "v@:@@",
+            open_urls,
+            extern "C" fn(Id, Sel, Id, Id)
+        );
+        add_method!(
+            cls,
+            "applicationDidFinishLaunching:",
+            "v@:@",
+            did_finish_launching,
+            extern "C" fn(Id, Sel, Id)
+        );
+        add_method!(cls, "ordinateOpen:", "v@:@", open_action, EvFn);
+        add_method!(cls, "ordinateOpenRecent:", "v@:@", open_recent, EvFn);
+        add_method!(cls, "menuNeedsUpdate:", "v@:@", menu_needs_update, EvFn);
         // SAFETY: the class is fully set up.
         unsafe { objc_registerClassPair(cls) };
     }
@@ -1100,62 +2028,24 @@ pub fn quit_after(secs: f64) {
     }
 }
 
-fn make_menu(app: Id, title: &str) -> Result<(), Error> {
-    let title = cf_string(&format!("Quit {title}"))?;
-    let key = cf_string("q")?;
-    // SAFETY: plain AppKit object construction on the main thread; menus retain the items and
-    // submenus added to them, so we release our own counts afterwards.
-    unsafe {
-        let main = msg!(Id, msg!(Id, class("NSMenu\0"), "alloc"), "init");
-        let app_item = msg!(Id, msg!(Id, class("NSMenuItem\0"), "alloc"), "init");
-        let app_menu = msg!(Id, msg!(Id, class("NSMenu\0"), "alloc"), "init");
-        let quit = msg!(
-            Id,
-            msg!(Id, class("NSMenuItem\0"), "alloc"),
-            "initWithTitle:action:keyEquivalent:",
-            *const c_void => title.ptr(),
-            Sel => sel("terminate:\0"),
-            *const c_void => key.ptr()
-        );
-        msg!((), app_menu, "addItem:", Id => quit);
-        msg!((), app_item, "setSubmenu:", Id => app_menu);
-        msg!((), main, "addItem:", Id => app_item);
-        msg!((), app, "setMainMenu:", Id => main);
-        for obj in [quit, app_menu, app_item, main] {
-            msg!((), obj, "release");
-        }
-    }
-    Ok(())
-}
-
-/// Opens the window and runs the event loop. Returns only if the loop stops; quitting from the
-/// menu ends the process.
-pub fn run(host: Box<dyn Host>) -> Result<(), Error> {
-    let title = host.title();
+/// Opens a window for `host`, showing the document at `path` if there is one.
+fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> {
     let size = host.initial_size();
-    let title_cf = cf_string(&title)?;
+    let title_cf = cf_string(&host.title())?;
+    let file_type = cf_string("public.file-url")?;
     let view_class = make_view_class();
-    let delegate_class = make_delegate_class();
-
-    // SAFETY: everything below is AppKit setup on the main thread, in the order AppKit
-    // documents. Objects we keep for the whole process (window, view, delegate) are not
-    // released; objects the menu or window retain are released after handing them over.
-    unsafe {
-        let pool = msg!(Id, class("NSAutoreleasePool\0"), "new");
-        let app = shared_app();
-        msg!(bool, app, "setActivationPolicy:", isize => 0);
-        make_menu(app, &title)?;
-
-        let delegate = msg!(Id, msg!(Id, delegate_class, "alloc"), "init");
-        msg!((), app, "setDelegate:", Id => delegate);
-
-        let frame = CGRect {
-            origin: CGPoint { x: 0.0, y: 0.0 },
-            size: CGSize {
-                width: size.width,
-                height: size.height,
-            },
-        };
+    let delegate = DELEGATE.with(Cell::get);
+    let frame = CGRect {
+        origin: CGPoint { x: 0.0, y: 0.0 },
+        size: CGSize {
+            width: size.width,
+            height: size.height,
+        },
+    };
+    // SAFETY: AppKit window setup on the main thread, in the order AppKit documents. The
+    // window keeps the count `alloc` gave it until it closes (`window_will_close` gives it
+    // back); the view is retained by the window, so our own count is released.
+    let (window, view) = unsafe {
         let view = msg!(Id, msg!(Id, view_class, "alloc"), "initWithFrame:", CGRect => frame);
         // titled | closable | miniaturizable | resizable | full-size content view: the scene
         // draws under a transparent title bar, so the app's own title strip is the only one
@@ -1175,16 +2065,76 @@ pub fn run(host: Box<dyn Host>) -> Result<(), Error> {
         // NSWindowTitleHidden: the title stays for the Window menu and Mission Control.
         msg!((), window, "setTitleVisibility:", isize => 1);
         msg!((), window, "setContentView:", Id => view);
+        msg!((), view, "release");
         msg!((), window, "setDelegate:", Id => delegate);
         msg!((), window, "setAcceptsMouseMovedEvents:", bool => true);
         msg!(bool, window, "makeFirstResponder:", Id => view);
-        msg!((), window, "center");
+        let types =
+            msg!(Id, class("NSArray\0"), "arrayWithObject:", *const c_void => file_type.ptr());
+        msg!((), view, "registerForDraggedTypes:", Id => types);
+        // The first window is centred, every later one cascades from the one before.
+        let from = match CASCADE.with(Cell::get) {
+            Some(p) => p,
+            None => {
+                msg!((), window, "center");
+                CGPoint::default()
+            }
+        };
+        let next = msg!(CGPoint, window, "cascadeTopLeftFromPoint:", CGPoint => from);
+        CASCADE.with(|c| c.set(Some(next)));
+        (window, view)
+    };
+    WINDOWS.with(|w| {
+        w.borrow_mut().push(Win {
+            window,
+            view,
+            path,
+            host,
+            marked: None,
+        })
+    });
+    dispatch(view, Event::AppearanceChanged(appearance_of(view)));
+    dispatch(view, Event::Resize(view_size(view)));
+    // SAFETY: `window` is live; a nil sender is allowed.
+    unsafe { msg!((), window, "makeKeyAndOrderFront:", Id => ptr::null_mut()) };
+    Ok(window)
+}
 
-        STATE.with(|s| *s.borrow_mut() = Some(State { host, view }));
-        dispatch(Event::AppearanceChanged(appearance_of(view)));
-        dispatch(Event::Resize(view_size(view)));
-
-        msg!((), window, "makeKeyAndOrderFront:", Id => ptr::null_mut());
+/// Sets up the application and its menus, opens a window for each of `initial` (with the path
+/// of its document), and runs the event loop. `opener` makes the windows of files opened later
+/// (the open panel, Open Recent, the Finder, the Dock, a drop). Returns only if the loop stops;
+/// quitting ends the process.
+pub fn run(
+    launch: Launch,
+    opener: Option<Opener>,
+    initial: Vec<(Option<PathBuf>, Box<dyn Host>)>,
+) -> Result<(), Error> {
+    let delegate_class = make_delegate_class();
+    make_view_class();
+    // SAFETY: AppKit setup on the main thread; the delegate lives for the whole process (NSApp
+    // keeps only a weak reference).
+    let pool = unsafe {
+        let pool = msg!(Id, class("NSAutoreleasePool\0"), "new");
+        let app = shared_app();
+        msg!(bool, app, "setActivationPolicy:", isize => 0);
+        let delegate = msg!(Id, msg!(Id, delegate_class, "alloc"), "init");
+        DELEGATE.with(|d| d.set(delegate));
+        build_menus(app, &launch.name, delegate)?;
+        msg!((), app, "setDelegate:", Id => delegate);
+        pool
+    };
+    LAUNCH.with(|l| *l.borrow_mut() = Some(launch));
+    OPENER.with(|o| *o.borrow_mut() = opener);
+    for (path, host) in initial {
+        let path = path.map(|p| p.canonicalize().unwrap_or(p));
+        if let Some(p) = &path {
+            note_recent(p);
+        }
+        open_window(host, path)?;
+    }
+    // SAFETY: as above; `run` returns only when the application stops.
+    unsafe {
+        let app = shared_app();
         msg!((), app, "activateIgnoringOtherApps:", bool => true);
         msg!((), app, "run");
         msg!((), pool, "drain");

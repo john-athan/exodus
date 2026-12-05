@@ -222,8 +222,15 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     let only_fit = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "fit");
     // ORDINATE_UI_ONLY=folders renders only the folder states.
     let only_folders = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "folders");
+    // ORDINATE_UI_ONLY=mac renders only the Mac states: menus, zoom rectangle, input methods.
+    let only_mac = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "mac");
     for dark in [false, true] {
         let tone = if dark { "dark" } else { "light" };
+        // 10. The menu bar as text, the zoom rectangle, compositions of input methods.
+        mac_states(file, dir, dark, tone)?;
+        if only_mac {
+            continue;
+        }
         if only_folders {
             folder_states(file, dir, dark, tone)?;
             continue;
@@ -875,4 +882,131 @@ pub fn run(file: &str, dir: &str) -> i32 {
             1
         }
     }
+}
+
+fn alt() -> Modifiers {
+    Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    }
+}
+
+/// The page point `(fx, fy)` of the way across layer 0's frame of the focused graph, on screen.
+fn frame_point(v: &mut Viewer, fx: f64, fy: f64) -> Option<Point> {
+    let views = v.pane_views();
+    let pv = views.iter().find(|p| p.focused)?;
+    let t = pv.tab?;
+    let pl = v.placement(pv.id, t, pv.parts.body)?;
+    let Some(ordinate_model::Window::Graph(g)) = v.window(t) else {
+        return None;
+    };
+    let f = g.layers.first()?.frame;
+    Some(pl.to_screen(Point {
+        x: f.x + f.width * fx,
+        y: f.y + f.height * fy,
+    }))
+}
+
+/// The menu bar with each item's state, under a heading.
+fn outline(v: &mut Viewer, heading: &str) -> String {
+    format!(
+        "== {heading}\n{}\n",
+        ordinate_platform_mac::menu_outline("ordinate", Some(v))
+    )
+}
+
+/// The Mac states: the menu bar printed in several states (it cannot be drawn offscreen),
+/// zooming with an Option-drag rectangle and back with a double click, Select All and Copy on
+/// a worksheet, and text from input methods (a dead key, a Japanese composition) in a field.
+fn mac_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use ordinate_platform_mac::{Action, App};
+    let mut menus = String::new();
+    let mut v = fresh(file, dark)?;
+    menus.push_str(&outline(&mut v, "as the project opens"));
+
+    // Zoom: link the graph shown with another one, so the X range carries over.
+    let shown = v.ws.focused().current();
+    let other = (0..v.rows.len()).find(|&i| v.rows[i].kind == Kind::Graph && Some(i) != shown);
+    if let (Some(a), Some(b)) = (shown, other) {
+        v.toggle_link(a);
+        v.toggle_link(b);
+    }
+    if let (Some(from), Some(to)) = (frame_point(&mut v, 0.3, 0.2), frame_point(&mut v, 0.6, 0.7)) {
+        down(&mut v, from, alt(), 1);
+        for i in 1..=6 {
+            let t = f64::from(i) / 6.0;
+            v.handle(Event::MouseDrag {
+                pos: Point {
+                    x: from.x + (to.x - from.x) * t,
+                    y: from.y + (to.y - from.y) * t,
+                },
+                button: MouseButton::Left,
+                mods: alt(),
+            });
+        }
+        save(&mut v, dir, &format!("m1-zoom-band-{tone}"))?;
+        up(&mut v, to);
+        save(&mut v, dir, &format!("m2-zoomed-{tone}"))?;
+        menus.push_str(&outline(&mut v, "after an Option-drag zoom"));
+    }
+    // A double click on the empty plot area: the file's ranges again, undoable.
+    if let Some(p) = frame_point(&mut v, 0.04, 0.04) {
+        down(&mut v, p, Modifiers::default(), 1);
+        up(&mut v, p);
+        down(&mut v, p, Modifiers::default(), 2);
+        up(&mut v, p);
+        save(&mut v, dir, &format!("m3-reset-{tone}"))?;
+        menus.push_str(&outline(&mut v, "after a double click resets the zoom"));
+    }
+
+    // Select All in the linked sheet under the graph, then Copy.
+    v.perform(Action::SelectAll, None);
+    let copied = v.perform(Action::Copy, None).copied;
+    save(&mut v, dir, &format!("m4-select-all-{tone}"))?;
+    menus.push_str(&outline(&mut v, "rows selected with Select All"));
+    if let Some(c) = copied {
+        menus.push_str("== copied (first three lines, tabs shown as |)\n");
+        for l in c.lines().take(3) {
+            menus.push_str(&format!("{}\n", l.replace('\t', "|")));
+        }
+        menus.push('\n');
+    }
+
+    // A field with the keyboard: Option-e waits as an accent, e commits the letter.
+    let mut v = fresh(file, dark)?;
+    if let Some(p) = axis_point(&mut v, AxisKind::X) {
+        click(&mut v, p);
+    }
+    if let Some(f) = field_point(&v, crate::edit::Field::Title) {
+        click(&mut v, f);
+        key(&mut v, crate::textedit::KEY_END, Modifiers::default());
+        type_text(&mut v, " caf");
+        v.handle(Event::Compose {
+            text: "\u{b4}".into(),
+            selected: 1..1,
+        });
+        save(&mut v, dir, &format!("m5-dead-key-{tone}"))?;
+        v.handle(Event::Text("\u{e9}".into()));
+        // A Japanese input method: the reading composed, its first clause being converted.
+        v.handle(Event::Text(" ".into()));
+        v.handle(Event::Compose {
+            text: "\u{65e5}\u{672c}\u{3054}".into(),
+            selected: 0..2,
+        });
+        save(&mut v, dir, &format!("m6-composing-{tone}"))?;
+        let caret = v.text_field();
+        menus.push_str(&format!(
+            "== a field composing; the candidate window goes below {caret:?}\n"
+        ));
+        v.handle(Event::Text("\u{65e5}\u{672c}\u{8a9e} \u{1f600}".into()));
+        save(&mut v, dir, &format!("m7-committed-{tone}"))?;
+        menus.push_str(&outline(&mut v, "typing in a field"));
+    }
+    if !dark {
+        let path = dir.join("menus.txt");
+        std::fs::write(&path, &menus).map_err(|e| format!("{}: {e}", path.display()))?;
+        print!("{menus}");
+        eprintln!("wrote {}", path.display());
+    }
+    Ok(())
 }

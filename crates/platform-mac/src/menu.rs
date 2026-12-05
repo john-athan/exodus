@@ -1,0 +1,316 @@
+//! The menu bar as data: `ffi` builds the native menus from it, and [`menu_outline`] prints it
+//! with each item's state, so the menus can be checked where no menu bar can be drawn.
+
+use crate::app::{Action, App};
+
+/// A key equivalent: the key and the modifiers held with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub key: &'static str,
+    pub cmd: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+const fn cmd(key: &'static str) -> Option<Key> {
+    Some(Key {
+        key,
+        cmd: true,
+        shift: false,
+        alt: false,
+    })
+}
+
+const fn cmd_shift(key: &'static str) -> Option<Key> {
+    Some(Key {
+        key,
+        cmd: true,
+        shift: true,
+        alt: false,
+    })
+}
+
+const fn cmd_alt(key: &'static str) -> Option<Key> {
+    Some(Key {
+        key,
+        cmd: true,
+        shift: false,
+        alt: true,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// Acts on the key window's application through [`App::perform`].
+    App {
+        title: &'static str,
+        action: Action,
+        key: Option<Key>,
+    },
+    /// A standard AppKit action, sent along the responder chain (`selector` ends in a nul).
+    System {
+        title: String,
+        selector: &'static str,
+        key: Option<Key>,
+    },
+    /// File > Open..., which shows the open panel.
+    Open,
+    /// The Open Recent submenu, filled from the system's recent documents when it opens.
+    Recent,
+    Separator,
+}
+
+/// What AppKit does with a whole menu beyond its items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Plain,
+    /// AppKit lists the open windows at its end.
+    Windows,
+    /// AppKit adds its search field.
+    Help,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Menu {
+    pub title: String,
+    pub items: Vec<Item>,
+    pub role: Role,
+}
+
+fn system(title: &str, selector: &'static str, key: Option<Key>) -> Item {
+    Item::System {
+        title: title.to_string(),
+        selector,
+        key,
+    }
+}
+
+/// The selector a menu item of `action` sends to the key window's view (nul-terminated).
+pub fn selector(action: Action) -> &'static str {
+    match action {
+        Action::Undo => "undo:\0",
+        Action::Redo => "redo:\0",
+        Action::Cut => "cut:\0",
+        Action::Copy => "copy:\0",
+        Action::Paste => "paste:\0",
+        Action::SelectAll => "selectAll:\0",
+        Action::ToggleInspector => "ordinateToggleInspector:\0",
+        Action::FitPage => "ordinateFitPage:\0",
+        Action::ZoomIn => "ordinateZoomIn:\0",
+        Action::ZoomOut => "ordinateZoomOut:\0",
+        Action::CloseTab => "ordinateCloseTab:\0",
+    }
+}
+
+/// The whole menu bar of an application called `name`.
+pub fn menu_bar(name: &str) -> Vec<Menu> {
+    vec![
+        Menu {
+            title: name.to_string(),
+            role: Role::Plain,
+            items: vec![
+                system(
+                    &format!("About {name}"),
+                    "orderFrontStandardAboutPanel:\0",
+                    None,
+                ),
+                Item::Separator,
+                system(&format!("Hide {name}"), "hide:\0", cmd("h")),
+                system("Hide Others", "hideOtherApplications:\0", cmd_alt("h")),
+                system("Show All", "unhideAllApplications:\0", None),
+                Item::Separator,
+                system(&format!("Quit {name}"), "terminate:\0", cmd("q")),
+            ],
+        },
+        Menu {
+            title: "File".into(),
+            role: Role::Plain,
+            items: vec![
+                Item::Open,
+                Item::Recent,
+                Item::Separator,
+                Item::App {
+                    title: "Close Tab",
+                    action: Action::CloseTab,
+                    key: cmd("w"),
+                },
+                system("Close Window", "performClose:\0", cmd_shift("w")),
+            ],
+        },
+        Menu {
+            title: "Edit".into(),
+            role: Role::Plain,
+            items: vec![
+                Item::App {
+                    title: "Undo",
+                    action: Action::Undo,
+                    key: cmd("z"),
+                },
+                Item::App {
+                    title: "Redo",
+                    action: Action::Redo,
+                    key: cmd_shift("z"),
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Cut",
+                    action: Action::Cut,
+                    key: cmd("x"),
+                },
+                Item::App {
+                    title: "Copy",
+                    action: Action::Copy,
+                    key: cmd("c"),
+                },
+                Item::App {
+                    title: "Paste",
+                    action: Action::Paste,
+                    key: cmd("v"),
+                },
+                Item::App {
+                    title: "Select All",
+                    action: Action::SelectAll,
+                    key: cmd("a"),
+                },
+            ],
+        },
+        Menu {
+            title: "View".into(),
+            role: Role::Plain,
+            items: vec![
+                Item::App {
+                    title: "Show Inspector",
+                    action: Action::ToggleInspector,
+                    key: cmd_alt("i"),
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Fit Page",
+                    action: Action::FitPage,
+                    key: cmd("0"),
+                },
+                Item::App {
+                    title: "Zoom In",
+                    action: Action::ZoomIn,
+                    key: cmd("="),
+                },
+                Item::App {
+                    title: "Zoom Out",
+                    action: Action::ZoomOut,
+                    key: cmd("-"),
+                },
+            ],
+        },
+        Menu {
+            title: "Window".into(),
+            role: Role::Windows,
+            items: vec![
+                system("Minimize", "performMiniaturize:\0", cmd("m")),
+                system("Zoom", "performZoom:\0", None),
+                Item::Separator,
+                system("Bring All to Front", "arrangeInFront:\0", None),
+            ],
+        },
+        Menu {
+            title: "Help".into(),
+            role: Role::Help,
+            items: Vec::new(),
+        },
+    ]
+}
+
+fn key_text(k: Option<Key>) -> String {
+    let Some(k) = k else {
+        return String::new();
+    };
+    let mut s = String::new();
+    if k.cmd {
+        s.push_str("Cmd-");
+    }
+    if k.alt {
+        s.push_str("Opt-");
+    }
+    if k.shift {
+        s.push_str("Shift-");
+    }
+    s.push_str(&k.key.to_uppercase());
+    s
+}
+
+/// The menu bar of `name` as text, one item per line with its key and state: `on`/`off` as
+/// `app` answers for its actions, `system` where AppKit decides. Without `app` (no window is
+/// open) every application item is off, as AppKit shows it then.
+pub fn menu_outline(name: &str, mut app: Option<&mut dyn App>) -> String {
+    let mut out = String::new();
+    for m in menu_bar(name) {
+        out.push_str(&m.title);
+        match m.role {
+            Role::Windows => out.push_str("   (+ the open windows)"),
+            Role::Help => out.push_str("   (+ the system's search field)"),
+            Role::Plain => {}
+        }
+        out.push('\n');
+        for item in &m.items {
+            let (title, key, state) = match item {
+                Item::Separator => {
+                    out.push_str("  ----\n");
+                    continue;
+                }
+                Item::Open => ("Open...".to_string(), cmd("o"), "on".to_string()),
+                Item::Recent => ("Open Recent  >".to_string(), None, "system".to_string()),
+                Item::System { title, key, .. } => (title.clone(), *key, "system".to_string()),
+                Item::App { title, action, key } => {
+                    let st = app.as_deref_mut().map(|a| a.menu_state(*action));
+                    let st = st.unwrap_or_default();
+                    let mut s = if st.enabled { "on" } else { "off" }.to_string();
+                    if st.checked {
+                        s.push_str(", checked");
+                    }
+                    (st.title.unwrap_or_else(|| title.to_string()), *key, s)
+                }
+            };
+            out.push_str(&format!("  {title:<40} {:<14} {state}\n", key_text(key)));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_action_has_one_item_and_its_own_selector() {
+        let bar = menu_bar("x");
+        for a in Action::ALL {
+            let n = bar
+                .iter()
+                .flat_map(|m| &m.items)
+                .filter(|i| matches!(i, Item::App { action, .. } if *action == a))
+                .count();
+            assert_eq!(n, 1, "{a:?}");
+            assert!(selector(a).ends_with(":\0"));
+        }
+        let mut sels: Vec<&str> = Action::ALL.iter().map(|&a| selector(a)).collect();
+        sels.sort_unstable();
+        sels.dedup();
+        assert_eq!(sels.len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn no_two_items_share_a_key() {
+        let mut keys: Vec<String> = menu_bar("x")
+            .iter()
+            .flat_map(|m| m.items.clone())
+            .filter_map(|i| match i {
+                Item::App { key, .. } | Item::System { key, .. } => key.map(|k| key_text(Some(k))),
+                Item::Open => Some("Cmd-O".into()),
+                _ => None,
+            })
+            .collect();
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), n);
+    }
+}

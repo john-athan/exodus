@@ -140,7 +140,7 @@ impl Viewer {
         }
     }
 
-    fn graph_name(&self, row: usize) -> String {
+    pub fn graph_name(&self, row: usize) -> String {
         match self.window(row) {
             Some(Window::Graph(g)) => g.name.clone(),
             _ => self
@@ -399,7 +399,8 @@ impl Viewer {
 
     /// How far the open field's text is scrolled left so the caret stays inside `inner`.
     pub fn edit_scroll(&self, e: &TextEdit, inner: f64) -> f64 {
-        let before: String = e.text.chars().take(e.caret).collect();
+        let (shown, caret, _) = e.shown();
+        let before: String = shown.chars().take(caret).collect();
         let x = self.ui.width(&crate::paint::sans(
             &before,
             13.0,
@@ -678,7 +679,7 @@ impl Viewer {
                 AxisKind::X => Cursor::ResizeLeftRight,
                 AxisKind::Y => Cursor::ResizeUpDown,
             },
-            Drag::Band { .. } => Cursor::Crosshair,
+            Drag::Band { .. } | Drag::Zoom { .. } => Cursor::Crosshair,
             _ => return None,
         })
     }

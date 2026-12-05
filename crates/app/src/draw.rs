@@ -773,6 +773,24 @@ impl Viewer {
                 Hit::Nothing => {}
             }
         }
+        // The zoom rectangle: an outline with corner ticks, no wash, so the data under it
+        // stays readable.
+        if let Drag::Zoom { pane, from, at, .. } = self.drag
+            && pane == v.id
+        {
+            let band = r(
+                from.x.min(at.x),
+                from.y.min(at.y),
+                (at.x - from.x).abs(),
+                (at.y - from.y).abs(),
+            );
+            p.fill(band, with_alpha(th.accent, 0.06));
+            p.path(
+                paint::rect_path(inset(band, 0.5)),
+                None,
+                Some(stroke(th.accent, 1.5)),
+            );
+        }
         if let Drag::Band { pane, from, at, .. } = self.drag
             && pane == v.id
         {
@@ -843,18 +861,32 @@ impl Viewer {
         let shift = self.edit_scroll(e, inner);
         let x0 = b.x + 9.0 - shift;
         let cy = b.y + b.height / 2.0;
+        // An input method's composition is drawn at the caret, underlined, the part it marks
+        // (the clause being converted) more heavily.
+        let (shown, caret, marked) = e.shown();
         let w_of = |p: &Painter<'_>, n: usize| {
-            let s: String = e.text.chars().take(n).collect();
+            let s: String = shown.chars().take(n).collect();
             p.text_width(&s, 13.0, false)
         };
         p.clip(inset(b, 2.0));
-        if let Some((a, z)) = e.selection() {
+        if let (Some((a, z)), None) = (e.selection(), &marked) {
             let (xa, xz) = (x0 + w_of(p, a), x0 + w_of(p, z));
             p.fill(r(xa, cy - 9.0, xz - xa, 18.0), with_alpha(th.accent, 0.28));
         }
-        p.text(x0, cy, &e.text, 13.0, false, th.text, HAlign::Left);
-        if e.selection().is_none() {
-            let cx = (x0 + w_of(p, e.caret)).round();
+        p.text(x0, cy, &shown, 13.0, false, th.text, HAlign::Left);
+        if let (Some(m), Some((_, sel))) = (&marked, &e.marked) {
+            let (xa, xz) = (x0 + w_of(p, m.start), x0 + w_of(p, m.end));
+            p.fill(r(xa, cy + 8.0, xz - xa, 1.0), th.text);
+            if sel.end > sel.start {
+                let (sa, sz) = (
+                    x0 + w_of(p, m.start + sel.start),
+                    x0 + w_of(p, m.start + sel.end),
+                );
+                p.fill(r(sa, cy + 7.0, sz - sa, 2.0), th.text);
+            }
+        }
+        if e.selection().is_none() || marked.is_some() {
+            let cx = (x0 + w_of(p, caret)).round();
             p.fill(r(cx, cy - 8.0, 1.5, 16.0), th.accent);
         }
         p.unclip();

@@ -1,10 +1,15 @@
 //! `ordinate`: opens an Origin `.opj` project and shows its graphs.
 //!
-//!   ordinate <file.opj>                 window
+//!   ordinate <file.opj> [more.opju ...]  a window for each file
+//!   ordinate                            (in ordinate.app only) the open panel
 //!   ordinate --svg <file.opj> <outdir>  every graph as SVG
 //!   ordinate --png <file.opj> <outdir>  every graph as PNG at scale 2
-//!   ordinate --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking)
+//!   ordinate --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking),
+//!                                       and the menu bar as text
+//!   ordinate --icon <dir.iconset>       the application icon at every size, for iconutil
 
+#[cfg(target_os = "macos")]
+mod bandzoom;
 #[cfg(target_os = "macos")]
 mod draw;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -24,11 +29,15 @@ mod folders;
 #[cfg(target_os = "macos")]
 mod folderview;
 #[cfg(target_os = "macos")]
+mod icon;
+#[cfg(target_os = "macos")]
 mod interact;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layout;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layoutfile;
+#[cfg(target_os = "macos")]
+mod menus;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod numfmt;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -62,10 +71,14 @@ fn main() {
         ["--svg", file, dir] => export::run(file, dir, export::Format::Svg),
         ["--png", file, dir] => export::run(file, dir, export::Format::Png),
         ["--ui", file, dir] => preview::run(file, dir),
-        [file] if !file.starts_with("--") => view::open(file),
+        ["--icon", dir] => icon::run(dir),
+        [] if view::bundled() => view::open_files(&[]),
+        files if !files.is_empty() && files.iter().all(|f| !f.starts_with("--")) => {
+            view::open_files(files)
+        }
         _ => {
             eprintln!(
-                "usage: ordinate <file.opj>\n       ordinate --svg <file.opj> <outdir>\n       ordinate --png <file.opj> <outdir>\n       ordinate --ui <file.opj> <outdir>"
+                "usage: ordinate <file.opj> [more.opj ...]\n       ordinate --svg <file.opj> <outdir>\n       ordinate --png <file.opj> <outdir>\n       ordinate --ui <file.opj> <outdir>\n       ordinate --icon <dir.iconset>"
             );
             2
         }
