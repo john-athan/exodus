@@ -176,7 +176,7 @@ pub(crate) fn column_values(
                         "text cell holds a 0x0E marker byte",
                     ));
                 }
-                cells.push(Cell::Text(cp.decode_cstr(text)));
+                cells.push(Cell::Text(decode_text_cstr(cp, text)));
             } else {
                 let v = f64::from_le_bytes(c[2..10].try_into().expect("8 bytes"));
                 cells.push(Cell::Number(v));
@@ -199,7 +199,7 @@ pub(crate) fn column_values(
         return Ok(ColumnData::Mixed(cells));
     }
     let v = (0..rows)
-        .map(|i| cp.decode_cstr(&p[i * vs..(i + 1) * vs]))
+        .map(|i| decode_text_cstr(cp, &p[i * vs..(i + 1) * vs]))
         .collect();
     Ok(ColumnData::Text(v))
 }
@@ -215,6 +215,28 @@ fn designation(code: u8) -> Option<Designation> {
         1 => Designation::Disregard,
         _ => return None,
     })
+}
+
+/// Decodes the free text of a file (labels, notes, annotations, text cells). A file whose code
+/// page is Windows-1252 may still hold UTF-8 text: 17477093 Fig_4a, Fig_5a and Fig_5b (.opj) store
+/// the plus-minus sign of their fit labels as `c2 b1`, which Windows-1252 reads as "\u{c2}\u{b1}".
+/// Text is taken as UTF-8 only when it is valid UTF-8 and has a multibyte sequence; a single
+/// byte of Windows-1252 text above 0x7F (`b1` alone, `e4` before a letter) never is. Names that
+/// other records refer to are not read this way, so references keep resolving.
+pub(crate) fn decode_text(cp: CodePage, bytes: &[u8]) -> String {
+    if cp == CodePage::Windows1252
+        && bytes.iter().any(|&b| b >= 0x80)
+        && std::str::from_utf8(bytes).is_ok()
+    {
+        return CodePage::Utf8.decode(bytes);
+    }
+    cp.decode(bytes)
+}
+
+/// [`decode_text`] up to the first NUL.
+pub(crate) fn decode_text_cstr(cp: CodePage, bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    decode_text(cp, &bytes[..end])
 }
 
 /// Splits a column's label block into long name, units and comments.
@@ -236,7 +258,11 @@ pub(crate) fn column_label(data: &[u8], cp: CodePage) -> (String, String, String
     let long = it.next().map(strip).unwrap_or_default();
     let units = it.next().map(strip).unwrap_or_default();
     let comments = it.next().map(strip).unwrap_or_default();
-    (cp.decode(&long), cp.decode(&units), cp.decode(&comments))
+    (
+        decode_text(cp, &long),
+        decode_text(cp, &units),
+        decode_text(cp, &comments),
+    )
 }
 
 pub(crate) struct Decoder<'a> {
@@ -340,7 +366,7 @@ impl<'a> Decoder<'a> {
             .windows(3)
             .position(|x| x == b"@${")
             .unwrap_or(raw.len());
-        self.cp.decode(&raw[..cut])
+        decode_text(self.cp, &raw[..cut])
     }
 
     pub fn project(&mut self) -> Result<Project> {
@@ -421,12 +447,18 @@ impl<'a> Decoder<'a> {
                 }
             };
             let sheets = &mut out[wb].sheets;
+            // The file stores no sheet name for these, only the `@N` of the dataset names. Each
+            // sheet gets Origin's default name for its number, so that plots find the sheet
+            // they plot from (every sheet named "" made them all resolve to the first one).
             while sheets.len() <= sheet_no {
-                sheets.push(Worksheet::default());
+                sheets.push(Worksheet {
+                    name: format!("Sheet{}", sheets.len() + 1),
+                    columns: Vec::new(),
+                });
             }
             let cref = ColumnRef {
                 book: out[wb].name.clone(),
-                sheet: String::new(),
+                sheet: out[wb].sheets[sheet_no].name.clone(),
                 column: col.clone(),
             };
             self.col_of_ds.insert(di, cref.clone());
@@ -703,7 +735,7 @@ impl<'a> Decoder<'a> {
         };
         Ok(Some(Note {
             name,
-            text: self.cp.decode_cstr(body),
+            text: decode_text_cstr(self.cp, body),
         }))
     }
 
@@ -924,5 +956,18 @@ mod tests {
             column_label(b"", CodePage::Windows1252),
             (String::new(), String::new(), String::new())
         );
+    }
+
+    #[test]
+    fn utf8_text_in_a_1252_file_is_read_only_when_provably_utf8() {
+        let cp = CodePage::Windows1252;
+        assert_eq!(
+            decode_text(cp, b"(0.101\xc2\xb10.003) deg"),
+            "(0.101\u{b1}0.003) deg"
+        );
+        // A lone high byte, or one before a letter, is Windows-1252.
+        assert_eq!(decode_text(cp, b"25 \xb0C"), "25 \u{b0}C");
+        assert_eq!(decode_text(cp, b"\xe4pfel"), "\u{e4}pfel");
+        assert_eq!(decode_text_cstr(cp, b"ab\xc2\xb1\0zz"), "ab\u{b1}");
     }
 }

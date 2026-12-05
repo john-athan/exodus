@@ -412,3 +412,105 @@ fn free_text_with_plot_samples_draws_them_without_a_box() {
         |it| matches!(it, Item::Path { fill: Some(f), .. } if (f.r, f.g, f.b) == (255, 255, 255))
     ));
 }
+
+fn red_blue_books() -> Vec<Workbook> {
+    books()
+}
+
+#[test]
+fn several_samples_on_one_legend_line_are_all_drawn() {
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![
+            plot(PlotKind::Line, "A", "B", (200, 0, 0), Symbol::None),
+            plot(PlotKind::Line, "A", "C", (0, 0, 200), Symbol::None),
+        ],
+    );
+    l.legend = Some(TextLabel {
+        text: "\\b(\\l(1) first \\l(2) second)".into(),
+        x: 0.1,
+        y: 0.1,
+        ..TextLabel::default()
+    });
+    let out = lay(&graph(vec![l]), &red_blue_books());
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    // Each colour: the data line and one legend sample.
+    for (r, b) in [(200, 0), (0, 200)] {
+        let n = out
+            .scene
+            .items
+            .iter()
+            .filter(|it| matches!(it, Item::Path { stroke: Some(s), .. } if (s.color.r, s.color.b) == (r, b)))
+            .count();
+        assert_eq!(n, 2, "colour {r},{b}");
+    }
+    let t = texts(&out.scene);
+    let a = t.iter().find(|(s, _)| s == "first").expect("first");
+    let b = t.iter().find(|(s, _)| s == "second").expect("second");
+    assert_eq!(a.1.y, b.1.y);
+    assert!(b.1.x > a.1.x);
+}
+
+#[test]
+fn a_stored_step_does_not_fix_log_ticks_and_labels_never_overlap() {
+    // 16144462 Fig-7 (i): a log axis 1.6e7 to 8e7 stores the linear step 2e7.
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0]),
+        col("B", Designation::Y, vec![2e7, 7e7]),
+    ]);
+    let mut y = axis(1.56e7, 8e7, "");
+    y.scale = Scale::Log10;
+    y.major_step = Some(2e7);
+    let l = layer(
+        (40.0, 20.0, 200.0, 114.0),
+        axis(0.0, 4.0, ""),
+        y,
+        vec![plot(PlotKind::Scatter, "A", "B", (0, 0, 0), Symbol::Square)],
+    );
+    let out = lay(&graph(vec![l]), &books);
+    let mut ys: Vec<f64> = texts(&out.scene)
+        .into_iter()
+        .filter(|(_, p)| p.x < 40.0)
+        .map(|(_, p)| p.y)
+        .collect();
+    ys.sort_by(f64::total_cmp);
+    assert!((1..=3).contains(&ys.len()), "{ys:?}");
+    // Linear axis, absurdly dense stored step: labels are left out, not stacked.
+    let mut x = axis(0.0, 100.0, "");
+    x.major_step = Some(1.0);
+    let l = layer(
+        (40.0, 20.0, 200.0, 114.0),
+        x,
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "B", (0, 0, 0), Symbol::None)],
+    );
+    let out = lay(&graph(vec![l]), &books);
+    let mut xs: Vec<f64> = texts(&out.scene)
+        .into_iter()
+        .filter(|(_, p)| p.y > 134.0)
+        .map(|(_, p)| p.x)
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    assert!(xs.len() >= 3 && xs.len() < 60, "{}", xs.len());
+    assert!(xs.windows(2).all(|w| w[1] - w[0] >= 8.0), "{xs:?}");
+}
+
+#[test]
+fn a_stored_title_offset_places_the_title() {
+    let mut x = axis(0.0, 4.0, "Title");
+    x.tick_labels_hidden = true;
+    x.title_offset = Some(40.0);
+    let l = layer(
+        (40.0, 20.0, 200.0, 100.0),
+        x,
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "B", (0, 0, 0), Symbol::None)],
+    );
+    let out = lay(&graph(vec![l]), &books());
+    let t = texts(&out.scene);
+    let title = t.iter().find(|(s, _)| s == "Title").expect("title");
+    // Frame bottom 120, title's top edge 40 pt below it.
+    assert!((title.1.y - 160.0).abs() < 1e-9, "{:?}", title.1);
+}

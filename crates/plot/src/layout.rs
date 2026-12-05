@@ -888,19 +888,14 @@ impl<'a> Ctx<'a> {
         self.data.label(&p.y).unwrap_or_else(|| p.y.column.clone())
     }
 
-    /// One legend line: the plot whose sample `\l(n)` asks for, and the text with `\l(n)`
-    /// removed and `%(n)` replaced by plot `n`'s name. A reference is `n` (plot `n` of this
+    /// One legend line: the plots whose samples `\l(n)` ask for, in order, and the text with each
+    /// `\l(n)` replaced by [`SAMPLE_MARK`] and `%(n)` by plot `n`'s name. A reference is `n` (plot `n` of this
     /// layer) or `L.n` (plot `n` of layer `L`, both counted from 1); options after a comma are
     /// ignored for `\l` (sample size, box style) and must be `@LG` or absent for `%`.
-    fn legend_line(
-        &mut self,
-        li: usize,
-        line: &str,
-        context: &str,
-    ) -> (Option<&'a m::Plot>, String) {
+    fn legend_line(&mut self, li: usize, line: &str, context: &str) -> (Vec<&'a m::Plot>, String) {
         let chars: Vec<char> = line.chars().collect();
         let mut out = String::new();
-        let mut sample = None;
+        let mut samples = Vec::new();
         let mut i = 0;
         while i < chars.len() {
             let lead = if chars[i..].starts_with(&['\\', 'l', '('])
@@ -943,7 +938,8 @@ impl<'a> Ctx<'a> {
             if lead == 3 {
                 match plot {
                     Some(k) => {
-                        sample.get_or_insert(k);
+                        samples.push(k);
+                        out.push(SAMPLE_MARK);
                     }
                     None => self.warn(context, format!("{whole} names no plot of the graph")),
                 }
@@ -959,7 +955,43 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        (sample, out.trim().to_string())
+        (samples, out)
+    }
+
+    /// The segments of a legend line: each sample with the text up to the next sample, and the
+    /// text before the first sample with none. Ends of a segment are trimmed.
+    fn legend_row(
+        &mut self,
+        li: usize,
+        raw: &str,
+        style: &Style,
+        context: &str,
+    ) -> Vec<(Option<&'a m::Plot>, Vec<TextRun>)> {
+        let (samples, text) = self.legend_line(li, raw, context);
+        let runs = self.rich(&text, style, context);
+        let mut row: Vec<(Option<&'a m::Plot>, Vec<TextRun>)> = vec![(None, Vec::new())];
+        let mut next = samples.into_iter();
+        for run in runs {
+            let mut parts = run.text.split(SAMPLE_MARK);
+            if let Some(first) = parts.next() {
+                push_run(&mut row, &run, first);
+            }
+            for part in parts {
+                row.push((next.next(), Vec::new()));
+                push_run(&mut row, &run, part);
+            }
+        }
+        for (_, r) in &mut row {
+            if let Some(f) = r.first_mut() {
+                f.text = f.text.trim_start().to_string();
+            }
+            if let Some(l) = r.last_mut() {
+                l.text = l.text.trim_end().to_string();
+            }
+            r.retain(|x| !x.text.is_empty());
+        }
+        row.retain(|(sample, r)| sample.is_some() || !r.is_empty());
+        row
     }
 
     /// Draws a legend, or with `boxed` false a free text that names plot samples with
@@ -977,17 +1009,17 @@ impl<'a> Ctx<'a> {
         let default = if boxed { LEGEND_SIZE } else { TEXT_SIZE };
         let size = if l.size > 0.0 { l.size } else { default };
         let style = Style::new(size, FontFamily::Sans, color(l.color));
-        let mut entries: Vec<(Option<&m::Plot>, Vec<TextRun>)> = Vec::new();
+        // Each row is a list of segments: a sample (or none) and its text.
+        let mut entries: Vec<Vec<(Option<&m::Plot>, Vec<TextRun>)>> = Vec::new();
         if l.text.trim().is_empty() {
             for p in &layer.plots {
                 let name = self.plot_label(p);
-                entries.push((Some(p), richtext::plain(&name, &style)));
+                entries.push(vec![(Some(p), richtext::plain(&name, &style))]);
             }
         } else {
             for raw in l.text.split('\n') {
-                let (sample, text) = self.legend_line(li, raw.trim_end_matches('\r'), &context);
-                let runs = self.rich(&text, &style, &context);
-                entries.push((sample, runs));
+                let row = self.legend_row(li, raw.trim_end_matches('\r'), &style, &context);
+                entries.push(row);
             }
         }
         if entries.is_empty() {
@@ -995,12 +1027,20 @@ impl<'a> Ctx<'a> {
         }
         // Origin sizes the legend box by its font: one 22 pt line is about 25 pt high.
         let (pad, sample_w, gap) = (0.25 * size, 2.0 * size, 0.3 * size);
+        let between = 0.6 * size;
         let row_h = size * 1.2;
-        let any_sample = entries.iter().any(|(s, _)| s.is_some());
+        let any_sample = entries.iter().flatten().any(|(s, _)| s.is_some());
         let text_x = if any_sample { sample_w + gap } else { 0.0 };
+        let metrics = self.metrics;
+        let seg_w = |s: &Option<&m::Plot>, r: &[TextRun]| {
+            runs_width(metrics, r) + if s.is_some() { text_x } else { 0.0 }
+        };
         let text_w = entries
             .iter()
-            .map(|(s, r)| runs_width(self.metrics, r) + if s.is_some() { text_x } else { 0.0 })
+            .map(|row| {
+                row.iter().map(|(s, r)| seg_w(s, r)).sum::<f64>()
+                    + between * row.len().saturating_sub(1) as f64
+            })
             .fold(0.0_f64, f64::max);
         let w = pad * 2.0 + text_w;
         let h = pad * 2.0 + row_h * entries.len() as f64;
@@ -1038,50 +1078,55 @@ impl<'a> Ctx<'a> {
                 fill: Some(Color::WHITE),
             });
         }
-        for (i, (sample, runs)) in entries.into_iter().enumerate() {
+        for (i, row) in entries.into_iter().enumerate() {
             let cy = y0 + pad + row_h * (i as f64 + 0.5);
-            let sx = x0 + pad;
-            let Some(plot) = sample else {
+            let mut sx = x0 + pad;
+            for (sample, runs) in row {
+                let width = seg_w(&sample, &runs);
+                let Some(plot) = sample else {
+                    self.items.push(Item::Text {
+                        at: pt(sx, cy),
+                        runs,
+                        h: HAlign::Left,
+                        v: VAlign::Middle,
+                        rotation: 0.0,
+                    });
+                    sx += width + between;
+                    continue;
+                };
+                let col = color(plot.style.color);
+                match plot.kind {
+                    m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area => {
+                        self.items.push(Item::Path {
+                            commands: line(pt(sx, cy), pt(sx + sample_w, cy)).to_vec(),
+                            stroke: Some(line_stroke(&plot.style)),
+                            fill: None,
+                        });
+                    }
+                    m::PlotKind::Column | m::PlotKind::Bar => self.items.push(Item::Path {
+                        commands: rect_commands(sx + sample_w / 2.0 - 6.0, cy - 4.0, 12.0, 8.0),
+                        stroke: Some(stroke(Color::BLACK, 0.5)),
+                        fill: Some(col),
+                    }),
+                    m::PlotKind::Scatter => {}
+                }
+                if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
+                    push_symbols(
+                        &mut self.items,
+                        &plot.style,
+                        col,
+                        &[pt(sx + sample_w / 2.0, cy)],
+                    );
+                }
                 self.items.push(Item::Text {
-                    at: pt(sx, cy),
+                    at: pt(sx + text_x, cy),
                     runs,
                     h: HAlign::Left,
                     v: VAlign::Middle,
                     rotation: 0.0,
                 });
-                continue;
-            };
-            let col = color(plot.style.color);
-            match plot.kind {
-                m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area => {
-                    self.items.push(Item::Path {
-                        commands: line(pt(sx, cy), pt(sx + sample_w, cy)).to_vec(),
-                        stroke: Some(line_stroke(&plot.style)),
-                        fill: None,
-                    });
-                }
-                m::PlotKind::Column | m::PlotKind::Bar => self.items.push(Item::Path {
-                    commands: rect_commands(sx + sample_w / 2.0 - 6.0, cy - 4.0, 12.0, 8.0),
-                    stroke: Some(stroke(Color::BLACK, 0.5)),
-                    fill: Some(col),
-                }),
-                m::PlotKind::Scatter => {}
+                sx += width + between;
             }
-            if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
-                push_symbols(
-                    &mut self.items,
-                    &plot.style,
-                    col,
-                    &[pt(sx + sample_w / 2.0, cy)],
-                );
-            }
-            self.items.push(Item::Text {
-                at: pt(sx + text_x, cy),
-                runs,
-                h: HAlign::Left,
-                v: VAlign::Middle,
-                rotation: 0.0,
-            });
         }
     }
 
@@ -1175,7 +1220,26 @@ impl<'a> Ctx<'a> {
         let mut labels: Vec<Item> = Vec::new();
         let mut max_w = 0.0_f64;
         let mut max_h = 0.0_f64;
+        // Every segment ticks its own range; labels are kept or left out over the whole axis, so
+        // that those either side of a break never run into each other.
+        let mut sets = Vec::with_capacity(map.segs.len());
+        for s in &map.segs {
+            sets.push(
+                self.pick_ticks(axis, map.scale, s, side.horizontal)
+                    .map_err(|e| PlotError::Axis {
+                        layer: li,
+                        axis: name,
+                        source: Box::new(e),
+                    })?,
+            );
+        }
+        let shown = if axis.tick_labels_hidden {
+            Vec::new()
+        } else {
+            self.non_overlapping(&sets, map, side.horizontal, label_size(axis))
+        };
         for (si, s) in map.segs.iter().enumerate() {
+            let set = &sets[si];
             cmds.extend(line(side.at(s.a0, 0.0), side.at(s.a1, 0.0)));
             if si + 1 < map.segs.len() {
                 // Break marks at both ends of the gap.
@@ -1187,19 +1251,12 @@ impl<'a> Ctx<'a> {
                     ));
                 }
             }
-            let set = self
-                .pick_ticks(axis, map.scale, s, side.horizontal)
-                .map_err(|e| PlotError::Axis {
-                    layer: li,
-                    axis: name,
-                    source: Box::new(e),
-                })?;
-            for t in &set.majors {
+            for (ti, t) in set.majors.iter().enumerate() {
                 let Some(a) = s.along(map.scale, t.value) else {
                     continue;
                 };
                 cmds.extend(line(side.at(a, 0.0), side.at(a, MAJOR_LEN)));
-                if axis.tick_labels_hidden {
+                if !shown.contains(&(si, ti)) {
                     continue;
                 }
                 let runs = t.label.to_runs(label_size(axis), black);
@@ -1242,7 +1299,23 @@ impl<'a> Ctx<'a> {
                 &context,
             );
             let extent = if side.horizontal { max_h } else { max_w };
-            let off = MAJOR_LEN + LABEL_GAP + extent + TITLE_GAP;
+            // Distance from the frame edge to the title's near edge: the file's (the title can
+            // be dragged), else beside the tick labels. A stored distance that would put the
+            // title over the tick labels yields to the labels unless that leaves the page.
+            let beside_labels = side.shift + MAJOR_LEN + LABEL_GAP + extent + TITLE_GAP;
+            let thickness = runs_height(self.metrics, &runs);
+            let on_page = |d: f64| {
+                let far = side.at(0.0, d - side.shift + thickness);
+                far.x >= 0.0 && far.y >= 0.0 && far.x <= self.page.0 && far.y <= self.page.1
+            };
+            let distance = match axis.title_offset.filter(|d| d.is_finite()) {
+                Some(d) if extent > 0.0 && d < beside_labels && on_page(beside_labels) => {
+                    beside_labels
+                }
+                Some(d) => d,
+                None => beside_labels,
+            };
+            let off = distance - side.shift;
             // Titles face away from the frame: below the bottom axis, above the top one, and
             // read upwards beside the left and right ones.
             let item = Item::Text {
@@ -1310,7 +1383,10 @@ impl<'a> Ctx<'a> {
                     *v *= k;
                 }
             }
-            if axis.major_step.is_some()
+            // A stored step is a linear increment: it does not fix where a log axis is ticked
+            // (16144462 Fig-7 (i) stores 2e7 on a log axis), so only linear axes keep it as is.
+            let fixed = axis.major_step.is_some() && !is_log(scale);
+            if fixed
                 || target <= 2
                 || !self.labels_collide(&set, scale, s, horizontal, label_size(axis))
             {
@@ -1318,6 +1394,43 @@ impl<'a> Ctx<'a> {
             }
             target -= 1;
         }
+    }
+
+    /// Indices of the major ticks whose labels are drawn: from the axis start on, a label that
+    /// would touch the one before it is left out (its tick stays). Labels are never drawn over
+    /// each other, whatever steps the file stores.
+    fn non_overlapping(
+        &self,
+        sets: &[TickSet],
+        map: &AxisMap,
+        horizontal: bool,
+        size: f64,
+    ) -> Vec<(usize, usize)> {
+        let mut boxes: Vec<(usize, usize, f64, f64)> = Vec::new();
+        for (si, (set, s)) in sets.iter().zip(&map.segs).enumerate() {
+            for (i, t) in set.majors.iter().enumerate() {
+                let Some(a) = s.along(map.scale, t.value) else {
+                    continue;
+                };
+                let runs = t.label.to_runs(size, Color::BLACK);
+                let extent = if horizontal {
+                    runs_width(self.metrics, &runs) + 2.0
+                } else {
+                    runs_height(self.metrics, &runs)
+                };
+                boxes.push((si, i, a, extent));
+            }
+        }
+        boxes.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let mut kept = Vec::new();
+        let mut last: Option<(f64, f64)> = None;
+        for (si, i, a, extent) in boxes {
+            if last.is_none_or(|(pa, pe)| a - pa >= (pe + extent) / 2.0) {
+                kept.push((si, i));
+                last = Some((a, extent));
+            }
+        }
+        kept
     }
 
     fn labels_collide(
@@ -1347,6 +1460,23 @@ impl<'a> Ctx<'a> {
             .windows(2)
             .any(|w| w[1].0 - w[0].0 < (w[0].1 + w[1].1) / 2.0)
     }
+}
+
+/// Stands for `\l(n)` in a legend line while its text is parsed (a private-use character).
+const SAMPLE_MARK: char = '\u{E000}';
+
+/// Appends `text` with the style of `run` to the last segment of a legend row.
+fn push_run(row: &mut [(Option<&m::Plot>, Vec<TextRun>)], run: &TextRun, text: &str) {
+    if let Some((_, r)) = row.last_mut() {
+        r.push(TextRun {
+            text: text.to_string(),
+            ..run.clone()
+        });
+    }
+}
+
+fn is_log(scale: m::Scale) -> bool {
+    matches!(scale, m::Scale::Log10 | m::Scale::Ln | m::Scale::Log2)
 }
 
 /// Tick label font size of an axis: from the file, else the default.

@@ -449,3 +449,104 @@ fn layer_element_scale_factor() {
     assert!(sizes.contains(&48.0), "{sizes:?}");
     assert!(sizes.iter().any(|s| (s - 7.2).abs() < 1e-9), "{sizes:?}");
 }
+
+/// 16144462 keeps most of its worksheets without a window. Their sheets used to be all named "",
+/// so a plot of Book2's second sheet resolved to its first (fig3) and fig6's lower panels drew
+/// the upper panels' data: every plot must name a sheet that exists and holds its column.
+#[test]
+fn loose_sheets_have_distinct_names_and_every_plot_resolves() {
+    let Some(d) = corpus_file("16144462__Nonlinear_AC_response-revised_figures.opj") else {
+        return;
+    };
+    fn books<'a>(f: &'a Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
+        for w in &f.windows {
+            if let Window::Workbook(b) = w {
+                out.push(b);
+            }
+        }
+        for s in &f.folders {
+            books(s, out);
+        }
+    }
+    fn graphs<'a>(f: &'a Folder, out: &mut Vec<&'a Graph>) {
+        for w in &f.windows {
+            if let Window::Graph(g) = w {
+                out.push(g);
+            }
+        }
+        for s in &f.folders {
+            graphs(s, out);
+        }
+    }
+    let (mut bs, mut gs) = (Vec::new(), Vec::new());
+    books(&d.project.root, &mut bs);
+    graphs(&d.project.root, &mut gs);
+    for b in &bs {
+        let mut names: Vec<&str> = b.sheets.iter().map(|s| s.name.as_str()).collect();
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), n, "{}", b.name);
+    }
+    let resolves = |r: &ordinate_model::ColumnRef| {
+        bs.iter().any(|b| {
+            b.name == r.book
+                && b.sheets
+                    .iter()
+                    .any(|s| s.name == r.sheet && s.columns.iter().any(|c| c.name == r.column))
+        })
+    };
+    let mut plots = 0;
+    for g in &gs {
+        for l in &g.layers {
+            for p in &l.plots {
+                plots += 1;
+                assert!(resolves(&p.y), "{}: {:?}", g.name, p.y);
+            }
+        }
+    }
+    assert!(plots > 20);
+    // fig6: the lower panels plot other columns than the upper ones.
+    let g = graph(&d, "fig6-simulation-comparis");
+    assert_ne!(g.layers[0].plots[0].y, g.layers[2].plots[0].y);
+}
+
+/// 17477093 stores the plus-minus sign of its fit labels as UTF-8 inside an .opj.
+#[test]
+fn utf8_annotation_text_in_an_opj() {
+    let Some(d) = corpus_file("17477093__Fig_4a.opj") else {
+        return;
+    };
+    let g = &d.project.root.windows.iter().find_map(|w| match w {
+        Window::Graph(g) => Some(g),
+        _ => None,
+    });
+    let g = g.expect("a graph");
+    let text: String = g
+        .layers
+        .iter()
+        .flat_map(|l| l.texts.iter().map(|t| t.text.clone()))
+        .collect();
+    assert!(text.contains("0.101\u{b1}0.003"), "{text}");
+    assert!(!text.contains('\u{c2}'));
+}
+
+/// The stored title boxes give the distance of each title from its frame: 4950197 Graph3 hides
+/// its x tick labels, and its title lies 504 units of 1/600 inch (60.5 pt) below the frame;
+/// 4998554 Figure_2's second layer moves its x axis out and its title 72 pt.
+#[test]
+fn axis_title_offsets_come_from_the_stored_title_boxes() {
+    let Some(d) = corpus_file("4950197__ISI_25_uM_DEX_washing-on-GABAergic_neurons_13Cells.opj")
+    else {
+        return;
+    };
+    let g = graph(&d, "Graph3");
+    let off = g.layers[0].x.title_offset.expect("x title offset");
+    assert!((off - 60.48).abs() < 0.1, "{off}");
+    let Some(d) = corpus_file("4998554__The_data_of_Figure_2.opj") else {
+        return;
+    };
+    let g = graph(&d, "Graph1");
+    let off = g.layers[1].x.title_offset.expect("x title offset");
+    assert!((off - 71.9).abs() < 0.2, "{off}");
+}

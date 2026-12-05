@@ -36,9 +36,13 @@ impl<'a> ProjectData<'a> {
     }
 
     fn find(&self, r: &ColumnRef) -> Option<&'a ordinate_model::Column> {
-        let book = self.books.iter().find(|b| b.name == r.book)?;
-        let sheet = book.sheets.iter().find(|s| s.name == r.sheet)?;
-        sheet.columns.iter().find(|c| c.name == r.column)
+        // Book names are unique within a folder only: look in every book of that name.
+        self.books
+            .iter()
+            .filter(|b| b.name == r.book)
+            .flat_map(|b| b.sheets.iter())
+            .filter(|s| s.name == r.sheet)
+            .find_map(|s| s.columns.iter().find(|c| c.name == r.column))
     }
 }
 

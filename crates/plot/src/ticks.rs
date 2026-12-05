@@ -250,21 +250,34 @@ fn log(
     let decades = i64::from(kmax) - i64::from(kmin) + 1;
     if decades < 2 {
         if base == 10 {
-            // Less than a decade: label 1..9 times the power of ten.
-            let mut values = Vec::new();
-            for k in (ulo.floor() as i32)..=(uhi.ceil() as i32) {
-                for m in 1..=9 {
-                    let v: f64 = format!("{m}e{k}").parse().unwrap_or(f64::NAN);
-                    if v >= lo && v <= hi {
-                        values.push(v);
+            // Less than a decade: label multiples of the power of ten. Nine labels (1..9) fit
+            // only on a long axis; 1, 2 and 5 on a shorter one, a lone 1 on the shortest. The
+            // list that fits `target` is tried first and denser ones follow while fewer than two
+            // labels fall into the range (16144462 Fig-7 (i), 1.6e7 to 8e7: 8 stacked labels).
+            const DENSITY: [&[u32]; 3] = [&[1, 2, 3, 4, 5, 6, 7, 8, 9], &[1, 2, 5], &[1]];
+            let first = if target >= 7 {
+                0
+            } else if target >= 3 {
+                1
+            } else {
+                2
+            };
+            for mults in DENSITY[..=first].iter().rev() {
+                let mut values = Vec::new();
+                for k in (ulo.floor() as i32)..=(uhi.ceil() as i32) {
+                    for m in *mults {
+                        let v: f64 = format!("{m}e{k}").parse().unwrap_or(f64::NAN);
+                        if v >= lo && v <= hi {
+                            values.push(v);
+                        }
                     }
                 }
-            }
-            if values.len() >= 2 {
-                return Ok(TickSet {
-                    majors: with_labels(&values),
-                    minors: Vec::new(),
-                });
+                if values.len() >= 2 {
+                    return Ok(TickSet {
+                        majors: with_labels(&values),
+                        minors: Vec::new(),
+                    });
+                }
             }
         }
         return linear(lo, hi, step, minors, target);
@@ -497,8 +510,11 @@ mod tests {
 
     #[test]
     fn log_within_one_decade() {
-        let t = ticks(Scale::Log10, 2.0, 9.0, None, 0, 5).unwrap();
+        let t = ticks(Scale::Log10, 2.0, 9.0, None, 0, 8).unwrap();
         assert_eq!(majors(&t), vec![2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+        // A shorter axis keeps 1, 2 and 5 only.
+        let t = ticks(Scale::Log10, 2.0, 9.0, None, 0, 5).unwrap();
+        assert_eq!(majors(&t), vec![2.0, 5.0]);
     }
 
     #[test]

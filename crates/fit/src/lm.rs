@@ -77,6 +77,8 @@ pub(crate) fn jacobian_at(
     fd_jacobian(problem, x, cfg, out)
 }
 
+/// Central differences for every free column at the regular step
+/// ([`fd_step`]). Returns whether every entry is finite.
 pub(crate) fn fd_jacobian(
     problem: &dyn Problem,
     x: &[f64],
@@ -84,53 +86,95 @@ pub(crate) fn fd_jacobian(
     out: &mut [f64],
 ) -> bool {
     let m = problem.n_res();
-    let mut xp = x.to_vec();
-    let mut fp = vec![0.0; m];
-    let mut fm = vec![0.0; m];
-    let mut fp2 = vec![0.0; m];
-    let mut fm2 = vec![0.0; m];
+    let mut fd = FdScratch::new(x, m);
     let mut finite = true;
     for &j in cfg.free {
-        let h = if x[j] != 0.0 {
-            cfg.fd_rel_step * x[j].abs()
-        } else {
-            cfg.fd_rel_step
-        };
+        let h = fd_step(x[j], cfg.fd_rel_step);
+        finite &= fd.column(problem, x, j, h, cfg, &mut out[j * m..(j + 1) * m]);
+    }
+    finite
+}
+
+/// The finite-difference step of one parameter: relative to that parameter's
+/// own magnitude, `rel * |p|` (MINPACK's `fdjac2` rule, `sqrt(epsfcn) * |p|`,
+/// with the larger `rel` the Richardson stencil wants), and `rel` itself for
+/// `p = 0` or a magnitude below 1e-150, where a relative step would vanish
+/// into the subnormal range.
+pub(crate) fn fd_step(p: f64, rel: f64) -> f64 {
+    let a = p.abs();
+    if a >= 1e-150 { rel * a } else { rel }
+}
+
+/// Buffers for one central-difference column.
+pub(crate) struct FdScratch {
+    xp: Vec<f64>,
+    fp: Vec<f64>,
+    fm: Vec<f64>,
+    fp2: Vec<f64>,
+    fm2: Vec<f64>,
+}
+
+impl FdScratch {
+    pub(crate) fn new(x: &[f64], m: usize) -> FdScratch {
+        FdScratch {
+            xp: x.to_vec(),
+            fp: vec![0.0; m],
+            fm: vec![0.0; m],
+            fp2: vec![0.0; m],
+            fm2: vec![0.0; m],
+        }
+    }
+
+    /// Column `j` of the residual Jacobian at `x` by central differences of
+    /// step `h`, shortened at the bounds (one-sided there), into `out`.
+    /// Leaves `out` untouched for a parameter pinned between equal bounds.
+    /// Returns whether every entry is finite.
+    pub(crate) fn column(
+        &mut self,
+        problem: &dyn Problem,
+        x: &[f64],
+        j: usize,
+        h: f64,
+        cfg: &LmConfig,
+        out: &mut [f64],
+    ) -> bool {
+        let m = out.len();
         let hi = (x[j] + h).min(cfg.upper[j]);
         let lo = (x[j] - h).max(cfg.lower[j]);
         let width = hi - lo;
         if width <= 0.0 {
-            continue;
+            return true;
         }
-        xp[j] = hi;
-        problem.residuals(&xp, &mut fp);
-        xp[j] = lo;
-        problem.residuals(&xp, &mut fm);
+        let mut finite = true;
+        self.xp[j] = hi;
+        problem.residuals(&self.xp, &mut self.fp);
+        self.xp[j] = lo;
+        problem.residuals(&self.xp, &mut self.fm);
         // Richardson needs the symmetric stencil; at a bound use the plain difference.
         let symmetric = hi - x[j] == x[j] - lo;
         if cfg.fd_richardson && symmetric {
-            xp[j] = x[j] + 0.5 * (hi - x[j]);
-            problem.residuals(&xp, &mut fp2);
-            xp[j] = x[j] - 0.5 * (x[j] - lo);
-            problem.residuals(&xp, &mut fm2);
+            self.xp[j] = x[j] + 0.5 * (hi - x[j]);
+            problem.residuals(&self.xp, &mut self.fp2);
+            self.xp[j] = x[j] - 0.5 * (x[j] - lo);
+            problem.residuals(&self.xp, &mut self.fm2);
             let half = 0.5 * width;
             for i in 0..m {
-                let d1 = (fp[i] - fm[i]) / width;
-                let d2 = (fp2[i] - fm2[i]) / half;
+                let d1 = (self.fp[i] - self.fm[i]) / width;
+                let d2 = (self.fp2[i] - self.fm2[i]) / half;
                 let d = (4.0 * d2 - d1) / 3.0;
                 finite &= d.is_finite();
-                out[j * m + i] = d;
+                out[i] = d;
             }
         } else {
             for i in 0..m {
-                let d = (fp[i] - fm[i]) / width;
+                let d = (self.fp[i] - self.fm[i]) / width;
                 finite &= d.is_finite();
-                out[j * m + i] = d;
+                out[i] = d;
             }
         }
-        xp[j] = x[j];
+        self.xp[j] = x[j];
+        finite
     }
-    finite
 }
 
 fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
@@ -578,7 +622,7 @@ pub(crate) fn lm(problem: &dyn Problem, x0: &[f64], cfg: &LmConfig, analytic: bo
     if !jacobian_at(problem, &x, cfg, analytic, &mut jac) {
         return outcome(x, fvec, iter, nfev, Termination::NonFiniteValues, jac);
     }
-    let at_noise = norm2(&fvec) <= 1e4 * eps * cfg.data_norm;
+    let at_noise = at_noise_floor(&fvec, cfg.data_norm);
     let interior: Vec<usize> = cfg
         .free
         .iter()
@@ -602,10 +646,14 @@ pub(crate) fn lm(problem: &dyn Problem, x0: &[f64], cfg: &LmConfig, analytic: bo
         6..=8 => no_progress(),
         _ => {
             // A convergence criterion fired. Accept it only at a stationary
-            // point and with a Jacobian of full column rank.
+            // point and with a Jacobian of full column rank. An exact fit is
+            // the noise floor whichever criterion noticed it first: its
+            // errors would be rounding noise (zero, for a residual of zero).
             let act = active_set(&x, &jac, &fvec, cfg, m);
             if !ranked() {
                 Termination::SingularJacobian
+            } else if at_noise {
+                Termination::NoiseFloor
             } else if gradient_cosine(&jac, &fvec, &act, m) > cfg.stationarity_tol.max(cfg.gtol) {
                 no_progress()
             } else {
@@ -619,6 +667,13 @@ pub(crate) fn lm(problem: &dyn Problem, x0: &[f64], cfg: &LmConfig, analytic: bo
         }
     };
     outcome(x, fvec, iter, nfev, termination, jac)
+}
+
+/// The residual `fvec` (weighted) is within rounding noise of the weighted
+/// data, whose norm is `data_norm`: an exact fit, whose error estimates would
+/// be noise. The one definition of the noise floor.
+pub(crate) fn at_noise_floor(fvec: &[f64], data_norm: f64) -> bool {
+    norm2(fvec) <= 1e4 * f64::EPSILON * data_norm
 }
 
 /// True if the column-scaled Jacobian columns `cols` have full rank

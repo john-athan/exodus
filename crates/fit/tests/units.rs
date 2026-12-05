@@ -398,6 +398,72 @@ fn fixed_parameter() {
 }
 
 #[test]
+fn exact_fit_with_a_fixed_parameter_withholds_errors() {
+    // An exact line with the intercept locked: the residual is zero, so any error estimate
+    // is rounding noise. It must come back withheld (None, with the reason), never as 0.
+    let x: Vec<f64> = (1..=10).map(f64::from).collect();
+    let y: Vec<f64> = x.iter().map(|x| 2.0 * x + 1.0).collect();
+    let d = Data::new(x, y);
+    let line = |x: &[f64], p: &[f64]| p[0] * x[0] + p[1];
+    let analytic = AnalyticModel {
+        f: line,
+        jac: |x: &[f64], _p: &[f64], out: &mut [f64]| {
+            out[0] = x[0];
+            out[1] = 1.0;
+        },
+    };
+    let start = [Param::new(1.5), Param::fixed(1.0)];
+    for scale in [true, false] {
+        let s = FitSettings {
+            scale_errors_by_reduced_chi2: scale,
+            ..FitSettings::default()
+        };
+        for r in [
+            fit(&line, &d, &start, &Weighting::None, &s).unwrap(),
+            fit(&analytic, &d, &start, &Weighting::None, &s).unwrap(),
+        ] {
+            assert!(r.converged, "{:?}", r.termination);
+            close(r.params[0], 2.0, 1e-12);
+            assert_eq!(r.termination, Termination::NoiseFloor);
+            assert_eq!(r.errors_withheld, Some(Termination::NoiseFloor));
+            assert!(
+                r.std_errors.iter().all(Option::is_none),
+                "{:?}",
+                r.std_errors
+            );
+            assert!(r.covariance.is_none() && r.correlation.is_none());
+            assert!(r.t_values.iter().chain(&r.p_values).all(Option::is_none));
+            assert!(r.conf_int.iter().all(Option::is_none));
+        }
+    }
+    // The same rule in a global fit: two exact lines sharing the slope.
+    let x2: Vec<f64> = (1..=8).map(f64::from).collect();
+    let sets = [
+        GlobalDataset {
+            model: &line,
+            data: d.clone(),
+            weighting: Weighting::None,
+            param_map: vec![0, 1],
+        },
+        GlobalDataset {
+            model: &line,
+            data: Data::new(x2.clone(), x2.iter().map(|x| 2.0 * x - 3.0).collect()),
+            weighting: Weighting::None,
+            param_map: vec![0, 2],
+        },
+    ];
+    let g = fit_global(
+        &sets,
+        &[Param::new(1.0), Param::fixed(1.0), Param::new(0.0)],
+        &FitSettings::default(),
+    )
+    .unwrap();
+    assert!(g.fit.converged, "{:?}", g.fit.termination);
+    assert_eq!(g.fit.errors_withheld, Some(Termination::NoiseFloor));
+    assert!(g.fit.std_errors.iter().all(Option::is_none));
+}
+
+#[test]
 fn invalid_inputs_are_errors() {
     let d = expo_data(10, 2.0, 0.5, 0.0);
     let s = FitSettings::default();
@@ -618,6 +684,164 @@ fn analytic_jacobian_agrees_and_bad_one_is_refused() {
     assert!(matches!(
         fit(&bad, &d, &start, &Weighting::None, &FitSettings::default()),
         Err(FitError::InvalidJacobian { param: 1 })
+    ));
+}
+
+type Eval = fn(&[f64], &[f64]) -> f64;
+type Jac = fn(&[f64], &[f64], &mut [f64]);
+
+/// Origin's Gauss in area form, `p = [xc, w, A, y0]`, with its analytic Jacobian.
+fn gauss_model() -> AnalyticModel<Eval, Jac> {
+    const C: f64 = 1.253_314_137_315_500_3; // sqrt(pi / 2)
+    fn f(x: &[f64], p: &[f64]) -> f64 {
+        let u = (x[0] - p[0]) / p[1];
+        p[3] + p[2] / (p[1] * C) * (-2.0 * u * u).exp()
+    }
+    fn jac(x: &[f64], p: &[f64], out: &mut [f64]) {
+        let u = (x[0] - p[0]) / p[1];
+        let e = (-2.0 * u * u).exp();
+        let k = p[2] / (p[1] * C) * e;
+        out[0] = k * 4.0 * u / p[1];
+        out[1] = k * (4.0 * u * u - 1.0) / p[1];
+        out[2] = e / (p[1] * C);
+        out[3] = 1.0;
+    }
+    AnalyticModel { f, jac }
+}
+
+/// A Raman-like band: 101 points over 400..450, a peak at 437.3 of width 2 on a base of 10.
+fn raman_band() -> Data {
+    let m = gauss_model();
+    let x: Vec<f64> = (0..101).map(|i| 400.0 + 0.5 * f64::from(i)).collect();
+    let truth = [437.3, 2.0, 60.0, 10.0];
+    let y = x
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| ordinate_fit::Model::eval(&m, &[x], &truth) + 0.05 * wiggle(i))
+        .collect();
+    Data::new(x, y)
+}
+
+#[test]
+fn narrow_peak_at_large_x_is_not_refused() {
+    // A start width of 1e-7 at xc ~ 437: a finite-difference step of 1e-4 |xc| = 0.04 is
+    // far wider than the peak, so central differences there miss it entirely while the
+    // analytic slope is huge. That is not an invalid Jacobian, only a step too coarse to
+    // see it: the check must not refuse, and the fit must end with an honest reason.
+    let d = raman_band();
+    let m = gauss_model();
+    // A data point (437.0) sits within the start width, so the columns are not all zero.
+    for start_xc in [437.0 + 5e-8, 437.0 - 1.2e-7, 437.0] {
+        let start = [
+            Param::new(start_xc),
+            Param::new(1e-7),
+            Param::new(60.0),
+            Param::new(10.0),
+        ];
+        let r = fit(&m, &d, &start, &Weighting::None, &FitSettings::default())
+            .unwrap_or_else(|e| panic!("start xc {start_xc}: refused: {e}"));
+        if r.converged {
+            // Converged means the real band, with errors.
+            assert!(r.chi2 < 1.0, "{start_xc}: chi2 {}", r.chi2);
+            close(r.params[0], 437.3, 1e-3);
+            close(r.params[1].abs(), 2.0, 0.05);
+            assert!(r.std_errors.iter().all(Option::is_some));
+        } else {
+            // Otherwise a reason that says the numbers are not a result.
+            assert!(
+                matches!(
+                    r.termination,
+                    Termination::SingularJacobian
+                        | Termination::Stalled
+                        | Termination::MaxIterations
+                ),
+                "{start_xc}: {:?}",
+                r.termination
+            );
+        }
+    }
+    // From a sensible start the same model fits the band.
+    let ok = fit(
+        &m,
+        &d,
+        &[
+            Param::new(437.0),
+            Param::new(1.5),
+            Param::new(50.0),
+            Param::new(9.0),
+        ],
+        &Weighting::None,
+        &FitSettings::default(),
+    )
+    .unwrap();
+    assert!(ok.converged, "{:?}", ok.termination);
+    close(ok.params[0], 437.3, 1e-4);
+}
+
+#[test]
+fn degenerate_and_wrong_jacobians_are_still_refused() {
+    // Two parameters that only appear as their sum, with a correct analytic Jacobian:
+    // identical columns. The fit must not report a result.
+    let sum = AnalyticModel {
+        f: |x: &[f64], p: &[f64]| (p[0] + p[1]) * x[0],
+        jac: |x: &[f64], _p: &[f64], out: &mut [f64]| {
+            out[0] = x[0];
+            out[1] = x[0];
+        },
+    };
+    let d = Data::new(vec![1.0, 2.0, 3.0, 4.0], vec![2.1, 3.9, 6.2, 7.9]);
+    let r = fit(
+        &sum,
+        &d,
+        &[Param::new(0.3), Param::new(0.9)],
+        &Weighting::None,
+        &FitSettings::default(),
+    )
+    .unwrap();
+    assert_eq!(r.termination, Termination::SingularJacobian);
+    assert!(!r.converged && r.std_errors.iter().all(Option::is_none));
+    // A parameter the analytic Jacobian claims to matter but the model ignores.
+    let ghost = AnalyticModel {
+        f: |x: &[f64], p: &[f64]| p[0] * x[0],
+        jac: |x: &[f64], _p: &[f64], out: &mut [f64]| {
+            out[0] = x[0];
+            out[1] = 1.0;
+        },
+    };
+    assert!(matches!(
+        fit(
+            &ghost,
+            &d,
+            &[Param::new(1.0), Param::new(1.0)],
+            &Weighting::None,
+            &FitSettings::default()
+        ),
+        Err(FitError::InvalidJacobian { param: 1 })
+    ));
+    // A wrong slope on the narrow Gaussian is refused too: the smaller steps that let a
+    // right slope through do not let a wrong one through.
+    let bad = AnalyticModel {
+        f: gauss_model().f,
+        jac: |x: &[f64], p: &[f64], out: &mut [f64]| {
+            (gauss_model().jac)(x, p, out);
+            out[0] = -out[0]; // sign error
+        },
+    };
+    let start = [
+        Param::new(437.0 + 5e-8),
+        Param::new(1e-7),
+        Param::new(60.0),
+        Param::new(10.0),
+    ];
+    assert!(matches!(
+        fit(
+            &bad,
+            &raman_band(),
+            &start,
+            &Weighting::None,
+            &FitSettings::default()
+        ),
+        Err(FitError::InvalidJacobian { param: 0 })
     ));
 }
 

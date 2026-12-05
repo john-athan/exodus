@@ -5,7 +5,7 @@
 //! warning (their bytes stay in the file untouched). Inside a decoded graph a plot whose kind
 //! or data the model cannot hold is skipped with a warning of its own.
 
-use crate::decode::Decoder;
+use crate::decode::{Decoder, decode_text};
 use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
@@ -116,7 +116,7 @@ struct RawText {
 #[derive(Default)]
 struct LayerTexts {
     /// Shown axis titles and their font sizes by annotation name: `XB`, `XT`, `YL`, `YR`.
-    titles: Vec<(String, String, f64)>,
+    titles: Vec<(String, String, f64, [f64; 4])>,
     /// Divide-by factors as typed, by annotation name: `OB`, `OT`, `OL`, `OR`.
     factors: Vec<(String, String, usize)>,
     legend: Option<RawText>,
@@ -127,11 +127,11 @@ struct LayerTexts {
 }
 
 impl LayerTexts {
-    fn title(&self, name: &str) -> Option<(&str, f64)> {
+    fn title(&self, name: &str) -> Option<(&str, f64, [f64; 4])> {
         self.titles
             .iter()
-            .find(|(n, _, _)| n == name)
-            .map(|(_, t, s)| (t.as_str(), *s))
+            .find(|(n, _, _, _)| n == name)
+            .map(|(_, t, s, r)| (t.as_str(), *s, *r))
     }
 
     fn factor(&self, name: &str) -> Option<(&str, usize)> {
@@ -202,9 +202,24 @@ fn label_size(params: &[Record], side: AxisSide) -> f64 {
 /// Origin numbers the plots a legend names (`\l(n)`, `%(n)`, `\l(L.n)`) by the layer's curves,
 /// error bars and plots the model cannot hold included; the model's [`Layer::plots`] leave
 /// those out. Rewrites each plain number to the model's numbering (both from 1) and returns the
-/// Origin numbers that name no model plot; their references become `0`, which names nothing.
+/// Origin numbers that name no model plot. A line that names such a plot is left out: its plot
+/// is not drawn, so neither is its entry (rewriting it to `\l(0)` left sample-less lines with an
+/// unresolved name, 113 of them in one .opju legend of 15300633, whose box plots are skipped).
 /// References that are not numbers (`%(?X)`) are left as they are.
 fn renumber_legend(text: &str, li: usize, maps: &[Vec<Option<usize>>]) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let mut lost = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let (kept, line_lost) = renumber_line(line, li, maps);
+        if line_lost.is_empty() {
+            out.push_str(&kept);
+        }
+        lost.extend(line_lost);
+    }
+    (out, lost)
+}
+
+fn renumber_line(text: &str, li: usize, maps: &[Vec<Option<usize>>]) -> (String, Vec<String>) {
     let mut out = String::with_capacity(text.len());
     let mut lost = Vec::new();
     let mut rest = text;
@@ -465,7 +480,7 @@ impl Decoder<'_> {
             .position(|&b| b == 0)
             .unwrap_or(r.payload.len());
         let bytes = &r.payload[..end];
-        if looks_double_byte(bytes) {
+        if looks_double_byte(bytes) && std::str::from_utf8(bytes).is_err() {
             self.warn(
                 a.header.offset,
                 gname,
@@ -473,7 +488,7 @@ impl Decoder<'_> {
             );
         }
         Ok(Some(RawText {
-            text: self.cp.decode(bytes),
+            text: decode_text(self.cp, bytes),
             rect,
             size,
             rotation,
@@ -504,7 +519,7 @@ impl Decoder<'_> {
                         continue;
                     }
                     if let Some(t) = self.raw_text(a, gname)? {
-                        out.titles.push((name, t.text, t.size));
+                        out.titles.push((name, t.text, t.size, t.rect));
                     }
                 }
                 "OB" | "OT" | "OL" | "OR" => {
@@ -624,19 +639,32 @@ impl Decoder<'_> {
         }
         for (li, l) in layers.iter_mut().enumerate() {
             // Free text may name plot samples with `\l(n)` like a legend.
+            let mut emptied = false;
             for label in l.legend.iter_mut().chain(l.texts.iter_mut()) {
                 let (text, lost) = renumber_legend(&label.text, li, &maps);
+                let was_empty = label.text.trim().is_empty();
                 label.text = text;
+                if !was_empty && label.text.trim().is_empty() {
+                    emptied = true;
+                }
                 for n in lost {
                     let off = w.layers[li].header.offset;
                     self.warn(
                         off,
                         name,
                         format!(
-                            "legend names plot {n}, which was not decoded; its entry stays empty"
+                            "legend names plot {n}, which was not decoded; its entry is left out"
                         ),
                     );
                 }
+            }
+            // An empty legend text means "every plot": a legend whose lines were all left out is
+            // dropped instead, and so is a free text with nothing left.
+            if emptied {
+                if l.legend.as_ref().is_some_and(|t| t.text.trim().is_empty()) {
+                    l.legend = None;
+                }
+                l.texts.retain(|t| !t.text.trim().is_empty());
             }
         }
         let label = self.window_label_pub(w);
@@ -704,10 +732,13 @@ impl Decoder<'_> {
         } else {
             ("YL", "YR", "OL")
         };
-        for (axis, near, far) in [(&mut x, xn, xf), (&mut y, yn, yf)] {
-            let (text, size) = texts.title(near).or(texts.title(far)).unwrap_or(("", 0.0));
-            axis.title = text.to_string();
-            axis.title_size = size;
+        let mut title_rects = [None, None];
+        for (k, (axis, near, far)) in [(&mut x, xn, xf), (&mut y, yn, yf)].into_iter().enumerate() {
+            if let Some((text, size, rect)) = texts.title(near).or(texts.title(far)) {
+                axis.title = text.to_string();
+                axis.title_size = size;
+                title_rects[k] = Some(rect);
+            }
         }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
@@ -747,6 +778,23 @@ impl Decoder<'_> {
             f64::from(lh.i16(0x75)?),
             f64::from(lh.i16(0x77)?),
         );
+        // The title's text box is stored as a page rectangle: how far its near edge lies from the
+        // frame edge on the axis's side is the title's offset (4998554 Figure_2: the titles of
+        // the axes moved out by 11 % lie 72 pt and 51 pt from the frame, which the default
+        // placement beside the labels overshoots past the page). A box on the wrong side of the
+        // frame says nothing about the axis and is ignored.
+        let gap_of = |rect: Option<[f64; 4]>, side: AxisSide| {
+            let [rl, rt, rr, rb] = rect?;
+            let d = match side {
+                AxisSide::Bottom => rt - b,
+                AxisSide::Top => t_ - rb,
+                AxisSide::Left => l - rr,
+                AxisSide::Right => rl - r,
+            };
+            (d >= 0.0).then(|| to_pt(d))
+        };
+        x.title_offset = gap_of(title_rects[0], x.side);
+        y.title_offset = gap_of(title_rects[1], y.side);
         let frame = Rect {
             x: to_pt(l),
             y: to_pt(t_),
@@ -832,11 +880,14 @@ impl Decoder<'_> {
         for (ty, yid, xid, off) in error_bars {
             let target = plot_yid.iter().position(|&y| y == xid);
             let (Some(err), Some(k)) = (self.column_ref(yid), target) else {
-                self.warn(
-                    off,
-                    gname,
-                    "error bar without a column or a plot it belongs to; not decoded",
-                );
+                let why = if self.column_ref(yid).is_none() {
+                    format!("its data (dataset {yid}) is not a worksheet column")
+                } else {
+                    format!(
+                        "the plot it belongs to (dataset {xid}) was not decoded, e.g. skipped for its kind or data"
+                    )
+                };
+                self.warn(off, gname, format!("error bar not decoded: {why}"));
                 continue;
             };
             if ty == 233 {
@@ -1103,10 +1154,7 @@ mod break_tests {
             0,
             &maps,
         );
-        assert_eq!(
-            t,
-            "\\l(1) %(1)\r\n\\l(2, Size: 10 ) %(2,@LG)\r\n\\l(0) %(2.1) %(?Y) 100%"
-        );
+        assert_eq!(t, "\\l(1) %(1)\r\n\\l(2, Size: 10 ) %(2,@LG)\r\n");
         assert_eq!(lost, ["2"]);
     }
 

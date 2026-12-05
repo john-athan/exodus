@@ -54,8 +54,11 @@ pub struct FitReport {
     /// ([`Termination::is_converged`]). Read it before using any number here.
     pub converged: bool,
     /// `Some(Termination::NoiseFloor)` when the errors above are `None` on
-    /// purpose: the fit is exact to rounding, so any error estimate would be
-    /// noise. The UI can say "exact fit: no error estimates".
+    /// purpose: the residual is at the rounding noise floor of the data, so
+    /// any error estimate would be noise (with a residual of exactly zero,
+    /// a scaled error would be exactly 0). This holds for every path,
+    /// fixed and bound-pinned parameters and global fits included, and
+    /// whatever the termination. The UI can say "exact fit: no error estimates".
     pub errors_withheld: Option<Termination>,
 }
 
@@ -254,7 +257,10 @@ fn run_fit(
     } else {
         Some(1.0)
     };
-    let withheld = out.termination == Termination::NoiseFloor;
+    // One rule for every path: a residual at the noise floor gets no errors,
+    // whatever stopped the iteration (a criterion, the budget, a stall).
+    let withheld =
+        out.termination == Termination::NoiseFloor || lm::at_noise_floor(&out.fvec, yw_norm);
     let rank_ok =
         !withheld && nc > 0 && m >= nc && lm::full_rank(&out.jac, m, &cols, s.singular_rcond);
     if let (true, Some(scale)) = (rank_ok, scale) {
@@ -330,32 +336,63 @@ fn run_fit(
         evaluations: out.evaluations,
         termination,
         converged: termination.is_converged(),
-        errors_withheld: withheld.then_some(termination),
+        errors_withheld: withheld.then_some(Termination::NoiseFloor),
     })
 }
 
-/// Refuse an analytic Jacobian that is grossly different from central differences.
+/// Refuse an analytic Jacobian that central differences show to be wrong.
+///
+/// A column is compared at the regular step first. A mismatch there is not
+/// yet proof: a feature narrower than the step (a peak of width 1e-7 at
+/// `xc = 437`, where the step is 1e-4 * 437) makes the differences miss what
+/// the analytic slope sees. So the step of that parameter shrinks by decades
+/// down to [`CHECK_FLOOR`] relative to the parameter's magnitude, and the
+/// column passes if any step agrees. It is refused only when no step does: a
+/// wrong slope (a sign error, a parameter the model ignores, so a difference
+/// of exactly zero) disagrees at every step.
 fn check_jacobian(problem: &dyn Problem, x0: &[f64], cfg: &LmConfig) -> Result<(), FitError> {
     let m = problem.n_res();
     let n = problem.n_par();
     let mut ana = vec![0.0; m * n];
-    let mut fd = vec![0.0; m * n];
     let mut f0 = vec![0.0; m];
     problem.residuals(x0, &mut f0);
-    if !problem.jacobian(x0, &mut ana) || !lm::fd_jacobian(problem, x0, cfg, &mut fd) {
+    if !problem.jacobian(x0, &mut ana) || ana.iter().any(|v| !v.is_finite()) {
         return Ok(()); // non-finite values are reported by the fit itself
     }
     let floor = 1e-8 * (norm2(&f0) + 1.0);
+    let mut fd = lm::FdScratch::new(x0, m);
+    let mut d = vec![0.0; m];
     for &j in cfg.free {
         let a = &ana[j * m..(j + 1) * m];
-        let d = &fd[j * m..(j + 1) * m];
-        let diff: Vec<f64> = a.iter().zip(d).map(|(a, b)| a - b).collect();
-        if norm2(&diff) > 1e-3 * norm2(a).max(norm2(d)) + floor {
+        let agrees = |d: &[f64]| {
+            let diff: Vec<f64> = a.iter().zip(d).map(|(a, b)| a - b).collect();
+            norm2(&diff) <= 1e-3 * norm2(a).max(norm2(d)) + floor
+        };
+        let h0 = lm::fd_step(x0[j], cfg.fd_rel_step);
+        let smallest = lm::fd_step(x0[j], CHECK_FLOOR);
+        let mut h = h0;
+        let mut ok = false;
+        let mut any_finite = false;
+        while h >= smallest && !ok {
+            d.iter_mut().for_each(|v| *v = 0.0);
+            if fd.column(problem, x0, j, h, cfg, &mut d) {
+                any_finite = true;
+                ok = agrees(&d);
+            }
+            h *= 0.1;
+        }
+        // Differences that are never finite prove nothing either way.
+        if !ok && any_finite {
             return Err(FitError::InvalidJacobian { param: j });
         }
     }
     Ok(())
 }
+
+/// Smallest relative step of the Jacobian check: about a thousand units in the
+/// last place of the parameter, where central differences still carry
+/// several digits of a slope.
+const CHECK_FLOOR: f64 = 1e3 * f64::EPSILON;
 
 /// One dataset of a global fit.
 pub struct GlobalDataset<'a> {

@@ -212,6 +212,10 @@ pub struct Axis {
     pub title: String,
     /// Font size of the title and of the tick labels in points; `0` means the default.
     pub title_size: f64,
+    /// Distance in points from the layer frame's edge on the axis's side to the near edge of the
+    /// title's text box, as the file stores it (the title can be dragged). `None` places the
+    /// title beside the tick labels. The title stays centred along the axis.
+    pub title_offset: Option<f64>,
     pub label_size: f64,
     pub breaks: Vec<AxisBreak>,
 }
