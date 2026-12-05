@@ -10,6 +10,11 @@ pub trait DataSource {
     fn label(&self, _column: &ColumnRef) -> Option<String> {
         None
     }
+
+    /// The column's units, for `%(?X)` and `%(?Y)` in labels.
+    fn units(&self, _column: &ColumnRef) -> Option<String> {
+        None
+    }
 }
 
 /// A [`DataSource`] over workbooks, looked up by book, sheet and column name.
@@ -68,5 +73,10 @@ impl DataSource for ProjectData<'_> {
     fn label(&self, column: &ColumnRef) -> Option<String> {
         let c = self.find(column)?;
         (!c.long_name.is_empty()).then(|| c.long_name.clone())
+    }
+
+    fn units(&self, column: &ColumnRef) -> Option<String> {
+        let c = self.find(column)?;
+        (!c.units.is_empty()).then(|| c.units.clone())
     }
 }

@@ -138,21 +138,91 @@ fn bad_axis_ranges_are_errors() {
 }
 
 #[test]
-fn length_mismatch_is_an_error() {
+fn columns_of_different_length_plot_the_common_rows() {
     let books = book(vec![
-        col("A", Designation::X, vec![1.0, 2.0]),
-        col("B", Designation::Y, vec![1.0]),
+        col("A", Designation::X, vec![1.0, 2.0, 3.0, 4.0]),
+        col("B", Designation::Y, vec![1.0, 2.0, 3.0]),
+        col("E", Designation::YError, vec![0.5]),
     ]);
+    let mut p = plot(PlotKind::Scatter, "A", "B", (0, 0, 0), Symbol::Square);
+    p.y_error = Some(cref("E"));
     let l = layer(
         (40.0, 20.0, 200.0, 150.0),
         axis(0.0, 5.0, ""),
         axis(0.0, 5.0, ""),
+        vec![p],
+    );
+    let out = lay(&graph(l), &books);
+    assert!(out.warnings.is_empty());
+    let paths = plot_paths(&out.scene);
+    // three symbols (x has a fourth value without a y), one error bar (two caps plus the bar)
+    assert_eq!(count(paths[0], |c| matches!(c, PathCommand::Close)), 3);
+    assert_eq!(count(paths[1], |c| matches!(c, PathCommand::MoveTo(_))), 3);
+}
+
+#[test]
+fn column_substitution_in_titles() {
+    let mut books = book(vec![
+        col("A", Designation::X, vec![1.0]),
+        col("B", Designation::Y, vec![1.0]),
+    ]);
+    let cols = &mut books[0].sheets[0].columns;
+    cols[0].long_name = "Voltage".into();
+    cols[0].units = "V".into();
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 5.0, "%(?X)"),
+        axis(0.0, 5.0, "%(?Y) / %(?X)"),
         vec![plot(PlotKind::Line, "A", "B", (0, 0, 0), Symbol::Square)],
     );
-    assert!(matches!(
-        layout(&graph(l), &data(&books), &ApproxMetrics),
-        Err(PlotError::Plot { .. })
-    ));
+    let out = lay(&graph(l), &books);
+    let texts: Vec<String> = out
+        .scene
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { runs, .. } => Some(runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.contains(&"Voltage (V)".to_string()), "{texts:?}");
+    // B has no long name: the short name; no units: no parentheses.
+    assert!(texts.contains(&"B / Voltage (V)".to_string()), "{texts:?}");
+    assert!(out.warnings.is_empty());
+}
+
+#[test]
+fn unresolvable_substitution_stays_literal_and_warns() {
+    let books = book(vec![col("B", Designation::Y, vec![1.0])]);
+    let mut p = plot(PlotKind::Line, "A", "B", (0, 0, 0), Symbol::Square);
+    p.x = None;
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 5.0, "%(?X)"),
+        axis(0.0, 5.0, ""),
+        vec![p],
+    );
+    l.texts.push(TextLabel {
+        text: "%(?Y) %(?Z)".into(),
+        x: 1.0,
+        y: 1.0,
+        size: 10.0,
+    });
+    let out = lay(&graph(l), &books);
+    assert!(
+        out.scene
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text { runs, .. } if runs[0].text == "%(?X)"))
+    );
+    assert!(
+        out.scene
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text { runs, .. } if runs[0].text == "B %(?Z)"))
+    );
+    assert_eq!(out.warnings.len(), 1);
+    assert_eq!(out.warnings[0].context, "layer 0 x axis title");
 }
 
 #[test]

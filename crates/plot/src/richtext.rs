@@ -1,7 +1,8 @@
 //! Origin's label escapes to [`TextRun`]s.
 //!
 //! `\+(x)` superscript, `\-(x)` subscript, `\g(x)` Greek, `\b(x)` bold, `\i(x)` italic,
-//! `\u(x)` underline; groups nest. `\\` is a literal backslash. Any other escape stays in the
+//! `\u(x)` underline, `\p<N>(x)` size N percent, `\f:Name(x)` font and `\c<N>(x)` colour (text kept), `\(<N>)` the character with decimal code N
+//! (the closing parenthesis is optional); groups nest. `\\` is a literal backslash. Any other escape stays in the
 //! text as typed and is reported in [`RichText::warnings`].
 
 use ordinate_scene::{Color, FontFamily, Shift, TextRun};
@@ -171,6 +172,76 @@ impl Parser {
         self.runs.push(run);
     }
 
+    /// `\(40)` or `\(40`: the character with that decimal code. False if no digits follow.
+    fn code_escape(&mut self, buf: &mut String) -> bool {
+        let start = self.pos + 2;
+        let mut end = start;
+        while end < self.chars.len() && end - start < 7 && self.chars[end].is_ascii_digit() {
+            end += 1;
+        }
+        let digits: String = self.chars[start..end].iter().collect();
+        let Some(ch) = digits.parse::<u32>().ok().and_then(char::from_u32) else {
+            return false;
+        };
+        buf.push(ch);
+        self.pos = end;
+        if self.chars.get(self.pos) == Some(&')') {
+            self.pos += 1;
+        }
+        true
+    }
+
+    /// `\p118(text)`: the group at 118 percent of the current size. False if it is not that form.
+    fn size_group(&mut self, buf: &mut String, style: &Style) -> bool {
+        let start = self.pos + 2;
+        let mut end = start;
+        while end < self.chars.len() && self.chars[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == start || end - start > 4 || self.chars.get(end) != Some(&'(') {
+            return false;
+        }
+        let digits: String = self.chars[start..end].iter().collect();
+        let Ok(percent) = digits.parse::<f64>() else {
+            return false;
+        };
+        self.flush(buf, style);
+        self.pos = end + 1;
+        let mut inner = style.clone();
+        inner.size = style.size * percent / 100.0;
+        self.sequence(&inner, true);
+        true
+    }
+
+    /// `\f:Name(text)` (font) and `\c24(text)` (colour index): the text is kept in the current
+    /// style; only the font `Symbol` is honoured, as Greek. False if it is not that form.
+    fn ignored_group(&mut self, buf: &mut String, style: &Style) -> bool {
+        let font = self.chars[self.pos + 1] == 'f';
+        let start = self.pos + 2;
+        let mut end = start;
+        while end < self.chars.len() && self.chars[end] != '(' && end - start < 40 {
+            end += 1;
+        }
+        let head: String = self.chars[start..end].iter().collect();
+        let valid = self.chars.get(end) == Some(&'(')
+            && if font {
+                head.starts_with(':') && head.len() > 1
+            } else {
+                !head.is_empty() && head.chars().all(|c| c.is_ascii_digit())
+            };
+        if !valid {
+            return false;
+        }
+        self.flush(buf, style);
+        self.pos = end + 1;
+        let mut inner = style.clone();
+        if font && head.eq_ignore_ascii_case(":symbol") {
+            inner.greek = true;
+        }
+        self.sequence(&inner, true);
+        true
+    }
+
     /// Reads until the end, or in a group until its closing parenthesis (which it consumes).
     fn sequence(&mut self, style: &Style, in_group: bool) {
         let mut buf = String::new();
@@ -183,6 +254,9 @@ impl Parser {
                         buf.push('\\');
                         self.pos += 2;
                     }
+                    Some('(') if self.code_escape(&mut buf) => {}
+                    Some('p') if self.size_group(&mut buf, style) => {}
+                    Some('f' | 'c') if self.ignored_group(&mut buf, style) => {}
                     Some(k @ ('+' | '-' | 'g' | 'b' | 'i' | 'u'))
                         if self.chars.get(self.pos + 2) == Some(&'(') =>
                     {
@@ -329,6 +403,43 @@ mod tests {
         let r = parse("x\\+(2", &base());
         assert_eq!(texts(&r), vec![("x", Shift::None), ("2", Shift::Super)]);
         assert_eq!(r.warnings.len(), 1);
+    }
+
+    #[test]
+    fn size_percent_group_with_nested_parentheses() {
+        let r = parse("a\\p118(Voltage (V))b", &base());
+        assert_eq!(r.runs.len(), 3);
+        assert_eq!(r.runs[1].text, "Voltage (V)");
+        assert!((r.runs[1].size - 14.16).abs() < 1e-9);
+        assert_eq!(r.runs[2].size, 12.0);
+        assert!(r.warnings.is_empty());
+        let r = parse("\\p(x)", &base());
+        assert_eq!(r.warnings.len(), 1);
+    }
+
+    #[test]
+    fn character_code_escape() {
+        // As the BBICS results file writes it: the bold group holds `LET (MeVcm`.
+        let r = parse("\\b(LET \\(40)MeVcm)\\+(2)\\b(\\(41))", &base());
+        let all: String = r.runs.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(all, "LET (MeVcm2)");
+        assert!(r.warnings.is_empty());
+        // Without the closing parenthesis.
+        assert_eq!(parse("\\(40MeV\\(41", &base()).runs[0].text, "(MeV)");
+        // No digits: unknown.
+        assert_eq!(parse("\\(x", &base()).warnings.len(), 1);
+    }
+
+    #[test]
+    fn font_and_colour_groups_keep_their_text() {
+        let r = parse(
+            "1 \\f:Symbol(m)m \\c24(\\b(PRE)) \\f:Times New Roman(x)",
+            &base(),
+        );
+        let all: String = r.runs.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(all, "1 μm PRE x");
+        assert!(r.warnings.is_empty());
+        assert_eq!(parse("\\f(x)", &base()).warnings.len(), 1);
     }
 
     #[test]

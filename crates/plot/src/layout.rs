@@ -67,6 +67,7 @@ pub fn layout_with_warnings(
         metrics,
         items: Vec::new(),
         warnings: Vec::new(),
+        first_plot: None,
     };
     for (i, layer) in graph.layers.iter().enumerate() {
         cx.layer(i, layer)?;
@@ -87,6 +88,8 @@ struct Ctx<'a> {
     metrics: &'a dyn TextMetrics,
     items: Vec<Item>,
     warnings: Vec<Warning>,
+    /// X and Y column of the current layer's first plot, for `%(?X)` and `%(?Y)`.
+    first_plot: Option<(Option<m::ColumnRef>, m::ColumnRef)>,
 }
 
 fn color(c: m::Rgba) -> Color {
@@ -528,8 +531,42 @@ impl Ctx<'_> {
         });
     }
 
+    /// Replaces `%(?X)` and `%(?Y)` with the layer's first plot's column names and units.
+    fn substitute(&mut self, text: &str, context: &str) -> String {
+        let mut out = text.to_string();
+        for (tag, which) in [("%(?X)", 0usize), ("%(?Y)", 1)] {
+            if !out.contains(tag) {
+                continue;
+            }
+            let r = self.first_plot.as_ref().and_then(|(x, y)| {
+                if which == 0 {
+                    x.clone()
+                } else {
+                    Some(y.clone())
+                }
+            });
+            let name = r.as_ref().and_then(|r| {
+                self.data.values(r)?;
+                let mut n = self.data.label(r).unwrap_or_else(|| r.column.clone());
+                if let Some(u) = self.data.units(r) {
+                    n = format!("{n} ({u})");
+                }
+                Some(n)
+            });
+            match name {
+                Some(n) => out = out.replace(tag, &n),
+                None => self.warn(
+                    context,
+                    format!("{tag} cannot be resolved from the layer's first plot, kept as text"),
+                ),
+            }
+        }
+        out
+    }
+
     fn rich(&mut self, text: &str, style: &Style, context: &str) -> Vec<TextRun> {
-        let parsed = richtext::parse(text, style);
+        let text = self.substitute(text, context);
+        let parsed = richtext::parse(&text, style);
         for w in parsed.warnings {
             self.warn(context, w);
         }
@@ -556,37 +593,22 @@ impl Ctx<'_> {
             plot: pi,
             source: Box::new(e),
         };
+        // Origin worksheets have columns of different lengths: row i is plotted where both x[i]
+        // and y[i] exist, and an error bar is drawn where its value exists.
         let y = self.fetch(&plot.y).map_err(wrap)?;
-        let n = y.len();
-        let x = match &plot.x {
+        let (x, n) = match &plot.x {
             Some(r) => {
                 let v = self.fetch(r).map_err(wrap)?;
-                if v.len() != n {
-                    return Err(wrap(PlotError::LengthMismatch {
-                        what: "x column",
-                        expected: n,
-                        found: v.len(),
-                    }));
-                }
-                v
+                let n = v.len().min(y.len());
+                (v, n)
             }
-            None => (1..=n).map(|i| i as f64).collect(),
+            None => ((1..=y.len()).map(|i| i as f64).collect(), y.len()),
         };
-        let errs =
-            |r: &Option<m::ColumnRef>, what: &'static str| -> Result<Option<Vec<f64>>, PlotError> {
-                let Some(r) = r else { return Ok(None) };
-                let v = self.fetch(r)?;
-                if v.len() != n {
-                    return Err(PlotError::LengthMismatch {
-                        what,
-                        expected: n,
-                        found: v.len(),
-                    });
-                }
-                Ok(Some(v))
-            };
-        let xe = errs(&plot.x_error, "x error column").map_err(wrap)?;
-        let ye = errs(&plot.y_error, "y error column").map_err(wrap)?;
+        let errs = |r: &Option<m::ColumnRef>| -> Result<Option<Vec<f64>>, PlotError> {
+            r.as_ref().map(|r| self.fetch(r)).transpose()
+        };
+        let xe = errs(&plot.x_error).map_err(wrap)?;
+        let ye = errs(&plot.y_error).map_err(wrap)?;
         let clean = |v: f64| {
             if m::is_missing(v) || !v.is_finite() {
                 f64::NAN
@@ -596,7 +618,8 @@ impl Ctx<'_> {
         };
         let err = |e: &Option<Vec<f64>>, i: usize| {
             e.as_ref()
-                .map(|e| clean(e[i]))
+                .and_then(|e| e.get(i))
+                .map(|v| clean(*v))
                 .filter(|v| !v.is_nan())
                 .map(f64::abs)
         };
@@ -638,6 +661,7 @@ impl Ctx<'_> {
         {
             return Err(PlotError::InvalidGeometry("layer frame"));
         }
+        self.first_plot = layer.plots.first().map(|p| (p.x.clone(), p.y.clone()));
         let frame = Frame {
             x: f.x,
             y: f.y,

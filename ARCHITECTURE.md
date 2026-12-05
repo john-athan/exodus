@@ -15,6 +15,8 @@ into papers, so every boundary below exists to make one kind of silent error imp
 | `platform-mac` | Window, input, drawing a scene with CoreGraphics and CoreText | `scene` |
 | `app` | The application: windows, editing, undo | all of the above |
 
+The whole interface is drawn through `scene`, like the figures: no native widgets except the menu bar, file dialogs and text input. Look: functional and utilitarian, the figure first, chrome that recedes, the page white like paper in light and dark (decided 2026-12-05; mockup: https://claude.ai/artifact/6HnXB5FwJhbtDEFGPqhYDn).
+
 Windows and Linux get their own `platform-*` crate later. Nothing above the platform crate
 knows which OS it runs on, so adding one touches no other crate.
 

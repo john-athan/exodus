@@ -6,12 +6,6 @@ use std::fmt;
 pub enum PlotError {
     /// A plot points at a column the data source cannot resolve to numbers.
     UnknownColumn(ColumnRef),
-    /// Two columns of one plot have different lengths.
-    LengthMismatch {
-        what: &'static str,
-        expected: usize,
-        found: usize,
-    },
     /// An axis bound is NaN or infinite.
     InvalidRange {
         from: f64,
@@ -66,11 +60,6 @@ impl fmt::Display for PlotError {
             PlotError::UnknownColumn(c) => {
                 write!(f, "unknown column [{}]{}!{}", c.book, c.sheet, c.column)
             }
-            PlotError::LengthMismatch {
-                what,
-                expected,
-                found,
-            } => write!(f, "{what} has {found} values, expected {expected}"),
             PlotError::InvalidRange { from, to } => {
                 write!(f, "axis range {from}..{to} is not finite")
             }
