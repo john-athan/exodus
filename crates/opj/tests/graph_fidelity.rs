@@ -550,3 +550,104 @@ fn axis_title_offsets_come_from_the_stored_title_boxes() {
     let off = g.layers[1].x.title_offset.expect("x title offset");
     assert!((off - 71.9).abs() < 0.2, "{off}");
 }
+
+/// The axis line records (r3 near, r5 far): 15275780 jCOvsE shows its bottom and left axis
+/// lines with ticks out and hides the top and right ones (Origin's thumbnail has no box).
+#[test]
+fn axis_lines_and_tick_directions() {
+    let Some(d) = corpus_file("15275780__23_11_21_Exp_3_CO_Ead_400mV.opju") else {
+        return;
+    };
+    let l = &graph(&d, "jCOvsE").layers[0];
+    for a in [&l.x, &l.y] {
+        assert!(a.line.shown);
+        assert_eq!(a.line.major, ordinate_model::TickDir::Out);
+        assert!(!a.opposite.shown);
+    }
+}
+
+/// Fixed decimals of tick labels: ALD Graph1 stores b0 42 at 0x25 of its y label record and
+/// Origin writes 0.00; 15300633 Graph8 stores 00 41 (count kept, not set) and Origin writes 100.
+#[test]
+fn tick_label_decimals() {
+    if let Some(d) = corpus_file("17948755__ALD_Growth_rate.opju") {
+        assert_eq!(graph(&d, "Graph1").layers[0].y.format.decimals, Some(2));
+    }
+    if let Some(d) = corpus_file("15300633__Carbon_Trends_Paper_Data.opju") {
+        let g = graph(&d, "Graph8");
+        assert!(g.layers.iter().all(|l| l.y.format.decimals.is_none()));
+    }
+}
+
+/// Text x columns become categorical axes (24713672 Graph1 names its columns C20 .. C35), and
+/// 19055200 Graph1 labels its top axis from a tick-indexed dataset: positions from column L,
+/// labels from column I of EcoliNB10uM1.
+#[test]
+fn categorical_axes() {
+    if let Some(d) = corpus_file("24713672__C-Yield.opju") {
+        let l = &graph(&d, "Graph1").layers[0];
+        assert!(
+            matches!(l.x.categories, Some(ordinate_model::Categories::Column(_))),
+            "{:?}",
+            l.x.categories
+        );
+    }
+    if let Some(d) = corpus_file("19055200__SEC_Data_Figure_6_.opju") {
+        let g = graph(&d, "Graph1");
+        let at = g.layers.iter().find_map(|l| match &l.x.categories {
+            Some(ordinate_model::Categories::AtValues { at, labels }) => Some((at, labels)),
+            _ => None,
+        });
+        let (at, labels) = at.expect("a tick-indexed top axis");
+        assert_eq!(
+            (at.book.as_str(), at.column.as_str()),
+            ("EcoliNB10uM1", "L")
+        );
+        assert_eq!(labels.column, "I");
+    }
+}
+
+/// `$(vline5.x, x)` in 13959907 Fig6b resolves to the stored x of the vertical line object
+/// (four significant digits), as in Origin's thumbnail.
+#[test]
+fn label_variables_of_line_objects() {
+    let Some(d) = corpus_file("13959907__NF_GapRadDam_Data.opju") else {
+        return;
+    };
+    let g = graph(&d, "Fig6b_Rh_Rh3d");
+    let all: Vec<&str> = g
+        .layers
+        .iter()
+        .flat_map(|l| l.texts.iter().map(|t| t.text.as_str()))
+        .collect();
+    assert!(all.iter().any(|t| t.contains("312.8 eV")), "{all:?}");
+    assert!(!all.iter().any(|t| t.contains("$(")), "{all:?}");
+}
+
+/// Line connection (0x11), box charts (206) with their symbol colour, stacked columns (213)
+/// with their fill (0xC2).
+#[test]
+fn connections_boxes_and_stacks() {
+    use ordinate_model::{Connect, PlotKind};
+    if let Some(d) = corpus_file("10715905__FigureS6.opju") {
+        let l = &graph(&d, "Graph1").layers[0];
+        assert!(l.plots.iter().any(|p| p.style.connect == Connect::BSpline));
+    }
+    if let Some(d) = corpus_file("11234499__Figure_3_ALL_Parameters.opju.opju") {
+        let l = &graph(&d, "Graph1").layers[0];
+        assert!(l.plots.iter().all(|p| p.kind == PlotKind::Box));
+        let colours: Vec<Rgba> = l.plots.iter().map(|p| p.style.color).collect();
+        assert_eq!(colours[1], Rgba(255, 0, 0, 255));
+        assert_eq!(colours[3], Rgba(0, 0, 0, 255));
+    }
+    if let Some(d) = corpus_file("19818494__Hydrogenolysis-PG_Data.opju") {
+        let l = &graph(&d, "Pd_Mo_160C_190C").layers[0];
+        let stacked: Vec<_> = l
+            .plots
+            .iter()
+            .filter(|p| p.kind == PlotKind::StackedColumn)
+            .collect();
+        assert!(stacked.len() >= 6);
+        assert_eq!(stacked[0].style.fill, Some(Rgba(0x24, 0x35, 0x72, 255)));
+    }
+}

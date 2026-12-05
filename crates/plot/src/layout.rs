@@ -4,7 +4,7 @@ use crate::axis::{AxisMap, BREAK_GAP, Seg, transform};
 use crate::data::DataSource;
 use crate::error::PlotError;
 use crate::richtext::{self, Style};
-use crate::ticks::{self, TickSet};
+use crate::ticks::{self, Tick, TickLabel, TickSet};
 use ordinate_model as m;
 use ordinate_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Shift,
@@ -24,6 +24,8 @@ const DEFAULT_LINE_WIDTH: f64 = 1.0;
 const DEFAULT_SYMBOL_SIZE: f64 = 6.0;
 const ERROR_CAP: f64 = 3.0;
 const KAPPA: f64 = 0.552_284_749_8;
+/// At most this many ticks on a categorical axis, whatever its range or columns hold.
+const MAX_CATEGORY_TICKS: usize = 2000;
 
 /// A note about something that was kept or skipped, not an error.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +168,8 @@ struct PlotData {
     /// Bars run horizontally: data x along the layer's y axis, data y along its x axis.
     swap: bool,
     pts: Vec<Pt>,
+    /// For a stacked column: the data value each column stands on, one per point.
+    base: Vec<f64>,
 }
 
 struct Frame {
@@ -403,18 +407,14 @@ fn draw_plot(
         .collect();
     let line_commands = || {
         let mut cmds = Vec::new();
-        let mut pen_up = true;
-        for p in &placed {
+        let mut run: Vec<Point> = Vec::new();
+        for p in placed.iter().map(Some).chain(std::iter::once(None)) {
             match p {
-                Some(p) => {
-                    cmds.push(if pen_up {
-                        PathCommand::MoveTo(*p)
-                    } else {
-                        PathCommand::LineTo(*p)
-                    });
-                    pen_up = false;
+                Some(Some(p)) => run.push(*p),
+                _ => {
+                    connect_run(&mut cmds, &run, style.connect);
+                    run.clear();
                 }
-                None => pen_up = true,
             }
         }
         cmds
@@ -454,16 +454,24 @@ fn draw_plot(
                 fill: None,
             });
         }
-        m::PlotKind::Column | m::PlotKind::Bar => {
+        m::PlotKind::Column | m::PlotKind::Bar | m::PlotKind::StackedColumn => {
             let (width, offset) = column_slot(&placed, pd.swap, group);
             let mut cmds = Vec::new();
-            for p in placed.iter().flatten() {
+            for (i, p) in placed.iter().enumerate() {
+                let Some(p) = p else { continue };
+                // A stacked column stands on the top of the ones below it.
+                let stacked = pd
+                    .base
+                    .get(i)
+                    .and_then(|b| cell.place(false, pd.pts[i].x, *b))
+                    .map(|b| b.y);
                 let (x0, y0, x1, y1) = if pd.swap {
                     let c = p.y + offset;
                     (cell.base_x(), c - width / 2.0, p.x, c + width / 2.0)
                 } else {
                     let c = p.x + offset;
-                    (c - width / 2.0, cell.base_y(), c + width / 2.0, p.y)
+                    let base = stacked.unwrap_or_else(|| cell.base_y());
+                    (c - width / 2.0, base, c + width / 2.0, p.y)
                 };
                 cmds.extend(rect_commands(
                     x0.min(x1),
@@ -475,18 +483,260 @@ fn draw_plot(
             items.push(Item::Path {
                 commands: cmds,
                 stroke: Some(stroke(Color::BLACK, 0.5)),
-                fill: Some(col),
+                fill: Some(style.fill.map_or(col, color)),
             });
         }
+        m::PlotKind::Box => draw_box(items, cell, plot, pd),
         m::PlotKind::Scatter => {}
     }
     // A column's error bar stands on the column, which sits beside the others of its group.
-    let shift = if matches!(plot.kind, m::PlotKind::Column | m::PlotKind::Bar) {
+    let shift = if matches!(
+        plot.kind,
+        m::PlotKind::Column | m::PlotKind::Bar | m::PlotKind::StackedColumn
+    ) {
         column_slot(&placed, pd.swap, group).1
     } else {
         0.0
     };
     draw_error_bars(items, cell, plot, pd, shift);
+}
+
+/// Stacked columns get the running sum of the stacked plots before them (row by row, a missing
+/// value adds nothing) as their base and the sum with their own value as their top. Box plots
+/// stand at 1, 2, 3 ... in their order in the layer.
+fn stack_and_place(layer: &m::Layer, prepared: &mut [PlotData]) {
+    let mut sum: Vec<f64> = Vec::new();
+    let mut boxes = 0usize;
+    for (plot, pd) in layer.plots.iter().zip(prepared.iter_mut()) {
+        match plot.kind {
+            m::PlotKind::StackedColumn => {
+                if sum.len() < pd.pts.len() {
+                    sum.resize(pd.pts.len(), 0.0);
+                }
+                pd.base = sum[..pd.pts.len()].to_vec();
+                for (p, s) in pd.pts.iter_mut().zip(sum.iter_mut()) {
+                    if p.y.is_finite() {
+                        p.y += *s;
+                        *s = p.y;
+                    }
+                }
+            }
+            m::PlotKind::Box => {
+                boxes += 1;
+                for p in &mut pd.pts {
+                    p.x = boxes as f64;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Quartiles by Origin's default (Tukey's hinges are not used): the value at rank
+/// `p * (n + 1)` counted from 1, interpolated between neighbours and held at the ends.
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    let n = sorted.len();
+    let r = (p * (n as f64 + 1.0)).clamp(1.0, n as f64);
+    let (lo, f) = (r.floor() as usize, r.fract());
+    let a = sorted[lo - 1];
+    let b = sorted[lo.min(n) - 1 + usize::from(lo < n)];
+    a + (b - a) * f
+}
+
+/// One box chart: a box from the 25th to the 75th percentile with a line at the median,
+/// whiskers to the furthest values within 1.5 interquartile ranges of the box (Origin's default
+/// "1.5 IQR"; the rule a file stores is not decoded), and the values beyond as outlier symbols.
+/// The box is half a category wide, at the position the layer gave the plot.
+fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
+    let mut v: Vec<f64> = pd
+        .pts
+        .iter()
+        .map(|p| p.y)
+        .filter(|y| y.is_finite())
+        .collect();
+    let Some(pos) = pd.pts.iter().map(|p| p.x).find(|x| x.is_finite()) else {
+        return;
+    };
+    if v.is_empty() {
+        return;
+    }
+    v.sort_by(f64::total_cmp);
+    let (q1, med, q3) = (
+        percentile(&v, 0.25),
+        percentile(&v, 0.5),
+        percentile(&v, 0.75),
+    );
+    let reach = 1.5 * (q3 - q1);
+    let lo = v.iter().copied().find(|x| *x >= q1 - reach).unwrap_or(q1);
+    let hi = v
+        .iter()
+        .rev()
+        .copied()
+        .find(|x| *x <= q3 + reach)
+        .unwrap_or(q3);
+    let at = |x: f64, y: f64| cell.place(pd.swap, x, y);
+    let (Some(a), Some(b), Some(m), Some(wl), Some(wh)) = (
+        at(pos - 0.25, q1),
+        at(pos + 0.25, q3),
+        at(pos - 0.25, med),
+        at(pos, lo),
+        at(pos, hi),
+    ) else {
+        return;
+    };
+    let Some(m2) = at(pos + 0.25, med) else {
+        return;
+    };
+    let (Some(cl), Some(ch)) = (at(pos - 0.1, lo), at(pos + 0.1, hi)) else {
+        return;
+    };
+    let (Some(cl2), Some(ch2)) = (at(pos + 0.1, lo), at(pos - 0.1, hi)) else {
+        return;
+    };
+    let (Some(bl), Some(bh)) = (at(pos, q1), at(pos, q3)) else {
+        return;
+    };
+    let col = color(plot.style.color);
+    let rect = || {
+        rect_commands(
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (b.x - a.x).abs(),
+            (b.y - a.y).abs(),
+        )
+    };
+    if let Some(f) = plot.style.fill {
+        items.push(Item::Path {
+            commands: rect(),
+            stroke: None,
+            fill: Some(color(f)),
+        });
+    }
+    let mut cmds = rect();
+    cmds.extend(line(m, m2));
+    cmds.extend(line(bl, wl));
+    cmds.extend(line(bh, wh));
+    cmds.extend(line(cl, cl2));
+    cmds.extend(line(ch2, ch));
+    items.push(Item::Path {
+        commands: cmds,
+        stroke: Some(stroke(col, effective_line_width(&plot.style))),
+        fill: None,
+    });
+    let outliers: Vec<Point> = v
+        .iter()
+        .filter(|x| **x < lo || **x > hi)
+        .filter_map(|y| at(pos, *y))
+        .collect();
+    if !outliers.is_empty() {
+        let style = m::PlotStyle {
+            symbol: if plot.style.symbol == m::Symbol::None {
+                m::Symbol::Diamond
+            } else {
+                plot.style.symbol
+            },
+            symbol_hollow: true,
+            ..plot.style.clone()
+        };
+        push_symbols(items, &style, col, &outliers);
+    }
+}
+
+/// The line through one run of points (no missing value inside), joined as `connect` says.
+fn connect_run(cmds: &mut Vec<PathCommand>, run: &[Point], connect: m::Connect) {
+    let Some(&first) = run.first() else { return };
+    let mid = |a: Point, b: Point| pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    match connect {
+        m::Connect::NoLine => {}
+        m::Connect::Straight => {
+            cmds.push(PathCommand::MoveTo(first));
+            cmds.extend(run[1..].iter().map(|p| PathCommand::LineTo(*p)));
+        }
+        m::Connect::Segments2 | m::Connect::Segments3 => {
+            let n = if connect == m::Connect::Segments2 {
+                2
+            } else {
+                3
+            };
+            for piece in run.chunks(n).filter(|c| c.len() >= 2) {
+                cmds.push(PathCommand::MoveTo(piece[0]));
+                cmds.extend(piece[1..].iter().map(|p| PathCommand::LineTo(*p)));
+            }
+        }
+        m::Connect::StepHorizontal | m::Connect::StepVertical => {
+            cmds.push(PathCommand::MoveTo(first));
+            for w in run.windows(2) {
+                let corner = if connect == m::Connect::StepHorizontal {
+                    pt(w[1].x, w[0].y)
+                } else {
+                    pt(w[0].x, w[1].y)
+                };
+                cmds.push(PathCommand::LineTo(corner));
+                cmds.push(PathCommand::LineTo(w[1]));
+            }
+        }
+        m::Connect::StepHorizontalCenter | m::Connect::StepVerticalCenter => {
+            cmds.push(PathCommand::MoveTo(first));
+            for w in run.windows(2) {
+                let c = mid(w[0], w[1]);
+                let (a, b) = if connect == m::Connect::StepHorizontalCenter {
+                    (pt(c.x, w[0].y), pt(c.x, w[1].y))
+                } else {
+                    (pt(w[0].x, c.y), pt(w[1].x, c.y))
+                };
+                cmds.extend([
+                    PathCommand::LineTo(a),
+                    PathCommand::LineTo(b),
+                    PathCommand::LineTo(w[1]),
+                ]);
+            }
+        }
+        m::Connect::Spline => {
+            // Catmull-Rom through every point, as cubic Beziers; the ends repeat their point.
+            cmds.push(PathCommand::MoveTo(first));
+            let n = run.len();
+            for i in 0..n.saturating_sub(1) {
+                let p0 = run[i.saturating_sub(1)];
+                let (p1, p2) = (run[i], run[i + 1]);
+                let p3 = run[(i + 2).min(n - 1)];
+                let c1 = pt(p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0);
+                let c2 = pt(p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0);
+                cmds.push(PathCommand::CubicTo(c1, c2, p2));
+            }
+        }
+        m::Connect::BSpline => {
+            // A uniform cubic B-spline over the points, the first and last repeated three
+            // times so the curve starts and ends on them; each piece as a cubic Bezier.
+            let n = run.len();
+            if n < 3 {
+                cmds.push(PathCommand::MoveTo(first));
+                cmds.extend(run[1..].iter().map(|p| PathCommand::LineTo(*p)));
+                return;
+            }
+            let at = |i: isize| run[i.clamp(0, n as isize - 1) as usize];
+            let lerp =
+                |a: Point, b: Point, t: f64| pt(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            cmds.push(PathCommand::MoveTo(first));
+            // Piece `i` has the control points `i .. i + 3` of the padded list; its Bezier
+            // points are (P1 + 4 P2 + P3) / 6 at the end and the thirds of P1 P2 between.
+            for i in -2..=(n as isize - 2) {
+                let (p1, p2, p3) = (at(i + 1), at(i + 2), at(i + 3));
+                let b1 = lerp(p1, p2, 1.0 / 3.0);
+                let b2 = lerp(p1, p2, 2.0 / 3.0);
+                let b3 = lerp(lerp(p2, p1, 1.0 / 3.0), lerp(p2, p3, 1.0 / 3.0), 0.5);
+                cmds.push(PathCommand::CubicTo(b1, b2, b3));
+            }
+        }
+        m::Connect::Bezier => {
+            cmds.push(PathCommand::MoveTo(first));
+            let mut i = 0;
+            while i + 3 < run.len() {
+                cmds.push(PathCommand::CubicTo(run[i + 1], run[i + 2], run[i + 3]));
+                i += 3;
+            }
+            cmds.extend(run[i + 1..].iter().map(|p| PathCommand::LineTo(*p)));
+        }
+    }
 }
 
 /// Width of one column and its offset from the category position along the category axis,
@@ -633,8 +883,11 @@ impl<'a> Ctx<'a> {
                 self.data.values(r)?;
                 let mut n = self.data.label(r).unwrap_or_else(|| r.column.clone());
                 if let Some(u) = self.data.units(r) {
-                    // Some files store the units with their parentheses already.
-                    n = if u.starts_with('(') && u.ends_with(')') {
+                    // Some files store the units with their parentheses or brackets already
+                    // ("[%]" in 24713672__C-Yield.opju Graph1, shown "K-salts [%]").
+                    let bracketed = (u.starts_with('(') && u.ends_with(')'))
+                        || (u.starts_with('[') && u.ends_with(']'));
+                    n = if bracketed {
                         format!("{n} {u}")
                     } else {
                         format!("{n} ({u})")
@@ -684,14 +937,56 @@ impl<'a> Ctx<'a> {
         };
         // Origin worksheets have columns of different lengths: row i is plotted where both x[i]
         // and y[i] exist, and an error bar is drawn where its value exists.
-        let y = self.fetch(&plot.y).map_err(wrap)?;
-        let (x, n) = match &plot.x {
-            Some(r) => {
-                let v = self.fetch(r).map_err(wrap)?;
-                let n = v.len().min(y.len());
-                (v, n)
+        let context = format!("layer {li} plot {pi}");
+        let swap = plot.kind == m::PlotKind::Bar;
+        let name = |r: &m::ColumnRef| format!("[{}]{}!{}", r.book, r.sheet, r.column);
+        // A column of numbers with some text in it (a header line imported into row 1, notes
+        // below the data) plots its numbers; Origin treats the text cells as missing.
+        for r in std::iter::once(&plot.y).chain(plot.x.as_ref()) {
+            let n = self.data.text_cells(r);
+            if n > 0 {
+                self.warn(
+                    &context,
+                    format!("{} has {n} text cell(s), plotted as missing", name(r)),
+                );
             }
-            None => ((1..=y.len()).map(|i| i as f64).collect(), y.len()),
+        }
+        let y = match self.data.values(&plot.y) {
+            Some(v) => v.into_owned(),
+            None if self.data.texts(&plot.y).is_some() => {
+                self.warn(
+                    &context,
+                    format!("y column {} holds only text; plot not drawn", name(&plot.y)),
+                );
+                return Ok(PlotData {
+                    swap,
+                    pts: Vec::new(),
+                    base: Vec::new(),
+                });
+            }
+            None => return Err(wrap(PlotError::UnknownColumn(plot.y.clone()))),
+        };
+        let rows = || (1..=y.len()).map(|i| i as f64).collect::<Vec<f64>>();
+        let (x, n) = match &plot.x {
+            Some(r) => match self.data.values(r) {
+                Some(v) => {
+                    let v = v.into_owned();
+                    let n = v.len().min(y.len());
+                    (v, n)
+                }
+                None if self.data.texts(r).is_some() => {
+                    self.warn(
+                        &context,
+                        format!(
+                            "x column {} holds only text: plotted against row numbers",
+                            name(r)
+                        ),
+                    );
+                    (rows(), y.len())
+                }
+                None => return Err(wrap(PlotError::UnknownColumn(r.clone()))),
+            },
+            None => (rows(), y.len()),
         };
         let errs = |r: &Option<m::ColumnRef>| -> Result<Option<Vec<f64>>, PlotError> {
             r.as_ref().map(|r| self.fetch(r)).transpose()
@@ -712,7 +1007,6 @@ impl<'a> Ctx<'a> {
                 .filter(|v| !v.is_nan())
                 .map(f64::abs)
         };
-        let swap = plot.kind == m::PlotKind::Bar;
         let (sx, sy) = if swap { (ys, xs) } else { (xs, ys) };
         let mut skipped = 0usize;
         let mut pts = Vec::with_capacity(n);
@@ -735,14 +1029,37 @@ impl<'a> Ctx<'a> {
         }
         if skipped > 0 {
             self.warn(
-                &format!("layer {li} plot {pi}"),
+                &context,
                 format!("{skipped} value(s) skipped: not positive on a log axis"),
             );
         }
-        Ok(PlotData { swap, pts })
+        Ok(PlotData {
+            swap,
+            pts,
+            base: Vec::new(),
+        })
     }
 
     fn layer(&mut self, li: usize, layer: &m::Layer) -> Result<(), PlotError> {
+        // Box charts name their positions on the x axis after their columns (long name, else
+        // short name), as Origin does when the axis has no other labels.
+        let named;
+        let layer = if layer.x.categories.is_none()
+            && layer.plots.iter().any(|p| p.kind == m::PlotKind::Box)
+        {
+            let names = layer
+                .plots
+                .iter()
+                .filter(|p| p.kind == m::PlotKind::Box)
+                .map(|p| self.data.label(&p.y).unwrap_or_else(|| p.y.column.clone()))
+                .collect();
+            let mut l = layer.clone();
+            l.x.categories = Some(m::Categories::Names(names));
+            named = l;
+            &named
+        } else {
+            layer
+        };
         let f = layer.frame;
         if !(f.x.is_finite() && f.y.is_finite() && f.width.is_finite() && f.height.is_finite())
             || f.width <= 0.0
@@ -770,17 +1087,40 @@ impl<'a> Ctx<'a> {
         for (pi, plot) in layer.plots.iter().enumerate() {
             prepared.push(self.prepare(li, pi, plot, xm.scale, ym.scale)?);
         }
-        // Columns and bars of one orientation sit side by side.
+        stack_and_place(layer, &mut prepared);
+        // Columns and bars of one orientation sit side by side; the stacked columns of a
+        // layer share one place.
         let mut groups = vec![(0usize, 1usize); layer.plots.len()];
         for swap in [false, true] {
-            let idx: Vec<usize> = (0..layer.plots.len())
-                .filter(|&i| {
-                    matches!(layer.plots[i].kind, m::PlotKind::Column | m::PlotKind::Bar)
-                        && prepared[i].swap == swap
-                })
-                .collect();
-            for (k, &i) in idx.iter().enumerate() {
-                groups[i] = (k, idx.len());
+            let mut slots = 0usize;
+            let mut stacked_slot = None;
+            for i in 0..layer.plots.len() {
+                if prepared[i].swap != swap {
+                    continue;
+                }
+                match layer.plots[i].kind {
+                    m::PlotKind::Column | m::PlotKind::Bar => {
+                        groups[i].0 = slots;
+                        slots += 1;
+                    }
+                    m::PlotKind::StackedColumn => {
+                        groups[i].0 = *stacked_slot.get_or_insert_with(|| {
+                            slots += 1;
+                            slots - 1
+                        });
+                    }
+                    _ => continue,
+                }
+            }
+            for (i, g) in groups.iter_mut().enumerate() {
+                if prepared[i].swap == swap
+                    && matches!(
+                        layer.plots[i].kind,
+                        m::PlotKind::Column | m::PlotKind::Bar | m::PlotKind::StackedColumn
+                    )
+                {
+                    g.1 = slots;
+                }
             }
         }
         for xs in &xm.segs {
@@ -883,9 +1223,33 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Name of plot `i` in a legend: its column's long name, else its short name.
-    fn plot_label(&self, p: &m::Plot) -> String {
-        self.data.label(&p.y).unwrap_or_else(|| p.y.column.clone())
+    /// Name of a plot in a legend for `%(n)` with `option` (Origin's text label options). Plain
+    /// `%(n)` shows the column's comments, else its long name, else its short name: the legends
+    /// of `15275780__23_11_21_Exp_3_CO_Ead_400mV.opju` jCOvsE ("Area del electrodo 3,70 cm2",
+    /// long name "j CO"), `14016517__optical_cross_sections.opju` Graph3 ("Normalize to [0, 1]
+    /// of C", long name "Normalized1") and `13959907__NF_GapRadDam_Data.opju` Graph21 ("residual
+    /// group7") show the comments. `@LG` is the long name else the short name (`Fit Peak 1` in
+    /// jCOvsE, whose comment is "lineal"); `@LL` long name, `@LC` comments, `@LU` units, `@C`
+    /// short name, `@D` the dataset name. `None` for another option.
+    fn plot_label(&self, p: &m::Plot, option: &str) -> Option<String> {
+        let first_line = |s: String| s.lines().next().unwrap_or("").trim().to_string();
+        let comments = self
+            .data
+            .comments(&p.y)
+            .map(first_line)
+            .filter(|c| !c.is_empty());
+        let long = self.data.label(&p.y);
+        let short = p.y.column.clone();
+        Some(match option {
+            "" => comments.or(long).unwrap_or(short),
+            "@LG" => long.unwrap_or(short),
+            "@LL" => long.unwrap_or_default(),
+            "@LC" => comments.unwrap_or_default(),
+            "@LU" => self.data.units(&p.y).unwrap_or_default(),
+            "@C" => short,
+            "@D" => p.name.clone(),
+            _ => return None,
+        })
     }
 
     /// One legend line: the plots whose samples `\l(n)` ask for, in order, and the text with each
@@ -945,11 +1309,9 @@ impl<'a> Ctx<'a> {
                 }
                 continue;
             }
-            match plot {
-                Some(p) if option.is_empty() || option == "@LG" => {
-                    out.push_str(&self.plot_label(p));
-                }
-                _ => {
+            match plot.and_then(|p| self.plot_label(p, option)) {
+                Some(label) => out.push_str(&label),
+                None => {
                     self.warn(context, format!("{whole} not resolved, kept as text"));
                     out.push_str(&whole);
                 }
@@ -1013,7 +1375,7 @@ impl<'a> Ctx<'a> {
         let mut entries: Vec<Vec<(Option<&m::Plot>, Vec<TextRun>)>> = Vec::new();
         if l.text.trim().is_empty() {
             for p in &layer.plots {
-                let name = self.plot_label(p);
+                let name = self.plot_label(p, "").unwrap_or_default();
                 entries.push(vec![(Some(p), richtext::plain(&name, &style))]);
             }
         } else {
@@ -1103,10 +1465,13 @@ impl<'a> Ctx<'a> {
                             fill: None,
                         });
                     }
-                    m::PlotKind::Column | m::PlotKind::Bar => self.items.push(Item::Path {
+                    m::PlotKind::Column
+                    | m::PlotKind::Bar
+                    | m::PlotKind::StackedColumn
+                    | m::PlotKind::Box => self.items.push(Item::Path {
                         commands: rect_commands(sx + sample_w / 2.0 - 6.0, cy - 4.0, 12.0, 8.0),
                         stroke: Some(stroke(Color::BLACK, 0.5)),
-                        fill: Some(col),
+                        fill: Some(plot.style.fill.map_or(col, color)),
                     }),
                     m::PlotKind::Scatter => {}
                 }
@@ -1150,20 +1515,17 @@ impl<'a> Ctx<'a> {
         } else {
             Side::left(frame)
         };
-        let black = Color::BLACK;
-        // The opposite sides of the frame: lines only.
-        let mut lines = Vec::new();
-        for (side, map, off) in [(&x_side, xm, -frame.h), (&y_side, ym, -frame.w)] {
-            for s in &map.segs {
-                lines.extend(line(side.at(s.a0, off), side.at(s.a1, off)));
-            }
-        }
+        // A moved axis takes its ticks, labels and title along; the opposite side stays on the
+        // frame.
+        let x_opposite = x_side.opposite(frame);
+        let y_opposite = y_side.opposite(frame);
+        // The opposite sides go first, in one path, as the boxed frame always did.
+        let slot = self.items.len();
         self.items.push(Item::Path {
-            commands: lines,
-            stroke: Some(stroke(black, AXIS_WIDTH)),
+            commands: Vec::new(),
+            stroke: Some(stroke(Color::BLACK, AXIS_WIDTH)),
             fill: None,
         });
-        // A moved axis takes its ticks, labels and title along.
         let x_side = Side {
             shift: self.axis_shift(li, "x", layer.x.position, &x_side, frame.h, ym),
             ..x_side
@@ -1172,8 +1534,13 @@ impl<'a> Ctx<'a> {
             shift: self.axis_shift(li, "y", layer.y.position, &y_side, frame.w, xm),
             ..y_side
         };
-        self.axis(li, "x", &layer.x, xm, &x_side)?;
-        self.axis(li, "y", &layer.y, ym, &y_side)?;
+        let mut far = self.axis(li, "x", &layer.x, xm, &x_side, &x_opposite)?;
+        far.extend(self.axis(li, "y", &layer.y, ym, &y_side, &y_opposite)?);
+        if far.is_empty() {
+            self.items.remove(slot);
+        } else if let Item::Path { commands, .. } = &mut self.items[slot] {
+            *commands = far;
+        }
         Ok(())
     }
 
@@ -1214,9 +1581,18 @@ impl<'a> Ctx<'a> {
         axis: &m::Axis,
         map: &AxisMap,
         side: &Side,
-    ) -> Result<(), PlotError> {
+        opposite: &Side,
+    ) -> Result<Vec<PathCommand>, PlotError> {
         let black = Color::BLACK;
         let mut cmds = Vec::new();
+        let mut far = Vec::new();
+        let own = axis.line;
+        // Tick labels sit beyond the part of a tick that points outward.
+        let out_len = if own.shown && matches!(own.major, m::TickDir::Out | m::TickDir::Both) {
+            MAJOR_LEN
+        } else {
+            0.0
+        };
         let mut labels: Vec<Item> = Vec::new();
         let mut max_w = 0.0_f64;
         let mut max_h = 0.0_f64;
@@ -1236,12 +1612,30 @@ impl<'a> Ctx<'a> {
         let shown = if axis.tick_labels_hidden {
             Vec::new()
         } else {
-            self.non_overlapping(&sets, map, side.horizontal, label_size(axis))
+            self.non_overlapping(&sets, map, side.horizontal, axis)
         };
         for (si, s) in map.segs.iter().enumerate() {
             let set = &sets[si];
-            cmds.extend(line(side.at(s.a0, 0.0), side.at(s.a1, 0.0)));
-            if si + 1 < map.segs.len() {
+            let ticks_of = |out: &mut Vec<PathCommand>, l: &m::AxisLine, sd: &Side| {
+                for t in &set.majors {
+                    if let Some(a) = s.along(map.scale, t.value) {
+                        tick(out, sd, a, l.major, MAJOR_LEN);
+                    }
+                }
+                for v in &set.minors {
+                    if let Some(a) = s.along(map.scale, *v) {
+                        tick(out, sd, a, l.minor, MINOR_LEN);
+                    }
+                }
+            };
+            if axis.opposite.shown {
+                far.extend(line(opposite.at(s.a0, 0.0), opposite.at(s.a1, 0.0)));
+                ticks_of(&mut far, &axis.opposite, opposite);
+            }
+            if own.shown {
+                cmds.extend(line(side.at(s.a0, 0.0), side.at(s.a1, 0.0)));
+            }
+            if own.shown && si + 1 < map.segs.len() {
                 // Break marks at both ends of the gap.
                 let sg = if side.horizontal { 1.0 } else { -1.0 };
                 for e in [s.a1, map.segs[si + 1].a0] {
@@ -1251,30 +1645,27 @@ impl<'a> Ctx<'a> {
                     ));
                 }
             }
+            if own.shown {
+                ticks_of(&mut cmds, &own, side);
+            }
             for (ti, t) in set.majors.iter().enumerate() {
                 let Some(a) = s.along(map.scale, t.value) else {
                     continue;
                 };
-                cmds.extend(line(side.at(a, 0.0), side.at(a, MAJOR_LEN)));
                 if !shown.contains(&(si, ti)) {
                     continue;
                 }
-                let runs = t.label.to_runs(label_size(axis), black);
+                let runs = label_runs(axis, &t.label, label_size(axis));
                 max_w = max_w.max(runs_width(self.metrics, &runs));
                 max_h = max_h.max(runs_height(self.metrics, &runs));
                 let (h, v) = side.label_align();
                 labels.push(Item::Text {
-                    at: side.at(a, MAJOR_LEN + LABEL_GAP),
+                    at: side.at(a, out_len + LABEL_GAP),
                     runs,
                     h,
                     v,
                     rotation: 0.0,
                 });
-            }
-            for v in &set.minors {
-                if let Some(a) = s.along(map.scale, *v) {
-                    cmds.extend(line(side.at(a, 0.0), side.at(a, MINOR_LEN)));
-                }
             }
         }
         self.items.push(Item::Path {
@@ -1302,7 +1693,7 @@ impl<'a> Ctx<'a> {
             // Distance from the frame edge to the title's near edge: the file's (the title can
             // be dragged), else beside the tick labels. A stored distance that would put the
             // title over the tick labels yields to the labels unless that leaves the page.
-            let beside_labels = side.shift + MAJOR_LEN + LABEL_GAP + extent + TITLE_GAP;
+            let beside_labels = side.shift + out_len + LABEL_GAP + extent + TITLE_GAP;
             let thickness = runs_height(self.metrics, &runs);
             let on_page = |d: f64| {
                 let far = side.at(0.0, d - side.shift + thickness);
@@ -1349,7 +1740,7 @@ impl<'a> Ctx<'a> {
             };
             self.items.push(item);
         }
-        Ok(())
+        Ok(far)
     }
 
     /// Ticks for one segment, thinned until the labels do not touch (automatic steps only).
@@ -1362,6 +1753,9 @@ impl<'a> Ctx<'a> {
         s: &Seg,
         horizontal: bool,
     ) -> Result<TickSet, PlotError> {
+        if let Some(c) = &axis.categories {
+            return Ok(self.category_ticks(axis, c, s));
+        }
         let f = axis.factor.filter(|f| f.is_finite() && *f != 0.0);
         let k = f.unwrap_or(1.0);
         let len = (s.a1 - s.a0).abs();
@@ -1383,16 +1777,77 @@ impl<'a> Ctx<'a> {
                     *v *= k;
                 }
             }
+            ticks::format_labels(&mut set.majors, k, &axis.format);
             // A stored step is a linear increment: it does not fix where a log axis is ticked
             // (16144462 Fig-7 (i) stores 2e7 on a log axis), so only linear axes keep it as is.
             let fixed = axis.major_step.is_some() && !is_log(scale);
-            if fixed
-                || target <= 2
-                || !self.labels_collide(&set, scale, s, horizontal, label_size(axis))
-            {
+            if fixed || target <= 2 || !self.labels_collide(&set, scale, s, horizontal, axis) {
                 return Ok(set);
             }
             target -= 1;
+        }
+    }
+
+    /// Ticks of a categorical axis: one at every whole number `k` of the segment (every
+    /// `major_step`-th when the file stores a whole step), labelled with name `k`; no minor
+    /// ticks. A position past the last name has a tick and no label.
+    fn category_ticks(&self, axis: &m::Axis, c: &m::Categories, s: &Seg) -> TickSet {
+        let (lo, hi) = (s.d0.min(s.d1), s.d0.max(s.d1));
+        let names: Vec<String> = match c {
+            m::Categories::Names(n) => n.clone(),
+            m::Categories::Column(r) => self.data.texts(r).unwrap_or_default(),
+            m::Categories::AtValues { at, labels } => {
+                let at = self.data.values(at).unwrap_or_default();
+                let names = self.data.texts(labels).unwrap_or_default();
+                let tol = (hi - lo) * 1e-9;
+                let mut majors: Vec<Tick> = at
+                    .iter()
+                    .zip(names)
+                    .filter(|(v, _)| v.is_finite() && !m::is_missing(**v))
+                    .filter(|(v, _)| **v >= lo - tol && **v <= hi + tol)
+                    .take(MAX_CATEGORY_TICKS)
+                    .map(|(v, text)| Tick {
+                        value: *v,
+                        label: TickLabel {
+                            text,
+                            exponent: None,
+                        },
+                    })
+                    .collect();
+                majors.sort_by(|a, b| a.value.total_cmp(&b.value));
+                return TickSet {
+                    majors,
+                    minors: Vec::new(),
+                };
+            }
+        };
+        let step = axis
+            .major_step
+            .filter(|st| st.is_finite() && *st >= 1.0 && st.fract() == 0.0)
+            .unwrap_or(1.0);
+        let mut majors = Vec::new();
+        // Whole numbers only: a range wider than the names (plus a margin) is not ticked past
+        // them, so a crafted range cannot ask for millions of ticks.
+        let first = lo.ceil().max(1.0);
+        let last = hi
+            .floor()
+            .min(names.len() as f64 + 1.0)
+            .min(first + (MAX_CATEGORY_TICKS as f64 - 1.0) * step);
+        let mut k = first;
+        while k <= last {
+            let label = names.get(k as usize - 1).cloned().unwrap_or_default();
+            majors.push(Tick {
+                value: k,
+                label: TickLabel {
+                    text: label,
+                    exponent: None,
+                },
+            });
+            k += step;
+        }
+        TickSet {
+            majors,
+            minors: Vec::new(),
         }
     }
 
@@ -1404,7 +1859,7 @@ impl<'a> Ctx<'a> {
         sets: &[TickSet],
         map: &AxisMap,
         horizontal: bool,
-        size: f64,
+        axis: &m::Axis,
     ) -> Vec<(usize, usize)> {
         let mut boxes: Vec<(usize, usize, f64, f64)> = Vec::new();
         for (si, (set, s)) in sets.iter().zip(&map.segs).enumerate() {
@@ -1412,7 +1867,7 @@ impl<'a> Ctx<'a> {
                 let Some(a) = s.along(map.scale, t.value) else {
                     continue;
                 };
-                let runs = t.label.to_runs(size, Color::BLACK);
+                let runs = label_runs(axis, &t.label, label_size(axis));
                 let extent = if horizontal {
                     runs_width(self.metrics, &runs) + 2.0
                 } else {
@@ -1439,14 +1894,14 @@ impl<'a> Ctx<'a> {
         scale: m::Scale,
         s: &Seg,
         horizontal: bool,
-        size: f64,
+        axis: &m::Axis,
     ) -> bool {
         let mut boxes: Vec<(f64, f64)> = set
             .majors
             .iter()
             .filter_map(|t| {
                 let a = s.along(scale, t.value)?;
-                let runs = t.label.to_runs(size, Color::BLACK);
+                let runs = label_runs(axis, &t.label, label_size(axis));
                 let extent = if horizontal {
                     runs_width(self.metrics, &runs) + 6.0
                 } else {
@@ -1460,6 +1915,17 @@ impl<'a> Ctx<'a> {
             .windows(2)
             .any(|w| w[1].0 - w[0].0 < (w[0].1 + w[1].1) / 2.0)
     }
+}
+
+/// A tick mark of length `len` at `a` along `side`, pointing as `dir` says.
+fn tick(cmds: &mut Vec<PathCommand>, side: &Side, a: f64, dir: m::TickDir, len: f64) {
+    let (from, to) = match dir {
+        m::TickDir::Out => (0.0, len),
+        m::TickDir::In => (-len, 0.0),
+        m::TickDir::Both => (-len, len),
+        m::TickDir::None => return,
+    };
+    cmds.extend(line(side.at(a, from), side.at(a, to)));
 }
 
 /// Stands for `\l(n)` in a legend line while its text is parsed (a private-use character).
@@ -1477,6 +1943,20 @@ fn push_run(row: &mut [(Option<&m::Plot>, Vec<TextRun>)], run: &TextRun, text: &
 
 fn is_log(scale: m::Scale) -> bool {
     matches!(scale, m::Scale::Log10 | m::Scale::Ln | m::Scale::Log2)
+}
+
+/// A tick label as text runs: names of a categorical axis are Origin rich text
+/// (`1Pd/Al\-(2)O\-(3)`), numbers are plain.
+fn label_runs(axis: &m::Axis, label: &TickLabel, size: f64) -> Vec<TextRun> {
+    if axis.categories.is_some() {
+        richtext::parse(
+            &label.text,
+            &Style::new(size, FontFamily::Sans, Color::BLACK),
+        )
+        .runs
+    } else {
+        label.to_runs(size, Color::BLACK)
+    }
 }
 
 /// Tick label font size of an axis: from the file, else the default.
@@ -1538,6 +2018,16 @@ impl Side {
             far: true,
             origin: pt(f.x + f.w, f.y + f.h),
             shift: 0.0,
+        }
+    }
+
+    /// The side across the frame from this one, on the frame.
+    fn opposite(&self, f: &Frame) -> Side {
+        match (self.horizontal, self.far) {
+            (true, false) => Side::top(f),
+            (true, true) => Side::bottom(f),
+            (false, false) => Side::right(f),
+            (false, true) => Side::left(f),
         }
     }
 

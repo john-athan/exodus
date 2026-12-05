@@ -404,6 +404,12 @@ fn fill(f: &mut Folder, by_ref: &mut HashMap<ColumnRef, ColumnData>) {
     }
 }
 
+/// The `.opju` record tree in the `.opj` record types, as the project decoder reads it (column
+/// values decoded from their blobs are not in it).
+pub fn record_file(o: &Opju) -> RecordFile {
+    records(o, &mut Vec::new()).0
+}
+
 /// Decodes an `.opju` file into a project.
 pub fn project(o: &Opju) -> Result<Decoded> {
     let mut warnings = Vec::new();

@@ -283,6 +283,8 @@ fn walk(f: &Folder, path: &str, full: bool, titles: &NearTitles) {
                             LineSymbol => 202,
                             Column => 203,
                             Area => 204,
+                            Box => 206,
+                            StackedColumn => 213,
                             Bar => 215,
                         };
                         let xb = p.x.as_ref().map_or(String::new(), |x| x.book.clone());

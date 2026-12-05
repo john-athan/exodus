@@ -174,6 +174,15 @@ pub fn read_thumbnails(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(Vec::new())
 }
 
+/// The record tree of `.opj` or `.opju` bytes in the `.opj` record types: what the decoder
+/// reads, for research and tools. Column values of an `.opju` are not in it.
+pub fn read_records(bytes: &[u8]) -> Result<RecordFile> {
+    if is_opju(bytes) {
+        return Ok(opju_project::record_file(&Opju::parse(bytes)?));
+    }
+    RecordFile::parse(bytes)
+}
+
 /// Decodes `.opj` or `.opju` bytes (told apart by the first line) into a project, and what
 /// was left out.
 pub fn read_project(bytes: &[u8]) -> Result<Decoded> {

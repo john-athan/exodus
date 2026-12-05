@@ -10,8 +10,8 @@ use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
-    Axis, AxisBreak, AxisPosition, AxisSide, ColumnRef, Graph, Layer, Plot, PlotKind, PlotStyle,
-    Rect, Rgba, Scale, Symbol, TextLabel,
+    Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColumnRef, Connect, Graph,
+    Layer, Plot, PlotKind, PlotStyle, Rect, Rgba, Scale, Symbol, TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -22,6 +22,8 @@ fn plot_kind(code: u8) -> Option<PlotKind> {
         202 => PlotKind::LineSymbol,
         203 => PlotKind::Column,
         204 => PlotKind::Area,
+        206 => PlotKind::Box,
+        213 => PlotKind::StackedColumn,
         215 => PlotKind::Bar,
         _ => return None,
     })
@@ -124,6 +126,11 @@ struct LayerTexts {
     texts: Vec<RawText>,
     /// A ternary layer: its third axis is described by `_Z_AXIS_VAR`.
     ternary: bool,
+    /// Vertical line objects by name and the x value they stand at.
+    vlines: Vec<(String, f64)>,
+    /// Datasets named by `_X?UserTicks` and `_Y?UserTicks`: where the ticks of the x and y
+    /// axis stand when their labels come from a tick-indexed dataset.
+    user_ticks: [Option<String>; 2],
 }
 
 impl LayerTexts {
@@ -167,6 +174,62 @@ fn axis_side(params: &[Record], near: AxisSide, far: AxisSide) -> AxisSide {
         (Some(false), Some(true)) => far,
         _ => near,
     }
+}
+
+/// Origin's tick direction code: 0 none, 1 in, 2 out, 3 both. Proof: the default template of
+/// Origin 2018 and later (left and bottom axes only, ticks out) stores 2 on the shown sides
+/// (`15275780__23_11_21_Exp_3_CO_Ead_400mV.opju` jCOvsE); the boxed template of older versions,
+/// ticks pointing in on all four sides, stores 1 (`14919799__2025_02_25_Cr_Paper_...` Graph5).
+fn tick_dir(code: u8) -> TickDir {
+    match code & 3 {
+        0 => TickDir::None,
+        1 => TickDir::In,
+        2 => TickDir::Out,
+        _ => TickDir::Both,
+    }
+}
+
+/// The axis line of one side from its record (3 near, 5 far; liborigin's `formatAxis[i]`): byte
+/// 0x26 is zero when the line and its ticks are hidden, bits 4 and 5 of byte 0x25 are the major
+/// tick direction and bits 6 and 7 the minor one. `None` when the list does not have the record.
+fn axis_line(params: &[Record], index: usize) -> Option<AxisLine> {
+    let r = params.get(index)?;
+    let shown = *r.payload.get(0x26)? != 0;
+    let code = *r.payload.get(0x25)?;
+    Some(AxisLine {
+        shown,
+        major: tick_dir(code >> 4),
+        minor: tick_dir(code >> 6),
+    })
+}
+
+/// The lines of an axis's own side and of the opposite side; the model's defaults (a full box,
+/// ticks out on the axis's side) when the records are missing.
+fn axis_lines(params: &[Record], side: AxisSide) -> (AxisLine, AxisLine) {
+    let far = matches!(side, AxisSide::Top | AxisSide::Right);
+    let (own, other) = if far { (5, 3) } else { (3, 5) };
+    let d = Axis::default();
+    (
+        axis_line(params, own).unwrap_or(d.line),
+        axis_line(params, other).unwrap_or(d.opposite),
+    )
+}
+
+/// Fixed decimals of the tick labels of the side an axis is drawn on: when bit 0x80 of byte
+/// 0x25 of record 2 or 4 is set ("set decimal places"), the low nibble of byte 0x26; otherwise
+/// Origin chooses. Proof: `0.00 0.20 ... 1.00` on the y axis of
+/// `17948755__ALD_Growth_rate.opju` Graph1 stores `b0 42`, `0.0 1.0 ... 4.0` on both axes of
+/// `14919799__2025_02_25_Cr_Paper_...` Graph5 store `80 41`, and `100 150 200` on the x axis of
+/// `15300633__Carbon_Trends_Paper_Data.opju` Graph8 store `00 41` (the count kept, not set).
+fn label_decimals(params: &[Record], side: AxisSide) -> Option<u8> {
+    let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+        4
+    } else {
+        2
+    };
+    let r = &params.get(index)?.payload;
+    let set = r.get(0x25)? & 0x80 != 0;
+    set.then_some(r.get(0x26)? & 0x0F)
 }
 
 /// Whether the tick labels of the side an axis is drawn on are hidden: liborigin's
@@ -279,6 +342,83 @@ fn renumber_line(text: &str, li: usize, maps: &[Vec<Option<usize>>]) -> (String,
     }
     out.push_str(rest);
     (out, lost)
+}
+
+/// The x value of a line object (annotation kind 0x32) that stands vertically: its begin and
+/// end x, doubles at 0x20 and 0x28 of block 1 (liborigin's `line.begin.x`, `line.end.x`), when
+/// they are equal and finite. Proof: `13959907__NF_GapRadDam_Data.opju` Fig6b_Rh_Rh3d, whose
+/// `vline3` stores 312.806 twice and whose label `vline3Text` Origin already wrote as
+/// "312.8 eV"; the five other vlines sit where the thumbnail draws their dotted lines.
+fn vertical_line_x(block1: &[u8]) -> Option<f64> {
+    let at = |o: usize| {
+        block1
+            .get(o..o + 8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap_or([0; 8])))
+    };
+    let (a, b) = (at(0x20)?, at(0x28)?);
+    (a.is_finite() && a == b).then_some(a)
+}
+
+/// Replaces Origin's label variables `$(name.x)` and `$(name.x, fmt)` that name a vertical line
+/// object of the layer with its x value, written as `fmt` says: `x` or `y` (and none) as 4
+/// significant digits without trailing zeros, `*n` as `n` significant digits, `.n` with `n`
+/// decimals. Returns the text and the variables left as they were. Proof of the `x` format:
+/// the six vlines of `13959907__NF_GapRadDam_Data.opju` Fig6b_Rh_Rh3d at 307.2003, 308.1002,
+/// 309.0, 311.8998, 312.8065 and 313.8014 are labelled "307.2", "308.1", "309" (its label
+/// appends ".0" itself: `$(vline4.x, x).0 eV`), "311.9", "312.8" and "313.8".
+fn substitute_values(text: &str, vlines: &[(String, f64)]) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let mut unresolved = Vec::new();
+    let mut rest = text;
+    while let Some(p) = rest.find("$(") {
+        out.push_str(&rest[..p]);
+        let tail = &rest[p..];
+        let Some(close) = tail.find(')') else {
+            rest = tail;
+            break;
+        };
+        let whole = &tail[..=close];
+        let body = &tail[2..close];
+        let (expr, fmt) = match body.split_once(',') {
+            Some((e, f)) => (e.trim(), f.trim()),
+            None => (body.trim(), ""),
+        };
+        let value = expr
+            .strip_suffix(".x")
+            .or_else(|| expr.strip_suffix(".X"))
+            .and_then(|n| vlines.iter().find(|(v, _)| v.eq_ignore_ascii_case(n)))
+            .map(|(_, x)| *x);
+        match value.and_then(|v| format_value(v, fmt)) {
+            Some(s) => out.push_str(&s),
+            None => {
+                out.push_str(whole);
+                unresolved.push(whole.to_string());
+            }
+        }
+        rest = &tail[close + 1..];
+    }
+    out.push_str(rest);
+    (out, unresolved)
+}
+
+/// A number in one of Origin's label variable formats (see [`substitute_values`]); `None` for
+/// a format not known.
+fn format_value(v: f64, fmt: &str) -> Option<String> {
+    let significant = |n: usize| {
+        let n = n.clamp(1, 17);
+        let s = format!("{:.*e}", n - 1, v);
+        let parsed: f64 = s.parse().ok()?;
+        Some(format!("{parsed}"))
+    };
+    match fmt {
+        "" | "x" | "X" | "y" | "Y" => significant(4),
+        f if f.starts_with('*') => significant(f[1..].parse().ok()?),
+        f if f.starts_with('.') => {
+            let d: usize = f[1..].parse().ok()?;
+            Some(format!("{v:.*}", d.min(17)))
+        }
+        _ => None,
+    }
 }
 
 /// Evaluates a divide-by factor as Origin stores it: a number or a small arithmetic expression
@@ -522,11 +662,22 @@ impl Decoder<'_> {
                         out.titles.push((name, t.text, t.size, t.rect));
                     }
                 }
+                n if n.starts_with("_X") && n.ends_with("UserTicks") => {
+                    out.user_ticks[0] = Some(self.cp.decode_cstr(&a.block1.payload));
+                }
+                n if n.starts_with("_Y") && n.ends_with("UserTicks") => {
+                    out.user_ticks[1] = Some(self.cp.decode_cstr(&a.block1.payload));
+                }
                 "OB" | "OT" | "OL" | "OR" => {
                     let text = self.cp.decode_cstr(&a.block1.payload);
                     out.factors.push((name, text, a.block1.offset));
                 }
                 "ZF" | "ZB" => {}
+                _ if kind == 0x32 => {
+                    if let Some(x) = vertical_line_x(&a.block1.payload) {
+                        out.vlines.push((name, x));
+                    }
+                }
                 _ if kind != 0 || hidden => {}
                 "Legend" | "legend" if out.legend.is_none() => {
                     out.legend = self.raw_text(a, gname)?;
@@ -545,6 +696,22 @@ impl Decoder<'_> {
                         out.texts.push(t);
                     }
                 }
+            }
+        }
+        for t in out.legend.iter_mut().chain(out.texts.iter_mut()) {
+            if !t.text.contains("$(") {
+                continue;
+            }
+            let (text, unresolved) = substitute_values(&t.text, &out.vlines);
+            t.text = text;
+            for u in unresolved {
+                self.warn(
+                    layer.header.offset,
+                    gname,
+                    format!(
+                        "label variable {u} not resolved from the stored objects; kept as text"
+                    ),
+                );
             }
         }
         Ok(out)
@@ -568,6 +735,56 @@ impl Decoder<'_> {
                     format!(
                         "axis factor {text:?} ({name}) is not a number; tick labels not divided"
                     ),
+                );
+                None
+            }
+        }
+    }
+
+    /// Tick labels from a tick-indexed dataset: byte 0x1F of record 2 or 4 is `0x16` and the
+    /// u16 at 0x23 names the labels' dataset (from 1); the ticks stand at the values of the
+    /// dataset the layer's `_X?UserTicks` (`_Y?UserTicks`) annotation names in its block 1.
+    /// Proof: `19055200__SEC_Data_Figure_6_.opju` Graph1 layer 4 stores `0x16` and dataset 31
+    /// (`Fraction#`, 1 to 25) on its top axis and `_XBUserTicks` = `EcoliNB10uM_L` (`Start
+    /// Volume`, 4.5, 5.502, 6.504 ...); Origin's thumbnail labels that axis 1, 2, ... 20 at the
+    /// fractions' start volumes. The same u16 with `ff ff` at 0x1F is the text column of a
+    /// categorical axis, which the plots name already. Any other case labels the values.
+    fn tick_dataset(
+        &mut self,
+        params: &[Record],
+        side: AxisSide,
+        user: Option<&str>,
+        gname: &str,
+    ) -> Option<Categories> {
+        let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+            4
+        } else {
+            2
+        };
+        let r = params.get(index)?;
+        let f = Fields::new(r, "tick labels");
+        if f.u8(0x1F).ok()? != 0x16 {
+            return None;
+        }
+        let labels = self.column_ref(f.u16(0x23).ok()?);
+        let at = user.and_then(|name| {
+            let (book, column) = name.rsplit_once('_')?;
+            let l = labels.as_ref()?;
+            // The annotation names the book's dataset; the labels column says which sheet.
+            let same_book = l.book == book || self.ds.iter().any(|d| d.name == name);
+            same_book.then(|| ColumnRef {
+                book: l.book.clone(),
+                sheet: l.sheet.clone(),
+                column: column.to_string(),
+            })
+        });
+        match (at, labels) {
+            (Some(at), Some(labels)) => Some(Categories::AtValues { at, labels }),
+            _ => {
+                self.warn(
+                    r.offset,
+                    gname,
+                    "tick labels from a tick-indexed dataset whose columns are not found; the values are labelled",
                 );
                 None
             }
@@ -740,6 +957,18 @@ impl Decoder<'_> {
                 title_rects[k] = Some(rect);
             }
         }
+        (x.line, x.opposite) = axis_lines(&layer.axis_params[0], x.side);
+        (y.line, y.opposite) = axis_lines(&layer.axis_params[1], y.side);
+        x.format.decimals = label_decimals(&layer.axis_params[0], x.side);
+        y.format.decimals = label_decimals(&layer.axis_params[1], y.side);
+        for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
+            axis.categories = self.tick_dataset(
+                &layer.axis_params[k],
+                axis.side,
+                texts.user_ticks[k].as_deref(),
+                gname,
+            );
+        }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
         x.factor = self.factor(&texts, xo, gname);
@@ -828,11 +1057,22 @@ impl Decoder<'_> {
                 continue;
             }
             let Some(kind) = plot_kind(ty) else {
-                self.warn(
-                    c.header.offset,
-                    gname,
-                    format!("plot kind {ty} has no model equivalent; plot not decoded"),
-                );
+                // Colour-mapped plots (liborigin's curve types): their colour levels live in a
+                // tag-coded block (palette name, level values, RGB per level) not decoded yet.
+                let what = match ty {
+                    220 => Some("matrix image"),
+                    226 => Some("contour of a matrix"),
+                    243 => Some("contour from XYZ columns"),
+                    236 | 237 => Some("colour-mapped surface"),
+                    _ => None,
+                };
+                let msg = match what {
+                    Some(w) => {
+                        format!("{w} (curve type {ty}) not drawn: its colour map is not decoded")
+                    }
+                    None => format!("plot kind {ty} has no model equivalent; plot not decoded"),
+                };
+                self.warn(c.header.offset, gname, msg);
                 continue;
             };
             let Some(y_ref) = self.column_ref(yid) else {
@@ -1029,7 +1269,12 @@ impl Decoder<'_> {
         // Interior 1 to 7 (open, dot, hollow, plus, x, minus, pipe) leave the symbol unfilled,
         // as in LabPlot's importer; 0 is solid, 8 to 11 half filled.
         let symbol_hollow = matches!(ch.u8(0x18)?, 1..=7);
-        let style_code = ch.u8(0x12)?;
+        // A box chart's outline style is not at 0x12: 5004700 Figure4C stores 255 there.
+        let style_code = if kind == PlotKind::Box {
+            0
+        } else {
+            ch.u8(0x12)?
+        };
         let dash = match dash_pattern(style_code) {
             Some(units) => {
                 // Origin's dashes grow with the line; a hairline keeps them visible.
@@ -1061,12 +1306,34 @@ impl Decoder<'_> {
         } else {
             None
         };
+        // A box chart takes the symbol colour too: `11234499__Figure_3_ALL_Parameters.opju`
+        // Graph1 stores 0x13, 1, 1, 0 at 0x132 for its grey, red, red and black boxes, and
+        // red (1) at 0x16A for all four.
         let raw = match (kind, symbol_colour) {
-            (PlotKind::Scatter, Some(c)) if !(c[3] == 0xFF && c[0] == 0xF7) => Some(c),
+            (PlotKind::Scatter | PlotKind::Box, Some(c)) if !(c[3] == 0xFF && c[0] == 0xF7) => {
+                Some(c)
+            }
             _ => line_colour,
+        };
+        // Column, bar and box fill: an RGB colour at 0xC2 (`19818494__Hydrogenolysis-PG_Data.opju`
+        // Pd_Mo_160C_190C stores 24 35 72 01, 00 83 cc 01, b1 bd 00 01 for its navy, blue and
+        // olive stacks, the colours of Origin's thumbnail). Other encodings keep the plot colour.
+        let fill = if matches!(
+            kind,
+            PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn | PlotKind::Box
+        ) && ch.len() >= 0xC6
+        {
+            match colour(ch.bytes(0xC2, 4)?) {
+                Colour::Rgb(c) => Some(c),
+                Colour::Unresolved(_) => None,
+            }
+        } else {
+            None
         };
         let color = match raw.map(colour) {
             Some(Colour::Rgb(c)) => c,
+            // An automatic outline of a filled column or box: the fill stands for the plot.
+            Some(Colour::Unresolved(_)) if fill.is_some() => fill.unwrap_or_default(),
             Some(Colour::Unresolved(why)) => {
                 self.warn(
                     off,
@@ -1084,15 +1351,53 @@ impl Decoder<'_> {
                 Rgba::default()
             }
         };
+        let code = ch.u8(0x11)?;
+        let lined = matches!(kind, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area);
+        let connect = if !lined {
+            Connect::Straight
+        } else {
+            connect_of(code).unwrap_or_else(|| {
+                self.warn(
+                    off,
+                    gname,
+                    format!("line connection {code} not known; straight lines drawn"),
+                );
+                Connect::Straight
+            })
+        };
         Ok(PlotStyle {
+            fill,
             color,
             line_width,
             symbol,
             symbol_size,
             symbol_hollow,
             dash,
+            connect,
         })
     }
+}
+
+/// Origin's line connection (curve header 0x11, liborigin's `GraphCurve::LineConnect`). The
+/// corpus stores 1 in 6 714 line and line-symbol plots, 8 (B-spline) in 154, 9 (spline) in 6,
+/// 13 (step, horizontal centre) in 3, 2 in 3, 15 (Bezier) in 1 and 0 (no line) in 8 line-symbol
+/// plots. Proof of 8: the plots of `10715905__FigureS6.opju` Graph1 store 8 and Origin's
+/// thumbnail draws them as smooth curves, the 20 series bending past x = 0.05.
+fn connect_of(code: u8) -> Option<Connect> {
+    Some(match code {
+        0 => Connect::NoLine,
+        1 => Connect::Straight,
+        2 => Connect::Segments2,
+        3 => Connect::Segments3,
+        8 => Connect::BSpline,
+        9 => Connect::Spline,
+        11 => Connect::StepHorizontal,
+        12 => Connect::StepVertical,
+        13 => Connect::StepHorizontalCenter,
+        14 => Connect::StepVerticalCenter,
+        15 => Connect::Bezier,
+        _ => return None,
+    })
 }
 
 /// Origin's line styles (curve header 0x12; liborigin's `GraphCurve::LineStyle`, LabPlot maps
@@ -1208,6 +1513,32 @@ mod break_tests {
         );
         assert_eq!(t, "\\l(1) %(1)\r\n\\l(2, Size: 10 ) %(2,@LG)\r\n");
         assert_eq!(lost, ["2"]);
+    }
+
+    #[test]
+    fn label_variables_of_vertical_lines() {
+        use super::{format_value, substitute_values, vertical_line_x};
+        let lines = vec![
+            ("vline4".to_string(), 309.0),
+            ("vline5".to_string(), 313.801_358),
+        ];
+        let (t, u) = substitute_values("$(vline5.x, x) eV", &lines);
+        assert_eq!((t.as_str(), u.len()), ("313.8 eV", 0));
+        let (t, _) = substitute_values("$(vline4.x, x).0 eV", &lines);
+        assert_eq!(t, "309.0 eV");
+        let (t, u) = substitute_values("$(other.x, x) a $(vline5.x, %q) $(", &lines);
+        assert_eq!(t, "$(other.x, x) a $(vline5.x, %q) $(");
+        assert_eq!(u, ["$(other.x, x)", "$(vline5.x, %q)"]);
+        assert_eq!(format_value(312.806_451, "*2").as_deref(), Some("310"));
+        assert_eq!(format_value(312.806_451, ".2").as_deref(), Some("312.81"));
+        assert_eq!(format_value(1.0, "*999").as_deref(), Some("1"));
+        let mut b1 = vec![0u8; 0x40];
+        b1[0x20..0x28].copy_from_slice(&312.5f64.to_le_bytes());
+        b1[0x28..0x30].copy_from_slice(&312.5f64.to_le_bytes());
+        assert_eq!(vertical_line_x(&b1), Some(312.5));
+        assert_eq!(vertical_line_x(&b1[..0x2F]), None);
+        b1[0x28..0x30].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert_eq!(vertical_line_x(&b1), None);
     }
 
     #[test]

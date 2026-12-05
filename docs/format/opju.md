@@ -319,14 +319,17 @@ tree, not read).
 **Text x columns.** A plot whose x column holds text (`C20`, `C25`, ... in
 `24713672__C-Yield.opju` Graph1) is categorical in Origin: the plot runs over the row numbers
 and the texts label the ticks. The plot gets `x` none (row numbers 1, 2, 3, the stored x axis
-range of `15300633` Figure5, 1.1 to 6.9, holds exactly rows 2 to 6, the bars Origin draws); the
-tick texts are not drawn, and a warning says so. A text error column has its bars left out.
-After both, all 1 106 public graphs lay out (1 051 before).
+range of `15300633` Figure5, 1.1 to 6.9, holds exactly rows 2 to 6, the bars Origin draws) and
+the axis gets the column as `Categories::Column`; tick `k` shows row `k`. Texts that read as
+numbers stay names: the five bars over `1.5 3 5 7 10` of `19818494` BET_DeltaS stand evenly
+spaced in the thumbnail. A text error column has its bars left out. A Text & Numeric column
+plots its numbers and treats text and empty cells as missing, with a warning naming the count
+(206 such warnings over the public corpus, e.g. `14919799` FigS11 `[Raw2]Sheet1!B`, 1 cell).
 
 ## Legends
 
 A legend names plots per layer by curve record, from 1, the records the model leaves out (plot
-kinds 206 box, 213 stacked column, 226, 232, 243) included; `\l(L.n)` names plot `n` of layer
+kinds 226, 232, 243; 206 box and 213 stacked column are in the model) included; `\l(L.n)` names plot `n` of layer
 `L`. `\l(p,i)` is point `i` of plot `p`, not layer and plot: `15300633` Graph8 has one layer
 of two plots and names `\l(1,3)` to `\l(2,6)`, rows 3 to 6 of its x categories, and Graph9
 names rows 10 to 13, the 1.2 V block of the same sheet; the thumbnail colours the entries per
@@ -336,6 +339,45 @@ Origin keeps in the text but does not draw: `13879849__ABDA_8.6.24.opju` Graph4 
 entries for 17 plots and stores an 18th; `10056580__..._truncated_and_fit.opju` Graph2 has a
 layer with no curve at all and 24 entries), and the rest name a plot of a kind the model does
 not hold. None names a plot under a different numbering.
+
+A legend line `%(n)` with no option shows the column's comments (first line), else its long
+name, else its short name: `15275780` jCOvsE shows "Area del electrodo", the comment, where the
+long name differs (also `14016517` Graph3, `13959907` Graph21). `@LG` is long name, else short
+name; `@LL` long name, `@LC` comments, `@LU` units, `@C` short name, `@D` dataset name. Other
+options keep the text with a warning.
+
+## Graph details checked against the thumbnails
+
+Each .opju window holds a 200 px PNG Origin drew (`tools/re/compare.sh` puts it beside ours).
+Rules proven that way, with the bytes:
+
+| What | Where | Proof |
+| --- | --- | --- |
+| Axis line shown | axis record r3 (near side) and r5 (far side), byte 0x26 != 0 | `15275780` jCOvsE: r5 0x26 = 0, no top or right line |
+| Tick direction | r3 and r5 byte 0x25: bits 4-5 major, bits 6-7 minor; 0 none, 1 in, 2 out, 3 both | `15275780` ticks out, `14919799` in |
+| Fixed decimals | label record r2 or r4: 0x25 bit 0x80 set, then the low nibble of 0x26 | `17948755__ALD` y: b0 42, "0.00"; `15300633` Graph8: 00 41, "100" (count kept, not set) |
+| Small values | written as decimals down to 1e-5 | `15275780` labels in steps of 0.00005 |
+| Tick-indexed labels | label record 0x1F = 0x16, u16 0x23 the label dataset; positions from the dataset named in block 1 of the `_X?UserTicks` annotation | `19055200` Graph1 top axis: labels 1 .. 21 from `Fraction`, at column L |
+| Vertical line objects | annotation kind 0x32, block 1 double at 0x20 (x); `$(name.x, fmt)` resolves to it, format `x` = 4 significant digits | `13959907` Fig6b: "313.8 eV" |
+| Line connection | curve header 0x11: 0 none, 1 straight, 2 / 3 segments, 8 B-spline, 9 spline, 11 to 14 steps, 15 Bezier | `10715905` FigureS6 stores 8 and Origin's curves bend smoothly |
+| Box chart | curve type 206; colour at 0x132 (symbol colour), fill at 0xC2 | `11234499` Figure_3 Graph1: grey, red, red, black boxes at 1 .. 4 named after the columns |
+| Stacked column | curve type 213; fill RGB at 0xC2 (byte 3 = 1) | `19818494` Pd_Mo_160C_190C: navy, blue, olive stacks, totals 70, 61, 46 |
+
+Box whiskers are drawn at 1.5 IQR (the legend of `17853876` Graph1 says "Range within 1.5IQR");
+where a file stores another rule is not found. Box charts drawn as bars or points in Origin
+(`17948755__ALD` Graph1, `19549171` Fig6a, `22106814` Graph9) keep the box. Origin also stores
+each box's percentiles 1, 2.5, 5, 10, 25, 50, 75, 90, 95, 97.5, 99 and their values in the
+curve's extra record.
+
+Not found in the file: the decimal separator (neither the version line nor the global header
+holds it; an Origin machine setting, so labels use a point), per-text font families (block 1
+bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans texts and differ in some serif
+ones, but `22643708` figure4c1 draws a serif x title with zeros there), the row range of a plot
+(the `15300633` Graph8 thumbnail is older than the data), the colour map of contour and image
+plots (types 220, 226, 243: a tag-coded block 3 with the palette name, `Thermometer.pal` in
+`22643708`, and RGB per level), and the dark page of three thumbnails (`14016517` Fig8a and
+Fig8b, `14919799` Graph5), which Origin drew in its dark mode: the stored colours are black on
+white.
 
 ## Axis breaks and loose columns
 

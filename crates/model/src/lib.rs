@@ -188,7 +188,7 @@ pub enum AxisSide {
     Right,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Axis {
     pub from: f64,
     pub to: f64,
@@ -218,6 +218,101 @@ pub struct Axis {
     pub title_offset: Option<f64>,
     pub label_size: f64,
     pub breaks: Vec<AxisBreak>,
+    /// The axis line on the axis's own side and its tick marks.
+    pub line: AxisLine,
+    /// The side of the frame opposite the axis: its line and tick marks (never labels). Origin
+    /// often hides it, leaving only the left and bottom axes.
+    pub opposite: AxisLine,
+    /// Tick labels that are names instead of numbers (Origin's categorical axis): the tick at
+    /// `1, 2, 3, ...` shows the first, second, third name. `None` labels the values.
+    pub categories: Option<Categories>,
+    /// How tick label numbers are written.
+    pub format: NumberFormat,
+}
+
+impl Default for Axis {
+    fn default() -> Self {
+        Axis {
+            from: 0.0,
+            to: 0.0,
+            scale: Scale::default(),
+            side: AxisSide::default(),
+            position: AxisPosition::default(),
+            factor: None,
+            tick_labels_hidden: false,
+            major_step: None,
+            minor_count: 0,
+            title: String::new(),
+            title_size: 0.0,
+            title_offset: None,
+            label_size: 0.0,
+            breaks: Vec::new(),
+            line: AxisLine::default(),
+            opposite: AxisLine {
+                shown: true,
+                major: TickDir::None,
+                minor: TickDir::None,
+            },
+            categories: None,
+            format: NumberFormat::default(),
+        }
+    }
+}
+
+/// Which way tick marks point from the axis line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TickDir {
+    /// Away from the frame.
+    #[default]
+    Out,
+    /// Into the frame.
+    In,
+    /// Across the line, both ways.
+    Both,
+    /// No tick marks.
+    None,
+}
+
+/// An axis line on one side of the layer frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AxisLine {
+    /// The line and its ticks are drawn.
+    pub shown: bool,
+    pub major: TickDir,
+    pub minor: TickDir,
+}
+
+impl Default for AxisLine {
+    fn default() -> Self {
+        AxisLine {
+            shown: true,
+            major: TickDir::Out,
+            minor: TickDir::Out,
+        }
+    }
+}
+
+/// Where the names of a categorical axis come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Categories {
+    /// The texts of a column, row by row (a text x column).
+    Column(ColumnRef),
+    /// Names given directly (a box chart names each box after its column).
+    Names(Vec<String>),
+    /// Ticks at the values of column `at`, each labelled with the cell of `labels` in the same
+    /// row (Origin's tick-indexed dataset: fraction numbers over the elution volumes where the
+    /// fractions start).
+    AtValues { at: ColumnRef, labels: ColumnRef },
+}
+
+/// How the numbers of tick labels are written. The default writes as many decimals as the
+/// ticks need, with a decimal point.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NumberFormat {
+    /// Digits after the decimal separator; `None` chooses them from the tick step.
+    pub decimals: Option<u8>,
+    /// The decimal separator is a comma (`0,05`), as the author's Origin wrote it.
+    pub decimal_comma: bool,
 }
 
 /// Where an axis line is drawn across the layer frame.
@@ -250,6 +345,12 @@ pub enum PlotKind {
     Column,
     Bar,
     Area,
+    /// Box chart (Origin curve type 206): one box per plot, from the plot's y values, at
+    /// position 1, 2, 3 ... of the layer's box plots; the x axis names them.
+    Box,
+    /// Stacked column (curve type 213): the plot's columns stand on those of the stacked
+    /// plots before it in the layer.
+    StackedColumn,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -316,13 +417,46 @@ pub struct PlotStyle {
     pub symbol_hollow: bool,
     /// Dash pattern in points; empty is solid.
     pub dash: Vec<f64>,
+    /// How the line runs from point to point.
+    pub connect: Connect,
+    /// Fill of columns, bars and boxes when it differs from `color`.
+    pub fill: Option<Rgba>,
+}
+
+/// How a plot's line joins its points (Origin's "Connect" in Plot Details).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Connect {
+    /// Straight segments.
+    #[default]
+    Straight,
+    /// No line: only the symbols.
+    NoLine,
+    /// A smooth curve through every point.
+    Spline,
+    /// A smooth curve the points pull on (a cubic B-spline with the points as control points):
+    /// it passes through the first and last point only.
+    BSpline,
+    /// Cubic Bezier pieces: points 0 to 3, 3 to 6, ...; the two between are control points.
+    Bezier,
+    /// Horizontal, then vertical, to each next point.
+    StepHorizontal,
+    /// Vertical, then horizontal.
+    StepVertical,
+    /// Horizontal to the middle between two points, vertical, horizontal.
+    StepHorizontalCenter,
+    /// Vertical to the middle, horizontal, vertical.
+    StepVerticalCenter,
+    /// Separate segments from point 1 to 2, 3 to 4, ...
+    Segments2,
+    /// Separate polylines through points 1 to 3, 4 to 6, ...
+    Segments3,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextLabel {
     /// Origin rich-text escape syntax, see [`Axis::title`]. In a legend, `\l(n)` draws the
     /// line and symbol of plot `n` (counted from 1) and `%(n)` stands for that plot's name in
-    /// the legend (its column's long name, else its short name). An empty legend text lists
+    /// the legend (its column's comments, else long name, else short name). An empty legend text lists
     /// every plot.
     pub text: String,
     /// Where the text starts: the top-left corner of the text before it is rotated (for a

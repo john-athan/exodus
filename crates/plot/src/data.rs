@@ -11,8 +11,26 @@ pub trait DataSource {
         None
     }
 
+    /// The column's cells as text, for the names of a categorical axis: text cells as they
+    /// are, numbers written plainly, empty and missing cells empty. `None` for an unknown
+    /// column.
+    fn texts(&self, _column: &ColumnRef) -> Option<Vec<String>> {
+        None
+    }
+
+    /// How many cells of the column hold text (a numeric column with a header line or notes in
+    /// it); they are plotted as missing.
+    fn text_cells(&self, _column: &ColumnRef) -> usize {
+        0
+    }
+
     /// The column's units, for `%(?X)` and `%(?Y)` in labels.
     fn units(&self, _column: &ColumnRef) -> Option<String> {
+        None
+    }
+
+    /// The column's comments, which a legend shows before its long name.
+    fn comments(&self, _column: &ColumnRef) -> Option<String> {
         None
     }
 }
@@ -74,6 +92,38 @@ impl DataSource for ProjectData<'_> {
         }
     }
 
+    fn texts(&self, column: &ColumnRef) -> Option<Vec<String>> {
+        let num = |v: f64| {
+            if ordinate_model::is_missing(v) || !v.is_finite() {
+                String::new()
+            } else {
+                format!("{v}")
+            }
+        };
+        Some(match &self.find(column)?.data {
+            ColumnData::Numeric(v) => v.iter().map(|&v| num(v)).collect(),
+            ColumnData::Text(v) => v.clone(),
+            ColumnData::Mixed(cells) => cells
+                .iter()
+                .map(|c| match c {
+                    Cell::Number(v) => num(*v),
+                    Cell::Text(t) => t.clone(),
+                    Cell::Empty => String::new(),
+                })
+                .collect(),
+        })
+    }
+
+    fn text_cells(&self, column: &ColumnRef) -> usize {
+        match self.find(column).map(|c| &c.data) {
+            Some(ColumnData::Mixed(cells)) => cells
+                .iter()
+                .filter(|c| matches!(c, Cell::Text(t) if !t.is_empty()))
+                .count(),
+            _ => 0,
+        }
+    }
+
     fn label(&self, column: &ColumnRef) -> Option<String> {
         let c = self.find(column)?;
         (!c.long_name.is_empty()).then(|| c.long_name.clone())
@@ -82,5 +132,10 @@ impl DataSource for ProjectData<'_> {
     fn units(&self, column: &ColumnRef) -> Option<String> {
         let c = self.find(column)?;
         (!c.units.is_empty()).then(|| c.units.clone())
+    }
+
+    fn comments(&self, column: &ColumnRef) -> Option<String> {
+        let c = self.find(column)?;
+        (!c.comments.is_empty()).then(|| c.comments.clone())
     }
 }

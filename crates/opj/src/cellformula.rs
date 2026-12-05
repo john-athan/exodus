@@ -21,7 +21,8 @@
 
 use crate::decode::Warning;
 use ordinate_model::{
-    Cell, ColumnData, ColumnRef, Folder, Graph, MISSING, Project, Window, Workbook,
+    Categories, Cell, ColumnData, ColumnRef, Folder, Graph, MISSING, PlotKind, Project, Window,
+    Workbook,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -607,8 +608,11 @@ fn graphs<'a>(f: &'a mut Folder, out: &mut Vec<&'a mut Graph>) {
 }
 
 /// A text column as a plot's x is a categorical axis in Origin: the plot runs over the row
-/// numbers 1, 2, 3 and the texts label the ticks. The plot gets the row numbers (`x` none);
-/// the tick labels are not drawn, and a warning says so. A text column as an error column
+/// numbers 1, 2, 3 and the texts label the ticks. The plot gets the row numbers (`x` none) and
+/// the axis the plot's x runs along (the layer's y axis for horizontal bars) gets the column as
+/// its categories, from the first such plot of the layer. Texts that read as numbers stay
+/// names: the five bars of `19818494__Hydrogenolysis-PG_Data.opju` BET_DeltaS over the texts
+/// `1.5 3 5 7 10` stand evenly spaced in Origin's thumbnail. A text column as an error column
 /// has no error values: the error bars are left out with a warning.
 fn text_columns_in_plots(project: &mut Project, warnings: &mut Vec<Warning>) {
     let mut text = HashSet::new();
@@ -620,6 +624,7 @@ fn text_columns_in_plots(project: &mut Project, warnings: &mut Vec<Warning>) {
     graphs(&mut project.root, &mut gs);
     for g in gs {
         for (li, l) in g.layers.iter_mut().enumerate() {
+            let (x_axis, y_axis) = (&mut l.x, &mut l.y);
             for (pi, p) in l.plots.iter_mut().enumerate() {
                 let mut say = |what: String| {
                     warnings.push(Warning {
@@ -629,10 +634,19 @@ fn text_columns_in_plots(project: &mut Project, warnings: &mut Vec<Warning>) {
                     });
                 };
                 if let Some(x) = p.x.take_if(|x| text.contains(x)) {
-                    say(format!(
-                        "x column [{}]{}!{} holds text: plotted against row numbers, its texts are not drawn as tick labels",
-                        x.book, x.sheet, x.column
-                    ));
+                    let axis = if p.kind == PlotKind::Bar {
+                        &mut *y_axis
+                    } else {
+                        &mut *x_axis
+                    };
+                    match &axis.categories {
+                        None => axis.categories = Some(Categories::Column(x)),
+                        Some(Categories::Column(c)) if *c == x => {}
+                        Some(_) => say(format!(
+                            "x column [{}]{}!{} holds text: plotted against row numbers; the axis is labelled by another plot's names",
+                            x.book, x.sheet, x.column
+                        )),
+                    }
                 }
                 for e in [&mut p.x_error, &mut p.y_error] {
                     if let Some(x) = e.take_if(|x| text.contains(x)) {

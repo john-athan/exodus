@@ -343,6 +343,27 @@ fn with_labels(values: &[f64]) -> Vec<Tick> {
         .collect()
 }
 
+/// Labels with a fixed number of decimals and the separator of `format`; labels in scientific
+/// form keep their mantissa as it is.
+pub fn format_labels(ticks: &mut [Tick], scale_by: f64, format: &ordinate_model::NumberFormat) {
+    for t in ticks.iter_mut() {
+        if let Some(d) = format.decimals
+            && t.label.exponent.is_none()
+        {
+            let d = usize::from(d.min(15));
+            let v = round_sig(t.value / scale_by);
+            let mut s = format!("{v:.d$}");
+            if s.starts_with('-') && s.chars().all(|c| matches!(c, '-' | '0' | '.')) {
+                s.remove(0);
+            }
+            t.label.text = fix_minus(&s);
+        }
+        if format.decimal_comma {
+            t.label.text = t.label.text.replace('.', ",");
+        }
+    }
+}
+
 fn decimals(v: f64) -> usize {
     let s = format!("{v}");
     s.split_once('.').map_or(0, |(_, frac)| frac.len())
@@ -354,7 +375,9 @@ fn fix_minus(s: &str) -> String {
 
 /// Labels for a set of tick values: one fixed number of decimals for the whole set (`0.0 0.5
 /// 1.0`), scientific (`1.5×10⁻⁹`, mantissa and exponent) when any value is 1e6 or more or
-/// any nonzero value is below 1e-3. Zero is `0`, never `-0`.
+/// any nonzero value is below 1e-5. Zero is `0`, never `-0`. Origin writes small steps as
+/// decimals: `-0.00005 0 0.00005 ... 0.00065` on the y axis of
+/// `15275780__23_11_21_Exp_3_CO_Ead_400mV.opju` jCOvsE.
 pub fn auto_labels(values: &[f64]) -> Vec<TickLabel> {
     let vals: Vec<f64> = values.iter().map(|&v| round_sig(v)).collect();
     let amax = vals.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
@@ -362,7 +385,7 @@ pub fn auto_labels(values: &[f64]) -> Vec<TickLabel> {
         .iter()
         .filter(|v| **v != 0.0)
         .fold(f64::INFINITY, |m, v| m.min(v.abs()));
-    if amax >= 1e6 || amin < 1e-3 {
+    if amax >= 1e6 || amin < 1e-5 {
         return vals
             .iter()
             .map(|&v| {
