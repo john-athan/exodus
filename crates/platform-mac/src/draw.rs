@@ -1,28 +1,98 @@
 //! Draws a `Scene` into a CoreGraphics context.
 
 use crate::Error;
-use crate::app::{Fonts, Frame, Size};
-use crate::ffi::Context;
+use crate::app::{Fonts, Frame, Layer, Size};
+use crate::ffi::{Bitmap, CgImage, Context};
 use crate::text::draw_text;
 use ordinate_scene::{Item, PathCommand, Point, Rect, Scene, Stroke};
+use std::collections::HashMap;
+use std::ops::Range;
 
 /// Draws `scene` into a context whose user space is already in points with y pointing down and
 /// the origin at the top-left. `bounds` is the area the background covers.
 pub(crate) fn draw_items(scene: &Scene, ctx: &Context<'_>, bounds: Size) -> Result<(), Error> {
-    draw_with(scene, &|_| Fonts::Document, ctx, bounds)
+    draw_with(scene, &|_| Fonts::Document, &[], None, ctx, bounds)
 }
 
 /// Draws `frame` as [`draw_items`] does, with each item's text in the fonts the frame names.
 pub(crate) fn draw_frame(frame: &Frame, ctx: &Context<'_>, bounds: Size) -> Result<(), Error> {
-    draw_with(&frame.scene, &|i| frame.fonts_of(i), ctx, bounds)
+    draw_with(&frame.scene, &|i| frame.fonts_of(i), &[], None, ctx, bounds)
 }
+
+/// Draws `frame` as [`draw_frame`] does, with the parts `layers` names drawn into or from the
+/// bitmaps in `cache`. Keys this frame does not name leave the cache afterwards.
+pub(crate) fn draw_frame_layers(
+    frame: &Frame,
+    layers: &[Layer],
+    cache: &mut LayerCache,
+    ctx: &Context<'_>,
+    bounds: Size,
+) -> Result<(), Error> {
+    let result = draw_with(
+        &frame.scene,
+        &|i| frame.fonts_of(i),
+        layers,
+        Some(&mut *cache),
+        ctx,
+        bounds,
+    );
+    cache
+        .kept
+        .retain(|k, _| layers.iter().any(|l| l.key() == *k));
+    result
+}
+
+/// Bitmaps a window keeps between frames, by key: see [`Layer`].
+#[derive(Default)]
+pub struct LayerCache {
+    kept: HashMap<u64, Kept>,
+}
+
+impl LayerCache {
+    pub fn new() -> LayerCache {
+        LayerCache::default()
+    }
+    /// Whether a bitmap is kept under `key`.
+    pub fn contains(&self, key: u64) -> bool {
+        self.kept.contains_key(&key)
+    }
+    /// How many bitmaps are kept.
+    pub fn len(&self) -> usize {
+        self.kept.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_empty()
+    }
+}
+
+impl std::fmt::Debug for LayerCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut keys: Vec<_> = self.kept.keys().collect();
+        keys.sort();
+        f.debug_struct("LayerCache").field("keys", &keys).finish()
+    }
+}
+
+struct Kept {
+    image: CgImage,
+    /// Where the bitmap sat in the scene when it was kept, snapped out to whole pixels.
+    rect: Rect,
+}
+
+/// The largest side of a kept bitmap, in pixels (as for offscreen renders).
+const MAX_SIDE: f64 = 16384.0;
 
 fn draw_with(
     scene: &Scene,
     fonts: &dyn Fn(usize) -> Fonts,
+    layers: &[Layer],
+    cache: Option<&mut LayerCache>,
     ctx: &Context<'_>,
     bounds: Size,
 ) -> Result<(), Error> {
+    let mut none = LayerCache::default();
+    let cache = cache.unwrap_or(&mut none);
+    check_layers(scene, layers, cache)?;
     if let Some(bg) = scene.background {
         ctx.save();
         ctx.set_fill(bg);
@@ -35,7 +105,7 @@ fn draw_with(
         ctx.restore();
     }
     let mut depth = 0_usize;
-    let result = run_items(scene, fonts, ctx, &mut depth);
+    let result = run_layers(scene, fonts, layers, cache, ctx, &mut depth);
     let unbalanced = depth > 0;
     for _ in 0..depth {
         ctx.restore();
@@ -47,55 +117,212 @@ fn draw_with(
     Ok(())
 }
 
-fn run_items(
+fn finite_rect(r: &Rect) -> bool {
+    [r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite())
+}
+
+/// Refuses layers that cannot be drawn as asked, before anything is drawn.
+fn check_layers(scene: &Scene, layers: &[Layer], cache: &LayerCache) -> Result<(), Error> {
+    let n = scene.items.len();
+    let mut keeps: Vec<&Range<usize>> = Vec::new();
+    for l in layers {
+        match l {
+            Layer::Keep { items, clip, .. } => {
+                if items.start > items.end || items.end > n {
+                    return Err(Error::InvalidLayer("kept items outside the scene"));
+                }
+                if !finite_rect(clip) {
+                    return Err(Error::NonFinite("layer clip"));
+                }
+                keeps.push(items);
+            }
+            Layer::Reuse { key, at, clip, map } => {
+                if *at > n {
+                    return Err(Error::InvalidLayer("reused layer drawn past the scene"));
+                }
+                if !finite_rect(clip)
+                    || ![map.sx, map.sy, map.dx, map.dy]
+                        .iter()
+                        .all(|v| v.is_finite())
+                {
+                    return Err(Error::NonFinite("layer clip or mapping"));
+                }
+                let kept_now = layers
+                    .iter()
+                    .any(|o| matches!(o, Layer::Keep { key: k, items, .. } if k == key && items.end <= *at));
+                if !cache.contains(*key) && !kept_now {
+                    return Err(Error::InvalidLayer("reused a layer that is not kept"));
+                }
+            }
+        }
+    }
+    keeps.sort_by_key(|r| (r.start, r.end));
+    if keeps.windows(2).any(|w| w[0].end > w[1].start) {
+        return Err(Error::InvalidLayer("kept item ranges overlap"));
+    }
+    Ok(())
+}
+
+fn run_layers(
     scene: &Scene,
+    fonts: &dyn Fn(usize) -> Fonts,
+    layers: &[Layer],
+    cache: &mut LayerCache,
+    ctx: &Context<'_>,
+    depth: &mut usize,
+) -> Result<(), Error> {
+    let n = scene.items.len();
+    let mut i = 0;
+    loop {
+        for l in layers {
+            if let Layer::Reuse { key, at, clip, map } = l
+                && *at == i
+                && let Some(kept) = cache.kept.get(key)
+            {
+                ctx.save();
+                ctx.clip_rect(*clip);
+                ctx.translate(map.dx, map.dy);
+                ctx.scale(map.sx, map.sy);
+                ctx.draw_image(&kept.image, kept.rect);
+                ctx.restore();
+            }
+        }
+        let keep = layers.iter().find_map(|l| match l {
+            Layer::Keep { key, items, clip } if items.start == i && items.end > i => {
+                Some((*key, items.clone(), *clip))
+            }
+            _ => None,
+        });
+        if let Some((key, items, clip)) = keep {
+            match capture(scene, items.clone(), clip, fonts, ctx)? {
+                Some(kept) => {
+                    ctx.save();
+                    ctx.clip_rect(clip);
+                    ctx.draw_image(&kept.image, kept.rect);
+                    ctx.restore();
+                    cache.kept.insert(key, kept);
+                }
+                None => {
+                    cache.kept.remove(&key);
+                }
+            }
+            i = items.end;
+            continue;
+        }
+        if i == n {
+            return Ok(());
+        }
+        draw_item(scene, i, fonts, ctx, depth)?;
+        i += 1;
+    }
+}
+
+/// Draws `items` of `scene` into a new bitmap that covers `clip` at the context's pixel density.
+/// `None` when the clip covers no whole pixel.
+fn capture(
+    scene: &Scene,
+    items: Range<usize>,
+    clip: Rect,
+    fonts: &dyn Fn(usize) -> Fonts,
+    ctx: &Context<'_>,
+) -> Result<Option<Kept>, Error> {
+    let s = ctx.device_scale();
+    // Snap out to whole device pixels so the bitmap lands on the pixel grid.
+    let x0 = (clip.x * s).floor();
+    let y0 = (clip.y * s).floor();
+    let x1 = ((clip.x + clip.width) * s).ceil();
+    let y1 = ((clip.y + clip.height) * s).ceil();
+    let (w, h) = (x1 - x0, y1 - y0);
+    if !(s.is_finite() && s > 0.0) || w < 1.0 || h < 1.0 {
+        return Ok(None);
+    }
+    if w > MAX_SIDE || h > MAX_SIDE {
+        return Err(Error::InvalidSize {
+            width: clip.width,
+            height: clip.height,
+            scale: s,
+        });
+    }
+    let bitmap = Bitmap::new(w as usize, h as usize)?;
+    let b = bitmap.context();
+    b.translate(0.0, h);
+    b.scale(s, -s);
+    b.translate(-x0 / s, -y0 / s);
+    let mut depth = 0_usize;
+    let mut result = Ok(());
+    for i in items {
+        result = draw_item(scene, i, fonts, &b, &mut depth);
+        if result.is_err() {
+            break;
+        }
+    }
+    let unbalanced = depth > 0;
+    for _ in 0..depth {
+        b.restore();
+    }
+    result?;
+    if unbalanced {
+        return Err(Error::UnbalancedClip);
+    }
+    Ok(Some(Kept {
+        image: bitmap.image()?,
+        rect: Rect {
+            x: x0 / s,
+            y: y0 / s,
+            width: w / s,
+            height: h / s,
+        },
+    }))
+}
+
+fn draw_item(
+    scene: &Scene,
+    i: usize,
     fonts: &dyn Fn(usize) -> Fonts,
     ctx: &Context<'_>,
     depth: &mut usize,
 ) -> Result<(), Error> {
-    for (i, item) in scene.items.iter().enumerate() {
-        match item {
-            Item::Path {
-                commands,
-                stroke,
-                fill,
-            } => {
-                check_path(commands)?;
-                ctx.save();
-                if let Some(color) = fill {
-                    ctx.set_fill(*color);
-                    build_path(ctx, commands);
-                    ctx.fill_path();
-                }
-                if let Some(stroke) = stroke {
-                    apply_stroke(ctx, stroke);
-                    build_path(ctx, commands);
-                    ctx.stroke_path();
-                }
-                ctx.restore();
+    match &scene.items[i] {
+        Item::Path {
+            commands,
+            stroke,
+            fill,
+        } => {
+            check_path(commands)?;
+            ctx.save();
+            if let Some(color) = fill {
+                ctx.set_fill(*color);
+                build_path(ctx, commands);
+                ctx.fill_path();
             }
-            Item::Text {
-                at,
-                runs,
-                h,
-                v,
-                rotation,
-            } => draw_text(ctx, *at, runs, *h, *v, *rotation, fonts(i))?,
-            Item::PushClip(r) => {
-                if ![r.x, r.y, r.width, r.height].iter().all(|n| n.is_finite()) {
-                    return Err(Error::NonFinite("clip rectangle"));
-                }
-                ctx.save();
-                *depth += 1;
-                ctx.clip_rect(*r);
+            if let Some(stroke) = stroke {
+                apply_stroke(ctx, stroke);
+                build_path(ctx, commands);
+                ctx.stroke_path();
             }
-            Item::PopClip => {
-                if *depth == 0 {
-                    return Err(Error::UnbalancedClip);
-                }
-                ctx.restore();
-                *depth -= 1;
+            ctx.restore();
+        }
+        Item::Text {
+            at,
+            runs,
+            h,
+            v,
+            rotation,
+        } => draw_text(ctx, *at, runs, *h, *v, *rotation, fonts(i))?,
+        Item::PushClip(r) => {
+            if !finite_rect(r) {
+                return Err(Error::NonFinite("clip rectangle"));
             }
+            ctx.save();
+            *depth += 1;
+            ctx.clip_rect(*r);
+        }
+        Item::PopClip => {
+            if *depth == 0 {
+                return Err(Error::UnbalancedClip);
+            }
+            ctx.restore();
+            *depth -= 1;
         }
     }
     Ok(())

@@ -1,5 +1,5 @@
 //! Hand-written bindings to the Objective-C runtime, AppKit, CoreGraphics, CoreText,
-//! CoreFoundation and ImageIO. This is the only module of the workspace with `unsafe`. Everything
+//! CoreFoundation, QuartzCore and ImageIO. This is the only module of the workspace with `unsafe`. Everything
 //! it exports is a safe function or type; each unsafe block says why it holds.
 
 #![allow(
@@ -93,6 +93,13 @@ unsafe extern "C" {
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     static NSPasteboardURLReadingFileURLsOnlyKey: Id;
+    static NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification: Id;
+}
+
+// CACurrentMediaTime: the clock display link timestamps are read on.
+#[link(name = "QuartzCore", kind = "framework")]
+unsafe extern "C" {
+    fn CACurrentMediaTime() -> f64;
 }
 
 // UTType, for the open panel's file types.
@@ -100,7 +107,9 @@ unsafe extern "C" {
 unsafe extern "C" {}
 
 #[link(name = "Foundation", kind = "framework")]
-unsafe extern "C" {}
+unsafe extern "C" {
+    static NSRunLoopCommonModes: Id;
+}
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -180,6 +189,8 @@ unsafe extern "C" {
     fn CGContextFillRect(ctx: *mut c_void, rect: CGRect);
     fn CGContextSetTextMatrix(ctx: *mut c_void, t: CGAffineTransform);
     fn CGContextSetTextPosition(ctx: *mut c_void, x: f64, y: f64);
+    fn CGContextDrawImage(ctx: *mut c_void, rect: CGRect, image: *const c_void);
+    fn CGContextGetUserSpaceToDeviceSpaceTransform(ctx: *mut c_void) -> CGAffineTransform;
 }
 
 #[link(name = "CoreText", kind = "framework")]
@@ -396,7 +407,33 @@ impl Context<'_> {
     pub fn set_text_position(&self, x: f64, y: f64) {
         unsafe { CGContextSetTextPosition(self.raw, x, y) }
     }
+    /// Device pixels per user-space unit: the larger of the two axis scales of the current
+    /// transform (2 on a Retina window in points).
+    pub fn device_scale(&self) -> f64 {
+        // SAFETY: a plain query on a live context.
+        let t = unsafe { CGContextGetUserSpaceToDeviceSpaceTransform(self.raw) };
+        t.a.hypot(t.b).max(t.c.hypot(t.d))
+    }
+    /// Draws `image` upright into `r`, in a user space whose y axis points down.
+    pub fn draw_image(&self, image: &CgImage, r: Rect) {
+        self.save();
+        self.translate(r.x, r.y + r.height);
+        self.scale(1.0, -1.0);
+        let at = CGRect {
+            origin: CGPoint { x: 0.0, y: 0.0 },
+            size: CGSize {
+                width: r.width,
+                height: r.height,
+            },
+        };
+        // SAFETY: the context and the image are live for the call.
+        unsafe { CGContextDrawImage(self.raw, at, image.0.ptr()) }
+        self.restore();
+    }
 }
+
+/// An immutable CGImage, released on drop.
+pub struct CgImage(Cf);
 
 fn unit(c: Color) -> (f64, f64, f64, f64) {
     (
@@ -471,12 +508,18 @@ impl Bitmap {
         Ok(out)
     }
 
-    pub fn png(&self) -> Result<Vec<u8>, Error> {
+    /// The pixels as an image that no longer depends on this bitmap (copy on write).
+    pub fn image(&self) -> Result<CgImage, Error> {
         // SAFETY: `ctx` is live; the call returns a new image that shares or copies the pixels.
-        let image = Cf::own(
+        Cf::own(
             unsafe { CGBitmapContextCreateImage(self.ctx.mut_ptr()) },
             "CGBitmapContextCreateImage",
-        )?;
+        )
+        .map(CgImage)
+    }
+
+    pub fn png(&self) -> Result<Vec<u8>, Error> {
+        let image = self.image()?.0;
         // SAFETY: a mutable CFData with default allocator and unlimited capacity.
         let data = Cf::own(
             unsafe { CFDataCreateMutable(ptr::null(), 0) }.cast_const(),
@@ -780,6 +823,12 @@ pub trait Host {
     fn menu_state(&mut self, action: Action) -> MenuState;
     fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed;
     fn text_field(&mut self) -> Option<Rect>;
+    /// Whether the window wants display frames now. Asked after every event, menu action,
+    /// frame tick and draw; the clock runs while this answers true and stops when it does not.
+    fn animating(&self) -> bool;
+    /// One display frame: `now` is when it will reach the screen, in seconds of
+    /// [`media_time`]. Returns whether the window should redraw.
+    fn advance(&mut self, now: f64) -> bool;
 }
 
 /// Makes the window for a document, or says why it cannot.
@@ -819,6 +868,24 @@ struct Win {
     path: Option<PathBuf>,
     host: Box<dyn Host>,
     marked: Option<Marked>,
+    clock: Clock,
+}
+
+/// The frame clock of a window. Made on the first request and kept, paused, while idle: a
+/// paused display link and an invalidated timer deliver no callbacks.
+#[derive(Clone, Copy)]
+enum Clock {
+    None,
+    /// `NSView.displayLink(target:selector:)` (macOS 14 and later): fires once per refresh of
+    /// the screen the view is on, follows the window across screens, and stamps each frame
+    /// with the time it will be shown. Retained by us; it retains the view until invalidated.
+    Link {
+        link: Id,
+        running: bool,
+    },
+    /// macOS 13 has no view display link: a 60 Hz timer on the main run loop, retained by us
+    /// while it runs; null when stopped.
+    Timer(Id),
 }
 
 thread_local! {
@@ -853,6 +920,190 @@ fn redraw(view: Id) {
 fn dispatch(view: Id, event: Event) {
     if with_win(view, |w| w.host.event(event)) == Some(true) {
         redraw(view);
+    }
+    sync_clock(view);
+}
+
+/// Seconds on the display clock (`CACurrentMediaTime`, the host's monotonic time). Display
+/// link timestamps are on this clock, so an animation started from an event at `media_time()`
+/// and drawn at a frame's timestamp is measured in one time base.
+pub fn media_time() -> f64 {
+    // SAFETY: a plain clock read with no arguments.
+    unsafe { CACurrentMediaTime() }
+}
+
+const TIMER_INTERVAL: f64 = 1.0 / 60.0;
+
+/// Starts or pauses the window's clock to match what its host wants. Does nothing when the
+/// state already matches, so it is cheap to call after every callback.
+fn sync_clock(view: Id) {
+    let Some((want, clock)) = with_win(view, |w| (w.host.animating(), w.clock)) else {
+        return;
+    };
+    let next = match (want, clock) {
+        (true, Clock::None) => start_clock(view),
+        (true, Clock::Timer(t)) if t.is_null() => start_timer(view),
+        (
+            true,
+            Clock::Link {
+                link,
+                running: false,
+            },
+        ) => {
+            // SAFETY: `link` is our retained CADisplayLink; `paused` is a BOOL property.
+            unsafe { msg!((), link, "setPaused:", bool => false) };
+            Clock::Link {
+                link,
+                running: true,
+            }
+        }
+        (
+            false,
+            Clock::Link {
+                link,
+                running: true,
+            },
+        ) => {
+            // SAFETY: as above.
+            unsafe { msg!((), link, "setPaused:", bool => true) };
+            Clock::Link {
+                link,
+                running: false,
+            }
+        }
+        (false, Clock::Timer(t)) if !t.is_null() => {
+            // SAFETY: `t` is our retained, scheduled timer; invalidate removes it from the run
+            // loop, after which our count is the last one.
+            unsafe {
+                msg!((), t, "invalidate");
+                msg!((), t, "release");
+            }
+            Clock::Timer(ptr::null_mut())
+        }
+        _ => return,
+    };
+    with_win(view, |w| w.clock = next);
+}
+
+/// Adds `obj` (a display link or timer) to the main run loop in the common modes, so frames
+/// keep coming while a menu is open or the window is being resized.
+fn add_to_main_loop(obj: Id) {
+    // SAFETY: `obj` answers addToRunLoop:forMode: (CADisplayLink) or is an NSTimer, added
+    // through the run loop's addTimer:forMode:; the mode is Foundation's constant string.
+    unsafe {
+        let run_loop = msg!(Id, class("NSRunLoop\0"), "mainRunLoop");
+        if msg!(bool, obj, "respondsToSelector:", Sel => sel("addToRunLoop:forMode:\0")) {
+            msg!((), obj, "addToRunLoop:forMode:", Id => run_loop, Id => NSRunLoopCommonModes);
+        } else {
+            msg!((), run_loop, "addTimer:forMode:", Id => obj, Id => NSRunLoopCommonModes);
+        }
+    }
+}
+
+fn start_clock(view: Id) -> Clock {
+    // SAFETY: `view` is our live NSView; respondsToSelector: is NSObject's.
+    let has_link = unsafe {
+        msg!(bool, view, "respondsToSelector:", Sel => sel("displayLinkWithTarget:selector:\0"))
+    };
+    if !has_link {
+        return start_timer(view);
+    }
+    // SAFETY: macOS 14 and later; the method returns an autoreleased CADisplayLink that calls
+    // `ordinateFrame:` on the view, which the view class defines. We retain it.
+    let link = unsafe {
+        let link = msg!(
+            Id,
+            view,
+            "displayLinkWithTarget:selector:",
+            Id => view,
+            Sel => sel("ordinateFrame:\0")
+        );
+        if link.is_null() {
+            return start_timer(view);
+        }
+        msg!(Id, link, "retain")
+    };
+    add_to_main_loop(link);
+    Clock::Link {
+        link,
+        running: true,
+    }
+}
+
+fn start_timer(view: Id) -> Clock {
+    // SAFETY: the unscheduled timer retains its target (the view) and is retained once by us;
+    // it calls `ordinateFrame:` with itself as the argument.
+    let timer = unsafe {
+        let t = msg!(
+            Id,
+            class("NSTimer\0"),
+            "timerWithTimeInterval:target:selector:userInfo:repeats:",
+            f64 => TIMER_INTERVAL,
+            Id => view,
+            Sel => sel("ordinateFrame:\0"),
+            Id => ptr::null_mut(),
+            bool => true
+        );
+        if t.is_null() {
+            return Clock::None;
+        }
+        msg!(Id, t, "retain")
+    };
+    add_to_main_loop(timer);
+    Clock::Timer(timer)
+}
+
+/// Stops the clock for good; the window is closing. Breaks the link's and timer's hold on the
+/// view.
+fn end_clock(clock: Clock) {
+    let obj = match clock {
+        Clock::Link { link, .. } => link,
+        Clock::Timer(t) => t,
+        Clock::None => return,
+    };
+    if obj.is_null() {
+        return;
+    }
+    // SAFETY: `obj` is our retained display link or timer; both answer invalidate.
+    unsafe {
+        msg!((), obj, "invalidate");
+        msg!((), obj, "release");
+    }
+}
+
+/// One tick of a window's clock: the display link (its frame's target time) or the timer.
+extern "C" fn frame_tick(this: Id, _sel: Sel, sender: Id) {
+    // SAFETY: `sender` is the CADisplayLink or NSTimer that called; only a display link answers
+    // targetTimestamp (a CFTimeInterval on the CACurrentMediaTime clock).
+    let now = unsafe {
+        if msg!(bool, sender, "respondsToSelector:", Sel => sel("targetTimestamp\0")) {
+            msg!(f64, sender, "targetTimestamp")
+        } else {
+            media_time() + TIMER_INTERVAL
+        }
+    };
+    if with_win(this, |w| w.host.advance(now)) == Some(true) {
+        redraw(this);
+    }
+    sync_clock(this);
+}
+
+/// The system's Reduce Motion setting (Accessibility > Display).
+pub fn reduce_motion() -> bool {
+    // SAFETY: NSWorkspace's shared instance answers this BOOL property on every supported
+    // macOS.
+    unsafe {
+        let ws = msg!(Id, class("NSWorkspace\0"), "sharedWorkspace");
+        msg!(bool, ws, "accessibilityDisplayShouldReduceMotion")
+    }
+}
+
+/// The accessibility display options changed: every window hears the Reduce Motion setting.
+extern "C" fn display_options_changed(_this: Id, _sel: Sel, _note: Id) {
+    let on = reduce_motion();
+    let views: Vec<Id> = WINDOWS.with(|w| w.borrow().iter().map(|x| x.view).collect());
+    for v in views {
+        dispatch(v, Event::ReduceMotionChanged(on));
     }
 }
 
@@ -1219,6 +1470,7 @@ extern "C" fn draw_rect(this: Id, _sel: Sel, _dirty: CGRect) {
         return;
     }
     with_win(this, |w| w.host.draw(&Context::borrowed(cg), size));
+    sync_clock(this);
 }
 
 // -- menus -------------------------------------------------------------------------------------
@@ -1283,6 +1535,7 @@ extern "C" fn menu_action(this: Id, selector: Sel, _sender: Id) {
     if done.redraw == Redraw::Yes {
         redraw(this);
     }
+    sync_clock(this);
     if done.close_window {
         // SAFETY: `this` is our view; its window answers performClose:, which may close it
         // after this callback returns.
@@ -1735,6 +1988,7 @@ extern "C" fn window_will_close(_this: Id, _sel: Sel, note: Id) {
             msg!((), win.window, "setDelegate:", Id => ptr::null_mut());
             msg!(Id, win.window, "autorelease");
         }
+        end_clock(win.clock);
         drop(win.host);
     }
 }
@@ -1744,6 +1998,7 @@ extern "C" fn window_will_close(_this: Id, _sel: Sel, note: Id) {
 fn make_view_class() -> Class {
     let (cls, fresh) = subclass("NSView\0", "OrdinateView\0");
     if fresh {
+        add_method!(cls, "ordinateFrame:", "v@:@", frame_tick, EvFn);
         add_method!(
             cls,
             "drawRect:",
@@ -1972,6 +2227,13 @@ fn make_delegate_class() -> Class {
         add_method!(cls, "ordinateOpen:", "v@:@", open_action, EvFn);
         add_method!(cls, "ordinateOpenRecent:", "v@:@", open_recent, EvFn);
         add_method!(cls, "menuNeedsUpdate:", "v@:@", menu_needs_update, EvFn);
+        add_method!(
+            cls,
+            "ordinateDisplayOptionsChanged:",
+            "v@:@",
+            display_options_changed,
+            EvFn
+        );
         // SAFETY: the class is fully set up.
         unsafe { objc_registerClassPair(cls) };
     }
@@ -2091,9 +2353,11 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> 
             path,
             host,
             marked: None,
+            clock: Clock::None,
         })
     });
     dispatch(view, Event::AppearanceChanged(appearance_of(view)));
+    dispatch(view, Event::ReduceMotionChanged(reduce_motion()));
     dispatch(view, Event::Resize(view_size(view)));
     // SAFETY: `window` is live; a nil sender is allowed.
     unsafe { msg!((), window, "makeKeyAndOrderFront:", Id => ptr::null_mut()) };
@@ -2121,6 +2385,18 @@ pub fn run(
         DELEGATE.with(|d| d.set(delegate));
         build_menus(app, &launch.name, delegate)?;
         msg!((), app, "setDelegate:", Id => delegate);
+        // Reduce Motion is announced on the workspace's own notification centre.
+        let ws = msg!(Id, class("NSWorkspace\0"), "sharedWorkspace");
+        let center = msg!(Id, ws, "notificationCenter");
+        msg!(
+            (),
+            center,
+            "addObserver:selector:name:object:",
+            Id => delegate,
+            Sel => sel("ordinateDisplayOptionsChanged:\0"),
+            Id => NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+            Id => ptr::null_mut()
+        );
         pool
     };
     LAUNCH.with(|l| *l.borrow_mut() = Some(launch));

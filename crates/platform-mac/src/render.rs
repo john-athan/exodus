@@ -1,8 +1,8 @@
 //! Offscreen rendering: a scene into pixels or a PNG, with no window and no screen.
 
 use crate::Error;
-use crate::app::{Frame, Size};
-use crate::draw::{draw_frame, draw_items};
+use crate::app::{Frame, Layer, Size};
+use crate::draw::{LayerCache, draw_frame, draw_frame_layers, draw_items};
 use crate::ffi::Bitmap;
 use ordinate_scene::Scene;
 
@@ -94,4 +94,24 @@ pub fn render_frame_png(frame: &Frame, scale: f64) -> Result<Vec<u8>, Error> {
         draw_frame(frame, ctx, size)
     })?
     .png()
+}
+
+/// Renders a window frame as a window draws it, with the parts `layers` names drawn into or from
+/// the bitmaps in `cache`, and returns the pixels. Call it frame after frame with the same cache
+/// to see what a window shows during a transition.
+pub fn render_layers_rgba(
+    frame: &Frame,
+    layers: &[Layer],
+    cache: &mut LayerCache,
+    scale: f64,
+) -> Result<Image, Error> {
+    let cache = std::cell::RefCell::new(cache);
+    let bitmap = render_with(&frame.scene, scale, &|_, ctx, size| {
+        draw_frame_layers(frame, layers, &mut cache.borrow_mut(), ctx, size)
+    })?;
+    Ok(Image {
+        width: bitmap.width,
+        height: bitmap.height,
+        rgba: bitmap.pixels()?,
+    })
 }

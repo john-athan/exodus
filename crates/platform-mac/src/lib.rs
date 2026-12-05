@@ -19,11 +19,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use app::{
-    Action, App, Appearance, Cursor, Event, Fonts, Frame, MenuState, Modifiers, MouseButton,
-    Performed, Redraw, Size,
+    Action, App, Appearance, Cursor, Event, Fonts, Frame, Layer, Mapping, MenuState, Modifiers,
+    MouseButton, Performed, Redraw, Size,
 };
+pub use draw::LayerCache;
+pub use ffi::{media_time, reduce_motion};
 pub use menu::menu_outline;
-pub use render::{Image, render_frame_png, render_png, render_rgba};
+pub use render::{Image, render_frame_png, render_layers_rgba, render_png, render_rgba};
 pub use text::CoreTextMetrics;
 
 #[derive(Debug)]
@@ -36,6 +38,9 @@ pub enum Error {
     UnbalancedClip,
     /// A system call returned null or failed.
     Platform(&'static str),
+    /// A [`Layer`] that cannot be drawn as asked: ranges outside the scene or overlapping, or a
+    /// reuse of a key nothing kept.
+    InvalidLayer(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -52,6 +57,7 @@ impl fmt::Display for Error {
             Error::NonFinite(what) => write!(f, "{what} is not a finite number"),
             Error::UnbalancedClip => write!(f, "PushClip and PopClip do not match"),
             Error::Platform(call) => write!(f, "system call failed: {call}"),
+            Error::InvalidLayer(why) => write!(f, "invalid layer: {why}"),
         }
     }
 }
@@ -61,6 +67,7 @@ impl std::error::Error for Error {}
 struct Adapter {
     app: Box<dyn App>,
     cursor: Cursor,
+    layers: LayerCache,
 }
 
 impl Adapter {
@@ -68,6 +75,7 @@ impl Adapter {
         Adapter {
             app,
             cursor: Cursor::Arrow,
+            layers: LayerCache::new(),
         }
     }
 
@@ -89,11 +97,12 @@ impl ffi::Host for Adapter {
     }
     fn draw(&mut self, ctx: &ffi::Context<'_>, size: Size) {
         let frame = self.app.frame(size);
+        let layers = self.app.layers();
         // AppKit's context is y up and in points; flip once so the scene's y runs down.
         ctx.save();
         ctx.translate(0.0, size.height);
         ctx.scale(1.0, -1.0);
-        if let Err(e) = draw::draw_frame(&frame, ctx, size) {
+        if let Err(e) = draw::draw_frame_layers(&frame, &layers, &mut self.layers, ctx, size) {
             eprintln!("ordinate: cannot draw scene: {e}");
         }
         ctx.restore();
@@ -113,6 +122,12 @@ impl ffi::Host for Adapter {
     }
     fn text_field(&mut self) -> Option<ordinate_scene::Rect> {
         self.app.text_field()
+    }
+    fn animating(&self) -> bool {
+        self.app.animating()
+    }
+    fn advance(&mut self, now: f64) -> bool {
+        self.app.advance(now) == Redraw::Yes
     }
 }
 

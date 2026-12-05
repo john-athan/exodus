@@ -1,7 +1,7 @@
 //! The platform-neutral side of the crate: what an application implements and what it is told.
 //! No AppKit type appears here, so a Windows or Linux platform crate can offer the same trait.
 
-use ordinate_scene::{Point, Scene};
+use ordinate_scene::{Point, Rect, Scene};
 use std::ops::Range;
 
 /// A size in points.
@@ -97,6 +97,9 @@ pub enum Event {
     /// The drawing area changed size.
     Resize(Size),
     AppearanceChanged(Appearance),
+    /// The system's Reduce Motion setting: sent once when the window opens and again whenever
+    /// it changes. While true, things should arrive at once instead of moving there.
+    ReduceMotionChanged(bool),
 }
 
 /// The pointer's shape. The window shows what [`App::cursor`] answers after each event.
@@ -153,6 +156,61 @@ impl Frame {
 pub enum Redraw {
     Yes,
     No,
+}
+
+/// Maps a kept bitmap onto the scene: a point `p` of it is drawn at
+/// `(p.x * sx + dx, p.y * sy + dy)`, in scene points. Axis-aligned on purpose: a change of an
+/// axis range moves and stretches the plot along each axis and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mapping {
+    pub sx: f64,
+    pub sy: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+impl Mapping {
+    pub const IDENTITY: Mapping = Mapping {
+        sx: 1.0,
+        sy: 1.0,
+        dx: 0.0,
+        dy: 0.0,
+    };
+}
+
+/// A part of a frame drawn into or from a bitmap the window keeps between frames. A heavy plot
+/// is kept once, sharp, and while its axis range glides the kept bitmap is drawn stretched
+/// instead of laying the plot out again for every frame; the frame after the glide draws it
+/// sharp again.
+///
+/// A key stays kept while every frame names it (in either form); a frame that does not name it
+/// lets it go. Ranges are item indices of the frame's scene, in increasing order and not
+/// overlapping; clips pushed inside a range must be popped inside it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Layer {
+    /// Draws `items` into a bitmap covering `clip` at the window's pixel density, keeps it under
+    /// `key` (replacing what was kept), and draws the bitmap in the items' place.
+    Keep {
+        key: u64,
+        items: Range<usize>,
+        clip: Rect,
+    },
+    /// Draws the bitmap kept under `key` through `map`, clipped to `clip`, just before item `at`
+    /// (the scene's item count draws it last). The frame need not contain the kept items.
+    Reuse {
+        key: u64,
+        at: usize,
+        clip: Rect,
+        map: Mapping,
+    },
+}
+
+impl Layer {
+    pub fn key(&self) -> u64 {
+        match self {
+            Layer::Keep { key, .. } | Layer::Reuse { key, .. } => *key,
+        }
+    }
 }
 
 /// What a menu item asks of the window it acts on. The menu bar is native; what the items do
@@ -254,7 +312,25 @@ pub trait App {
     /// While a text field has the keyboard: where its caret (or the text being composed)
     /// sits, in scene coordinates. Keys then go through the system's input methods and arrive
     /// as [`Event::Text`] and [`Event::Compose`]; the candidate window opens below this box.
-    fn text_field(&mut self) -> Option<ordinate_scene::Rect> {
+    fn text_field(&mut self) -> Option<Rect> {
         None
+    }
+    /// Whether something on screen is still on its way to where it belongs. While this answers
+    /// true the window calls [`App::advance`] once per display refresh; when it answers false
+    /// the clock stops and costs nothing until it answers true again. Asked after every event,
+    /// menu action, frame tick and draw.
+    fn animating(&self) -> bool {
+        false
+    }
+    /// One display frame while [`App::animating`]: `now` is the time this frame reaches the
+    /// screen, in seconds of [`media_time`](crate::media_time). Animations are measured on it,
+    /// not on the wall clock.
+    fn advance(&mut self, _now: f64) -> Redraw {
+        Redraw::No
+    }
+    /// Which parts of the frame just made are drawn into or from kept bitmaps. Asked right
+    /// after every [`App::frame`].
+    fn layers(&mut self) -> Vec<Layer> {
+        Vec::new()
     }
 }

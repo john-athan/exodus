@@ -46,6 +46,8 @@ mod layout;
 mod layoutfile;
 #[cfg(target_os = "macos")]
 mod menus;
+#[allow(dead_code)]
+mod motion;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod numfmt;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
