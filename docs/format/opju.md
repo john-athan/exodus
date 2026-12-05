@@ -368,17 +368,29 @@ Rules proven that way, with the bytes:
 | Line connection | curve header 0x11: 0 none, 1 straight, 2 / 3 segments, 8 B-spline, 9 spline, 11 to 14 steps, 15 Bezier | `10715905` FigureS6 stores 8 and Origin's curves bend smoothly |
 | Box chart | curve type 206; colour at 0x132 (symbol colour), fill at 0xC2 | `11234499` Figure_3 Graph1: grey, red, red, black boxes at 1 .. 4 named after the columns |
 | Stacked column | curve type 213; fill RGB at 0xC2 (byte 3 = 1) | `19818494` Pd_Mo_160C_190C: navy, blue, olive stacks, totals 70, 61, 46 |
+| Tick label display | label record r2 or r4 byte 0x25 bits 4 to 6: 0 decimal, 1 scientific, 2 engineering, 3 decimal with thousands commas; 4 and 5 seen, not known (warned, drawn decimal). A log axis in decimal writes each decade with its own decimals | `19055200` Graph16 layer 1: 1, "10^0" to "10^4"; `21496582__Fig._3h` Graph14: "60.0k"; `20995634__Fig2` Graph2: "-250,000"; `18551232` Graph2: "5.0x10^-3" |
+| Symbol size | the size (curve header u16 0x19, /500) is the square's side and the circle's diameter; triangles, diamond, pentagon, hexagon and star are inscribed in the circle of radius size/sqrt(2) around that square | `21966320__ProteinDenat` Graph8 and Graph9 legends, measured at 0.518 px/pt |
+| Line and arrow objects | annotation kind 0x22 (kind 0x32 is a vertical or horizontal line); header 0x28 low nibble: 0 frame, 1 page, 2 axis scales; block 1 (120 bytes) f64 0x20 and 0x28 begin and end x, 0x40 and 0x48 begin and end y (axis values, or fractions of the frame or page from the top-left); byte 0x12 the dash style, u16 0x13 the width x 500; header 0x33 the colour; heads u32 0x60 (begin) and 0x6C (end): 0 none, 1 filled, 3 open, 7 bar, then width and length x 500 | `22937353` Graph33: `Line21` (frame) 0.4876 to 0.8616 of the frame lands on its header rectangle 415 to 596; `Line2` (page) 0.3724 to 0.8096 of the 709 unit page on 264 to 574; `22106814` Graph24 bars, `22643708` figure4a filled heads |
+| Rectangle and ellipse objects | annotation kind 0x21 (0x31 the integration range of the peak tools); block 1 (130 bytes) byte 0x00 the shape (0 rectangle, 2 ellipse), u16 0x05 the border width x 500, byte 0x08 the dash style, 0x42 the fill colour (`fc ff ff ff` none); header 0x33 the border colour (`fc` none); the place is the header rectangle | `13959907` Graph21: light yellow range behind the data; `19342723` Graph4: filled circles and squares as the legend's markers |
+| Text escapes | `\c<n>(...)` indexed colour n - 1 (counted from 1: `19055200` SizeintPOPC `\c2` red, `\c4` blue; zero, negative or larger indices keep the colour); `\f:Name(...)` a font, its family (serif, sans, mono) kept; `\q(...)` LaTeX; `\sep:N` and `\z(N)` layout only, drawn as nothing | `22643708` figure4a serif titles; `22106814` Graph24 legend lines `\sep:-20`; `13959907` Graph21 `\z(0)\z(12)` buttons |
 
 Box whiskers are drawn at 1.5 IQR (the legend of `17853876` Graph1 says "Range within 1.5IQR");
 where a file stores another rule is not found. Box charts drawn as bars or points in Origin
-(`17948755__ALD` Graph1, `19549171` Fig6a, `22106814` Graph9) keep the box. Origin also stores
+(`17948755__ALD` Graph1, `19549171` Fig6a, `22106814` Graph9, `22937353` Graph28 and Graph33,
+`10056580` Graph21) keep the box, and the data points Origin draws over a box (`11234499`
+Figure_3 Graph1, `15110945` Sn2_histogram, `17853876` Graph1) are not drawn: across eight
+labelled graphs no byte or bit of the 519-byte curve header separates box only, box and data,
+data only and bar; the bytes that differ (0x2B to 0x2E, 0x1E2, 0x1E3) differ between graphs of
+one kind too. Curve header byte 0x142 is 1 only in the data-only charts of `22937353` and 0x196
+only in the bar charts of `15300633` and `19549171`, one author each, so neither is proof. Origin also stores
 each box's percentiles 1, 2.5, 5, 10, 25, 50, 75, 90, 95, 97.5, 99 and their values in the
 curve's extra record.
 
 Not found in the file: the decimal separator (neither the version line nor the global header
-holds it; an Origin machine setting, so labels use a point), per-text font families (block 1
-bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans texts and differ in some serif
-ones, but `22643708` figure4c1 draws a serif x title with zeros there), the row range of a plot
+holds it; an Origin machine setting, so labels use a point), per-text font families other than
+by `\f:Name(...)` (block 1 bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans
+texts and differ in some serif ones, but `22643708` figure4c1 draws a serif x title with zeros
+there), the row range of a plot
 (the `15300633` Graph8 thumbnail is older than the data), the colour map of contour and image
 plots (types 220, 226, 243: a tag-coded block 3 with the palette name, `Thermometer.pal` in
 `22643708`, and RGB per level), and the dark page of three thumbnails (`14016517` Fig8a and
@@ -412,7 +424,7 @@ proof for each rule (counts over the 138 public `.opju` files, `tests/write.rs`)
 | Dataset header | rows u32 at 0x19; first and last used row u32 at 0x1D and 0x21 | first and last follow one of three rules per column: first and last cell with a value (30 129 of 31 158 item blobs), first and last non-empty cell, or the whole column; the writer keeps the rule the column had, and a range it cannot explain stays as it was |
 | Worksheet layer header | sheet rows u32 at 0x52; column count u16 at 0x2B and again at 0x151 | the count matches the stored columns in 2 666 of 2 766 sheets; the writer adds or deletes a column only where both match |
 | Worksheet column | dataset id u16 at 0x04 (1-based place in the dataset list), designation at 0x11, short name at 0x12 | as read; graph curves name datasets by the same id (y at 0x04, x at 0x23) |
-| Column label | raw record holding token-coded text `long \r\n units \r\n comments \0`, then more bytes or `@${` sigils kept as they were | 26 655 labels re-encode to Origin's bytes |
+| Column label | raw record holding token-coded text `long \r\n units \r\n comments \0`, then more bytes or `@${` sigils kept as they were | 33 931 raw curve data records (labels) re-encode to Origin's bytes |
 
 **Encoders.** `crates/opj/src/encode.rs` follows Origin's own choices: token records reproduce
 all 32 992 dataset headers and 38 749 column headers byte for byte; value blobs (codec 05)
@@ -428,10 +440,17 @@ DFCM chosen only when its residue is smaller.
 **Forms the writer uses, each one Origin wrote:** a token record for every header; the data
 record with length and checksum where the original had one (also where it had the `22`
 placeholder), `00` where it had none; four `00` extras for a new dataset (10 529 datasets have
-them) and `00` storage and extra for a new column (11 074 columns have them); a label of literal
-tokens only, of at most 127 bytes, so that this crate's reader reads it back: `label_block` in
-`opju_project.rs` reads the first token as a length instead of expanding the tokens, which misreads the
-1 301 corpus labels that hold a run of 3 equal bytes or more than 127 bytes.
+them) and `00` storage and extra for a new column (11 074 columns have them); a label token-coded
+as Origin codes it (all 33 931 raw curve data records of the corpus re-encode to Origin's bytes).
+
+**Labels read as tokens since 2026-12-05.** `label_block` in `opju_project.rs` used to read the
+first token as a length, which cut a label at its first run of 3 equal bytes and at 127 bytes:
+774 of 32 955 corpus columns now read another long name, units or comments (235 long names, 304
+units, 144 comments, the rest several at once), all of them longer: `mu = 0.` is
+`mu = 0.000000` (fit tables), `2.` is `2.00001666666667` (`21819240__Raman_data.opju`, 262
+columns), `[Cr(` is `[Cr(III)]` (`14919799__2025_02_25_Cr_Paper_Iwamatsu_Figures_Final.opju`).
+Origin's own worksheet thumbnail of `EukMDSinDLS` (`19055200__All_Other_Data_All_Other_Figures_.opju`)
+shows column D's long name as `WM164 DD...`: the new reading `WM164 DDDG`, not the old `WM164 `.
 
 **Not written:** columns in codec 04, complex and computed layouts, cell formulas, text in a
 file with the search index (how Origin rebuilds it is not known), a dataset that is not the last

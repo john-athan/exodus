@@ -19,7 +19,7 @@ use crate::error::Result;
 use crate::framing::OpjFraming;
 use crate::opju::Opju;
 use crate::opju_strings;
-use crate::opju_tree::{AnnotationNode, FolderNode, Rec, Tree};
+use crate::opju_tree::{self, AnnotationNode, FolderNode, Frame, Rec, Tree};
 use crate::records::{
     AnnotationRec, Block2, CurveRec, DatasetRec, FolderRec, LayerRec, LeafRec, NoteRec, Parameter,
     Record, RecordFile, TreeRec, WindowRec,
@@ -50,13 +50,15 @@ fn empty(offset: usize) -> Record {
 }
 
 /// A worksheet column's label block without the varint length in front of it.
+/// A worksheet column's label record holds token-coded text (`long\r\nunits\r\ncomments\0`
+/// and what follows). Reading the first token as a length, as before, cut every label at its
+/// first run of three equal bytes and at 127 bytes: 774 labels of the corpus read wrong
+/// (`11181663__LocakThickness.opju`: `mu = 0.000000` read as `mu = 0.`).
 fn label_block(r: &Rec) -> Record {
     let p = &r.payload;
-    let payload = match blob::varint(p, 0) {
-        Some((n, q)) if usize::try_from(n).is_ok_and(|n| q + n <= p.len()) => {
-            p[q..q + n as usize].to_vec()
-        }
-        _ => p.clone(),
+    let payload = match r.frame {
+        Frame::Empty => Vec::new(),
+        _ => opju_tree::tokens(p, r.offset).unwrap_or_else(|_| p.clone()),
     };
     Record {
         offset: r.offset,

@@ -58,9 +58,9 @@ const PLOT_X: usize = 0x23;
 const DS_NAME_LEN: usize = 25;
 /// The end trailer of a file with a search index: this magic, an absolute offset, a length.
 const INDEX_MAGIC: [u8; 8] = [0xDE, 0xFA, 0xBE, 0xFA, 0xDE, 0xFA, 0xBE, 0xFA];
-/// A label longer than this is refused: the project reader takes a label's first token as its
-/// length, which holds for one literal run of at most 127 bytes.
-const MAX_LABEL: usize = 127;
+/// A label longer than this is refused (the walker expands a record to at most 64 MiB; no
+/// label needs a megabyte).
+const MAX_LABEL: usize = 1 << 20;
 
 fn refuse(msg: impl Into<String>) -> Error {
     Error::new(0, ErrorKind::Edit(msg.into()))
@@ -974,7 +974,7 @@ impl ProjectEdit {
         }
         if opju && bytes.len() > MAX_LABEL {
             return Err(refuse(format!(
-                "label of {} bytes; the project reader reads labels of at most {MAX_LABEL}",
+                "label of {} bytes; at most {MAX_LABEL} are written",
                 bytes.len()
             )));
         }
@@ -2038,7 +2038,8 @@ enum Item {
     Token(Vec<u8>),
     /// A raw record of this payload; empty is the record `00`.
     Raw(Vec<u8>),
-    /// A label record: raw framing around literal tokens of the text; empty is `00`.
+    /// A label record: raw framing around the token-coded text (as Origin codes it); empty
+    /// is `00`.
     Label(Vec<u8>),
     /// Value blob bytes, unframed.
     Blob(Vec<u8>),
@@ -2050,7 +2051,7 @@ impl Item {
             Item::Token(p) => out.extend(encode::token_record(p)),
             Item::Raw(p) => out.extend(encode::raw_record(p)),
             Item::Label(p) if p.is_empty() => out.push(0),
-            Item::Label(p) => out.extend(encode::raw_record(&encode::literal_tokens(p))),
+            Item::Label(p) => out.extend(encode::raw_record(&encode::tokens(p))),
             Item::Blob(b) => out.extend_from_slice(b),
         }
     }
@@ -2060,7 +2061,7 @@ impl Item {
         match self {
             Item::Token(p) | Item::Raw(p) | Item::Blob(p) => Cow::Borrowed(p),
             Item::Label(p) if p.is_empty() => Cow::Borrowed(&[]),
-            Item::Label(p) => Cow::Owned(encode::literal_tokens(p)),
+            Item::Label(p) => Cow::Owned(encode::tokens(p)),
         }
     }
 }

@@ -655,6 +655,15 @@ fn encoders_reproduce_origin_bytes() {
         for w in &t.windows {
             for l in &w.layers {
                 for cu in &l.curves {
+                    let d = &cu.data;
+                    if d.frame == ordinate_opj::opju_tree::Frame::Raw {
+                        let text = ordinate_opj::opju_tree::tokens(&d.payload, d.offset).unwrap();
+                        if b[d.offset..d.end] == encode::raw_record(&encode::tokens(&text))[..] {
+                            *c.entry("column label record reproduced").or_default() += 1;
+                        } else {
+                            *c.entry("column label record differs").or_default() += 1;
+                        }
+                    }
                     let h = &cu.header;
                     if b[h.offset..h.end] == encode::token_record(&h.payload)[..] {
                         *c.entry("column header record reproduced").or_default() += 1;
@@ -680,6 +689,7 @@ fn encoders_reproduce_origin_bytes() {
     );
     assert_eq!(c.get("dataset header record differs"), None);
     assert_eq!(c.get("column header record differs"), None);
+    assert_eq!(c.get("column label record differs"), None);
 }
 
 // Proof e: crafted edge cases, on two small corpus files (one of each format).
@@ -831,11 +841,14 @@ fn utf8_text_cells_and_labels_in_opju() {
 }
 
 #[test]
-fn labels_the_reader_cannot_read_back_are_refused() {
+fn labels_that_cannot_be_stored_are_refused() {
     let Some(b) = base(OPJU_BASE) else { return };
     let (r, _) = placed(&b)[0].clone();
     let mut e = ProjectEdit::open(b).unwrap();
-    assert!(e.set_label(&r, Some(&"x".repeat(200)), None, None).is_err());
+    assert!(
+        e.set_label(&r, Some(&"x".repeat(2 << 20)), None, None)
+            .is_err()
+    );
     assert!(e.set_label(&r, Some("a\0b"), None, None).is_err());
     assert!(e.set_label(&r, Some("a\nb"), None, None).is_err());
 }
@@ -1048,4 +1061,27 @@ fn string_set_columns_are_refused_and_the_others_still_edit() {
         }
     }
     assert!(refused > 0 && written > 0, "{refused} {written}");
+}
+
+#[test]
+fn long_labels_and_labels_with_runs_read_back() {
+    for b in bases() {
+        let (r, c) = placed(&b)[0].clone();
+        // runs of equal bytes (token repeats) and more than 127 bytes (several literal runs)
+        let long = format!("mu = 0.000000, {}", "Temperatur ".repeat(30));
+        let units = "1,000th";
+        edit_and_check(&b, |e| {
+            e.set_label(&r, Some(&long), Some(units), Some("xxxx    yyyy"))
+                .unwrap();
+            vec![Expect::Column(
+                r.clone(),
+                Column {
+                    long_name: long.clone(),
+                    units: units.into(),
+                    comments: "xxxx    yyyy".into(),
+                    ..c.clone()
+                },
+            )]
+        });
+    }
 }

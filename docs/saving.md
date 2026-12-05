@@ -42,7 +42,7 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 | Changing, moving or removing a cell formula or link; inserting or deleting rows in a sheet with one | Origin recomputes them from row references |
 | Text edits (labels, text cells, new columns) in a file with the search index | the index lists names and labels; how Origin rebuilds it is not known |
 | Deleting any dataset but the file's last, or one a graph plots | every dataset id after it would move |
-| Labels over 127 bytes, or with a NUL, `@${`, or a line break outside comments | this crate's reader could not read them back |
+| Labels over 1 MiB, or with a NUL, `@${`, or a line break outside comments | they could not be stored or read back as given |
 | Text the `.opj` code page (Windows-1252) or cell size cannot hold | it would come back changed |
 | Labels, designation and row edits on a column without a worksheet window | there is no column record; only its values exist |
 | More than 2^22 rows | the reader reads no more |
