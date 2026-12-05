@@ -103,6 +103,7 @@ mod tests {
             offset: 0,
             frame: Frame::Raw,
             payload,
+            end: 0,
         };
         let mut tail = vec![0u8; 24];
         tail.extend(png());

@@ -87,6 +87,7 @@ mod tests {
             offset: 0,
             frame: Frame::Raw,
             payload,
+            end: 0,
         }
     }
 

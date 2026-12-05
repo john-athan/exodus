@@ -277,6 +277,32 @@ impl Cells {
         Ok(())
     }
 
+    /// Every cell as stored: a number, a text, or an empty cell (an empty text). The model
+    /// reads an empty cell of a numeric column as the missing value; this keeps them apart, so
+    /// a writer can store each untouched cell the way it was.
+    fn stored(self) -> Result<Vec<Stored>, Skip> {
+        let text_rows: usize = self.texts.iter().map(|t| t.1).sum();
+        let need = self
+            .nums
+            .len()
+            .checked_mul(size_of::<Stored>())
+            .and_then(|n| n.checked_add(self.text_bytes))
+            .ok_or(Skip::MemoryLimit)?;
+        if need > self.budget || text_rows > self.nums.len() {
+            return Err(Skip::MemoryLimit);
+        }
+        let mut cells: Vec<Stored> = self.nums.into_iter().map(Stored::Num).collect();
+        for (at, n, s) in self.texts {
+            let c = if s.is_empty() {
+                Stored::Empty
+            } else {
+                Stored::Text(s)
+            };
+            cells[at..at + n].fill(c);
+        }
+        Ok(cells)
+    }
+
     /// Numbers only when no cell holds a text; text only when no cell holds a number.
     fn finish(self) -> Result<ColumnData, Skip> {
         if self.texts.iter().all(|t| t.2.is_empty()) {
@@ -308,6 +334,29 @@ impl Cells {
             cells[at..at + n].fill(c);
         }
         Ok(ColumnData::Mixed(cells))
+    }
+}
+
+/// One cell as the blob stores it.
+#[derive(Clone, Debug)]
+pub enum Stored {
+    /// A number (Origin's missing value included).
+    Num(f64),
+    /// A non-empty text.
+    Text(String),
+    /// An empty cell: an empty text, which the model reads as the missing value.
+    Empty,
+}
+
+/// Cells are equal when their bits are: two missing values are equal, `0.0` and `-0.0` are not.
+impl PartialEq for Stored {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Stored::Num(a), Stored::Num(b)) => a.to_bits() == b.to_bits(),
+            (Stored::Text(a), Stored::Text(b)) => a == b,
+            (Stored::Empty, Stored::Empty) => true,
+            _ => false,
+        }
     }
 }
 
@@ -406,6 +455,23 @@ pub fn blob_len(blob: &[u8], header_rows: u32, layout: Layout) -> Result<usize, 
     decode_strings(blob, header_rows, MAX_FILE_BYTES, set, layout).map(|(_, n)| n)
 }
 
+/// [`decode_as`] that keeps every cell as stored ([`Stored`]): an empty cell stays apart from
+/// a missing number. Codec 05 only; the same bounds as [`decode`].
+pub fn decode_stored(
+    blob: &[u8],
+    header_rows: u32,
+    budget: usize,
+    layout: Layout,
+) -> Result<(Vec<Stored>, usize), Skip> {
+    match blob.first() {
+        Some(0x05) => {}
+        Some(&c) => return Err(Skip::Codec(c)),
+        None => return Err(Skip::Truncated),
+    }
+    let (cells, used) = decode_cells(blob, header_rows, budget, Strings::Inline, layout)?;
+    Ok((cells.stored()?, used))
+}
+
 fn decode_strings(
     blob: &[u8],
     header_rows: u32,
@@ -413,6 +479,17 @@ fn decode_strings(
     set: Strings<'_>,
     layout: Layout,
 ) -> Result<(ColumnData, usize), Skip> {
+    let (cells, used) = decode_cells(blob, header_rows, budget, set, layout)?;
+    Ok((cells.finish()?, used))
+}
+
+fn decode_cells(
+    blob: &[u8],
+    header_rows: u32,
+    budget: usize,
+    set: Strings<'_>,
+    layout: Layout,
+) -> Result<(Cells, usize), Skip> {
     let (rows, mut pos) = varint(blob, 1).ok_or(Skip::Truncated)?;
     if rows > MAX_ROWS {
         return Err(Skip::RowsLimit(rows));
@@ -436,11 +513,11 @@ fn decode_strings(
     match layout {
         Layout::Items => {}
         Layout::Numbers | Layout::Complex if rows == 0 => {
-            return Ok((ColumnData::Numeric(Vec::new()), pos));
+            return Ok((cells, pos));
         }
         Layout::Numbers => {
             let end = runs(blob, pos, rows, 0, &mut cells, set, 1)?;
-            return Ok((cells.finish()?, end));
+            return Ok((cells, end));
         }
         Layout::Complex => {
             // read to know where the blob ends; two doubles per cell are not a column
@@ -459,7 +536,7 @@ fn decode_strings(
                 cells.text(s, 1)?;
                 pos = p;
             }
-            return Ok((cells.finish()?, pos));
+            return Ok((cells, pos));
         }
     }
     while cells.nums.len() < rows {
@@ -482,7 +559,7 @@ fn decode_strings(
     if blob.get(pos..pos + 2) != Some(&[0xCE, 0xFA][..]) {
         return Err(Skip::NoEndMarker);
     }
-    Ok((cells.finish()?, pos + 2))
+    Ok((cells, pos + 2))
 }
 
 /// One `ff ff` segment from its count field on; returns the position after it.
@@ -749,6 +826,20 @@ mod tests {
         // FPC count the remaining bytes cannot hold
         let b = vec![0x05, 0x40, 0xFF, 0xFF, 0x40, 0, 0x7F, 12];
         assert!(matches!(decode(&b, 64, MAX_FILE_BYTES), Err(Skip::Fpc(_))));
+    }
+
+    #[test]
+    fn stored_cells_are_bounded_by_the_budget() {
+        // 1000 repeated zeros: 1000 stored cells fit a budget of 1000 cells, not one less
+        let b = crate::encode::items_blob(&vec![Stored::Num(0.0); 1000]);
+        assert!(b.len() < 16, "a repeat: {b:02x?}");
+        let cell = size_of::<Stored>();
+        let (cells, used) = decode_stored(&b, 1000, 1000 * cell, Layout::Items).unwrap();
+        assert_eq!((cells.len(), used), (1000, b.len()));
+        assert_eq!(
+            decode_stored(&b, 1000, 1000 * cell - 1, Layout::Items),
+            Err(Skip::MemoryLimit)
+        );
     }
 
     #[test]

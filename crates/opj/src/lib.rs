@@ -17,6 +17,7 @@ pub mod blob;
 mod cellformula;
 pub mod codepage;
 pub mod decode;
+pub mod encode;
 pub mod error;
 mod fields;
 pub mod fpc;
@@ -29,6 +30,7 @@ mod opju_strings;
 mod opju_thumbs;
 pub mod opju_tree;
 pub mod records;
+pub mod write;
 
 pub use blob::Skip;
 pub use codepage::CodePage;
@@ -39,6 +41,7 @@ pub use opju::{Opju, OpjuColumn};
 pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, WindowState};
 pub use opju_thumbs::MAX_THUMBNAILS;
 pub use records::RecordFile;
+pub use write::ProjectEdit;
 
 use decode::{Decoder, DsKind};
 use ordinate_model::{ColumnData, ColumnRef, MISSING};

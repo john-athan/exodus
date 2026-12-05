@@ -10,10 +10,12 @@ file it was seen in.
 ```
 'CPYUA <version> <build>\n'          no '#' and no 'W64' as in .opj; version written in the writer's locale: '4.3268' or '4,3268'
 <u8 N> <N bytes preamble> '\n'       preamble holds the project description string (NUL-terminated)
-'PrvwOPJU' <u64 LE size S>           S covers 79 % (16 MB project) to 99 % (12 KB project) of the file
-  <S bytes: an .opj-style record stream, see below>
-<rest>                               offset table (pairs of u64), then <OriginStorage> XML:
-                                     analysis operations with their input and output ranges
+'PrvwOPJU' <u64 LE offset T>         T is the absolute file offset of the thumbnail table
+  <an .opj-style record stream, see below; it ends 2 bytes (00 00) before T>
+<thumbnail table at T>               u64 n, u32 0, u32 16 n, then n pairs (u64 offset, u64 length)
+<raw record>                         the storage tree with <OriginStorage> XML: analysis
+                                     operations with their input and output ranges
+[search index section]               11 files only, see "Writing"
 ```
 
 ## The record stream inside PrvwOPJU
@@ -46,7 +48,11 @@ byte; `framing.rs` reads the true rule since 2026-12-05 (`80 <varint LL>`, zero 
 (`80 54` is a raw record of 10 752 bytes, the window tail of `10056580__..._truncated_and_fit`).
 Slots that only hold raw records are read as raw: window storage, extra and tail, layer storage
 and extra, curve storage, data and extra, annotation storage and block 3, note contents,
-dataset extras. In any other slot a token or LZ4 reading that fails is retried as raw
+dataset extras. The window, layer and curve slots among them do not try the classic
+framing either: no corpus file has a classic record there, and a raw record of three bytes
+(`03 02 41 00 0a`, the column label `A`) reads as a classic head whenever a `0a` happens to
+stand where its first four bytes point (`20425941__Ultrafastrdynamics_Bi2212.opju` at
+2008480, once an edit had moved a byte). In any other slot a token or LZ4 reading that fails is retried as raw
 (`20767290__Origin_dataset_TbAl2Ge2.opju`).
 
 **Names.** `<varint n> <n bytes> '\n'`, the newline also when `n` is 0 (`00 0a`, a graph
@@ -58,7 +64,7 @@ layer); a lone `00` without the newline is an absent name (a window label). Name
 ```
 datasets until list end, then 00
   dataset:  T header (the .opj column header, 147 bytes or more)
-            data: R24 trailer (u64 24, u64 blob length, 8 bytes unknown) or 00
+            data: R24 trailer (u64 24, u64 blob length, u64 checksum of the blob) or 00
             the value blob
             4 raw records (attribute trees: SYSTEM, FitCurve, _MSER_STRINGS_PSET, ...; or 00)
 windows until list end
@@ -389,6 +395,48 @@ A dataset without a window (a loose column) has no designation anywhere: the dat
 was checked over the 32 102 windowed columns of the corpus, and no byte or bit predicts the
 designation better than 76 % (bit 5 of `0x17`, which follows the number format). It stays Y.
 
+## Writing
+
+`crates/opj/src/write.rs` (`ProjectEdit`) edits in place: it keeps the bytes it read, replaces
+the records an edit touches and copies every other byte. What has to stay consistent, and the
+proof for each rule (counts over the 138 public `.opju` files, `tests/write.rs`):
+
+| Structure | Rule | Proof |
+|---|---|---|
+| `PrvwOPJU` field | absolute offset of the thumbnail table; moves with every byte inserted before it | 138 of 138 files: the table sits there and the record walk ends 2 bytes before it |
+| Thumbnail table | `u64 n`, `u32 0`, `u32 16 n`, n pairs `(u64 offset, u64 length)`; each pair is a PNG inside a window tail, not always in file order; every offset moves | 138 of 138 files, every pair ends in `IEND` |
+| Window tail head | `u64 24`, `u64` length of what follows, 8 zero bytes: relative, nothing to fix | all window tails |
+| Data record | `u64 24`, `u64` blob length, then a checksum: the blob as little-endian u32 words (the last one padded with zeros), `s1 += w`, `s2 += s1`, both mod 2^32, stored as `s1` then `s2` | reproduced for 31 473 of 31 474 records; the one other (`19055200__SEC_Data_Figure_6_.opju`, blob at 1410605, 77 259 bytes) is also the one blob our encoder writes differently; 52 records hold `22` in all 16 bytes (no length, no checksum) and 1 466 datasets have `00` instead |
+| Search index section | `"10_3and\0"`, `u32 1`, `u32 0x4000`, `u64` length; then `10 00 00 00 'aaaa'` and groups `18 00 00 00, u32 kind, u32 count, u32 0, u64 bytes`, each with sorted NUL-ended strings (window, sheet and long names, units); then 24 bytes: `de fa be fa de fa be fa`, the section's absolute offset (moves), the length to the end of the file | the 11 files that have it: `20767290`, `21496582`, `21938902` (2), `22304099`, `22937353`, `23931668` (3), `24147135` (2) |
+| End of file | no checksum or length over the whole file | none of the 138 files has one |
+| Dataset header | rows u32 at 0x19; first and last used row u32 at 0x1D and 0x21 | first and last follow one of three rules per column: first and last cell with a value (30 129 of 31 158 item blobs), first and last non-empty cell, or the whole column; the writer keeps the rule the column had, and a range it cannot explain stays as it was |
+| Worksheet layer header | sheet rows u32 at 0x52; column count u16 at 0x2B and again at 0x151 | the count matches the stored columns in 2 666 of 2 766 sheets; the writer adds or deletes a column only where both match |
+| Worksheet column | dataset id u16 at 0x04 (1-based place in the dataset list), designation at 0x11, short name at 0x12 | as read; graph curves name datasets by the same id (y at 0x04, x at 0x23) |
+| Column label | raw record holding token-coded text `long \r\n units \r\n comments \0`, then more bytes or `@${` sigils kept as they were | 26 655 labels re-encode to Origin's bytes |
+
+**Encoders.** `crates/opj/src/encode.rs` follows Origin's own choices: token records reproduce
+all 32 992 dataset headers and 38 749 column headers byte for byte; value blobs (codec 05)
+reproduce 31 265 blobs byte for byte, and the 2 others decode to the same cells (an R3 at a
+segment end in `15275780__24_07_05_Exp3_300mV`, and the SEC blob above). Not encoded: 1 649 blobs
+in codec 04 (texts in a string set), 76 with a layout the writer does not write. The blob rules:
+`05 <rows>`; cells grouped by kind, a group of fewer than 4 as single items, 4 or more as one
+segment; a run of 4 or more equal cells is a repeat, but a stored piece before it keeps at least
+3 cells; two equal cells alone are a repeat of 2; one stored cell is a value code (0x64 for +0,
+0x65 for the missing value, else `9n + 8` and the top n bytes), more are FPC at level 12, with
+DFCM chosen only when its residue is smaller.
+
+**Forms the writer uses, each one Origin wrote:** a token record for every header; the data
+record with length and checksum where the original had one (also where it had the `22`
+placeholder), `00` where it had none; four `00` extras for a new dataset (10 529 datasets have
+them) and `00` storage and extra for a new column (11 074 columns have them); a label of literal
+tokens only, of at most 127 bytes, so that this crate's reader reads it back: `label_block` in
+`opju_project.rs` reads the first token as a length instead of expanding the tokens, which misreads the
+1 301 corpus labels that hold a run of 3 equal bytes or more than 127 bytes.
+
+**Not written:** columns in codec 04, complex and computed layouts, cell formulas, text in a
+file with the search index (how Origin rebuilds it is not known), a dataset that is not the last
+one deleted (every id after it would move, and not every field that holds an id is known).
+
 ## Traps already seen
 
 | Trap | Where |
@@ -400,6 +448,7 @@ designation better than 76 % (bit 5 of `0x17`, which follows the number format).
 | A raw record of 128k bytes starts with `80` and reads as a token record | window tails, note contents; raw-only slots and a raw retry fix it |
 | The first resync point after a blob without a length can skip datasets | `17853876__Figure_4_IOP_origin_flie.opju`; the nearest landing point wins |
 | A thumbnail drawn before the data changed | `15300633` Graph8: Origin's points sit at 0.89 times the stored numbers of `Average Values` I and K, which are plain stored numbers; compare shapes and structure, not exact values |
+| A raw record of three bytes reads as a classic head when a `0a` stands where its first four bytes point | `20425941__Ultrafastrdynamics_Bi2212.opju` after an edit; window, layer and curve slots no longer try classic |
 | Research scripts built on the old token rule | deleted 2026-12-05 (`span.py`, `tokens.py`, `walk_opju.py`, `scan_records.py`, `survey_records.py`, `items.py`, `span_ends.py`); `expand.py` fixed; use `grammar.py` |
 
 Walker bounds (crafted tests in `opju_tree.rs` and `opju_strings.rs`): a token or LZ4 record

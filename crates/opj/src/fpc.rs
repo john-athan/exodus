@@ -114,8 +114,10 @@ pub fn decode(input: &[u8], pos: usize, count: usize, level: u8) -> Result<(Vec<
     Ok((out, p))
 }
 
-/// Encodes values with FPC (used by tests to build streams; Origin's own encoder may pick
-/// different codes for the same values, any valid stream decodes to the same doubles).
+/// Encodes values with FPC as the paper's coder does, which is what Origin writes: the
+/// predictor whose residual is the smaller number wins (DFCM only when strictly smaller), and
+/// a residual of 4 significant bytes is stored in 5. Any valid stream decodes to the same
+/// doubles; this choice also gives Origin's bytes (measured in `tests/write.rs`).
 pub fn encode(values: &[f64], level: u8) -> Vec<u8> {
     let level = level.clamp(MIN_LEVEL, MAX_LEVEL);
     let mask = (1usize << level) - 1;
@@ -131,11 +133,7 @@ pub fn encode(values: &[f64], level: u8) -> Vec<u8> {
             let p1 = fcm.get(fhash);
             let p2 = last.wrapping_add(dfcm.get(dhash));
             let (r1, r2) = (val ^ p1, val ^ p2);
-            let (resid, flag) = if r2.leading_zeros() > r1.leading_zeros() {
-                (r2, 8u8)
-            } else {
-                (r1, 0u8)
-            };
+            let (resid, flag) = if r2 < r1 { (r2, 8u8) } else { (r1, 0u8) };
             // Stored bytes: 8 minus whole leading zero bytes, but 4 cannot be coded, so 5.
             let lz = (resid.leading_zeros() / 8) as usize;
             let mut n = 8 - lz.min(8);

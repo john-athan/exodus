@@ -62,6 +62,8 @@ pub struct Rec {
     pub offset: usize,
     pub frame: Frame,
     pub payload: Vec<u8>,
+    /// File offset after the record's last byte: `offset..end` are its bytes as stored.
+    pub end: usize,
 }
 
 /// A dataset: its header (the `.opj` column header layout), the data record (the 24-byte
@@ -189,7 +191,7 @@ fn trunc(at: usize, wanted: usize, available: usize) -> Error {
 }
 
 /// Expands token bytes. The output is bounded by [`MAX_EXPANDED`] before it grows.
-pub(crate) fn tokens(src: &[u8], at: usize) -> Result<Vec<u8>> {
+pub fn tokens(src: &[u8], at: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut p = 0;
     while p < src.len() {
@@ -387,13 +389,28 @@ impl Walker<'_> {
 
     /// A record whose slot holds only classic or raw records.
     fn raw(&mut self) -> Result<Rec> {
+        self.raw_or_classic(true)
+    }
+
+    /// A record whose slot holds only raw records. A raw record of three bytes reads as a
+    /// classic head too (`03 a b c 0a`), and whether a `0a` happens to stand where that
+    /// classic length ends decides nothing: in the window, layer and column slots no file of
+    /// the corpus has a classic record, so these slots do not try one. (A column label `A`,
+    /// `03 02 41 00 0a`, read as classic once an edit had moved a `0a` to where its four bytes
+    /// pointed.)
+    fn plain(&mut self) -> Result<Rec> {
+        self.raw_or_classic(false)
+    }
+
+    fn raw_or_classic(&mut self, classic: bool) -> Result<Rec> {
         let offset = self.at();
-        if let Some((used, payload)) = self.classic() {
+        if let Some((used, payload)) = self.classic().filter(|_| classic) {
             self.p += used;
             return Ok(Rec {
                 offset,
                 frame: Frame::Classic,
                 payload,
+                end: self.at(),
             });
         }
         let at = self.p;
@@ -403,6 +420,7 @@ impl Walker<'_> {
                 offset,
                 frame: Frame::Empty,
                 payload: Vec::new(),
+                end: self.at(),
             });
         }
         let n = self.len_left(n, at)?;
@@ -413,6 +431,7 @@ impl Walker<'_> {
             offset,
             frame: Frame::Raw,
             payload,
+            end: self.at(),
         })
     }
 
@@ -449,6 +468,7 @@ impl Walker<'_> {
                     offset,
                     frame: Frame::Token,
                     payload,
+                    end: self.at(),
                 })
             }
             0x81 => {
@@ -470,6 +490,7 @@ impl Walker<'_> {
                     offset,
                     frame,
                     payload,
+                    end: self.at(),
                 })
             }
             _ => self.raw(),
@@ -680,14 +701,14 @@ impl Walker<'_> {
     fn window(&mut self) -> Result<WindowNode> {
         let header = self.head("window header")?;
         let label = self.string()?;
-        let storage = self.raw()?;
-        let extra = self.raw()?;
+        let storage = self.plain()?;
+        let extra = self.plain()?;
         let mut layers = Vec::new();
         while !self.is_list_end() {
             layers.push(self.layer()?);
         }
         self.list_end("layers")?;
-        let tail = self.raw()?;
+        let tail = self.plain()?;
         Ok(WindowNode {
             header,
             label,
@@ -701,8 +722,8 @@ impl Walker<'_> {
     fn layer(&mut self) -> Result<LayerNode> {
         let header = self.head("layer header")?;
         let name = self.string()?;
-        let storage = self.raw()?;
-        let extra = self.raw()?;
+        let storage = self.plain()?;
+        let extra = self.plain()?;
         let mut annotations = Vec::new();
         while !self.is_list_end() {
             annotations.push(self.annotation()?);
@@ -711,9 +732,9 @@ impl Walker<'_> {
         let mut curves = Vec::new();
         while !self.is_list_end() {
             let header = self.head("curve header")?;
-            let storage = self.raw()?;
-            let data = self.raw()?;
-            let extra = self.raw()?;
+            let storage = self.plain()?;
+            let data = self.plain()?;
+            let extra = self.plain()?;
             curves.push(CurveNode {
                 header,
                 storage,
