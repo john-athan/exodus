@@ -1,0 +1,488 @@
+//! `.opju` as a whole project: the record grammar walked over the corpus, and the project
+//! assembled from it. Read only; skipped when the corpus is absent.
+
+use ordinate_model::{Folder, Window};
+use ordinate_opj::Opju;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+fn corpus_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("ORDINATE_CORPUS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
+        })
+        .filter(|d| d.is_dir());
+    if dir.is_none() {
+        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        }
+        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+    }
+    dir
+}
+
+fn opju_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for d in [dir.to_path_buf(), dir.join("reader-tests")] {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("opju"))
+                {
+                    v.push(p);
+                }
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+/// The stop reason with its numbers taken out, for a tally.
+fn shape(s: &str) -> String {
+    let mut out = String::new();
+    let mut digits = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            if !digits {
+                out.push('N');
+            }
+            digits = true;
+        } else {
+            digits = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `ORDINATE_DUMP=<part of a file name>`: lists the datasets and windows the walk found.
+#[test]
+fn dump_one_file() {
+    let Some(dir) = corpus_dir() else { return };
+    let Ok(want) = std::env::var("ORDINATE_DUMP") else {
+        return;
+    };
+    for p in opju_files(&dir) {
+        if !p.to_string_lossy().contains(&want) {
+            continue;
+        }
+        let b = std::fs::read(&p).unwrap();
+        let o = Opju::parse(&b).unwrap();
+        let t = o.tree();
+        let name = |h: &[u8], at: usize| -> String {
+            let f = h.get(at..at + 25).unwrap_or_default();
+            String::from_utf8_lossy(&f[..f.iter().position(|&b| b == 0).unwrap_or(f.len())])
+                .into_owned()
+        };
+        for (i, d) in t.datasets.iter().enumerate() {
+            eprintln!(
+                "ds {:4} @{:#x} {:?} blob {:#x}+{}",
+                i + 1,
+                d.header.offset,
+                name(&d.header.payload, 0x58),
+                d.blob.0,
+                d.blob.1
+            );
+        }
+        if let Ok(dsn) = std::env::var("ORDINATE_DUMP_DS") {
+            for d in &t.datasets {
+                if name(&d.header.payload, 0x58) != dsn {
+                    continue;
+                }
+                let blob = &b[d.blob.0..d.blob.0 + d.blob.1];
+                eprintln!("blob {:02x?}", &blob[..blob.len().min(160)]);
+                for (k, x) in d.extras.iter().enumerate() {
+                    eprintln!(
+                        "extra {k} {:?} {}: {:?}",
+                        x.frame,
+                        x.payload.len(),
+                        String::from_utf8_lossy(&x.payload[..x.payload.len().min(600)])
+                    );
+                    eprintln!("   {:02x?}", &x.payload[..x.payload.len().min(200)]);
+                }
+            }
+        }
+        for (i, w) in t.windows.iter().enumerate() {
+            let ids: Vec<u16> = w
+                .layers
+                .iter()
+                .flat_map(|l| &l.curves)
+                .map(|c| u16::from_le_bytes([c.header.payload[4], c.header.payload[5]]))
+                .collect();
+            eprintln!(
+                "win {i} @{:#x} {:?} label {:?} layers {} hdr {} curves {ids:?}",
+                w.header.offset,
+                name(&w.header.payload, 2),
+                String::from_utf8_lossy(&w.label),
+                w.layers.len(),
+                w.header.payload.len()
+            );
+        }
+        fn leaves(f: &ordinate_opj::opju_tree::FolderNode, depth: usize) {
+            let ids: Vec<String> = f
+                .leaves
+                .iter()
+                .map(|l| format!("{:02x?}", l.payload))
+                .collect();
+            eprintln!(
+                "{:depth$}folder {:?}: {ids:?}",
+                "",
+                String::from_utf8_lossy(&f.name)
+            );
+            for s in &f.folders {
+                leaves(s, depth + 2);
+            }
+        }
+        if let Some(r) = &t.root {
+            leaves(r, 0);
+        }
+        let d = ordinate_opj::read_project(&b).unwrap();
+        show(&d.project.root, 0);
+        for w in &d.warnings {
+            eprintln!("warning @{:#x} {}: {}", w.offset, w.subject, w.message);
+        }
+    }
+}
+
+fn show(f: &Folder, depth: usize) {
+    eprintln!("{:depth$}[{}]", "", f.name);
+    for w in &f.windows {
+        match w {
+            Window::Workbook(b) => {
+                eprintln!("{:depth$}  book {} {:?}", "", b.name, b.label);
+                for s in &b.sheets {
+                    for c in &s.columns {
+                        let n = match &c.data {
+                            ordinate_model::ColumnData::Numeric(v) => {
+                                format!(
+                                    "{} numbers {:?}",
+                                    v.len(),
+                                    v.iter().take(2).collect::<Vec<_>>()
+                                )
+                            }
+                            ordinate_model::ColumnData::Text(v) => {
+                                format!("{} texts {:?}", v.len(), &v[..v.len().min(8)])
+                            }
+                            ordinate_model::ColumnData::Mixed(v) => format!("{} mixed", v.len()),
+                        };
+                        eprintln!(
+                            "{:depth$}    {}!{} {:?} {:?} {:?} {:?} {n}",
+                            "", s.name, c.name, c.designation, c.long_name, c.units, c.comments
+                        );
+                    }
+                }
+            }
+            Window::Matrix(m) => {
+                eprintln!("{:depth$}  matrix {} {} sheets", "", m.name, m.sheets.len())
+            }
+            Window::Graph(g) => {
+                eprintln!(
+                    "{:depth$}  graph {} {:?} {}x{} {} layers",
+                    "",
+                    g.name,
+                    g.label,
+                    g.width,
+                    g.height,
+                    g.layers.len()
+                );
+                for l in &g.layers {
+                    eprintln!(
+                        "{:depth$}    x {}..{} {:?} y {}..{} {:?}; plots {:?}; texts {:?}",
+                        "",
+                        l.x.from,
+                        l.x.to,
+                        l.x.title,
+                        l.y.from,
+                        l.y.to,
+                        l.y.title,
+                        l.plots.iter().map(|p| &p.name).collect::<Vec<_>>(),
+                        l.texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+                    );
+                }
+            }
+            Window::Note(n) => eprintln!(
+                "{:depth$}  note {} {:?}",
+                "",
+                n.name,
+                n.text.chars().take(60).collect::<String>()
+            ),
+        }
+    }
+    for s in &f.folders {
+        show(s, depth + 2);
+    }
+}
+
+#[test]
+fn the_grammar_walks_the_corpus() {
+    let Some(dir) = corpus_dir() else { return };
+    let files = opju_files(&dir);
+    let (mut whole, mut windows, mut layers, mut curves, mut notes, mut datasets) =
+        (0, 0, 0, 0, 0, 0);
+    let mut stops: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for p in &files {
+        let b = std::fs::read(p).unwrap();
+        let o = Opju::parse(&b).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let t = o.tree();
+        datasets += t.datasets.len();
+        windows += t.windows.len();
+        for w in &t.windows {
+            layers += w.layers.len();
+            curves += w.layers.iter().map(|l| l.curves.len()).sum::<usize>();
+        }
+        notes += t.notes.len();
+        match &t.stopped {
+            None => whole += 1,
+            Some(e) => {
+                let k = shape(&e.to_string());
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if std::env::var_os("ORDINATE_SHOW_STOPS").is_some() {
+                    let last = t.datasets.last().map(|d| (d.header.offset, d.blob));
+                    let next: Vec<usize> = o
+                        .columns()
+                        .iter()
+                        .map(|c| c.offset)
+                        .filter(|&c| c > e.offset)
+                        .take(2)
+                        .collect();
+                    eprintln!("STOP {name}: {e}; last dataset {last:x?}; next columns {next:x?}");
+                }
+                let entry = stops.entry(k).or_insert((0, name));
+                entry.0 += 1;
+            }
+        }
+    }
+    eprintln!(
+        "{whole} of {} files walk to the end of the project tree: {datasets} datasets, \
+         {windows} windows, {layers} layers, {curves} curves, {notes} notes",
+        files.len()
+    );
+    for (k, (n, f)) in &stops {
+        eprintln!("  {n:4} {k}  (e.g. {f})");
+    }
+}
+
+fn count(f: &Folder, c: &mut BTreeMap<&'static str, usize>) {
+    *c.entry("folders").or_default() += 1;
+    for w in &f.windows {
+        match w {
+            Window::Workbook(b) => {
+                *c.entry("workbooks").or_default() += 1;
+                *c.entry("sheets").or_default() += b.sheets.len();
+                *c.entry("columns").or_default() +=
+                    b.sheets.iter().map(|s| s.columns.len()).sum::<usize>();
+            }
+            Window::Matrix(_) => *c.entry("matrices").or_default() += 1,
+            Window::Graph(g) => {
+                *c.entry("graphs").or_default() += 1;
+                *c.entry("graph layers").or_default() += g.layers.len();
+                *c.entry("plots").or_default() +=
+                    g.layers.iter().map(|l| l.plots.len()).sum::<usize>();
+            }
+            Window::Note(_) => *c.entry("notes").or_default() += 1,
+        }
+    }
+    for s in &f.folders {
+        count(s, c);
+    }
+}
+
+#[test]
+fn the_corpus_opens_as_projects() {
+    let Some(dir) = corpus_dir() else { return };
+    let files = opju_files(&dir);
+    let mut opened = 0;
+    let mut c = BTreeMap::new();
+    let mut warn: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for p in &files {
+        let b = std::fs::read(p).unwrap();
+        let d = match ordinate_opj::read_project(&b) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("FAIL {}: {e}", p.file_name().unwrap().to_string_lossy());
+                continue;
+            }
+        };
+        opened += 1;
+        count(&d.project.root, &mut c);
+        let file = p.file_name().unwrap().to_string_lossy().to_string();
+        for w in &d.warnings {
+            warn.entry(shape(&w.message)).or_insert((0, file.clone())).0 += 1;
+        }
+    }
+    eprintln!(
+        "{opened} of {} .opju files open as a project: {c:?}",
+        files.len()
+    );
+    let mut w: Vec<_> = warn.into_iter().collect();
+    w.sort_by_key(|x| std::cmp::Reverse(x.1.0));
+    for (m, (n, f)) in w.iter().take(30) {
+        eprintln!("  {n:6} {m}  (e.g. {f})");
+    }
+    assert_eq!(opened, files.len());
+}
+
+/// A file outside the corpus, named by `ORDINATE_PRIVATE_OPJU`, must open too. Nothing of it
+/// is printed.
+#[test]
+fn the_private_file_opens_when_given() {
+    let Some(p) = std::env::var_os("ORDINATE_PRIVATE_OPJU") else {
+        return;
+    };
+    let b = std::fs::read(p).expect("ORDINATE_PRIVATE_OPJU names a readable file");
+    assert!(ordinate_opj::read_project(&b).is_ok());
+}
+
+/// `ORDINATE_SURVEY_04=1`: what the first record after each codec 04 blob holds.
+#[test]
+fn survey_codec_04() {
+    let Some(dir) = corpus_dir() else { return };
+    if std::env::var_os("ORDINATE_SURVEY_04").is_none() {
+        return;
+    }
+    let mut kinds: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for p in opju_files(&dir) {
+        let b = std::fs::read(&p).unwrap();
+        let o = Opju::parse(&b).unwrap();
+        for d in &o.tree().datasets {
+            if d.blob.1 == 0 || b[d.blob.0] != 4 {
+                continue;
+            }
+            let x = &d.extras[0].payload;
+            let mut marks: Vec<&str> = [
+                "_MSER_STRINGS_PSET",
+                "_Storage_Cell_Ref_Data_",
+                "SYSTEM",
+                "FitCurve",
+            ]
+            .into_iter()
+            .filter(|m| x.windows(m.len()).any(|w| w == m.as_bytes()))
+            .collect();
+            if marks.is_empty() {
+                marks.push("none");
+            }
+            let n = p.file_name().unwrap().to_string_lossy().to_string();
+            if let Ok(f) = std::env::var("ORDINATE_SURVEY_FILE")
+                && n.contains(&f)
+            {
+                let m = b"_MSER_STRINGS_PSET";
+                let at = x
+                    .windows(m.len())
+                    .position(|w| w == m)
+                    .map_or(0, |i| i + m.len());
+                let blob = &b[d.blob.0..d.blob.0 + d.blob.1];
+                eprintln!(
+                    "{:?}\n  blob {:02x?}\n  set {:02x?}\n  {:?}",
+                    String::from_utf8_lossy(&d.header.payload[0x58..0x58 + 25]),
+                    &blob[..blob.len().min(48)],
+                    &x[at..x.len().min(at + 48)],
+                    String::from_utf8_lossy(&x[at..x.len().min(at + 200)])
+                );
+            }
+            kinds.entry(marks.join("+")).or_insert((0, n)).0 += 1;
+        }
+    }
+    for (k, (n, f)) in kinds {
+        eprintln!("{n:6} {k}  (e.g. {f})");
+    }
+}
+
+fn all_columns(f: &Folder, out: &mut Vec<(String, String, ordinate_model::Column)>) {
+    for w in &f.windows {
+        if let Window::Workbook(b) = w {
+            for s in &b.sheets {
+                for c in &s.columns {
+                    out.push((b.name.clone(), s.name.clone(), c.clone()));
+                }
+            }
+        }
+    }
+    for s in &f.folders {
+        all_columns(s, out);
+    }
+}
+
+fn open(dir: &std::path::Path, name: &str) -> ordinate_opj::Decoded {
+    let b = std::fs::read(dir.join(name)).unwrap();
+    ordinate_opj::read_project(&b).unwrap()
+}
+
+fn texts(c: &ordinate_model::Column) -> Vec<String> {
+    match &c.data {
+        ordinate_model::ColumnData::Text(v) => v.clone(),
+        other => panic!("{}: not text: {other:?}", c.name),
+    }
+}
+
+/// The structures of `docs/format/opju.md`, each on the file that proves it.
+#[test]
+fn proving_files_decode_as_documented() {
+    let Some(dir) = corpus_dir() else { return };
+    // UTF-8 column labels: "2θ" in degrees.
+    let d = open(&dir, "23931668__Scherrer_Analysis_Default_Template.opju");
+    let mut cols = Vec::new();
+    all_columns(&d.project.root, &mut cols);
+    let (_, _, a) = &cols[0];
+    assert_eq!(
+        (a.long_name.as_str(), a.units.as_str()),
+        ("2\u{3b8}", "\\f:m(\u{b0})")
+    );
+    assert_eq!(d.project.root.folders[0].name, "Folder1");
+
+    // Codec 04 with one string: `Bigaussian`, then 15 empty cells.
+    let d = open(
+        &dir,
+        "10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit.opju",
+    );
+    let mut cols = Vec::new();
+    all_columns(&d.project.root, &mut cols);
+    let big: Vec<_> = cols
+        .iter()
+        .filter(|(_, _, c)| matches!(&c.data, ordinate_model::ColumnData::Text(v) if v.first().is_some_and(|s| s == "Bigaussian")))
+        .collect();
+    let shapes: Vec<(usize, usize)> = big
+        .iter()
+        .map(|(_, _, c)| {
+            let t = texts(c);
+            (t.len(), t.iter().filter(|s| !s.is_empty()).count())
+        })
+        .collect();
+    assert!(shapes.contains(&(16, 1)), "{shapes:?}");
+
+    // Codec 04 with five strings at byte offsets 0, 6, 13, 20, 27.
+    let d = open(&dir, "11043571__Figure_3.opju");
+    let mut cols = Vec::new();
+    all_columns(&d.project.root, &mut cols);
+    let want = ["1 min", "27 min", "35 min", "60 min", "24 hrs"];
+    assert!(cols.iter().any(|(_, _, c)| matches!(&c.data,
+        ordinate_model::ColumnData::Text(v) if v.len() == 32 && v[..5] == want && v[5..].iter().all(String::is_empty))));
+
+    // Graphs come through graph.rs: the layer, its axis titles and three plots.
+    let d = open(&dir, "10715905__Fig2b.opju");
+    let mut graphs = Vec::new();
+    fn find(f: &Folder, g: &mut Vec<ordinate_model::Graph>) {
+        for w in &f.windows {
+            if let Window::Graph(x) = w {
+                g.push(x.clone());
+            }
+        }
+        for s in &f.folders {
+            find(s, g);
+        }
+    }
+    find(&d.project.root, &mut graphs);
+    assert_eq!(graphs.len(), 1);
+    let l = &graphs[0].layers[0];
+    assert_eq!(l.plots.len(), 3);
+    assert_eq!((l.x.from, l.x.to), (0.01, 2.25));
+    assert!(l.y.title.contains("Apparent Permselecitivity"));
+
+    // Notes: the CIF files kept as notes, with their names.
+    let d = open(&dir, "13959907__NF_GapRadDam_Data.opju");
+    let mut c = BTreeMap::new();
+    count(&d.project.root, &mut c);
+    assert!(c.get("notes").copied().unwrap_or(0) >= 7, "{c:?}");
+}

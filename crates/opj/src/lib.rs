@@ -22,6 +22,9 @@ pub mod fpc;
 pub mod framing;
 mod graph;
 pub mod opju;
+mod opju_project;
+mod opju_strings;
+pub mod opju_tree;
 pub mod records;
 
 pub use blob::Skip;
@@ -137,7 +140,11 @@ impl Opj {
     }
 }
 
-/// Decodes `.opj` bytes into a project (and what was left out).
+/// Decodes `.opj` or `.opju` bytes (told apart by the first line) into a project, and what
+/// was left out.
 pub fn read_project(bytes: &[u8]) -> Result<Decoded> {
+    if bytes.starts_with(b"CPYUA") {
+        return opju_project::project(&Opju::parse(bytes)?);
+    }
     Opj::parse(bytes)?.project()
 }

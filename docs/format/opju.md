@@ -18,45 +18,112 @@ file it was seen in.
 
 ## The record stream inside PrvwOPJU
 
-- It opens exactly like `.opj`: `<u32 N> '\n'` + the global header of N bytes (123, or 132 in `15485514__Abs_Spectrum...`) (version
-  double 9.6 for build 4.3330 at the same offset as in `.opj`), then the `<u32 0> '\n'` end mark.
-- After that, records are **zero-run encoded**, one token after another:
+It opens like `.opj`: `<u32 N> '\n'`, the global header of N bytes (123, 132 or 146), the
+`<u32 0> '\n'` end mark. After that comes the whole `.opj` record tree (datasets, windows with
+layers, annotations and curves, parameters, notes, project tree), with other framings. The
+walker is `crates/opj/src/opju_tree.rs`; `tools/re/grammar.py` is the same grammar in Python
+(it has no blob decoder, so it stops at the first blob without a length).
 
-  | Byte | Meaning |
-  |---|---|
-  | `n` < `0x80` | `n` literal bytes follow |
-  | `0x80 \| k`, then `n` | `k + 3` zero bytes, then `n` literal bytes |
+**Framings.** The first byte tells which, except in slots that only ever hold raw records:
 
-  Runs of fewer than 3 zeros stay literal. Found by lining the tokens up against the `.opj`
-  column header: every zero gap (3, 3, 9, 7, 9, 6) lands where `.opj` has it.
-- A column record is `80 <LL>` + `LL` bytes of tokens + one count byte `n` + `n` literal bytes.
-  Correction of the earlier reading: the `LL` bytes end exactly on a zero-run opcode (32 or 30
-  zeros, `9d` or `9b`), and the byte after the span is that token's literal count. The expanded
-  tokens are the column header: 147 bytes in most files, 149 in `10715905__Fig2b.opju`, so the
-  length is not fixed and `LL` frames it (the name is at `0x58`, rows `u32` at `0x19`, value size
-  at `0x3D`: all as in the `.opj` column header, and the `.opj` header decoder reads them).
-  `n` is 24 or 0, no other value in the 31 631 records of the 138 public corpus files:
-  - `n = 24`: the literals are a trailer (`u64 24`, `u64` blob length, 8 bytes that look like a
-    checksum), then `'\n'`, then the blob.
-  - `n = 0`: no trailer, no newline, the blob follows at once and ends where its own layout
-    ends (`ce fa`). Seen in `14780459__Transport_Data.opju`, `17853876__Figure_3_Central_cor...`.
-- Blob length checked in `15130472__Figure4_c_.opju` (81 and 80 bytes). The checksum is still
-  unidentified.
-- **There is no fixed record order after the first column.** Between two column records sit
-  either four zero bytes (an empty mask block, 9 782 of 31 216 gaps, measured with `tools/re` style scripts) or an
-  attribute record that starts `<varint L> 01 0b 'SYSTEM' 03 00 8e 02 01 ...` (seen in
-  `8415267__Data_Rathnarajan_and_...`, with `Fitted Curves Plot`, `FitCurve`, `_Storage_Cell_Ref_Data_`
-  strings) and ends `0a 00 00 00`, or `00 00 00 00` after it. The gap's own structure is not
-  worked out. The crate therefore finds columns by validating candidates: a token span that ends
-  in a zero-run opcode, a trailer `u64 24`, `'\n'`, a blob length that fits the block, a blob that
-  ends in `ce fa`. The `80` marker is first-byte only, so candidates are tried at every `0x80`
-  byte between records. A record without a trailer (`n = 0`) counts only when its blob decodes
-  by the layout below, since nothing else gives its length. Across the 138 public corpus files
-  this finds 32 586 column records where walking record after record from the global header
-  reaches only 446.
-- The expanded header with a canonical encoder (zero runs of 3 or more as tokens, the rest
-  literals, `n` after the final run) reproduces the stored bytes for 32 585 of 32 586 record
-  heads, so Origin's encoder is that greedy one; the other differs in where a run is cut.
+| Bytes | Record |
+|---|---|
+| `<u32 n> '\n' [<n bytes> '\n']` | classic, as in `.opj`; `00 00 00 00 0a` is the empty one |
+| `80 <varint n> <n token bytes>` | token coded (below) |
+| `81 <varint d> <varint c> <c bytes>` | an LZ4 block of `d` bytes; stored as is when `c == d` |
+| `<varint n> <n bytes> '\n'` | raw |
+| `00` | empty |
+
+**Tokens.** `0x00..=0x7F`: that many literal bytes follow. `0x80..=0xBF`: `(b & 0x3F) + 3` zero
+bytes. `0xC0..=0xFF`: `(b & 0x3F) + 3` copies of the next byte. Proof: the folder property
+`01 47 c0 11 01 01 9c` expands to `G 11 11 11 01` and 31 zeros, the 36 bytes the `.opj` record
+holds; window headers start `c1 ff` (four `ff`). The earlier reading (`0x80 | k` is `k + 3` zeros
+followed by one count) is wrong and only held for column headers; `framing.rs` still has it.
+
+**Raw slots.** A raw record whose length is 128k or 128k + 1 starts with `80` or `81` too
+(`80 54` is a raw record of 10 752 bytes, the window tail of `10056580__..._truncated_and_fit`).
+Slots that only hold raw records are read as raw: window storage, extra and tail, layer storage
+and extra, curve storage, data and extra, annotation storage and block 3, note contents,
+dataset extras. In any other slot a token or LZ4 reading that fails is retried as raw
+(`20767290__Origin_dataset_TbAl2Ge2.opju`).
+
+**Names.** `<varint n> <n bytes> '\n'`, the newline also when `n` is 0 (`00 0a`, a graph
+layer); a lone `00` without the newline is an absent name (a window label). Names are UTF-8:
+`2θ` is `32 ce b8` in `23931668__Scherrer_Analysis_Default_Template.opju`.
+
+**Lists** end with `00` and the classic end mark: `00 00 00 00 00 0a`.
+
+```
+datasets until list end, then 00
+  dataset:  T header (the .opj column header, 147 bytes or more)
+            data: R24 trailer (u64 24, u64 blob length, 8 bytes unknown) or 00
+            the value blob
+            4 raw records (attribute trees: SYSTEM, FitCurve, _MSER_STRINGS_PSET, ...; or 00)
+windows until list end
+  window:   T header (195 or 199 bytes; name at 2, 25 bytes)
+            label (name slot): "long name\r\ncomments"
+            raw storage, raw extra
+            layers until list end
+            raw tail: a 24-byte head and a PNG thumbnail of the window
+  layer:    T header (worksheet 385 or 409 bytes, graph 361)
+            sheet name (name slot; 00 0a in graph layers)
+            raw storage, raw extra
+            annotations until list end, curves until list end
+            4 lists: axis breaks, x, y, z axis parameters, any framing
+            one record, any framing (00)
+  annotation: T header, raw storage, block 1 (any), block 2 (any), raw block 3,
+            then 2 raw records, 3 when block 1 is empty
+  curve:    T header (519 bytes in worksheets: dataset id u16 at 4, designation at 0x11,
+            name at 0x12), raw storage, raw data, raw extra
+            worksheet data: <varint n> "long name\r\nunits\r\ncomments\0"
+00, parameters: lines "name\n<f64>\n", then 00 0a and the classic end mark
+00, notes until list end
+  note:     T header (88 or 104 bytes), name, raw contents, raw extra
+00, <u32> 0a, a T16 record, then the root folder
+  folder:   header (T32), 00, name (classic), varint 2p and p properties of 2 records,
+            varint 2e and e entries [00, T8 (u32 kind, u32 index; kind 0x100000 = note), 00],
+            varint 2f and f subfolders
+```
+
+How each rule is proven:
+
+| Rule | Proof |
+|---|---|
+| The grammar | it walks all 138 public corpus files from the global header to the end of the project tree: 32 992 datasets, 2 409 windows, 4 242 layers, 38 749 curves, 154 notes |
+| Annotation tail 2 or 3 | of 20 895 annotations in the first 112 files walked, 470 have 3 records after block 3, and those 470 are exactly the ones whose block 1 is empty |
+| Blob without a length | trailer missing (`00`) or length `22 22 ... 22`: the blob ends where its layout ends (`blob::decode`); when that fails, at the place from which its 4 records land on the nearest next dataset header, column record or list end (`17853876__Figure_4_IOP_origin_flie.opju`, 4 such blobs in a row) |
+| Leaf end mark | written `00` or `00 00 00 00 0a` (`11234499__Figure_3_ALL_Parameters.opju.opju`) |
+| LZ4 | block 2 of large text annotations; `10715905__FigureS6` stores one with `c == d` |
+| Window label, sheet name, column label | the project of `13959907__NF_GapRadDam_Data.opju` (workbooks `Rhcontlattic1` "Fig3a", graphs, 7 CIF notes) and the Scherrer template (units `\f:m(°)`) |
+
+Not read: the global header past the version, the 16-byte tree head and count, the
+storage and extra records (attribute trees and `<OriginStorage>` XML; only the string sets
+below are read), the window thumbnail, and 58 to 76 bytes after the project tree in every
+file (kept, a warning names the offset).
+
+**Columns found without the walk.** `crates/opj/src/opju.rs` also finds column records by
+validating candidates (a token span, a trailer `u64 24`, `'\n'`, a blob that ends in `ce fa`),
+as before the grammar was known: 32 586 records. The walk uses them to resync after a blob
+without a length.
+
+## As a project
+
+`ordinate_opj::read_project` reads `.opju` (first line `CPYUA`) through
+`crates/opj/src/opju_project.rs`: the walk becomes the `.opj` record types and the `.opj`
+decoder reads them with the UTF-8 code page, so workbooks, matrices, graphs (`graph.rs`),
+notes and folders come out the same way. What is bridged: the label goes where `.opj` keeps
+it (window header 0xC3, layer header 0xD2), its comments line is dropped; a curve's label
+block loses its length varint; column values are decoded from the blob and put in place by
+column reference; a matrix gets its values as doubles. Two things the `.opj` decoder refuses
+are made readable, each with a warning: a column whose dataset is named for another book
+(`data6pwaveBB_A` in book `data6pwaveA`, three times in `17713921__Master_Origin_data.opju`)
+reads under the book's name; a matrix whose values do not decode (9, none in the corpus
+decodes: their blobs have a layout not yet known) keeps its window with empty sheets.
+
+Public corpus: all 138 files open, with 454 folders, 1 759 workbooks, 3 420 sheets,
+32 955 columns, 9 matrices (empty), 1 106 graphs (1 507 layers, 6 802 plots) and 16 notes (the
+other 138 note records are the Results Log, which is not a window). 337 windows are not in the
+project tree (`Table1` in `11181663__LocakThickness.opju`); they go to the root folder.
 
 ## Column values
 
@@ -126,7 +193,7 @@ The model gets `Numeric` when no cell is a non-empty text (an empty text is
 text in the corpus is ASCII (49 500 non-empty texts); a text with a byte above `0x7F` is a skip
 until its encoding is seen.
 
-Public corpus result (138 files, 32 586 column records): 30 982 columns decode, 19 818
+Validation scan result (138 files, 32 586 column records, codec 05 only): 30 982 columns decode, 19 818
 numeric and 11 164 text (51.9 million cells). Left out, with the reason:
 
 | Count | Reason | Seen in |
@@ -134,13 +201,20 @@ numeric and 11 164 text (51.9 million cells). Left out, with the reason:
 | 1 603 | codec byte `04` | `20425941__MDC_fits_set2.opju`, `10056580__..._truncated_and_fit.opju` `Book1_B@4` |
 | 1 | row count in the blob differs from the header (a false record named `\x01`) | `21494326__Fig5_6_7_8_9_11_12.opju` |
 
-- **Codec 04 is open.** Same items, but a kind 1 run holds varints instead of texts: 1 411 of
-  the 1 603 blobs parse exactly to `ce fa` that way, 155 more carry kind 0 FPC segments, the
-  rest start with single items. The numbers look like positions in a string set stored after
-  the blob: `Book1_B@4` above holds `1, 0, 0` and 13 repeats of `0`, and the record after it
-  carries `_MSER_STRINGS_PSET` with the one string `Bigaussian`; others hold rising numbers
-  (`1, 16, 31, 46, ...` in `17948755__Data_and_Graphs.opju` `Book1_C@3`). Until that string set
-  is read, the column is a skip.
+- **Codec 04** (`blob::decode_with`, `opju_strings.rs`): the same items, but a text cell is
+  `<varint index>` into the column's string set, which the first record after the blob holds
+  as the node `_MSER_STRINGS_PSET`: `05 01 <varint c> 00 <u32 d>`, then an LZ4 block of `c - 4`
+  bytes expanding to `d`: 16 bytes not understood, `u32 n`, `u32 count`, `n` bytes of `count`
+  NUL-ended strings. Index 0 is an empty cell, any other is a string's byte offset plus one;
+  an index that does not hit the start of a string is a skip. Proven on `10056580__..._truncated_and_fit.opju`
+  `Book1_B@4` (indices `1, 0, 0`, 13 times `0`: `Bigaussian` and 15 empty cells),
+  `11043571__Figure_3.opju` `Book1_A@2` (indices 1, 7, 14, 21, 28: `1 min`, `27 min`,
+  `35 min`, `60 min`, `24 hrs`, the time column of panel c) and `11181663__LocakThickness.opju`
+  `Table1_A` (`cell://` links). 1 586 of the 1 649 codec 04 blobs the walk places decode this
+  way (in the project; the validation scan of `opju.rs` still reports them as skips). Left:
+  41 with no string set (`14780459__Transport_Data.opju`), 22 whose strings are not ASCII
+  (`17864264__carrier_Zenodo.opju`; the strings are probably UTF-8, but the cell decoder keeps
+  ASCII only until that is proven).
 - Decoder bounds (each has a crafted test in `blob.rs`, `opju.rs` or `tests/opju.rs`): rows at
   most 2^22 (a repeat has no byte cost, so this is a decoder limit, not a format fact), a
   segment count and every run at most the cells left and never zero, FPC level 1..=24, FPC
@@ -160,3 +234,11 @@ numeric and 11 164 text (51.9 million cells). Left out, with the reason:
 | Strings in a Windows code page, not UTF-8 (`Glättungsfaktor` as one byte for `ä`) | XML after the block, German project |
 | The zlib streams in a file are the PNG preview, not project data | every `.opju` |
 | A table size read from the file drove an allocation: a misread byte took all memory | `tools/re/fpc.py`, 2026-12-05; every size from a file is now bounded first |
+| A raw record of 128k bytes starts with `80` and reads as a token record | window tails, note contents; raw-only slots and a raw retry fix it |
+| The first resync point after a blob without a length can skip datasets | `17853876__Figure_4_IOP_origin_flie.opju`; the nearest landing point wins |
+| `tools/re/span.py`, `tokens.py`, `walk_opju.py`, `scan_records.py`, `survey_records.py`, `items.py` use the old token rule | use `grammar.py` |
+
+Walker bounds (crafted tests in `opju_tree.rs` and `opju_strings.rs`): a token or LZ4 record
+expands to at most 64 MiB, an LZ4 size above 255 times its input is refused before any
+allocation, every length and count is checked against the bytes left, folders nest at most
+64 deep, a varint has at most 10 bytes. Values share the 1 GiB file budget of `blob.rs`.

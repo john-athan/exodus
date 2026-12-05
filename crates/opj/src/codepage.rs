@@ -6,11 +6,15 @@
 //! has a field for it), so the default is Windows-1252, which is what Origin's Windows build
 //! used for the western files seen. The enum is the seam for other code pages.
 
-/// A single-byte code page.
+/// The encoding of a file's strings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CodePage {
     #[default]
     Windows1252,
+    /// `.opju` writes its names and labels in UTF-8 (`2\u{3b8}` is `32 ce b8` in the column
+    /// labels of `23931668__Scherrer_Analysis_Default_Template.opju`). A byte sequence that is
+    /// not UTF-8 decodes to U+FFFD; callers that care check with [`CodePage::is_valid`].
+    Utf8,
 }
 
 /// Windows-1252 code points for 0x80..=0x9F. The five undefined bytes (0x81, 0x8D, 0x8F, 0x90,
@@ -33,6 +37,15 @@ impl CodePage {
                     _ => b as char,
                 })
                 .collect(),
+            CodePage::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        }
+    }
+
+    /// Whether `bytes` decode without a replacement character.
+    pub fn is_valid(self, bytes: &[u8]) -> bool {
+        match self {
+            CodePage::Windows1252 => true,
+            CodePage::Utf8 => std::str::from_utf8(bytes).is_ok(),
         }
     }
 
@@ -59,6 +72,7 @@ impl CodePage {
                     }
                 })
                 .collect(),
+            CodePage::Utf8 => Some(s.as_bytes().to_vec()),
         }
     }
 }
@@ -89,6 +103,13 @@ mod tests {
     #[test]
     fn undefined_bytes_keep_their_value() {
         assert_eq!(CodePage::Windows1252.decode(&[0x81, 0x9D]), "\u{81}\u{9d}");
+    }
+
+    #[test]
+    fn utf8_decodes_and_flags_bad_bytes() {
+        assert_eq!(CodePage::Utf8.decode(&[0x32, 0xCE, 0xB8]), "2\u{3b8}");
+        assert!(CodePage::Utf8.is_valid(&[0xC2, 0xB0]));
+        assert!(!CodePage::Utf8.is_valid(&[0xE4]));
     }
 
     #[test]

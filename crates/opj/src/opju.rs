@@ -13,6 +13,7 @@ use crate::codepage::CodePage;
 use crate::decode::{DS_NAME_OFF, Warning, ds_info, parse_version_line};
 use crate::error::{Error, ErrorKind, Result};
 use crate::framing::{Framing, OpjFraming, TRAILER_LEN, read_record};
+use crate::opju_tree::{self, Tree};
 use crate::records::{DatasetRec, Record};
 use ordinate_model::{ColumnData, FileVersion};
 
@@ -63,6 +64,7 @@ pub struct Opju {
     rest: Vec<u8>,
     columns: Vec<OpjuColumn>,
     warnings: Vec<Warning>,
+    tree: Tree,
 }
 
 fn truncated(offset: usize, wanted: usize, available: usize) -> Error {
@@ -144,6 +146,7 @@ impl Opju {
             rest: bytes[end..].to_vec(),
             columns: Vec::new(),
             warnings: Vec::new(),
+            tree: Tree::default(),
         };
         o.read_block(start, budget)?;
         Ok(o)
@@ -190,6 +193,8 @@ impl Opju {
         if cursor < block.len() {
             self.gap(&block, cursor, block.len(), block_offset);
         }
+        let offsets: Vec<usize> = self.columns.iter().map(|c| c.offset).collect();
+        self.tree = opju_tree::walk(&block, block_offset, p, &offsets);
         self.block = block;
         Ok(())
     }
@@ -255,6 +260,12 @@ impl Opju {
     /// kept as opaque bytes.
     pub fn rest(&self) -> &[u8] {
         &self.rest
+    }
+
+    /// The record tree of the block as far as the grammar reaches (all of it in most files;
+    /// [`Tree::stopped`] says where and why when not).
+    pub fn tree(&self) -> &Tree {
+        &self.tree
     }
 
     /// Every column record found, in file order.

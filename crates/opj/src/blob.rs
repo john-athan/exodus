@@ -147,6 +147,42 @@ fn text(blob: &[u8], pos: usize) -> Result<(&[u8], usize), Skip> {
     Ok((s, p + len))
 }
 
+/// One text cell of codec 04: `<varint index>` into the column's string set, the strings
+/// written one after another, each ended by NUL. Index 0 is the empty cell, any other is the
+/// byte offset of a string plus one; an index that does not point at the start of a string
+/// is refused.
+fn indexed<'a>(blob: &[u8], pos: usize, set: &'a [u8]) -> Result<(&'a [u8], usize), Skip> {
+    let (i, p) = varint(blob, pos).ok_or(Skip::Truncated)?;
+    if i == 0 {
+        return Ok((&[], p));
+    }
+    let off = usize::try_from(i - 1).map_err(|_| Skip::Segment)?;
+    if off >= set.len() || (off > 0 && set[off - 1] != 0) {
+        return Err(Skip::Segment);
+    }
+    let end = set[off..]
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or(Skip::Segment)?;
+    let s = &set[off..off + end];
+    if !s.is_ascii() {
+        return Err(Skip::TextEncoding);
+    }
+    Ok((s, p))
+}
+
+/// A text cell: in place (codec 05) or an index into the string set (codec 04).
+fn text_cell<'a>(
+    blob: &'a [u8],
+    pos: usize,
+    set: Option<&'a [u8]>,
+) -> Result<(&'a [u8], usize), Skip> {
+    match set {
+        Some(set) => indexed(blob, pos, set),
+        None => text(blob, pos),
+    }
+}
+
 /// Memory the decoded values take: what [`decode`] counts against its budget.
 pub fn cost(data: &ColumnData) -> usize {
     match data {
@@ -244,10 +280,23 @@ impl Cells {
 /// the end marker included. `blob` may continue after the marker. The values may take at most
 /// `budget` bytes of memory ([`cost`]); the check comes before the memory is taken.
 pub fn decode(blob: &[u8], header_rows: u32, budget: usize) -> Result<(ColumnData, usize), Skip> {
+    decode_with(blob, header_rows, budget, None)
+}
+
+/// [`decode`], and codec 04 when the column's string set is given: the same items, but a
+/// text cell is an index into `strings` (see `docs/format/opju.md`).
+pub fn decode_with(
+    blob: &[u8],
+    header_rows: u32,
+    budget: usize,
+    strings: Option<&[u8]>,
+) -> Result<(ColumnData, usize), Skip> {
     let codec = *blob.first().ok_or(Skip::Truncated)?;
-    if codec != 0x05 {
-        return Err(Skip::Codec(codec));
-    }
+    let set = match (codec, strings) {
+        (0x05, _) => None,
+        (0x04, Some(s)) => Some(s),
+        _ => return Err(Skip::Codec(codec)),
+    };
     let (rows, mut pos) = varint(blob, 1).ok_or(Skip::Truncated)?;
     if rows > MAX_ROWS {
         return Err(Skip::RowsLimit(rows));
@@ -276,11 +325,11 @@ pub fn decode(blob: &[u8], header_rows: u32, budget: usize) -> Result<(ColumnDat
                 pos = p;
             }
             Some([0x01, 0x00]) => {
-                let (s, p) = text(blob, pos + 2)?;
+                let (s, p) = text_cell(blob, pos + 2, set)?;
                 cells.text(s, 1)?;
                 pos = p;
             }
-            Some([0xFF, 0xFF]) => pos = segment(blob, pos + 2, rows, &mut cells)?,
+            Some([0xFF, 0xFF]) => pos = segment(blob, pos + 2, rows, &mut cells, set)?,
             Some(_) => return Err(Skip::Segment),
             None => return Err(Skip::Truncated),
         }
@@ -292,7 +341,13 @@ pub fn decode(blob: &[u8], header_rows: u32, budget: usize) -> Result<(ColumnDat
 }
 
 /// One `ff ff` segment from its count field on; returns the position after it.
-fn segment(blob: &[u8], pos: usize, rows: usize, cells: &mut Cells) -> Result<usize, Skip> {
+fn segment(
+    blob: &[u8],
+    pos: usize,
+    rows: usize,
+    cells: &mut Cells,
+    set: Option<&[u8]>,
+) -> Result<usize, Skip> {
     let (count, p) = varint(blob, pos).ok_or(Skip::Truncated)?;
     let kind = *blob.get(p).ok_or(Skip::Truncated)?;
     let mut pos = p + 1;
@@ -327,13 +382,13 @@ fn segment(blob: &[u8], pos: usize, rows: usize, cells: &mut Cells) -> Result<us
             }
             (_, true) => {
                 for _ in 0..m {
-                    let (s, p) = text(blob, pos)?;
+                    let (s, p) = text_cell(blob, pos, set)?;
                     cells.text(s, 1)?;
                     pos = p;
                 }
             }
             (_, false) => {
-                let (s, p) = text(blob, pos)?;
+                let (s, p) = text_cell(blob, pos, set)?;
                 cells.text(s, m)?;
                 pos = p;
             }
@@ -598,5 +653,44 @@ mod tests {
         // a zero byte between the last item and the end marker is not part of the layout
         let b = vec![0x05, 0x01, 0, 0, CODE_ZERO, 0, 0xCE, 0xFA];
         assert_eq!(decode(&b, 1, MAX_FILE_BYTES), Err(Skip::NoEndMarker));
+    }
+
+    #[test]
+    fn codec_04_cells_point_into_the_string_set() {
+        // 4 rows: one stored index run of 3 (1, 7, 0), then index 7 twice... as 2 cells.
+        let set = b"1 min\x0027 min\x00";
+        let mut b = vec![0x04, 4];
+        seg(&mut b, 4, 1);
+        b.extend([5, 1, 7, 0]); // 3 stored cells
+        b.extend([2, 7]); // one cell, once
+        b.extend([0xCE, 0xFA]);
+        let (cells, used) = decode_with(&b, 4, MAX_FILE_BYTES, Some(set)).unwrap();
+        assert_eq!(used, b.len());
+        assert_eq!(
+            cells,
+            ColumnData::Text(vec![
+                "1 min".into(),
+                "27 min".into(),
+                String::new(),
+                "27 min".into()
+            ])
+        );
+        // Without its string set a codec 04 blob is a skip.
+        assert_eq!(decode(&b, 4, MAX_FILE_BYTES), Err(Skip::Codec(4)));
+    }
+
+    #[test]
+    fn codec_04_refuses_an_index_inside_a_string_or_past_the_set() {
+        let set = b"1 min\x0027 min\x00";
+        for bad in [3u8, 40] {
+            let mut b = vec![0x04, 1];
+            seg(&mut b, 1, 1);
+            b.extend([1, bad, 0xCE, 0xFA]);
+            assert_eq!(
+                decode_with(&b, 1, MAX_FILE_BYTES, Some(set)),
+                Err(Skip::Segment),
+                "index {bad}"
+            );
+        }
     }
 }
