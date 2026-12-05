@@ -394,7 +394,7 @@ pub fn zoom_range(axis: &Axis, t0: f64, t1: f64) -> Option<(f64, f64)> {
 }
 
 /// Which end of an axis a handle moves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum End {
     /// The `from` end (where the axis line starts).
     From,

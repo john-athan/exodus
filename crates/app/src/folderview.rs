@@ -123,6 +123,8 @@ impl Viewer {
         if f == self.folder || self.folder_row(&f).is_none() {
             return;
         }
+        // The folder on show now, to fade out over the next one.
+        let fading = self.capture_center();
         let shelf = Shelf {
             ws: std::mem::replace(&mut self.ws, Workspace::new(None)),
             zooms: std::mem::take(&mut self.zooms),
@@ -164,6 +166,10 @@ impl Viewer {
         self.drag = Drag::None;
         self.show_warnings = false;
         self.report_hits.clear();
+        if let Some(snap) = fading {
+            let now = self.now();
+            self.motion.cross_fade(snap, now);
+        }
     }
 
     /// Every folder with a workspace, the shown one included, in tree order.

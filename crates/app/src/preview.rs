@@ -207,6 +207,8 @@ fn save(v: &mut Viewer, dir: &Path, name: &str) -> Result<(), String> {
 fn fresh(file: &str, dark: bool) -> Result<Viewer, String> {
     let mut v = Viewer::load(file)?;
     v.preview = true;
+    // Offscreen renders show targets: nothing animates unless a moment is asked for.
+    v.motion.off = true;
     v.system_dark = dark;
     v.mode = crate::theme::Mode::System;
     v.handle(Event::Resize(Size {
@@ -232,6 +234,23 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     // ORDINATE_UI_ONLY=arrange renders only the first arrangement of synthetic folders of 2, 4,
     // 7 and 15 overlapping windows.
     let only_arrange = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "arrange");
+    // ORDINATE_UI_ONLY=glide measures what one frame of an axis glide costs for every graph.
+    if std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "glide") {
+        return glide_costs(file);
+    }
+    // ORDINATE_UI_AT_MS=40,80,160 renders only moments of transitions: that many milliseconds
+    // after a split, a zoom, a folder switch and an undo.
+    if let Ok(list) = std::env::var("ORDINATE_UI_AT_MS") {
+        let at: Vec<f64> = list
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .collect();
+        for dark in [false, true] {
+            let tone = if dark { "dark" } else { "light" };
+            motion_states(file, dir, dark, tone, &at)?;
+        }
+        return Ok(());
+    }
     for dark in [false, true] {
         let tone = if dark { "dark" } else { "light" };
         if only_arrange {
@@ -1779,4 +1798,168 @@ fn render_rgba_frame(frame: &ordinate_platform_mac::Frame) -> Result<(), String>
     ordinate_platform_mac::render_rgba(&frame.scene, 2.0)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// A window that animates, on a clock that stands still at 0 until [`moment`] moves it.
+fn moving(file: &str, dark: bool) -> Result<Viewer, String> {
+    let mut v = fresh(file, dark)?;
+    v.motion.off = false;
+    v.motion.fixed = Some(0.0);
+    v.paint();
+    Ok(v)
+}
+
+/// The clock at `ms` milliseconds, one display frame there.
+fn moment(v: &mut Viewer, ms: f64) {
+    use ordinate_platform_mac::App;
+    let t = ms / 1000.0;
+    v.motion.fixed = Some(t);
+    v.advance(t);
+}
+
+/// Option-drag over the middle of the focused graph's first layer: a zoom.
+fn zoom_rect(v: &mut Viewer) {
+    if let (Some(from), Some(to)) = (frame_point(v, 0.3, 0.2), frame_point(v, 0.6, 0.7)) {
+        down(v, from, alt(), 1);
+        v.handle(Event::MouseDrag {
+            pos: to,
+            button: MouseButton::Left,
+            mods: alt(),
+        });
+        v.handle(Event::MouseUp {
+            pos: to,
+            button: MouseButton::Left,
+            mods: alt(),
+        });
+    }
+}
+
+/// Moments of the transitions (`ORDINATE_UI_AT_MS`): a split, a zoom gliding with its tick
+/// labels, a folder cross-fading, an undo glide and its highlight, a cell edit undone.
+fn motion_states(file: &str, dir: &Path, dark: bool, tone: &str, at: &[f64]) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for &ms in at {
+        let name = |what: &str| format!("motion-{what}-{ms:03}ms-{tone}");
+        // Cmd-\: the pane splits, the new one growing from the right edge.
+        let mut v = moving(file, dark)?;
+        key(&mut v, KEY_BACKSLASH, cmd());
+        moment(&mut v, ms);
+        save(&mut v, dir, &name("split"))?;
+        // Inspector hidden: it slides out, the panes grow into its place.
+        let mut v = moving(file, dark)?;
+        key(
+            &mut v,
+            KEY_I,
+            Modifiers {
+                cmd: true,
+                alt: true,
+                ..Modifiers::default()
+            },
+        );
+        moment(&mut v, ms);
+        save(&mut v, dir, &name("inspector"))?;
+        // A zoom rectangle: the ranges glide there, every frame with real tick labels.
+        let mut v = moving(file, dark)?;
+        zoom_rect(&mut v);
+        moment(&mut v, ms);
+        save(&mut v, dir, &name("zoom"))?;
+        // Undone a second later: the ranges glide back and the axes light up.
+        moment(&mut v, 1000.0);
+        key(&mut v, crate::view::KEY_Z, cmd());
+        moment(&mut v, 1000.0 + ms);
+        save(&mut v, dir, &name("undo-zoom"))?;
+        // Another folder: the one shown fades out over it.
+        let mut v = moving(file, dark)?;
+        let start = v.folder.clone();
+        let other = (0..v.rows.len())
+            .filter(|&r| v.rows[r].kind == Kind::Folder)
+            .filter_map(|r| v.folder_of(r))
+            .find(|f| {
+                *f != start
+                    && (0..v.rows.len()).any(|r| {
+                        v.rows[r].is_window && v.folder_of(r).as_deref() == Some(f.as_slice())
+                    })
+            });
+        if let Some(f) = other
+            && let Some(p) = folder_point(&v, &f)
+        {
+            click(&mut v, p);
+            moment(&mut v, ms);
+            save(&mut v, dir, &name("folder"))?;
+        }
+        // A cell typed into, then undone: the cell lights up, holds, fades.
+        let mut n = Viewer::from_project(long_project(40, 3), "numeric.opj");
+        n.preview = true;
+        n.system_dark = dark;
+        n.mode = crate::theme::Mode::System;
+        n.motion.fixed = Some(0.0);
+        n.handle(Event::Resize(Size {
+            width: 1440.0,
+            height: 900.0,
+        }));
+        if let Some(b) = (0..n.rows.len()).find(|&r| n.rows[r].kind == Kind::Workbook) {
+            n.ws.open(b);
+            n.paint();
+            if let Some(p) = cell_point(&mut n, 3, 1) {
+                click(&mut n, p);
+                type_text(&mut n, "42");
+                key(&mut n, crate::textedit::KEY_RETURN, Modifiers::default());
+                moment(&mut n, 1000.0);
+                key(&mut n, crate::view::KEY_Z, cmd());
+                moment(&mut n, 1000.0 + ms);
+                save(&mut n, dir, &name("undo-cell"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What one frame of an axis glide costs on every graph of `file`: the graph laid out at a
+/// range half way into a zoom, five times, the median printed with its number of points.
+fn glide_costs(file: &str) -> Result<(), String> {
+    let mut v = Viewer::load(file)?;
+    v.preview = true;
+    let graphs: Vec<usize> = (0..v.rows.len())
+        .filter(|&i| v.rows[i].kind == Kind::Graph)
+        .collect();
+    for t in graphs {
+        let t0 = std::time::Instant::now();
+        v.ensure_graph(t);
+        let first = t0.elapsed().as_secs_f64() * 1000.0;
+        let Some(gv) = v.graphs.get(&t) else { continue };
+        let points = gv.geom.points.len();
+        let Some(ordinate_model::Window::Graph(g)) = v.window(t) else {
+            continue;
+        };
+        let mut g = g.clone();
+        for l in &mut g.layers {
+            for ax in [&mut l.x, &mut l.y] {
+                if ax.breaks.is_empty() {
+                    let span = ax.to - ax.from;
+                    ax.from += span * 0.1;
+                    ax.to -= span * 0.1;
+                }
+            }
+        }
+        let mut ms: Vec<f64> = (0..5)
+            .map(|_| {
+                let t0 = std::time::Instant::now();
+                let _ = v.build_graph(&g);
+                t0.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        println!(
+            "glide\t{}\t{}\tpoints={points}\tfirst_ms={first:.2}\tframe_ms={:.2}\t{}",
+            file,
+            v.graph_name(t),
+            ms[2],
+            if ms[2] > crate::animate::GLIDE_BUDGET_MS {
+                "jumps"
+            } else {
+                "glides"
+            }
+        );
+    }
+    Ok(())
 }

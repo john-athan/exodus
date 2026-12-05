@@ -8,6 +8,10 @@
 //!                                       and the menu bar as text
 //!   ordinate --icon <dir.iconset>       the application icon at every size, for iconutil
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod animate;
+#[cfg(target_os = "macos")]
+mod animview;
 #[cfg(target_os = "macos")]
 mod bandzoom;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

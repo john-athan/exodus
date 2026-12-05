@@ -136,6 +136,8 @@ pub struct PaneView {
     pub grid: Option<(GridKey, usize, Grid)>,
     /// The "X linked" toggle in the tab bar of a graph pane.
     pub badge: Option<Rect>,
+    /// The tab lifted out of this strip by a drag: not drawn, the others close up.
+    pub lifted: Option<usize>,
 }
 
 pub struct Viewer {
@@ -230,6 +232,8 @@ pub struct Viewer {
     )>,
     /// The statistics as drawn in the last frame, for their tooltips.
     pub stat_hits: Vec<(Rect, f64)>,
+    /// What is on its way on screen (`animate.rs`).
+    pub motion: crate::animate::Motion,
 }
 
 pub fn tab_label(project: &Project, row: &Row) -> String {
@@ -353,6 +357,7 @@ impl Viewer {
             data_rev: 0,
             stats_cache: None,
             stat_hits: Vec::new(),
+            motion: crate::animate::Motion::default(),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
@@ -400,7 +405,9 @@ impl Viewer {
             return;
         };
         let data = ProjectData::from_project(&self.project);
+        let t0 = std::time::Instant::now();
         let mut geom = figure::geometry(g, &data);
+        let geometry_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // A fitted curve is a line to click, not points to select.
         let curves = self.fit_curve_books();
         geom.points.retain(|q| {
@@ -414,7 +421,11 @@ impl Viewer {
             let w = self.window(book)?;
             Some((book, table::sheet_index(w, &p.y.sheet)))
         });
-        let view = match layout_with_warnings(g, &data, &self.metrics) {
+        let t0 = std::time::Instant::now();
+        let laid = layout_with_warnings(g, &data, &self.metrics);
+        // What one frame of an axis glide of this graph costs: a layout and its geometry.
+        let cost = t0.elapsed().as_secs_f64() * 1000.0 + geometry_ms;
+        let view = match laid {
             Ok(l) => {
                 geom.legend = figure::legend_entries(
                     g,
@@ -446,6 +457,7 @@ impl Viewer {
                 linked,
             },
         };
+        self.motion.frame_cost(row, cost);
         self.graphs.insert(row, view);
     }
 
@@ -482,10 +494,26 @@ impl Viewer {
         Some(Grid::new(area, caption, t.heads.len(), rows))
     }
 
-    /// Every pane as it is on screen now. Lays out the graphs it shows.
+    /// Every pane where input finds it: at its target, whatever is still moving. Lays out the
+    /// graphs it shows.
     pub fn pane_views(&mut self) -> Vec<PaneView> {
-        let center = self.chrome().center;
-        let (mut panes, _) = self.ws.layout(center);
+        self.pane_views_at(false)
+    }
+
+    /// Every pane as it is on screen now (`animated`) or at its target. Lays out the graphs it
+    /// shows.
+    pub fn pane_views_at(&mut self, animated: bool) -> Vec<PaneView> {
+        let center = if animated {
+            self.drawn_center()
+        } else {
+            self.chrome().center
+        };
+        let (mut panes, _) = self.ws.layout(self.chrome().center);
+        if animated {
+            for (id, r) in &mut panes {
+                *r = self.motion.panes.shown_or(id, *r);
+            }
+        }
         // A scrolled workspace: panes wholly out of view are neither drawn nor laid out.
         panes.retain(|(_, r)| r.y < center.y + center.height && r.y + r.height > center.y);
         let several = self.ws.panes.len() > 1;
@@ -505,14 +533,35 @@ impl Viewer {
                 _ => None,
             };
             let parts = layout::pane_parts(rect, show_tabs, linked.is_some());
-            let tabs = match parts.bar {
+            // A tab dragged out of this strip leaves it: the others close up behind it.
+            let lifted = match self.drag {
+                Drag::Moving {
+                    src: DragSrc::Tab { pane: p, idx },
+                    ..
+                } if animated && p == id => Some(idx),
+                _ => None,
+            };
+            let tabs: Vec<(usize, Rect)> = match parts.bar {
                 Some(bar) => {
                     let widths: Vec<f64> = pane.tabs.iter().map(|&t| self.label_width(t)).collect();
-                    pane.tabs
-                        .iter()
-                        .copied()
-                        .zip(layout::tab_rects(bar, &widths))
-                        .collect()
+                    let mut rects = layout::tab_rects(bar, &widths);
+                    if let Some(k) = lifted {
+                        let shown: Vec<f64> = widths
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| i != k)
+                            .map(|(_, w)| *w)
+                            .collect();
+                        let mut closed = layout::tab_rects(bar, &shown).into_iter();
+                        for (i, r) in rects.iter_mut().enumerate() {
+                            if i != k
+                                && let Some(c) = closed.next()
+                            {
+                                *r = c;
+                            }
+                        }
+                    }
+                    pane.tabs.iter().copied().zip(rects).collect()
                 }
                 None => Vec::new(),
             };
@@ -585,6 +634,7 @@ impl Viewer {
                 focused: id == self.ws.focus,
                 grid,
                 badge,
+                lifted,
             });
         }
         out
@@ -1287,8 +1337,9 @@ impl Viewer {
         Redraw::Yes
     }
 
-    /// Handles one event; the window and the offscreen previews both come through here.
-    pub fn handle(&mut self, event: Event) -> Redraw {
+    /// Handles one event at its target; `handle` (in `animview.rs`) wraps it with the
+    /// transitions it starts. The window and the offscreen previews both come through there.
+    pub fn handle_event(&mut self, event: Event) -> Redraw {
         match event {
             Event::Resize(s) => {
                 let before = self.chrome().center;
@@ -1459,9 +1510,23 @@ impl App for Viewer {
     }
 
     fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed {
+        let before = self.motion_before_action();
         let done = self.act(action, pasted);
+        self.motion_after(before);
         self.persist_layout();
         done
+    }
+
+    fn animating(&self) -> bool {
+        self.motion.animating()
+    }
+
+    fn advance(&mut self, now: f64) -> Redraw {
+        if self.motion.tick(now) {
+            Redraw::Yes
+        } else {
+            Redraw::No
+        }
     }
 
     fn text_field(&mut self) -> Option<Rect> {

@@ -218,8 +218,10 @@ impl Viewer {
                     rows: &self.rows,
                     fits: &mut self.fits,
                 };
+                let changes = cmd.changes.clone();
                 self.history.run(&mut store, cmd);
                 self.relayout(&graphs);
+                self.glide_changes(&changes, true);
                 self.flash = Some(label);
                 true
             }
@@ -372,6 +374,9 @@ impl Viewer {
                     self.sheet_changed(s.book_row);
                 }
                 self.relayout(&cmd.graphs());
+                // The ranges glide back (or forward again), and what changed lights up.
+                self.glide_changes(&cmd.changes, redo);
+                self.mark_command(&cmd, redo);
                 let verb = if redo { "Redid" } else { "Undid" };
                 self.flash = Some(format!("{verb} {}", cmd.label));
             }

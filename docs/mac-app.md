@@ -45,6 +45,15 @@ the drag started in, one undoable step, the X range carried to linked graphs. A 
 the empty plot area puts both back to the file's ranges, also undoable. Axes with a break or a
 probability scale are not zoomed this way.
 
+## Motion
+
+Splits, closes, drops, maximize and the inspector move on a 160 ms spring; zooms, resets, typed
+ranges, linked X and their undo glide 200 ms in the axis's scale with real tick labels; a folder
+switch cross-fades 120 ms; undo and redo tint what they changed for 400 ms, then fade; hover
+and a new selection fade in. Input always acts on the target state; with Reduce Motion on,
+movements arrive at once and fades last 100 ms. The clock stops at rest. Details and measured
+costs: [motion.md](motion.md).
+
 ## Custom fit model
 
 The fit card's ninth chip, Custom, takes a formula in x, such as `y = y0 + A*exp(-x/t)`

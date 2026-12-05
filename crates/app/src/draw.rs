@@ -82,20 +82,18 @@ impl Viewer {
         let mut p = Painter::new(th, &metrics);
         let ch = self.chrome();
         let (w, h) = (self.size.width, self.size.height);
+        // While the inspector slides, the work area as drawn follows it.
+        let center = self.drawn_center();
         // The centre's ground is the divider colour; panes cover all of it but the dividers.
-        p.fill(ch.center, th.line);
+        p.fill(center, th.line);
         if self.show_warnings {
-            self.warnings_panel(&mut p, ch.center);
+            self.warnings_panel(&mut p, center);
         } else {
-            let views = self.pane_views();
-            let several = views.len() > 1 || self.ws.panes.len() > 1;
             // A scrolled workspace's panes reach past the work area: cut at its edges.
-            p.clip(ch.center);
-            for v in &views {
-                self.pane(&mut p, v, several);
-            }
-            self.drop_overlay(&mut p);
-            self.workspace_scrollbar(&mut p, ch.center);
+            p.clip(center);
+            self.paint_center(&mut p, center);
+            // The folder shown before a switch, fading out over this one.
+            self.draw_old_folder(&mut p);
             p.unclip();
         }
         self.tree(&mut p, ch.tree);
@@ -105,9 +103,14 @@ impl Viewer {
             ch.tree.y + ch.tree.height,
             th.line,
         );
-        if let Some(ins) = ch.inspector {
+        if let Some(ins) = self.drawn_inspector() {
             p.vline(ins.x - 1.0, ins.y, ins.y + ins.height, th.line);
+            p.clip(Rect {
+                width: w - ins.x,
+                ..ins
+            });
             self.inspector_panel(&mut p, ins);
+            p.unclip();
         }
         self.title_strip(&mut p, ch.title);
         self.status_bar(&mut p, ch.status);
@@ -122,6 +125,7 @@ impl Viewer {
             self.ghost(&mut p, at.x + 14.0, at.y + 10.0, &label, false);
         }
         self.reveal = false;
+        self.motion.drawn = true;
         Frame {
             scene: Scene {
                 width: w,
@@ -131,6 +135,42 @@ impl Viewer {
             },
             document: p.doc,
         }
+    }
+
+    /// The panes of the work area as they are on screen, the panes that are closing, what a
+    /// drag would drop, and the scroll bar.
+    pub fn paint_center(&mut self, p: &mut Painter<'_>, center: Rect) {
+        let th = p.th;
+        let views = self.pane_views_at(true);
+        let several = views.len() > 1 || self.ws.panes.len() > 1;
+        // A closing pane collapses into the pane that takes its place, blank.
+        let leaving: Vec<(u32, Rect)> = self
+            .motion
+            .leaving
+            .keys()
+            .filter_map(|id| Some((*id, self.motion.leaving.shown(id)?)))
+            .collect();
+        for (id, r) in leaving {
+            let panel = self.motion.leaving_panel.get(&id).copied().unwrap_or(false);
+            p.fill(r, if panel { th.panel } else { th.backdrop });
+        }
+        let now = self.now();
+        let mut drawn = Vec::new();
+        for v in &views {
+            let mut v = v.clone();
+            // Tabs slide to where their strip puts them (making room for a dragged one).
+            if let Some(bar) = v.parts.bar {
+                for (t, r) in &mut v.tabs {
+                    let off = self.motion.tab_offset((v.id, *t), r.x - bar.x, now);
+                    r.x = bar.x + off;
+                    drawn.push((v.id, *t));
+                }
+            }
+            self.pane(p, &v, several);
+        }
+        self.motion.keep_tabs(&drawn);
+        self.drop_overlay(p);
+        self.workspace_scrollbar(p, center);
     }
 
     fn drag_label(&self, src: DragSrc) -> String {
@@ -341,15 +381,15 @@ impl Viewer {
             }
             let row = &self.rows[i];
             let active = current == Some(i);
-            let hovered = self.hover == Hover::Tree(i);
+            let hovered = self.hover_amount(Hover::Tree(i));
             // The folder on show: a tint, a bar at its edge, its name in the accent.
             let shown = row.kind == Kind::Folder && row.path == self.folder;
             if active {
                 p.round(rr, 6.0, Some(th.accent), None);
             } else if shown {
                 folder_mark(p, rr);
-            } else if hovered {
-                p.round(rr, 6.0, Some(with_alpha(th.text, 0.06)), None);
+            } else if hovered > 0.0 {
+                p.round(rr, 6.0, Some(with_alpha(th.text, 0.06 * hovered)), None);
             }
             let cy = rr.y + rr.height / 2.0;
             let fg = if active {
@@ -543,6 +583,9 @@ impl Viewer {
         let active = self.ws.panes.get(&v.id).map_or(0, |p| p.active);
         let cy = bar.y + bar.height / 2.0;
         for (i, (t, tr)) in v.tabs.iter().enumerate() {
+            if v.lifted == Some(i) {
+                continue;
+            }
             let label = tab_label(&self.project, &self.rows[*t]);
             if i == active {
                 p.fill(
@@ -562,11 +605,11 @@ impl Viewer {
                 tr.y + tr.height - if i == active { 0.0 } else { 1.0 },
                 th.line,
             );
-            let hovered = self.hover == Hover::Tab(v.id, i);
-            let col = if i == active || hovered {
+            let hovered = self.hover_amount(Hover::Tab(v.id, i));
+            let col = if i == active {
                 th.text
             } else {
-                th.muted
+                crate::animview::mix(th.muted, th.text, hovered)
             };
             let run = p.fit_run(sans(&label, 13.0, i == active, col), tr.width - 20.0);
             p.runs(tr.x + 14.0, cy, vec![run], HAlign::Left);
@@ -596,8 +639,9 @@ impl Viewer {
             (Some(b), Some(t)) => {
                 let on = self.linked_x.contains(&t);
                 let col = if on { th.accent } else { th.muted };
-                if !on && self.hover == Hover::Badge(v.id) {
-                    p.fill(b, with_alpha(th.text, 0.05));
+                let hovered = self.hover_amount(Hover::Badge(v.id));
+                if !on && hovered > 0.0 {
+                    p.fill(b, with_alpha(th.text, 0.05 * hovered));
                 }
                 link_icon(
                     p,
@@ -624,6 +668,8 @@ impl Viewer {
     fn figure(&mut self, p: &mut Painter<'_>, v: &PaneView, t: usize) {
         let th = p.th;
         let body = v.parts.body;
+        // While an axis range glides, the graph is drawn at the range on its way.
+        let glide = self.glide_view(t);
         let Some(gv) = self.graphs.get(&t) else {
             return;
         };
@@ -655,6 +701,11 @@ impl Viewer {
         let Some(pl) = self.placement(v.id, t, body) else {
             return;
         };
+        let (scene, geom) = match &glide {
+            Some((s, g)) => (s, g),
+            None => (scene, &gv.geom),
+        };
+        let appear = self.motion.select_amount();
         p.clip(body);
         let page = r(pl.x, pl.y, gv.width * pl.scale, gv.height * pl.scale);
         p.shadow(page);
@@ -679,22 +730,25 @@ impl Viewer {
             kind,
         } = self.sel
             && g == t
-            && let Some(ax) = gv
-                .geom
+            && let Some(ax) = geom
                 .axes
                 .iter()
                 .find(|a| a.layer == layer && a.kind == kind)
         {
             let (a, b) = (pl.to_screen(ax.a), pl.to_screen(ax.b));
-            p.line(a, b, stroke(with_alpha(th.accent, 0.55), 3.0));
+            p.line(a, b, stroke(with_alpha(th.accent, 0.55 * appear), 3.0));
             let held = match self.drag {
                 Drag::Handle { end, .. } => Some(end),
                 _ => None,
             };
             for (c, end) in [(a, crate::edit::End::From), (b, crate::edit::End::To)] {
                 // The held handle, or the one under the pointer, grows to show it can move.
-                let big = held == Some(end) || self.hover == Hover::Handle(v.id, end);
-                let k = if big { 5.5 } else { 4.0 };
+                let grow = if held == Some(end) {
+                    1.0
+                } else {
+                    self.hover_amount(Hover::Handle(v.id, end))
+                };
+                let k = 4.0 + 1.5 * grow;
                 let h = r(c.x - k, c.y - k, 2.0 * k, 2.0 * k);
                 p.path(
                     paint::rect_path(inset(h, 0.75)),
@@ -715,8 +769,7 @@ impl Viewer {
         } = self.sel
             && g == t
         {
-            match gv
-                .geom
+            match geom
                 .curves
                 .iter()
                 .find(|c| c.layer == layer && c.plot == plot)
@@ -724,7 +777,7 @@ impl Viewer {
                 Some(c) => p.path(
                     polyline(c.at.iter().map(|q| pl.to_screen(*q))),
                     None,
-                    Some(stroke(with_alpha(th.accent, 0.45), 4.0)),
+                    Some(stroke(with_alpha(th.accent, 0.45 * appear), 4.0)),
                 ),
                 None => {
                     let mut rings = Vec::new();
@@ -736,13 +789,17 @@ impl Viewer {
                     {
                         rings.extend(paint::circle_path(pl.to_screen(q.at), 5.0));
                     }
-                    p.path(rings, None, Some(stroke(with_alpha(th.accent, 0.8), 1.2)));
+                    p.path(
+                        rings,
+                        None,
+                        Some(stroke(with_alpha(th.accent, 0.8 * appear), 1.2)),
+                    );
                 }
             }
         }
         // Selected points: rings.
         let mut rings = Vec::new();
-        for q in &gv.geom.points {
+        for q in &geom.points {
             if self.sel.has_point(graph, q.layer, q.plot, q.row) {
                 // Around the symbol as drawn, whatever the zoom.
                 let size = graph.layers[q.layer].plots[q.plot].style.symbol_size;
@@ -751,31 +808,50 @@ impl Viewer {
                 rings.extend(paint::circle_path(pl.to_screen(q.at), rad));
             }
         }
-        p.path(rings, None, Some(stroke(th.accent, 1.5)));
-        // Hover: a faint hint of what a click would take.
+        p.path(
+            rings,
+            None,
+            Some(stroke(with_alpha(th.accent, appear), 1.5)),
+        );
+        self.draw_marks(p, t, graph, geom, &pl);
+        // Hover: a faint hint of what a click would take, fading in and out.
+        let mut hints: Vec<(Hit, f64)> = self
+            .motion
+            .hovers()
+            .filter_map(|(k, o)| match k {
+                crate::animate::HoverKey::Figure(id, hit) if id == v.id => Some((hit, o)),
+                _ => None,
+            })
+            .collect();
         if let Hover::Figure(id, hit) = self.hover
             && id == v.id
-            && self.drag == Drag::None
+            && !hints.iter().any(|(h, _)| *h == hit)
         {
+            hints.push((hit, 1.0));
+        }
+        if self.drag != Drag::None {
+            hints.clear();
+        }
+        for (hit, o) in hints {
             match hit {
                 Hit::Point(i) => {
-                    if let Some(q) = gv.geom.points.get(i) {
+                    if let Some(q) = geom.points.get(i) {
                         p.circle(
                             pl.to_screen(q.at),
                             6.0,
                             None,
-                            Some(stroke(with_alpha(th.accent, 0.6), 1.0)),
+                            Some(stroke(with_alpha(th.accent, 0.6 * o), 1.0)),
                         );
                     }
                 }
                 Hit::Axis(i) => {
-                    if let Some(ax) = gv.geom.axes.get(i) {
+                    if let Some(ax) = geom.axes.get(i) {
                         let sel = matches!(self.sel, Selection::Axis { graph: g, layer, kind } if g == t && layer == ax.layer && kind == ax.kind);
                         if !sel {
                             p.line(
                                 pl.to_screen(ax.a),
                                 pl.to_screen(ax.b),
-                                stroke(with_alpha(th.accent, 0.3), 3.0),
+                                stroke(with_alpha(th.accent, 0.3 * o), 3.0),
                             );
                         }
                     }
@@ -790,7 +866,7 @@ impl Viewer {
                         p.path(
                             polyline(c.at.iter().map(|q| pl.to_screen(*q))),
                             None,
-                            Some(stroke(with_alpha(th.accent, 0.25), 4.0)),
+                            Some(stroke(with_alpha(th.accent, 0.25 * o), 4.0)),
                         );
                     }
                 }
@@ -1007,14 +1083,16 @@ impl Viewer {
         let first = (sy / layout::GRID_ROW).floor() as usize;
         let last = (((sy + g.body.height) / layout::GRID_ROW).ceil() as usize + 1).min(g.rows);
         let marked = |row: usize| picked_rows.is_some_and(|r| r.contains(&row));
+        // A selection made with the pointer appears rather than snaps.
+        let appear = self.motion.select_amount();
         for row in first..last {
             let y = g.body.y + row as f64 * layout::GRID_ROW - sy;
             let rr = r(x0, y, g.body.width, layout::GRID_ROW);
+            let hovered = self.hover_amount(Hover::Row(key.pane, key.linked, row));
             if marked(row) {
-                p.fill(rr, th.soft);
-            } else if matches!(self.hover, Hover::Row(id, l, k) if id == key.pane && l == key.linked && k == row)
-            {
-                p.fill(rr, with_alpha(th.text, 0.04));
+                p.fill(rr, with_alpha(th.soft, appear));
+            } else if hovered > 0.0 {
+                p.fill(rr, with_alpha(th.text, 0.04 * hovered));
             }
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
@@ -1031,6 +1109,22 @@ impl Viewer {
                 }
             }
         }
+        // What an undo or redo just changed: tinted, holding, then fading.
+        for (c, from, to, o) in self.cell_marks(key.book, sheet) {
+            if c < first_col || c >= last_col {
+                continue;
+            }
+            let (a, b) = (from.max(first), to.min(last));
+            if a >= b {
+                continue;
+            }
+            let top = g.body.y + a as f64 * layout::GRID_ROW - sy;
+            let h = (b - a) as f64 * layout::GRID_ROW;
+            p.fill(
+                r(col_x(c), top, g.col_w, h),
+                with_alpha(th.accent, 0.22 * o),
+            );
+        }
         // The selected block: a wash, an outline, and the cell typed into ringed.
         if let (Some(b), Some(sel)) = (&block, cells)
             && !b.rows.is_empty()
@@ -1044,12 +1138,12 @@ impl Viewer {
             if bot_c > top_c {
                 let band = r(left, top_c, right - left, bot_c - top_c);
                 if b.cells() > 1 {
-                    p.fill(band, th.soft);
+                    p.fill(band, with_alpha(th.soft, appear));
                 }
                 p.path(
                     paint::rect_path(inset(r(left, top, right - left, bottom - top), 0.5)),
                     None,
-                    Some(stroke(th.accent, 1.0)),
+                    Some(stroke(with_alpha(th.accent, appear), 1.0)),
                 );
             }
             if sel.shape == crate::gridsel::Shape::Cells {

@@ -57,29 +57,49 @@ app uses them:
   A `now` in the future delays the start (hold, then fade).
 - Durations: `FAST` 120 ms, `NORMAL` 160 ms, `SLOW` 200 ms, `REDUCED_FADE` 100 ms.
 
-## Phase 2: wiring
+## Phase 2: the window (built)
 
-The `Viewer` gets one `Motion` struct with a `Timeline` per kind below, and implements
-`animating()` as "any timeline not idle" and `advance(now)` as "tick all; redraw if any
-`moving()`". Each input handler that changes a target calls `go` with the value currently shown
-and the new target, stamped `media_time()`. `Event::ReduceMotionChanged` sets every timeline.
-Offscreen `--ui` renders never tick, so they show targets, as now.
+`crates/app/src/animate.rs` holds `Motion`: one `Timeline` per kind below, the rules for when
+each starts, and the pure tests. `crates/app/src/animview.rs` connects it to the viewer:
+`Viewer::handle` notes the pane targets, inspector width, hover and selection before an event,
+lets the handler act on the targets, and starts transitions from the difference
+(`motion_after`); menu actions go the same way through `App::perform`. `App::animating` is
+`Motion::animating` (any timeline not idle), `App::advance` ticks all of them and redraws while
+something moves or has just arrived. `Event::ReduceMotionChanged` sets every timeline.
+Hit testing, undo, saving and the layout file read targets only (`pane_views`); drawing reads
+`pane_views_at(true)`.
 
-| Transition | Key, value | Curve | Notes |
+| Transition | Key, value | Curve | How |
 |---|---|---|---|
-| Split a pane, close a pane, drop a tab on an edge, divider double click, maximize | `PaneId`, `Rect` from `Workspace::layout` | Spring, 160 ms | `shown` is last frame's rect. A new pane grows from the edge it was dropped on; a closing pane's sibling grows into its space. Content is laid out at the target size and drawn clipped to the moving rect, so no relayout per frame. |
-| Tab drag within a strip | `(PaneId, tab)`, `f64` x offset | Spring, 120 ms | The neighbours make room; the dragged tab follows the pointer with no animation. |
-| Option-drag zoom, double click reset, X range carried to linked graphs | `AxisId`, `AxisRange` | Ease-out, 200 ms | From `Change.before` to `Change.after`, so linked graphs glide together. |
-| Undo and redo of an axis change | `AxisId`, `AxisRange` | Ease-out, 200 ms | Same path as zoom: undo is a change too. |
-| Pinch, scroll and keyboard zoom of the page (`Zoom`, `Placement`) | `(PaneId, graph)`, `Rect` of the page | Spring, 120 ms | Pinch and trackpad scroll follow the fingers directly; only Cmd-=, Cmd--, Cmd-0 glide. |
-| Folder switch | folder, `Opacity` | Linear, 120 ms | Crossfade: draw the old folder's last frame (kept bitmap) over the new one, fading out. No sliding: folders are not places side by side. |
-| Undo/redo highlight of what changed: cells, axis, curve | `(kind, id)`, `Opacity` 1 to 0 | Ease-out, 200 ms, starting 400 ms after the step | A tint on changed cells, the axis line and labels, the refitted curve. Appears at once, holds, fades. `moving()` is false during the hold, so no redraws. |
-| Hover in, hover out (tabs, rows, chips, badges) | `Hover`, `Opacity` | Linear, 120 ms in / 160 ms out | Never delays the click: hit testing uses the target. |
-| Selection appears (rows, cells, points) | `Selection` key, `Opacity` | Ease-out, 120 ms | Moving a selection with arrows does not animate: each step is input. |
-| Inspector show/hide (Cmd-Opt-I) | `Rect` of the inspector | Spring, 160 ms | The graph pane's rect follows through the pane timeline. |
+| Split, close a pane, drop a tab or window on an edge, maximize and back, folder re-arranged for a new window size | `PaneId`, `Rect` | Spring, 160 ms | From the rect shown before the step to the workspace's layout after it. A new pane grows from the edge it shares with the pane it came out of; a closed one collapses into the pane that takes its space, drawn blank in its own ground. The pane's content is laid out for its rect each frame (the figure is a scaled scene, so this is cheap). A resize animates only a change of arrangement, from where the old arrangement sits at the new size. |
+| Inspector show/hide | width, `f64` | Spring, 160 ms | Slides in from the right edge at full width; the work area as drawn follows it, the panes through their own springs. |
+| Tabs making room | `(PaneId, tab)`, x offset | Spring, 120 ms | A tab dragged out of its strip leaves a gap that the others close; any change of a tab's offset in a strip of unchanged width slides. |
+| Zoom rectangle, double click reset, inspector From/To, the X range carried to linked graphs, undo and redo of any of these | `AxisId`, `AxisRange` | Ease-out, 200 ms | `glide_changes` from each `Change`'s before to after (or back). Each frame lays the graph out at the shown ranges (`glide_view`), so tick labels are real; a change of scale, an axis with a break, a graph not on show, or a heavy graph jumps. |
+| Folder switch | `()`, `Opacity` | Linear, 120 ms | `switch_folder` draws the old folder's work area once into a snapshot of scene items; it is drawn over the new folder with every colour's alpha scaled. Per item, not as one layer: overlapping items of the old folder show through each other a little while it fades. |
+| Undo/redo highlight | `Mark` (axis, curve book, cells), `Opacity` | Ease-out, 200 ms after a 400 ms hold | From the `Command`: its axis changes, the fit records the swap changed, the worksheet ops (a splice's rows, a whole column for the others). No field had to be added. Axis: the line and the band of its labels; curve: a wash along it; cells: a tint. |
+| Hover (tree rows, tabs, the Link X badge, grid rows, axis handles, figure hints) | `HoverKey`, `Opacity` | Linear, 120 ms in, 160 ms out | |
+| A selection made with the pointer | `()`, `Opacity` | Ease-out, 120 ms | Rows and cells of grids, rings, axis and plot washes. Keys do not animate it. |
 
-Not animated: typing, scrolling a grid, dragging a divider, Option-drag's rectangle, anything
-during a drag. Those already move with the hand.
+Not animated: typing, scrolling, divider drags and anything else during a drag (a drag that moves
+panes ends the springs that run), pinch and scroll zoom of the page, axis handle drags. The
+first frame of a window shows its arrangement at once.
+
+Offscreen renders (`ordinate --ui`) switch motion off, so they show targets as before. With
+`ORDINATE_UI_AT_MS=60,100,500` they render only moments of transitions instead, on a fixed
+clock: `motion-split`, `motion-inspector`, `motion-zoom`, `motion-undo-zoom`, `motion-folder`
+and `motion-undo-cell`, light and dark. `ORDINATE_UI_ONLY=glide` prints what one frame of a
+glide costs for every graph of a file.
+
+**Frame cost.** One frame of a glide is a layout plus the figure geometry. The budget is 6 ms
+(`GLIDE_BUDGET_MS`); it is measured on every layout of a graph (`Motion::frame_cost`), so a
+graph over it jumps, and a graph that comes in under it later glides again. Measured over the
+corpus (206 files, 1445 graphs, release build, Apple silicon): median 0.12 ms, 95th percentile
+1.6 ms, 150 000 points 3.2 ms. 23 graphs exceed 6 ms and jump, all with 180 000 to 740 000
+points: in `23333679__Bi2Se2Te.opju` and its `1st_revision` (Graph1, Graph4, Graph5, Ps, PsNeg,
+Pos, PosNeg, raw_data, 6.2 to 13.9 ms), `7393172__Fig2.opj` DVT_fit (17.2),
+`7393172__Fig3.opj` fading_fit (12.8), `17864264__carrier_Zenodo.opju` Graph28 (6.0) and
+Graph50 (17.9), `22643708__AlGaAs_data.opju` figure5 (13.0),
+`6623361__6623361_Dataset_2022.165847.opju` Graph7a and Graph8 (10.4).
 
 ## Heavy graphs
 
@@ -106,11 +126,18 @@ Built in phase 1 in `platform-mac` only: `Layer`, `Mapping`, `LayerCache`, the d
 stretched, clipped; dropped when unnamed; bad ranges and unknown keys refused). `scene` did not
 need to change: the layers ride beside the scene, not in it, so SVG export never sees them.
 
-Phase 2 needs from the app: a way to lay out a graph's axes without its plots (in `plot`), and
-the item range of the plot layer in a laid-out scene.
+Still needed for this, from `crates/plot` (owned elsewhere): a layout that returns, beside the
+scene, the item range of each layer's plot content (inside its frame clip) and the frame
+rectangle, and a way to lay out a layer's axes (lines, ticks, tick labels, titles) without its
+plots, for given ranges. With both, a heavy graph's glide keeps its plots once
+(`Layer::Keep`), lays out only the axes per frame and names `Layer::Reuse` with
+`replay_map`; the app side is `Viewer::layers` plus a branch in `glide_view`.
 
-## What remains after phase 2
+## What remains
 
+- Kept bitmaps for heavy graphs (above): until then their ranges jump.
+- Cmd-=, Cmd-- and Cmd-0 page zoom do not glide yet (`Zoom`, `Placement`).
+- Tab reordering within a strip does not exist; tabs make room only when one leaves.
+- The folder cross-fade fades items one by one; a layer opacity in `platform-mac` would make it
+  a true group fade.
 - macOS 13's timer fallback is written but not run (only macOS 27 here).
-- The resume path of the clock (paused link started again by a later event) is exercised by the
-  app in phase 2; the example covers start, run and pause.

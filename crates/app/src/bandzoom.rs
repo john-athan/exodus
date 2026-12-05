@@ -94,6 +94,7 @@ impl Viewer {
             Ok(cmd) => {
                 let graphs = cmd.graphs();
                 let label = cmd.label.clone();
+                let changes = cmd.changes.clone();
                 let mut store = ProjectAxes {
                     project: &mut self.project,
                     rows: &self.rows,
@@ -101,6 +102,7 @@ impl Viewer {
                 };
                 self.history.run(&mut store, cmd);
                 self.relayout(&graphs);
+                self.glide_changes(&changes, true);
                 self.refusal = None;
                 self.flash = Some(label);
                 true

@@ -53,7 +53,7 @@ pub struct FigureGeom {
     pub legend: Vec<(usize, usize, Rect)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Hit {
     Point(usize),
     Axis(usize),
