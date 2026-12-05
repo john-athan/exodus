@@ -58,12 +58,14 @@ pub struct Change {
     pub after: Axis,
 }
 
-/// One undoable step: every axis it changes.
+/// One undoable step: every axis it changes, or a fit (whose snapshots hold everything it
+/// changes in the project).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Command {
     /// What the step did, for the status bar ("Undo X range").
     pub label: String,
     pub changes: Vec<Change>,
+    pub fit: Option<Box<crate::fitting::Swap>>,
 }
 
 impl Command {
@@ -84,6 +86,8 @@ pub trait AxisRead {
 /// Where axes are changed.
 pub trait AxisStore: AxisRead {
     fn axis_mut(&mut self, id: AxisId) -> Option<&mut Axis>;
+    /// Puts the fits back to `state` (a fit command's before or after).
+    fn restore_fits(&mut self, _state: &crate::fitting::State) {}
 }
 
 /// Sets every axis of `cmd` to its `after` (or, undoing, its `before`) value.
@@ -101,6 +105,9 @@ pub fn apply(store: &mut dyn AxisStore, cmd: &Command, forward: bool) {
                 c.before.clone()
             };
         }
+    }
+    if let Some(swap) = &cmd.fit {
+        store.restore_fits(if forward { &swap.after } else { &swap.before });
     }
 }
 
@@ -120,7 +127,8 @@ impl History {
 
     /// Records a command whose changes are already in the store (a drag shown live).
     pub fn record(&mut self, cmd: Command) {
-        if cmd.changes.iter().all(|c| c.before == c.after) {
+        let fit_same = cmd.fit.as_ref().is_none_or(|s| s.before == s.after);
+        if cmd.changes.iter().all(|c| c.before == c.after) && fit_same {
             return;
         }
         self.undo.push(cmd);
@@ -302,6 +310,7 @@ pub fn command(
     let mut cmd = Command {
         label: label.to_string(),
         changes,
+        fit: None,
     };
     let n = cmd.graphs().len();
     if n > 1 {

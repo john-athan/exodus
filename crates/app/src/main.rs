@@ -13,12 +13,20 @@ mod edit;
 mod export;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod figure;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod fitmodel;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod fitting;
+#[cfg(target_os = "macos")]
+mod fitview;
 #[cfg(target_os = "macos")]
 mod interact;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layout;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layoutfile;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod numfmt;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod paint;
 #[cfg(target_os = "macos")]

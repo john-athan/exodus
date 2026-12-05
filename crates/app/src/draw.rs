@@ -2,7 +2,7 @@
 
 use crate::edit::{AxisId, Field};
 use crate::figure::{AxisKind, Hit, scale_name};
-use crate::interact::{Editing, note_lines};
+use crate::interact::note_lines;
 use crate::layout::Slot;
 use crate::layout::{self, Grid};
 use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
@@ -105,6 +105,7 @@ impl Viewer {
         }
         self.title_strip(&mut p, ch.title);
         self.status_bar(&mut p, ch.status);
+        self.draw_fit_tooltip(&mut p);
         // A tab or tree item being dragged with nowhere to land follows the pointer.
         if let Drag::Moving { src, at } = self.drag
             && self.drop_target(src, at).is_none()
@@ -447,6 +448,7 @@ impl Viewer {
         }
         match (kind, v.tab) {
             (Some(Kind::Graph), Some(t)) => self.figure(p, v, t),
+            (Some(Kind::Note), Some(t)) if self.report_of(t).is_some() => self.draw_report(p, v, t),
             (Some(Kind::Note), Some(t)) => self.note(p, v.parts.body, t),
             (Some(_), Some(_)) => {}
             _ => {
@@ -651,6 +653,39 @@ impl Viewer {
                 );
             }
         }
+        // A selected plot: a wash along its line, or small rings on its points.
+        if let Selection::Plot {
+            graph: g,
+            layer,
+            plot,
+        } = self.sel
+            && g == t
+        {
+            match gv
+                .geom
+                .curves
+                .iter()
+                .find(|c| c.layer == layer && c.plot == plot)
+            {
+                Some(c) => p.path(
+                    polyline(c.at.iter().map(|q| pl.to_screen(*q))),
+                    None,
+                    Some(stroke(with_alpha(th.accent, 0.45), 4.0)),
+                ),
+                None => {
+                    let mut rings = Vec::new();
+                    for q in gv
+                        .geom
+                        .points
+                        .iter()
+                        .filter(|q| q.layer == layer && q.plot == plot)
+                    {
+                        rings.extend(paint::circle_path(pl.to_screen(q.at), 5.0));
+                    }
+                    p.path(rings, None, Some(stroke(with_alpha(th.accent, 0.8), 1.2)));
+                }
+            }
+        }
         // Selected points: rings.
         let mut rings = Vec::new();
         for q in &gv.geom.points {
@@ -691,6 +726,20 @@ impl Viewer {
                         }
                     }
                 }
+                Hit::Plot(layer, plot) => {
+                    if let Some(c) = gv
+                        .geom
+                        .curves
+                        .iter()
+                        .find(|c| c.layer == layer && c.plot == plot)
+                    {
+                        p.path(
+                            polyline(c.at.iter().map(|q| pl.to_screen(*q))),
+                            None,
+                            Some(stroke(with_alpha(th.accent, 0.25), 4.0)),
+                        );
+                    }
+                }
                 Hit::Nothing => {}
             }
         }
@@ -716,7 +765,7 @@ impl Viewer {
         {
             p.shadow(b);
             let err = self.refusal.as_ref().is_some_and(|r| r.axis == e.axis);
-            self.edit_box(p, b, &e, err);
+            self.edit_box(p, b, &e.edit, err);
             if let Some(rf) = self.refusal.clone().filter(|r| r.axis == e.axis) {
                 let lines = note_lines(&rf.text, b.width.max(260.0));
                 let nb = r(
@@ -744,7 +793,13 @@ impl Viewer {
 
     /// A field being typed into: the text, the selection, the caret, an accent ring (a warning
     /// ring while its input is refused).
-    fn edit_box(&self, p: &mut Painter<'_>, b: Rect, e: &Editing, refused: bool) {
+    pub fn edit_box(
+        &self,
+        p: &mut Painter<'_>,
+        b: Rect,
+        e: &crate::textedit::TextEdit,
+        refused: bool,
+    ) {
         let th = p.th;
         let ring = if refused { th.warn } else { th.accent };
         p.round(inset(b, -3.0), 9.0, None, Some(with_alpha(ring, 0.3)));
@@ -755,21 +810,21 @@ impl Viewer {
             Some(stroke(ring, 1.5)),
         );
         let inner = b.width - 18.0;
-        let shift = self.edit_scroll(&e.edit, inner);
+        let shift = self.edit_scroll(e, inner);
         let x0 = b.x + 9.0 - shift;
         let cy = b.y + b.height / 2.0;
         let w_of = |p: &Painter<'_>, n: usize| {
-            let s: String = e.edit.text.chars().take(n).collect();
+            let s: String = e.text.chars().take(n).collect();
             p.text_width(&s, 13.0, false)
         };
         p.clip(inset(b, 2.0));
-        if let Some((a, z)) = e.edit.selection() {
+        if let Some((a, z)) = e.selection() {
             let (xa, xz) = (x0 + w_of(p, a), x0 + w_of(p, z));
             p.fill(r(xa, cy - 9.0, xz - xa, 18.0), with_alpha(th.accent, 0.28));
         }
-        p.text(x0, cy, &e.edit.text, 13.0, false, th.text, HAlign::Left);
-        if e.edit.selection().is_none() {
-            let cx = (x0 + w_of(p, e.edit.caret)).round();
+        p.text(x0, cy, &e.text, 13.0, false, th.text, HAlign::Left);
+        if e.selection().is_none() {
+            let cx = (x0 + w_of(p, e.caret)).round();
             p.fill(r(cx, cy - 8.0, 1.5, 16.0), th.accent);
         }
         p.unclip();
@@ -994,24 +1049,31 @@ impl Viewer {
         let mut y = a.y + PAD;
         let x = a.x + PAD;
         let w = a.width - 2.0 * PAD;
+        let card = self.fit_card_top(a).is_some();
         match self.sel.clone() {
             Selection::Axis { graph, layer, kind } => {
-                self.inspect_axis(p, a, AxisId { graph, layer, kind })
+                self.inspect_axis(p, a, AxisId { graph, layer, kind }, card)
             }
+            _ if card => self.draw_card_header(p, a),
             Selection::Rows { book, sheet, rows } => {
                 self.inspect_rows(p, x, &mut y, w, &book, &sheet, &rows)
             }
+            // A plot without a fit target cannot happen: the card always takes a plot.
+            Selection::Plot { .. } => {}
             Selection::None => match self.ws.focused().current() {
                 Some(t) => self.inspect_window(p, x, &mut y, w, t),
                 None => heading(p, x, &mut y, "PROJECT", &self.file),
             },
+        }
+        if card {
+            self.draw_fit_card(p, a);
         }
         p.unclip();
     }
 
     /// The axis inspector: every value can be typed into; a refusal is written under the row
     /// it belongs to.
-    fn inspect_axis(&mut self, p: &mut Painter<'_>, ins: Rect, id: AxisId) {
+    fn inspect_axis(&mut self, p: &mut Painter<'_>, ins: Rect, id: AxisId, card: bool) {
         let th = p.th;
         let (x, w) = (
             ins.x + layout::INSPECTOR_PAD,
@@ -1060,7 +1122,7 @@ impl Viewer {
             }
             match &editing {
                 Some(e) if e.field == f => {
-                    self.edit_box(p, b, e, refused(Slot::Field(f)));
+                    self.edit_box(p, b, &e.edit, refused(Slot::Field(f)));
                 }
                 _ => {
                     let border = if refused(Slot::Field(f)) {
@@ -1174,6 +1236,9 @@ impl Viewer {
         }
         p.hline(x, x + w, y + 2.0, th.line);
         y += 18.0;
+        if card {
+            return;
+        }
         let hints: &[&str] = if editing.is_some() {
             &["Return applies, Tab moves on, Esc cancels."]
         } else {
@@ -1496,6 +1561,11 @@ fn blend(base: Color, over: Color) -> Color {
     }
 }
 
+/// A cell of a two-cell control: rounded on its outer side.
+pub fn half_round(c: Rect, k: f64, left: bool) -> Vec<ordinate_scene::PathCommand> {
+    corner_path(c, k, left)
+}
+
 fn left_round(c: Rect, k: f64) -> Vec<ordinate_scene::PathCommand> {
     corner_path(c, k, true)
 }
@@ -1532,6 +1602,19 @@ fn corner_path(c: Rect, k: f64, left: bool) -> Vec<ordinate_scene::PathCommand> 
             Close,
         ]
     }
+}
+
+/// A path through `pts`.
+fn polyline(pts: impl Iterator<Item = Point>) -> Vec<PathCommand> {
+    pts.enumerate()
+        .map(|(i, q)| {
+            if i == 0 {
+                PathCommand::MoveTo(q)
+            } else {
+                PathCommand::LineTo(q)
+            }
+        })
+        .collect()
 }
 
 /// Small capitals caption and a title under it.

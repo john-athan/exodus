@@ -17,10 +17,11 @@ use ordinate_plot::ProjectData;
 use ordinate_scene::{Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 
-/// The project's axes, by tree row.
+/// The project's axes, by tree row, and its fits.
 pub struct ProjectAxes<'a> {
     pub project: &'a mut Project,
     pub rows: &'a [Row],
+    pub fits: &'a mut crate::fitting::FitBook,
 }
 
 fn pick(l: &ordinate_model::Layer, k: AxisKind) -> &Axis {
@@ -78,6 +79,10 @@ impl AxisStore for ProjectAxes<'_> {
             _ => None,
         }
     }
+
+    fn restore_fits(&mut self, state: &crate::fitting::State) {
+        state.restore(self.project, self.fits);
+    }
 }
 
 /// A field being typed into.
@@ -115,6 +120,7 @@ impl Viewer {
         ProjectAxes {
             project: &mut self.project,
             rows: &self.rows,
+            fits: &mut self.fits,
         }
     }
 
@@ -186,6 +192,7 @@ impl Viewer {
                 let mut store = ProjectAxes {
                     project: &mut self.project,
                     rows: &self.rows,
+                    fits: &mut self.fits,
                 };
                 self.history.run(&mut store, cmd);
                 self.relayout(&graphs);
@@ -319,9 +326,12 @@ impl Viewer {
     pub fn undo(&mut self, redo: bool) {
         self.editing = None;
         self.refusal = None;
+        self.param_edit = None;
+        self.fit_refusal = None;
         let mut store = ProjectAxes {
             project: &mut self.project,
             rows: &self.rows,
+            fits: &mut self.fits,
         };
         let done: Option<Command> = if redo {
             self.history.redo(&mut store).cloned()
@@ -330,6 +340,9 @@ impl Viewer {
         };
         match done {
             Some(cmd) => {
+                if cmd.fit.is_some() {
+                    self.fits_changed();
+                }
                 self.relayout(&cmd.graphs());
                 let verb = if redo { "Redid" } else { "Undid" };
                 self.flash = Some(format!("{verb} {}", cmd.label));

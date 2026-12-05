@@ -6,6 +6,7 @@ version = 4
 name = "ordinate-app"
 version = "0.1.0"
 dependencies = [
+ "ordinate-fit",
  "ordinate-model",
  "ordinate-opj",
  "ordinate-platform-mac",

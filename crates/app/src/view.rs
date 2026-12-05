@@ -16,7 +16,7 @@ use ordinate_platform_mac::{
     App, Appearance, CoreTextMetrics, Cursor, Event, Frame, Modifiers, MouseButton, Redraw, Size,
     quit_after, run,
 };
-use ordinate_plot::{ProjectData, layout_with_warnings};
+use ordinate_plot::{DataSource, ProjectData, layout_with_warnings};
 use ordinate_scene::{Point, Rect, Scene, TextMetrics};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -92,6 +92,8 @@ pub enum Hover {
     Row(PaneId, bool, usize),
     Badge(PaneId),
     Handle(PaneId, End),
+    /// A number of a fit (card or report), and the box it sits in, for its tooltip.
+    Fit(crate::fitview::FitHover, Rect),
 }
 
 /// Which grid of a pane: its body (a workbook tab) or the sheet linked under a graph.
@@ -167,6 +169,18 @@ pub struct Viewer {
     pub zoom_pill: Option<Rect>,
     /// Offscreen render: draw stand-ins for the window buttons AppKit draws on screen.
     pub preview: bool,
+    /// Every fit of the project.
+    pub fits: crate::fitting::FitBook,
+    /// Model and weights chosen for the next fit, before there is one.
+    pub fit_draft: crate::fitview::Draft,
+    /// A start value being typed into.
+    pub param_edit: Option<crate::fitview::ParamEdit>,
+    /// Why the last fit action did nothing, shown in the card until the next one.
+    pub fit_refusal: Option<String>,
+    /// How far each pane's fit report is scrolled.
+    pub report_scroll: HashMap<PaneId, f64>,
+    /// The fit report's numbers as drawn in the last frame, for their tooltips.
+    pub report_hits: Vec<(Rect, crate::fitview::FitHover)>,
 }
 
 pub fn tab_label(project: &Project, row: &Row) -> String {
@@ -241,6 +255,12 @@ impl Viewer {
             cursor: Cursor::Arrow,
             zoom_pill: None,
             preview: false,
+            fits: crate::fitting::FitBook::default(),
+            fit_draft: crate::fitview::Draft::default(),
+            param_edit: None,
+            fit_refusal: None,
+            report_scroll: HashMap::new(),
+            report_hits: Vec::new(),
         })
     }
 
@@ -283,26 +303,42 @@ impl Viewer {
             return;
         };
         let data = ProjectData::from_project(&self.project);
-        let geom = figure::geometry(g, &data);
+        let mut geom = figure::geometry(g, &data);
+        // A fitted curve is a line to click, not points to select.
+        let curves = self.fit_curve_books();
+        geom.points.retain(|q| {
+            !g.layers[q.layer]
+                .plots
+                .get(q.plot)
+                .is_some_and(|p| curves.contains(&p.y.book))
+        });
         let linked = g.layers.iter().find_map(|l| l.plots.first()).and_then(|p| {
             let book = rows::find_book(&self.project, &self.rows, &p.y.book)?;
             let w = self.window(book)?;
             Some((book, table::sheet_index(w, &p.y.sheet)))
         });
         let view = match layout_with_warnings(g, &data, &self.metrics) {
-            Ok(l) => GraphView {
-                warnings: l
-                    .warnings
-                    .iter()
-                    .map(|w| format!("{}: {}: {}", g.name, w.context, w.message))
-                    .collect(),
-                scene: Some(l.scene),
-                error: None,
-                geom,
-                width: g.width,
-                height: g.height,
-                linked,
-            },
+            Ok(l) => {
+                geom.legend = figure::legend_entries(
+                    g,
+                    &l.scene.items,
+                    &|p| data.label(&p.y).unwrap_or_else(|| p.y.column.clone()),
+                    &self.metrics,
+                );
+                GraphView {
+                    warnings: l
+                        .warnings
+                        .iter()
+                        .map(|w| format!("{}: {}: {}", g.name, w.context, w.message))
+                        .collect(),
+                    scene: Some(l.scene),
+                    error: None,
+                    geom,
+                    width: g.width,
+                    height: g.height,
+                    linked,
+                }
+            }
             Err(e) => GraphView {
                 scene: None,
                 error: Some(e.to_string()),
@@ -561,6 +597,13 @@ impl Viewer {
         let ch = self.chrome();
         // A click anywhere but the open field applies what was typed there. A refusal stays
         // on screen under its field; the field itself closes.
+        if self.param_edit.is_some() {
+            if self.param_field().is_some_and(|r| layout::contains(r, pos)) {
+                self.place_param_caret(pos);
+                return;
+            }
+            self.commit_param();
+        }
         if self.editing.is_some() {
             let on_field = match self.editing.as_ref().and_then(|e| e.on_figure) {
                 Some(_) => self
@@ -590,7 +633,9 @@ impl Viewer {
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
-            self.press_inspector(ins, pos);
+            if !self.press_fit_card(ins, pos) {
+                self.press_inspector(ins, pos);
+            }
             return;
         }
         if layout::contains(ch.status, pos) {
@@ -696,6 +741,12 @@ impl Viewer {
         }
         let add = mods.shift || mods.cmd;
         match hit {
+            // A double click on a point takes its whole plot.
+            Hit::Point(i) if clicks >= 2 && !add => {
+                let pt = self.graphs[&tab].geom.points[i];
+                self.select_plot(tab, pt.layer, pt.plot);
+            }
+            Hit::Plot(layer, plot) => self.select_plot(tab, layer, plot),
             Hit::Point(i) => {
                 let g = &self.graphs[&tab];
                 let pt = g.geom.points[i];
@@ -855,6 +906,18 @@ impl Viewer {
 
     fn hover_at(&mut self, pos: Point) -> Hover {
         let ch = self.chrome();
+        if let Some(ins) = ch.inspector
+            && layout::contains(ins, pos)
+        {
+            return self.fit_hover(ins, pos).unwrap_or(Hover::None);
+        }
+        if let Some(&(r, h)) = self
+            .report_hits
+            .iter()
+            .find(|(r, _)| layout::contains(*r, pos))
+        {
+            return Hover::Fit(h, r);
+        }
         if layout::contains(ch.tree, pos) {
             let vis = self.visible_rows();
             return layout::tree_hit(ch.tree, pos, self.tree_scroll, vis.len())
@@ -917,6 +980,14 @@ impl Viewer {
             }
         }
         let views = self.pane_views();
+        for v in &views {
+            if layout::contains(v.parts.body, pos)
+                && v.tab.is_some_and(|t| self.report_of(t).is_some())
+            {
+                *self.report_scroll.entry(v.id).or_insert(0.0) -= dy;
+                return;
+            }
+        }
         for v in views {
             if let Some((key, _, g)) = v.grid {
                 let area = Rect {
@@ -935,7 +1006,7 @@ impl Viewer {
     }
 
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
-        if self.edit_key(text, key, mods) {
+        if self.param_key(text, key, mods) || self.edit_key(text, key, mods) {
             return Redraw::Yes;
         }
         let center = self.chrome().center;
@@ -980,8 +1051,9 @@ impl Viewer {
                 if matches!(self.drag, Drag::Handle { .. }) {
                     self.revert_live();
                     self.drag = Drag::None;
-                } else if self.refusal.is_some() {
+                } else if self.refusal.is_some() || self.fit_refusal.is_some() {
                     self.refusal = None;
+                    self.fit_refusal = None;
                 } else if self.drag != Drag::None {
                     self.drag = Drag::None;
                 } else if self.show_warnings {
@@ -1019,7 +1091,11 @@ impl Viewer {
                 clicks,
             } => {
                 self.flash = None;
+                let before = self.sel.clone();
                 self.press(pos, mods, clicks);
+                if self.sel != before {
+                    self.follow_selection();
+                }
                 if let Some(c) = self.cursor_dragging() {
                     self.cursor = c;
                 }
@@ -1039,7 +1115,11 @@ impl Viewer {
                 button: MouseButton::Left,
                 ..
             } => {
+                let before = self.sel.clone();
                 self.release(pos);
+                if self.sel != before {
+                    self.follow_selection();
+                }
                 self.hover = self.hover_at(pos);
                 self.cursor = self.cursor_at(pos);
                 self.persist_layout();

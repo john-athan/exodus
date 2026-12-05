@@ -35,17 +35,30 @@ pub struct PointGeom {
     pub at: Point,
 }
 
+/// The drawn line of a plot that has one, through its visible points in row order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveGeom {
+    pub layer: usize,
+    pub plot: usize,
+    pub at: Vec<Point>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FigureGeom {
     pub frames: Vec<Rect>,
     pub axes: Vec<AxisGeom>,
     pub points: Vec<PointGeom>,
+    pub curves: Vec<CurveGeom>,
+    /// Legend entries: layer, plot and the page rectangle of the sample and its text.
+    pub legend: Vec<(usize, usize, Rect)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     Point(usize),
     Axis(usize),
+    /// A plot as a whole: its line or its legend entry (layer, plot).
+    Plot(usize, usize),
     Nothing,
 }
 
@@ -108,6 +121,11 @@ pub fn geometry(graph: &Graph, data: &dyn DataSource) -> FigureGeom {
                 None => (1..=y.len()).map(|i| i as f64).collect(),
             };
             let swap = plot.kind == PlotKind::Bar;
+            let lined = matches!(
+                plot.kind,
+                PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area
+            );
+            let mut curve = Vec::new();
             for row in 0..x.len().min(y.len()) {
                 let (dx, dy) = if swap {
                     (y[row], x[row])
@@ -118,16 +136,27 @@ pub fn geometry(graph: &Graph, data: &dyn DataSource) -> FigureGeom {
                     continue;
                 }
                 if let (Some(ax), Some(ay)) = (along(&xm, dx), along(&ym, dy)) {
+                    let at = Point {
+                        x: f.x + ax,
+                        y: bottom - ay,
+                    };
                     g.points.push(PointGeom {
                         layer: li,
                         plot: pi,
                         row,
-                        at: Point {
-                            x: f.x + ax,
-                            y: bottom - ay,
-                        },
+                        at,
                     });
+                    if lined {
+                        curve.push(at);
+                    }
                 }
+            }
+            if curve.len() > 1 {
+                g.curves.push(CurveGeom {
+                    layer: li,
+                    plot: pi,
+                    at: curve,
+                });
             }
         }
     }
@@ -160,6 +189,25 @@ impl FigureGeom {
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, _)) = near {
             return Hit::Point(i);
+        }
+        if let Some(&(l, k, _)) = self.legend.iter().find(|(_, _, r)| {
+            p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
+        }) {
+            return Hit::Plot(l, k);
+        }
+        let on_curve = self
+            .curves
+            .iter()
+            .filter_map(|c| {
+                let d =
+                    c.at.windows(2)
+                        .map(|w| dist_to_segment(p, w[0], w[1]))
+                        .fold(f64::INFINITY, f64::min);
+                (d <= tol).then_some((c.layer, c.plot, d))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        if let Some((l, k, _)) = on_curve {
+            return Hit::Plot(l, k);
         }
         let mut best: Option<(usize, f64)> = None;
         for (i, ax) in self.axes.iter().enumerate() {
@@ -412,6 +460,54 @@ pub fn find_text(items: &[Item], runs: &[TextRun], m: &dyn TextMetrics) -> Optio
     })
 }
 
+/// Where the legend entries of `graph` are on its page: the text of each entry as the plot
+/// crate draws it (a left-aligned, vertically centred, unrotated run), widened to the left
+/// over its line sample. `labels` names each plot as its legend does.
+pub fn legend_entries(
+    graph: &Graph,
+    items: &[Item],
+    labels: &dyn Fn(&ordinate_model::Plot) -> String,
+    m: &dyn TextMetrics,
+) -> Vec<(usize, usize, Rect)> {
+    let texts: Vec<Item> = items
+        .iter()
+        .filter(|it| {
+            matches!(it, Item::Text { h: ordinate_scene::HAlign::Left, v: ordinate_scene::VAlign::Middle, rotation, .. } if *rotation == 0.0)
+        })
+        .cloned()
+        .collect();
+    let mut out = Vec::new();
+    for (li, layer) in graph.layers.iter().enumerate() {
+        let Some(lg) = &layer.legend else { continue };
+        for (pi, plot) in layer.plots.iter().enumerate() {
+            let listed = lg.text.trim().is_empty()
+                || lg.text.contains(&format!("\\l({})", pi + 1))
+                || lg.text.contains(&format!("\\L({})", pi + 1));
+            if !listed {
+                continue;
+            }
+            let run = TextRun {
+                text: labels(plot),
+                ..crate::paint::sans("", 10.0, false, ordinate_scene::Color::BLACK)
+            };
+            if let Some(r) = find_text(&texts, &[run], m) {
+                let sample = 2.5 * r.height;
+                out.push((
+                    li,
+                    pi,
+                    Rect {
+                        x: r.x - sample,
+                        y: r.y - 1.0,
+                        width: r.width + sample,
+                        height: r.height + 2.0,
+                    },
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// The scale names the inspector offers, and which one is active.
 pub fn scale_name(s: Scale) -> &'static str {
     match s {
@@ -539,6 +635,35 @@ pub(crate) mod tests {
         assert_eq!(
             g.hit(Point { x: 100.0, y: 350.0 }, 5.0, 20.0),
             Hit::Point(0)
+        );
+    }
+
+    #[test]
+    fn a_line_and_its_legend_entry_select_the_plot() {
+        let (project, mut graph) = sample();
+        graph.layers[0].plots[0].kind = PlotKind::Line;
+        let mut g = geometry(&graph, &ProjectData::from_project(&project));
+        // Between two vertices (points 4 and 5 at (260, 230) and (300, 200)) the line is hit.
+        assert_eq!(g.curves.len(), 1);
+        assert_eq!(
+            g.hit(Point { x: 281.0, y: 215.0 }, 5.0, 20.0),
+            Hit::Plot(0, 0)
+        );
+        assert_eq!(g.hit(Point { x: 300.0, y: 100.0 }, 5.0, 20.0), Hit::Nothing);
+        // A legend entry wins over what lies under it.
+        g.legend.push((
+            0,
+            0,
+            Rect {
+                x: 290.0,
+                y: 90.0,
+                width: 40.0,
+                height: 20.0,
+            },
+        ));
+        assert_eq!(
+            g.hit(Point { x: 300.0, y: 100.0 }, 5.0, 20.0),
+            Hit::Plot(0, 0)
         );
     }
 

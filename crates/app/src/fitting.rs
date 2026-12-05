@@ -1,0 +1,1670 @@
+//! Fitting a plot of the project: which points, which weights, the fit itself, and what it
+//! leaves in the project. Pure: no drawing, no window; tested with synthetic data.
+//!
+//! A fit is kept the way Origin keeps one, as windows of the project, so the existing views
+//! show it: the fitted curve is a plot of its own in the source layer (data in a workbook
+//! `FitCurve1`), the residuals are a graph of their own, and the report is a note the window
+//! draws as a report. These windows live in one folder appended at the end of the project, so
+//! the tree rows of everything that was there before never move.
+//!
+//! Every fit, refit or removal is one undoable step: [`State`] is a snapshot of everything a
+//! fit can change (the records, the fit folder, the source layer's plots and legend), and a
+//! [`Swap`] holds the snapshots before and after.
+//!
+//! What a fit reports is never dressed up: a fit that did not converge has a [`Status::Failed`]
+//! and no curve; errors that are not there have a reason ([`Outcome::errors_absent`]).
+
+use crate::fitmodel::{FitModel, ModelKind};
+use ordinate_fit::{
+    Data, FitReport, FitSettings, LinearOptions, Matrix, Param, ParamState, Precision, Termination,
+    Weighting, fit, polynomial_fit,
+};
+use ordinate_model::{
+    Axis, Column, ColumnData, ColumnRef, Designation, Folder, Graph, Layer, MISSING, Note, Plot,
+    PlotKind, PlotStyle, Project, Rgba, Scale, Symbol, TextLabel, Window, Workbook, Worksheet,
+    is_missing,
+};
+use ordinate_plot::{DataSource, ProjectData};
+use std::collections::BTreeSet;
+
+/// The fitted curve's colour: the mockup's orange, on the page in both palettes.
+pub const FIT_COLOR: Rgba = Rgba(0xD9, 0x48, 0x0F, 255);
+/// Confidence level of the intervals.
+pub const CONFIDENCE: f64 = 0.95;
+/// Points of the drawn fit curve.
+const CURVE_POINTS: usize = 400;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weights {
+    None,
+    /// `w = 1 / sigma^2` from the plot's Y error column.
+    Instrumental,
+}
+
+/// What to fit and how.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    pub model: ModelKind,
+    pub weights: Weights,
+    /// Start values typed by the user; `None` means the model's own heuristic. A locked
+    /// parameter keeps its start value.
+    pub starts: Option<Vec<f64>>,
+    pub locked: Vec<bool>,
+    /// Worksheet rows to fit; `None` means every point of the plot.
+    pub rows: Option<BTreeSet<usize>>,
+}
+
+impl Spec {
+    pub fn new(model: ModelKind, weights: Weights, rows: Option<BTreeSet<usize>>) -> Spec {
+        Spec {
+            model,
+            weights,
+            starts: None,
+            locked: vec![false; model.n_params()],
+            rows,
+        }
+    }
+
+    /// The same fit with another model: start values and locks belong to the old one.
+    pub fn with_model(&self, model: ModelKind) -> Spec {
+        Spec {
+            model,
+            starts: None,
+            locked: vec![false; model.n_params()],
+            ..self.clone()
+        }
+    }
+}
+
+/// The plot a fit belongs to: graph by name (names are unique in a project), layer and plot
+/// by index.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub graph: String,
+    pub layer: usize,
+    pub plot: usize,
+}
+
+/// The points of a plot a fit uses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Points {
+    /// Worksheet row of each point.
+    pub rows: Vec<usize>,
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    /// Standard deviations from the Y error column, with instrumental weights.
+    pub sigma: Option<Vec<f64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Status {
+    /// Levenberg-Marquardt converged (an exact fit at the noise floor included).
+    Converged {
+        termination: Termination,
+        iterations: usize,
+    },
+    /// A model linear in its parameters, solved directly by QR.
+    Solved {
+        ill_conditioned: bool,
+        double_double: bool,
+    },
+    /// Levenberg-Marquardt stopped without converging: nothing here is a result.
+    Failed {
+        termination: Termination,
+        iterations: usize,
+    },
+}
+
+impl Status {
+    /// The parameters are a result.
+    pub fn usable(self) -> bool {
+        !matches!(self, Status::Failed { .. })
+    }
+
+    /// The badge: short, and true.
+    pub fn badge(self) -> String {
+        match self {
+            Status::Converged {
+                termination: Termination::NoiseFloor,
+                iterations,
+            } => format!("Exact fit \u{b7} {iterations} it."),
+            Status::Converged { iterations, .. } => format!("Converged \u{b7} {iterations} it."),
+            Status::Solved {
+                ill_conditioned: true,
+                ..
+            } => "Ill-conditioned".into(),
+            Status::Solved { .. } => "Solved \u{b7} linear".into(),
+            Status::Failed { termination, .. } => match termination {
+                Termination::MaxIterations => "Not converged".into(),
+                Termination::SingularJacobian => "Not determined".into(),
+                Termination::NonFiniteValues => "Not finite".into(),
+                Termination::Stalled => "Stalled".into(),
+                _ => "Stopped".into(),
+            },
+        }
+    }
+
+    /// The badge's warning colour is for anything a reader must not take at face value.
+    pub fn warns(self) -> bool {
+        matches!(
+            self,
+            Status::Failed { .. }
+                | Status::Solved {
+                    ill_conditioned: true,
+                    ..
+                }
+        )
+    }
+
+    /// What happened, in a sentence, for the badge's tooltip and the report.
+    pub fn explain(self, max_iterations: usize) -> String {
+        match self {
+            Status::Converged {
+                termination,
+                iterations,
+            } => {
+                let how = match termination {
+                    Termination::ConvergedChi2 => "on chi-square",
+                    Termination::ConvergedParameters => "on the parameter step",
+                    Termination::ConvergedChi2AndParameters => "on chi-square and parameter step",
+                    Termination::ConvergedGradient => "on the gradient",
+                    Termination::NoiseFloor => "to an exact fit at rounding level",
+                    _ => "",
+                };
+                let its = if iterations == 1 {
+                    "iteration"
+                } else {
+                    "iterations"
+                };
+                format!(
+                    "Converged {how} after {iterations} {its}, at a stationary point with a full-rank Jacobian."
+                )
+            }
+            Status::Solved {
+                ill_conditioned,
+                double_double,
+            } => {
+                let mut s = "Linear least squares, solved directly by QR".to_string();
+                if double_double {
+                    s.push_str(" in double-double arithmetic");
+                }
+                s.push('.');
+                if ill_conditioned {
+                    s.push_str(
+                        " The design is ill-conditioned: rounding the data alone can move the 8th digit.",
+                    );
+                }
+                s
+            }
+            Status::Failed {
+                termination,
+                iterations,
+            } => match termination {
+                Termination::MaxIterations => format!(
+                    "Not converged: the iteration limit ({max_iterations}) ran out. The values are not a result; start closer to the data or fit a smaller range."
+                ),
+                Termination::SingularJacobian => format!(
+                    "Not determined after {iterations} iterations: a parameter has no effect or depends on others. Lock one or choose a simpler model."
+                ),
+                Termination::NonFiniteValues => {
+                    "The model gave NaN or infinity at these start values. Change a start value."
+                        .into()
+                }
+                Termination::Stalled => format!(
+                    "Stalled after {iterations} iterations away from a minimum. Try other start values."
+                ),
+                other => format!("Stopped after {iterations} iterations ({other:?})."),
+            },
+        }
+    }
+}
+
+/// A fit's numbers. Read [`Outcome::status`] first: with [`Status::Failed`] only `starts` and
+/// the counts mean anything.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub status: Status,
+    pub params: Vec<f64>,
+    /// The start values the fit began from.
+    pub starts: Vec<f64>,
+    pub fixed: Vec<bool>,
+    pub std_errors: Vec<Option<f64>>,
+    pub conf_int: Vec<Option<(f64, f64)>>,
+    pub t_values: Vec<Option<f64>>,
+    pub p_values: Vec<Option<f64>>,
+    pub covariance: Option<Matrix>,
+    pub correlation: Option<Matrix>,
+    pub n_obs: usize,
+    pub dof: usize,
+    pub chi2: f64,
+    pub reduced_chi2: Option<f64>,
+    pub r_squared: Option<f64>,
+    pub adj_r_squared: Option<f64>,
+    /// `y - f` at each fitted point, unweighted.
+    pub residuals: Vec<f64>,
+    /// Why there are no standard errors, when there are none for a usable fit.
+    pub errors_absent: Option<String>,
+    pub weighted: bool,
+}
+
+/// Settings every fit of the app uses: `ordinate_fit`'s defaults, Origin's conventions.
+pub fn settings() -> FitSettings {
+    FitSettings {
+        confidence_level: CONFIDENCE,
+        scale_errors_by_reduced_chi2: true,
+        ..FitSettings::default()
+    }
+}
+
+/// The points of `plot` in `project`: rows with a missing or non-finite x or y are left out.
+/// With instrumental weights every kept row needs a positive error value.
+pub fn points(
+    project: &Project,
+    plot: &Plot,
+    rows: Option<&BTreeSet<usize>>,
+    weights: Weights,
+) -> Result<Points, String> {
+    if plot.kind == PlotKind::Bar {
+        return Err("A bar plot (x and y swapped) cannot be fitted yet".into());
+    }
+    let data = ProjectData::from_project(project);
+    let y = data
+        .values(&plot.y)
+        .ok_or_else(|| format!("Column {} has no numbers", plot.y.column))?;
+    let x: Vec<f64> = match &plot.x {
+        Some(r) => data
+            .values(r)
+            .ok_or_else(|| format!("Column {} has no numbers", r.column))?
+            .into_owned(),
+        None => (1..=y.len()).map(|i| i as f64).collect(),
+    };
+    let sig = match weights {
+        Weights::None => None,
+        Weights::Instrumental => {
+            let r = plot
+                .y_error
+                .as_ref()
+                .ok_or("This plot has no Y error column to weight by")?;
+            Some(
+                data.values(r)
+                    .ok_or_else(|| format!("Error column {} has no numbers", r.column))?
+                    .into_owned(),
+            )
+        }
+    };
+    let ok = |v: f64| !is_missing(v) && v.is_finite();
+    let mut out = Points {
+        rows: Vec::new(),
+        x: Vec::new(),
+        y: Vec::new(),
+        sigma: sig.as_ref().map(|_| Vec::new()),
+    };
+    let mut bad_sigma = Vec::new();
+    for i in 0..x.len().min(y.len()) {
+        if rows.is_some_and(|r| !r.contains(&i)) || !ok(x[i]) || !ok(y[i]) {
+            continue;
+        }
+        if let (Some(s), Some(o)) = (&sig, out.sigma.as_mut()) {
+            match s.get(i).copied().filter(|v| ok(*v) && *v > 0.0) {
+                Some(v) => o.push(v),
+                None => {
+                    bad_sigma.push(i + 1);
+                    continue;
+                }
+            }
+        }
+        out.rows.push(i);
+        out.x.push(x[i]);
+        out.y.push(y[i]);
+    }
+    if !bad_sigma.is_empty() {
+        let list: Vec<String> = bad_sigma.iter().take(6).map(|r| r.to_string()).collect();
+        let more = if bad_sigma.len() > 6 { ", ..." } else { "" };
+        return Err(format!(
+            "The Y error column has no positive value at row {}{more}: weight by it only where every point has one",
+            list.join(", ")
+        ));
+    }
+    if out.x.is_empty() {
+        return Err("No points to fit: every row in the range is missing".into());
+    }
+    Ok(out)
+}
+
+/// The residual is at rounding level of the data, as `ordinate_fit` defines its noise floor.
+fn at_noise_floor(residuals: &[f64], y: &[f64]) -> bool {
+    let norm = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
+    norm(residuals) <= 1e4 * f64::EPSILON * norm(y)
+}
+
+fn no_dof() -> String {
+    "No degrees of freedom: as many points as fitted parameters, so no error estimates".into()
+}
+
+fn exact() -> String {
+    "Exact fit: no error estimates (the residuals are at rounding level)".into()
+}
+
+/// Fits `pts` with `spec`. Models linear in their parameters are solved by QR unless a
+/// parameter is locked; everything else goes through Levenberg-Marquardt.
+pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
+    let m = spec.model;
+    if let Some(why) = m.refuses(&pts.x) {
+        return Err(why);
+    }
+    let n = m.n_params();
+    let locked: Vec<bool> = (0..n)
+        .map(|k| spec.locked.get(k).copied().unwrap_or(false))
+        .collect();
+    if m.is_linear() && !locked.iter().any(|l| *l) {
+        return run_linear(m, pts);
+    }
+    let guessed = m.guess(&pts.x, &pts.y);
+    let starts: Vec<f64> = match (&spec.starts, &guessed) {
+        (Some(s), _) if s.len() == n => s.clone(),
+        (_, Ok(g)) => g.clone(),
+        (_, Err(e)) => return Err(format!("No start values: {e}. Type them in")),
+    };
+    let params: Vec<Param> = starts
+        .iter()
+        .zip(&locked)
+        .map(|(&v, &l)| if l { Param::fixed(v) } else { Param::new(v) })
+        .collect();
+    let weighting = match &pts.sigma {
+        Some(s) => Weighting::Instrumental(s.clone()),
+        None => Weighting::None,
+    };
+    let s = settings();
+    let report = fit(
+        &FitModel(m),
+        &Data::new(pts.x.clone(), pts.y.clone()),
+        &params,
+        &weighting,
+        &s,
+    )
+    .map_err(|e| match e {
+        // The check compares slopes with finite differences at the start; a start value far
+        // from the data (a width far below the step) makes the two disagree.
+        ordinate_fit::FitError::InvalidJacobian { param } => format!(
+            "Cannot start: at these start values the slope check fails for {}. A start value is far from the data; change it",
+            m.params().get(param).map_or("a parameter".to_string(), |p| p.0.clone())
+        ),
+        e => format!("Cannot fit: {e}"),
+    })?;
+    let mut o = from_report(report, starts, locked, pts.sigma.is_some());
+    // `ordinate_fit` withholds errors when it stops at its noise floor; a fit that reaches a
+    // residual of exactly zero through another criterion would otherwise report errors of 0.
+    if o.status.usable() && o.dof > 0 && at_noise_floor(&o.residuals, &pts.y) {
+        withhold(&mut o);
+    }
+    Ok(o)
+}
+
+/// No errors for an exact fit: they would be rounding noise.
+fn withhold(o: &mut Outcome) {
+    let n = o.params.len();
+    o.std_errors = vec![None; n];
+    o.conf_int = vec![None; n];
+    o.t_values = vec![None; n];
+    o.p_values = vec![None; n];
+    o.covariance = None;
+    o.correlation = None;
+    o.errors_absent = Some(exact());
+}
+
+/// A report of `ordinate_fit` as the card shows it.
+pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: bool) -> Outcome {
+    let status = if r.converged {
+        Status::Converged {
+            termination: r.termination,
+            iterations: r.iterations,
+        }
+    } else {
+        Status::Failed {
+            termination: r.termination,
+            iterations: r.iterations,
+        }
+    };
+    let any_error = r
+        .std_errors
+        .iter()
+        .zip(&r.state)
+        .any(|(e, s)| e.is_some() && *s == ParamState::Free);
+    let errors_absent = if !status.usable() || any_error {
+        None
+    } else if r.errors_withheld.is_some() {
+        Some(exact())
+    } else if r.dof == 0 {
+        Some(no_dof())
+    } else if r.state.iter().all(|s| *s == ParamState::Fixed) {
+        Some("Every parameter is locked: nothing was fitted".into())
+    } else {
+        Some("No error estimates: the covariance is not defined at this point".into())
+    };
+    Outcome {
+        status,
+        params: r.params,
+        starts,
+        fixed,
+        std_errors: r.std_errors,
+        conf_int: r.conf_int,
+        t_values: r.t_values,
+        p_values: r.p_values,
+        covariance: r.covariance,
+        correlation: r.correlation,
+        n_obs: r.n_obs,
+        dof: r.dof,
+        chi2: r.chi2,
+        reduced_chi2: r.reduced_chi2,
+        r_squared: r.r_squared,
+        adj_r_squared: r.adj_r_squared,
+        residuals: r.residuals,
+        errors_absent,
+        weighted,
+    }
+}
+
+fn run_linear(m: ModelKind, pts: &Points) -> Result<Outcome, String> {
+    let order = m.n_params() - 1;
+    let opts = LinearOptions {
+        weights: pts
+            .sigma
+            .as_ref()
+            .map(|s| s.iter().map(|v| 1.0 / (v * v)).collect()),
+        confidence_level: CONFIDENCE,
+        scale_errors_by_reduced_chi2: true,
+        ..LinearOptions::default()
+    };
+    let r = polynomial_fit(&pts.x, &pts.y, order, &opts).map_err(|e| match e {
+        ordinate_fit::FitError::RankDeficient { .. } => format!(
+            "The data cannot determine a polynomial of order {order}: {e}. Choose a lower order"
+        ),
+        e => format!("Cannot fit: {e}"),
+    })?;
+    let n = r.coefficients.len();
+    let exact_fit = r.dof > 0 && at_noise_floor(&r.residuals, &pts.y);
+    let (std_errors, covariance, conf_int, t_values, p_values, errors_absent) = if exact_fit {
+        (
+            vec![None; n],
+            None,
+            vec![None; n],
+            vec![None; n],
+            vec![None; n],
+            Some(exact()),
+        )
+    } else if r.dof == 0 || r.std_errors.iter().all(Option::is_none) {
+        (
+            vec![None; n],
+            None,
+            vec![None; n],
+            vec![None; n],
+            vec![None; n],
+            Some(no_dof()),
+        )
+    } else {
+        (
+            r.std_errors.clone(),
+            r.covariance.clone(),
+            r.conf_int.clone(),
+            r.t_values.clone(),
+            r.p_values.clone(),
+            None,
+        )
+    };
+    let correlation = covariance.as_ref().map(|c| {
+        let mut data = vec![f64::NAN; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                data[i * n + j] = c.get(i, j) / (c.get(i, i) * c.get(j, j)).sqrt();
+            }
+        }
+        Matrix {
+            n_rows: n,
+            n_cols: n,
+            data,
+        }
+    });
+    let reduced = (r.dof > 0).then(|| r.chi2 / r.dof as f64);
+    Ok(Outcome {
+        status: Status::Solved {
+            ill_conditioned: r.ill_conditioned,
+            double_double: r.precision == Precision::DoubleDouble,
+        },
+        starts: r.coefficients.clone(),
+        params: r.coefficients,
+        fixed: vec![false; n],
+        std_errors,
+        conf_int,
+        t_values,
+        p_values,
+        covariance,
+        correlation,
+        n_obs: r.n_obs,
+        dof: r.dof,
+        chi2: r.chi2,
+        reduced_chi2: reduced,
+        r_squared: r.r_squared,
+        adj_r_squared: r.adj_r_squared,
+        residuals: r.residuals,
+        errors_absent,
+        weighted: pts.sigma.is_some(),
+    })
+}
+
+/// Names and units of the fitted columns, for labels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Source {
+    pub book: String,
+    pub sheet: String,
+    pub x_name: String,
+    pub y_name: String,
+    pub x_units: String,
+    pub y_units: String,
+    pub sigma_name: Option<String>,
+}
+
+/// One fit of the project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FitRecord {
+    pub id: u32,
+    pub target: Target,
+    pub spec: Spec,
+    /// `Err` when the fit could not even be attempted (too few points, a bad error column).
+    pub result: Result<Outcome, String>,
+    /// Worksheet rows actually fitted.
+    pub rows: Vec<usize>,
+    pub source: Source,
+    pub curve_book: String,
+    pub residual_graph: String,
+    pub report: String,
+}
+
+impl FitRecord {
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.result.as_ref().ok()
+    }
+
+    /// Rows fitted, as a person reads them.
+    pub fn range_text(&self) -> String {
+        range_text(self.spec.rows.is_some(), &self.rows)
+    }
+
+    pub fn weights_text(&self) -> String {
+        match (&self.spec.weights, &self.source.sigma_name) {
+            (Weights::Instrumental, Some(c)) => format!("weights 1/\u{3c3}\u{b2} from {c}"),
+            (Weights::Instrumental, None) => "weights 1/\u{3c3}\u{b2}".into(),
+            (Weights::None, _) => "no weights".into(),
+        }
+    }
+}
+
+/// Rows of a fit as a person reads them: `rows 5 to 17 (13 points)`, `all 23 points`,
+/// `9 selected points` when the selection has gaps. `rows` ascending.
+pub fn range_text(selected: bool, rows: &[usize]) -> String {
+    let n = rows.len();
+    let pts = if n == 1 { "point" } else { "points" };
+    match (selected, rows.first(), rows.last()) {
+        (false, _, _) => format!("all {n} {pts}"),
+        (true, Some(a), Some(b)) if b - a + 1 == n => {
+            format!("rows {} to {} ({n} {pts})", a + 1, b + 1)
+        }
+        (true, _, _) => format!("{n} selected {pts}"),
+    }
+}
+
+/// Every fit of the project, and where their windows are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FitBook {
+    pub records: Vec<FitRecord>,
+    /// Index of the fit folder among the root folders, once there is one.
+    pub folder: Option<usize>,
+    pub next_id: u32,
+}
+
+impl FitBook {
+    pub fn find(&self, t: &Target) -> Option<usize> {
+        self.records.iter().position(|r| r.target == *t)
+    }
+}
+
+/// A source layer's plots and legend, as a fit leaves them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerState {
+    pub graph: String,
+    pub layer: usize,
+    pub plots: Vec<Plot>,
+    pub legend: Option<TextLabel>,
+}
+
+/// Everything a fit step can change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    pub book: FitBook,
+    pub folder: Option<Folder>,
+    pub layers: Vec<LayerState>,
+}
+
+/// One undoable fit step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Swap {
+    pub before: State,
+    pub after: State,
+}
+
+fn graph_mut<'a>(f: &'a mut Folder, name: &str) -> Option<&'a mut Graph> {
+    for w in &mut f.windows {
+        if let Window::Graph(g) = w
+            && g.name == name
+        {
+            return Some(g);
+        }
+    }
+    f.folders.iter_mut().find_map(|s| graph_mut(s, name))
+}
+
+fn graph_ref<'a>(f: &'a Folder, name: &str) -> Option<&'a Graph> {
+    for w in &f.windows {
+        if let Window::Graph(g) = w
+            && g.name == name
+        {
+            return Some(g);
+        }
+    }
+    f.folders.iter().find_map(|s| graph_ref(s, name))
+}
+
+pub fn find_graph<'a>(project: &'a Project, name: &str) -> Option<&'a Graph> {
+    graph_ref(&project.root, name)
+}
+
+impl State {
+    /// The snapshot of `book`, its folder and the layers `layers` (graph name, layer index).
+    pub fn capture(project: &Project, book: &FitBook, layers: &[(String, usize)]) -> State {
+        let folder = book
+            .folder
+            .and_then(|i| project.root.folders.get(i))
+            .cloned();
+        let layers = layers
+            .iter()
+            .filter_map(|(g, li)| {
+                let l = find_graph(project, g)?.layers.get(*li)?;
+                Some(LayerState {
+                    graph: g.clone(),
+                    layer: *li,
+                    plots: l.plots.clone(),
+                    legend: l.legend.clone(),
+                })
+            })
+            .collect();
+        State {
+            book: book.clone(),
+            folder,
+            layers,
+        }
+    }
+
+    /// Puts the project and `book` back to this snapshot.
+    pub fn restore(&self, project: &mut Project, book: &mut FitBook) {
+        let current = book.folder;
+        *book = self.book.clone();
+        match (&self.folder, self.book.folder) {
+            (Some(f), Some(i)) => {
+                if i < project.root.folders.len() {
+                    project.root.folders[i] = f.clone();
+                } else {
+                    project.root.folders.push(f.clone());
+                }
+            }
+            _ => {
+                if let Some(i) = current
+                    && i < project.root.folders.len()
+                {
+                    project.root.folders.remove(i);
+                }
+            }
+        }
+        for ls in &self.layers {
+            if let Some(l) =
+                graph_mut(&mut project.root, &ls.graph).and_then(|g| g.layers.get_mut(ls.layer))
+            {
+                l.plots = ls.plots.clone();
+                l.legend = ls.legend.clone();
+            }
+        }
+    }
+}
+
+fn names_in(f: &Folder, out: &mut BTreeSet<String>) {
+    for w in &f.windows {
+        out.insert(match w {
+            Window::Workbook(b) => b.name.clone(),
+            Window::Matrix(m) => m.name.clone(),
+            Window::Graph(g) => g.name.clone(),
+            Window::Note(n) => n.name.clone(),
+        });
+    }
+    for s in &f.folders {
+        names_in(s, out);
+    }
+}
+
+/// `base`, or `base 2`, `base 3`, ... whichever no window of the project has.
+fn unique(project: &Project, base: &str) -> String {
+    let mut taken = BTreeSet::new();
+    names_in(&project.root, &mut taken);
+    if !taken.contains(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|k| format!("{base} {k}"))
+        .find(|n| !taken.contains(n))
+        .expect("an unused name exists")
+}
+
+fn column(name: &str, long: &str, units: &str, d: Designation, v: Vec<f64>) -> Column {
+    Column {
+        name: name.into(),
+        long_name: long.into(),
+        units: units.into(),
+        designation: d,
+        data: ColumnData::Numeric(v),
+        ..Column::default()
+    }
+}
+
+fn source_of(project: &Project, plot: &Plot) -> Source {
+    let mut s = Source {
+        book: plot.y.book.clone(),
+        sheet: plot.y.sheet.clone(),
+        y_name: plot.y.column.clone(),
+        x_name: plot.x.as_ref().map_or("row".into(), |r| r.column.clone()),
+        sigma_name: plot.y_error.as_ref().map(|r| r.column.clone()),
+        ..Source::default()
+    };
+    let data = ProjectData::from_project(project);
+    s.y_units = data.units(&plot.y).unwrap_or_default();
+    s.x_units = plot
+        .x
+        .as_ref()
+        .and_then(|r| data.units(r))
+        .unwrap_or_default();
+    s
+}
+
+/// `n` x values across `[a, b]`, spaced evenly on the axis's scale.
+fn sample(a: f64, b: f64, scale: Scale, n: usize) -> Vec<f64> {
+    let log = matches!(scale, Scale::Log10 | Scale::Ln | Scale::Log2) && a > 0.0 && b > 0.0;
+    (0..n)
+        .map(|i| {
+            let t = i as f64 / (n - 1) as f64;
+            if log {
+                (a.ln() + t * (b.ln() - a.ln())).exp()
+            } else {
+                a + t * (b - a)
+            }
+        })
+        .collect()
+}
+
+/// A symmetric residual range: the largest residual plus a tenth, up to 1, 2 or 5 times a
+/// power of ten.
+pub fn residual_range(r: &[f64]) -> f64 {
+    let m = r.iter().fold(0.0_f64, |a, v| a.max(v.abs())) * 1.1;
+    if !(m.is_finite() && m > 0.0) {
+        return 1.0;
+    }
+    let p = 10f64.powi(m.log10().floor() as i32);
+    [1.0, 2.0, 5.0, 10.0]
+        .iter()
+        .map(|k| k * p)
+        .find(|v| *v >= m)
+        .unwrap_or(10.0 * p)
+}
+
+/// The plot of the fitted curve in the source layer, found by its data.
+fn fit_plot_index(layer: &Layer, curve_book: &str) -> Option<usize> {
+    layer.plots.iter().position(|p| p.y.book == curve_book)
+}
+
+/// Fits `target` with `spec` and leaves the result in the project: creates the fit's windows
+/// the first time, updates them on a refit. Returns the swap to record, or why nothing was
+/// done (no such plot, or a first fit that cannot even be attempted).
+pub fn apply(
+    project: &mut Project,
+    book: &mut FitBook,
+    target: &Target,
+    spec: Spec,
+) -> Result<Swap, String> {
+    let layers = [(target.graph.clone(), target.layer)];
+    let before = State::capture(project, book, &layers);
+    let graph = find_graph(project, &target.graph).ok_or("The graph is no longer there")?;
+    let layer = graph
+        .layers
+        .get(target.layer)
+        .ok_or("The layer is no longer there")?
+        .clone();
+    let plot = layer
+        .plots
+        .get(target.plot)
+        .ok_or("The plot is no longer there")?
+        .clone();
+    let (page_w, page_h) = (graph.width, graph.height);
+    let pts = points(project, &plot, spec.rows.as_ref(), spec.weights);
+    let result = pts
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|p| run(&spec, p));
+    let existing = book.find(target);
+    if existing.is_none()
+        && let Err(e) = &result
+    {
+        return Err(e.clone());
+    }
+    let source = source_of(project, &plot);
+    let rows = pts.as_ref().map(|p| p.rows.clone()).unwrap_or_default();
+
+    // The record and its window names.
+    let idx = match existing {
+        Some(i) => i,
+        None => {
+            book.next_id += 1;
+            let id = book.next_id;
+            let rec = FitRecord {
+                id,
+                target: target.clone(),
+                spec: spec.clone(),
+                result: result.clone(),
+                rows: rows.clone(),
+                source: source.clone(),
+                curve_book: unique(project, &format!("FitCurve{id}")),
+                residual_graph: unique(project, "Residuals"),
+                report: unique(project, "Fit report"),
+            };
+            book.records.push(rec);
+            book.records.len() - 1
+        }
+    };
+    {
+        let rec = &mut book.records[idx];
+        rec.spec = spec;
+        rec.result = result;
+        rec.rows = rows;
+        rec.source = source;
+    }
+    let rec = book.records[idx].clone();
+    let usable = rec.outcome().filter(|o| o.status.usable());
+
+    // The fit folder, appended once at the end of the project.
+    let fi = match book.folder {
+        Some(i) if i < project.root.folders.len() => i,
+        _ => {
+            project.root.folders.push(Folder {
+                name: "Fits".into(),
+                ..Folder::default()
+            });
+            let i = project.root.folders.len() - 1;
+            book.folder = Some(i);
+            i
+        }
+    };
+
+    // Curve and residual data. A fit that is not a result leaves both empty.
+    let src_len = pts_len(project, &plot);
+    let (cx, cy, rx, rr) = match (usable, pts.as_ref()) {
+        (Some(o), Ok(p)) => {
+            let lo = p.x.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = p.x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let cx = sample(lo, hi, layer.x.scale, CURVE_POINTS);
+            let cy = cx
+                .iter()
+                .map(|&x| rec.spec.model.eval(x, &o.params))
+                .collect();
+            let mut rx = vec![MISSING; src_len];
+            let mut rr = vec![MISSING; src_len];
+            for (k, &row) in p.rows.iter().enumerate() {
+                if row < src_len {
+                    rx[row] = p.x[k];
+                    rr[row] = o.residuals[k];
+                }
+            }
+            (cx, cy, rx, rr)
+        }
+        _ => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+    };
+    let fit_name = format!("{} fit", rec.spec.model.name());
+    let (span_lo, span_hi) = wide(&layer.x);
+    let curve = Workbook {
+        name: rec.curve_book.clone(),
+        label: format!("{fit_name} of {}", rec.source.y_name),
+        sheets: vec![
+            Worksheet {
+                name: "Curve".into(),
+                columns: vec![
+                    column(
+                        "X",
+                        &rec.source.x_name,
+                        &rec.source.x_units,
+                        Designation::X,
+                        cx,
+                    ),
+                    column("Fit", &fit_name, &rec.source.y_units, Designation::Y, cy),
+                ],
+            },
+            Worksheet {
+                name: "Residuals".into(),
+                columns: vec![
+                    column(
+                        "X",
+                        &rec.source.x_name,
+                        &rec.source.x_units,
+                        Designation::X,
+                        rx,
+                    ),
+                    column(
+                        "Residual",
+                        "Residual",
+                        &rec.source.y_units,
+                        Designation::Y,
+                        rr.clone(),
+                    ),
+                    column("X0", "", "", Designation::X, vec![span_lo, span_hi]),
+                    column("Y0", "", "", Designation::Y, vec![0.0, 0.0]),
+                ],
+            },
+        ],
+    };
+    let rref = |sheet: &str, col: &str| ColumnRef {
+        book: rec.curve_book.clone(),
+        sheet: sheet.into(),
+        column: col.into(),
+    };
+    let r_lim = residual_range(
+        &rr.iter()
+            .copied()
+            .filter(|v| !is_missing(*v))
+            .collect::<Vec<_>>(),
+    );
+    let folder = &mut project.root.folders[fi];
+    let mut kept_x: Option<Axis> = None;
+    folder.windows.retain(|w| match w {
+        Window::Workbook(b) => b.name != rec.curve_book,
+        Window::Note(n) => n.name != rec.report,
+        Window::Graph(g) if g.name == rec.residual_graph => {
+            // A refit keeps the residual graph's X axis as the user left it.
+            kept_x = g.layers.first().map(|l| l.x.clone());
+            false
+        }
+        _ => true,
+    });
+    let symbol = match plot.style.symbol {
+        Symbol::None => Symbol::Circle,
+        s => s,
+    };
+    let residual_graph = Graph {
+        name: rec.residual_graph.clone(),
+        label: format!("Residuals of {}", rec.source.y_name),
+        width: page_w,
+        height: page_h,
+        layers: vec![Layer {
+            frame: layer.frame,
+            x: kept_x.unwrap_or_else(|| layer.x.clone()),
+            y: Axis {
+                from: -r_lim,
+                to: r_lim,
+                scale: Scale::Linear,
+                factor: None,
+                major_step: None,
+                breaks: Vec::new(),
+                title: if rec.source.y_units.is_empty() {
+                    "Residual".into()
+                } else {
+                    format!("Residual ({})", rec.source.y_units)
+                },
+                ..layer.y.clone()
+            },
+            plots: vec![
+                Plot {
+                    name: format!("{}_Y0", rec.curve_book),
+                    kind: PlotKind::Line,
+                    x: Some(rref("Residuals", "X0")),
+                    y: rref("Residuals", "Y0"),
+                    style: PlotStyle {
+                        color: Rgba(0x8A, 0x8A, 0x84, 255),
+                        line_width: 0.75,
+                        symbol: Symbol::None,
+                        ..PlotStyle::default()
+                    },
+                    ..Plot::default()
+                },
+                Plot {
+                    name: format!("{}_Residual", rec.curve_book),
+                    kind: PlotKind::Scatter,
+                    x: Some(rref("Residuals", "X")),
+                    y: rref("Residuals", "Residual"),
+                    style: PlotStyle {
+                        color: Rgba(0x1B, 0x1B, 0x19, 255),
+                        symbol,
+                        symbol_size: if plot.style.symbol_size > 0.0 {
+                            plot.style.symbol_size
+                        } else {
+                            6.0
+                        },
+                        ..PlotStyle::default()
+                    },
+                    ..Plot::default()
+                },
+            ],
+            texts: Vec::new(),
+            legend: None,
+        }],
+    };
+    folder.windows.push(Window::Workbook(curve));
+    folder.windows.push(Window::Graph(residual_graph));
+    folder.windows.push(Window::Note(Note {
+        name: rec.report.clone(),
+        text: report_text(&rec),
+    }));
+
+    // The fitted curve in the source layer, only while the fit is a result.
+    if let Some(l) =
+        graph_mut(&mut project.root, &target.graph).and_then(|g| g.layers.get_mut(target.layer))
+    {
+        let have = fit_plot_index(l, &rec.curve_book);
+        match (have, usable.is_some()) {
+            (None, true) => {
+                l.plots.push(Plot {
+                    name: format!("{}_Fit", rec.curve_book),
+                    kind: PlotKind::Line,
+                    x: Some(rref("Curve", "X")),
+                    y: rref("Curve", "Fit"),
+                    y_offset: plot.y_offset,
+                    style: PlotStyle {
+                        color: FIT_COLOR,
+                        line_width: 1.5,
+                        symbol: Symbol::None,
+                        ..PlotStyle::default()
+                    },
+                    ..Plot::default()
+                });
+                let k = l.plots.len();
+                if let Some(lg) = l.legend.as_mut()
+                    && !lg.text.trim().is_empty()
+                {
+                    lg.text = format!("{}\n\\l({k}) %({k})", lg.text.trim_end());
+                }
+            }
+            (Some(i), false) => {
+                l.plots.remove(i);
+                if let Some(lg) = l.legend.as_mut() {
+                    lg.text = legend_without(&lg.text, i + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let after = State::capture(project, book, &layers);
+    Ok(Swap { before, after })
+}
+
+/// Removes fit `target`: its curve, its windows, its record. One undoable step.
+pub fn remove(project: &mut Project, book: &mut FitBook, target: &Target) -> Option<Swap> {
+    let idx = book.find(target)?;
+    let layers = [(target.graph.clone(), target.layer)];
+    let before = State::capture(project, book, &layers);
+    let rec = book.records.remove(idx);
+    if let Some(l) =
+        graph_mut(&mut project.root, &target.graph).and_then(|g| g.layers.get_mut(target.layer))
+        && let Some(i) = fit_plot_index(l, &rec.curve_book)
+    {
+        l.plots.remove(i);
+        if let Some(lg) = l.legend.as_mut() {
+            lg.text = legend_without(&lg.text, i + 1);
+        }
+    }
+    if let Some(fi) = book.folder
+        && let Some(f) = project.root.folders.get_mut(fi)
+    {
+        f.windows.retain(|w| match w {
+            Window::Workbook(b) => b.name != rec.curve_book,
+            Window::Graph(g) => g.name != rec.residual_graph,
+            Window::Note(n) => n.name != rec.report,
+            _ => true,
+        });
+    }
+    let after = State::capture(project, book, &layers);
+    Some(Swap { before, after })
+}
+
+/// The legend text without the line of plot `k` (counted from 1); later plots move up one.
+fn legend_without(text: &str, k: usize) -> String {
+    let own = format!("\\l({k})");
+    let lines: Vec<&str> = text.split('\n').filter(|l| !l.contains(&own)).collect();
+    let mut out = lines.join("\n");
+    // Plots after the removed one are one lower now.
+    for j in (k + 1)..(k + 64) {
+        for (a, b) in [("\\l(", "\\l("), ("%(", "%(")] {
+            out = out.replace(&format!("{a}{j})"), &format!("{b}{})", j - 1));
+        }
+    }
+    out
+}
+
+fn pts_len(project: &Project, plot: &Plot) -> usize {
+    ProjectData::from_project(project)
+        .values(&plot.y)
+        .map_or(0, |v| v.len())
+}
+
+/// Ends for the zero line of the residuals: well past the axis range either way.
+fn wide(a: &Axis) -> (f64, f64) {
+    let (lo, hi) = (a.from.min(a.to), a.from.max(a.to));
+    if matches!(a.scale, Scale::Log10 | Scale::Ln | Scale::Log2) && lo > 0.0 {
+        (lo / 1e6, hi * 1e6)
+    } else {
+        let span = (hi - lo).abs().max(1.0);
+        (lo - 100.0 * span, hi + 100.0 * span)
+    }
+}
+
+/// The report as plain text: what the note holds, so it reads anywhere the note is shown.
+pub fn report_text(rec: &FitRecord) -> String {
+    use crate::numfmt;
+    let mut s = format!(
+        "{} fit of {} vs {} ({} / {}), {}\n{}\n",
+        rec.spec.model.name(),
+        rec.source.y_name,
+        rec.source.x_name,
+        rec.source.book,
+        rec.source.sheet,
+        rec.range_text(),
+        rec.spec.model.formula()
+    );
+    let o = match &rec.result {
+        Err(e) => {
+            s.push_str(&format!("Not fitted: {e}\n"));
+            return s;
+        }
+        Ok(o) => o,
+    };
+    s.push_str(&o.status.explain(settings().max_iterations));
+    s.push('\n');
+    if !o.status.usable() {
+        s.push_str("No parameter values: the fit is not a result. Start values were:\n");
+        for ((name, _), v) in rec.spec.model.params().iter().zip(&o.starts) {
+            s.push_str(&format!("  {name} start {}\n", numfmt::full(*v)));
+        }
+        return s;
+    }
+    for (k, (name, _)) in rec.spec.model.params().iter().enumerate() {
+        let (v, e) = numfmt::with_error(o.params[k], o.std_errors[k]);
+        let tail = if o.fixed[k] {
+            " (locked)".to_string()
+        } else {
+            e.map(|e| format!(" +- {e}")).unwrap_or_default()
+        };
+        s.push_str(&format!("  {name} = {v}{tail}\n"));
+    }
+    if let Some(why) = &o.errors_absent {
+        s.push_str(why);
+        s.push('\n');
+    }
+    if let Some(c) = o.reduced_chi2 {
+        s.push_str(&format!("Reduced chi-square {}\n", numfmt::chi2(c)));
+    }
+    if let Some(r) = o.adj_r_squared {
+        s.push_str(&format!("Adjusted R-squared {}\n", numfmt::r_squared(r)));
+    }
+    s.push_str(&format!(
+        "Errors scaled by sqrt(reduced chi-square), {}, {:.0} % intervals\n",
+        rec.weights_text(),
+        CONFIDENCE * 100.0
+    ));
+    s
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::figure::tests::{col, cref};
+    use ordinate_model::{Axis, Rect as MRect};
+
+    /// Deterministic noise in about [-1, 1]: a fixed linear congruential sequence.
+    pub fn noise(n: usize, seed: u64) -> Vec<f64> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((s >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// A project with one book (A x, B y, C y error) and one graph plotting B vs A with a
+    /// legend.
+    pub fn project_with(x: Vec<f64>, y: Vec<f64>, sigma: Option<Vec<f64>>) -> Project {
+        let mut cols = vec![col("A", x.clone()), col("B", y)];
+        cols[0].designation = Designation::X;
+        if let Some(s) = sigma {
+            let mut c = col("C", s);
+            c.designation = Designation::YError;
+            cols.push(c);
+        }
+        let book = Workbook {
+            name: "Book1".into(),
+            label: String::new(),
+            sheets: vec![Worksheet {
+                name: "Sheet1".into(),
+                columns: cols.clone(),
+            }],
+        };
+        let lo = x.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let graph = Graph {
+            name: "Graph1".into(),
+            label: String::new(),
+            width: 600.0,
+            height: 400.0,
+            layers: vec![Layer {
+                frame: MRect {
+                    x: 100.0,
+                    y: 50.0,
+                    width: 400.0,
+                    height: 300.0,
+                },
+                x: Axis {
+                    from: lo,
+                    to: hi,
+                    ..Axis::default()
+                },
+                y: Axis {
+                    from: -1.0,
+                    to: 5.0,
+                    ..Axis::default()
+                },
+                plots: vec![Plot {
+                    kind: PlotKind::Scatter,
+                    x: Some(cref("A")),
+                    y: cref("B"),
+                    y_error: (cols.len() == 3).then(|| cref("C")),
+                    ..Plot::default()
+                }],
+                texts: Vec::new(),
+                legend: Some(TextLabel {
+                    text: "\\l(1) %(1)".into(),
+                    ..TextLabel::default()
+                }),
+            }],
+        };
+        Project {
+            version: None,
+            description: String::new(),
+            root: Folder {
+                name: String::new(),
+                windows: vec![Window::Workbook(book), Window::Graph(graph)],
+                folders: Vec::new(),
+            },
+        }
+    }
+
+    pub fn target() -> Target {
+        Target {
+            graph: "Graph1".into(),
+            layer: 0,
+            plot: 0,
+        }
+    }
+
+    fn grid(n: usize, a: f64, b: f64) -> Vec<f64> {
+        (0..n)
+            .map(|i| a + (b - a) * i as f64 / (n - 1) as f64)
+            .collect()
+    }
+
+    fn synth(m: ModelKind, truth: &[f64], x: &[f64], amp: f64, seed: u64) -> Vec<f64> {
+        let e = noise(x.len(), seed);
+        x.iter()
+            .zip(e)
+            .map(|(&v, e)| m.eval(v, truth) + amp * e)
+            .collect()
+    }
+
+    /// Fits synthetic data of every model through the project, the way a click does, and
+    /// finds the parameters within a few standard errors of the truth.
+    #[test]
+    fn every_model_recovers_its_parameters_through_the_app_path() {
+        let cases: Vec<(ModelKind, Vec<f64>, (f64, f64))> = vec![
+            (ModelKind::Linear, vec![0.5, 0.3], (0.0, 10.0)),
+            (
+                ModelKind::Poly(3),
+                vec![1.0, -0.4, 0.06, -0.002],
+                (0.0, 10.0),
+            ),
+            (ModelKind::ExpDecay1, vec![2.0, 1.6, 0.05], (0.0, 12.0)),
+            (
+                ModelKind::ExpDecay2,
+                vec![2.1, 1.6, 0.4, 6.5, 0.05],
+                (0.25, 11.25),
+            ),
+            (ModelKind::Gauss, vec![2.0, 0.8, 3.0, 0.1], (-2.0, 6.0)),
+            (ModelKind::Lorentz, vec![2.0, 0.8, 3.0, 0.1], (-2.0, 6.0)),
+            (ModelKind::Boltzmann, vec![1.0, 4.0, 3.0, 0.6], (0.0, 6.0)),
+            (ModelKind::Power, vec![2.0, 1.5], (0.5, 5.0)),
+        ];
+        for (m, truth, (a, b)) in cases {
+            let x = grid(120, a, b);
+            let y = synth(m, &truth, &x, 0.002, 7);
+            let mut project = project_with(x, y, None);
+            let mut book = FitBook::default();
+            apply(
+                &mut project,
+                &mut book,
+                &target(),
+                Spec::new(m, Weights::None, None),
+            )
+            .unwrap_or_else(|e| panic!("{m:?}: {e}"));
+            let o = book.records[0].outcome().expect("fitted");
+            assert!(o.status.usable(), "{m:?}: {:?}", o.status);
+            for (k, t) in truth.iter().enumerate() {
+                let se = o.std_errors[k].expect("has an error");
+                assert!(
+                    (o.params[k] - t).abs() <= 5.0 * se + 1e-9 * t.abs(),
+                    "{m:?} parameter {k}: {} +- {se}, truth {t}",
+                    o.params[k]
+                );
+            }
+            assert!(o.adj_r_squared.unwrap() > 0.99, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn instrumental_weights_come_from_the_error_column() {
+        let x = grid(40, 0.0, 10.0);
+        let sigma: Vec<f64> = x.iter().map(|v| 0.01 + 0.002 * v).collect();
+        let e = noise(40, 3);
+        let y: Vec<f64> = x
+            .iter()
+            .zip(&sigma)
+            .zip(e)
+            .map(|((x, s), e)| 0.5 + 0.3 * x + s * e)
+            .collect();
+        let project = project_with(x.clone(), y.clone(), Some(sigma.clone()));
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let pts = points(&project, plot, None, Weights::Instrumental).unwrap();
+        assert_eq!(pts.sigma.as_deref(), Some(sigma.as_slice()));
+        let o = run(
+            &Spec::new(ModelKind::Linear, Weights::Instrumental, None),
+            &pts,
+        )
+        .unwrap();
+        let w: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
+        let direct = ordinate_fit::polynomial_fit(
+            &x,
+            &y,
+            1,
+            &LinearOptions {
+                weights: Some(w),
+                ..LinearOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(o.params, direct.coefficients);
+        assert_eq!(o.std_errors, direct.std_errors);
+        assert!(o.weighted);
+    }
+
+    #[test]
+    fn an_error_column_with_a_gap_is_refused_by_row() {
+        let x = grid(6, 0.0, 5.0);
+        let y = x.clone();
+        let sigma = vec![0.1, 0.1, MISSING, 0.1, 0.0, 0.1];
+        let project = project_with(x, y, Some(sigma));
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let e = points(&project, plot, None, Weights::Instrumental).unwrap_err();
+        assert!(e.contains("row 3, 5"), "{e}");
+        assert!(points(&project, plot, None, Weights::None).is_ok());
+    }
+
+    #[test]
+    fn missing_points_are_left_out_and_rows_kept() {
+        let x = vec![0.0, 1.0, 2.0, 3.0, 4.0];
+        let y = vec![1.0, MISSING, 3.0, f64::NAN, 5.0];
+        let project = project_with(x, y, None);
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let p = points(&project, plot, None, Weights::None).unwrap();
+        assert_eq!(p.rows, vec![0, 2, 4]);
+        let sel: BTreeSet<usize> = [2, 3, 4].into_iter().collect();
+        let p = points(&project, plot, Some(&sel), Weights::None).unwrap();
+        assert_eq!(p.rows, vec![2, 4]);
+    }
+
+    #[test]
+    fn an_exact_line_says_why_it_has_no_errors() {
+        let x = grid(10, 0.0, 9.0);
+        let y: Vec<f64> = x.iter().map(|v| 2.0 + 0.5 * v).collect();
+        let project = project_with(x, y, None);
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let o = run(&Spec::new(ModelKind::Linear, Weights::None, None), &pts).unwrap();
+        assert!(o.std_errors.iter().all(Option::is_none));
+        assert!(o.errors_absent.as_deref().unwrap().starts_with("Exact fit"));
+        assert_eq!(crate::numfmt::value(o.params[1]), "0.5");
+        // Through Levenberg-Marquardt (a lock forces it) the fit crate withholds them too.
+        let mut spec = Spec::new(ModelKind::Linear, Weights::None, None);
+        spec.locked = vec![true, false];
+        spec.starts = Some(vec![2.0, 1.0]);
+        let o = run(&spec, &pts).unwrap();
+        assert!(o.status.usable());
+        assert!(
+            o.std_errors.iter().all(Option::is_none),
+            "{:?}",
+            o.std_errors
+        );
+        assert!(o.errors_absent.is_some());
+    }
+
+    #[test]
+    fn as_many_points_as_parameters_has_no_errors_and_says_so() {
+        let x = vec![0.0, 1.0, 2.0];
+        let y = vec![1.0, 0.0, 4.0];
+        let project = project_with(x, y, None);
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let o = run(&Spec::new(ModelKind::Poly(2), Weights::None, None), &pts).unwrap();
+        assert_eq!(o.dof, 0);
+        assert!(
+            o.errors_absent
+                .as_deref()
+                .unwrap()
+                .contains("degrees of freedom")
+        );
+        let e = run(&Spec::new(ModelKind::ExpDecay2, Weights::None, None), &pts).unwrap_err();
+        assert!(e.contains("3 points cannot determine 5"), "{e}");
+    }
+
+    #[test]
+    fn a_locked_parameter_keeps_its_value_and_costs_no_freedom() {
+        let x = grid(50, -2.0, 6.0);
+        let truth = [2.0, 0.8, 3.0, 0.1];
+        let y = synth(ModelKind::Gauss, &truth, &x, 0.003, 11);
+        let project = project_with(x, y, None);
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let mut spec = Spec::new(ModelKind::Gauss, Weights::None, None);
+        spec.starts = Some(vec![1.8, 1.0, 2.5, 0.1]);
+        spec.locked = vec![false, false, false, true];
+        let o = run(&spec, &pts).unwrap();
+        assert!(o.status.usable());
+        assert_eq!(o.params[3], 0.1);
+        assert_eq!(o.std_errors[3], None);
+        assert_eq!(o.dof, 50 - 3);
+        assert!((o.params[0] - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_fit_that_does_not_converge_is_not_a_result() {
+        let r = FitReport {
+            params: vec![1.0, 2.0],
+            state: vec![ParamState::Free; 2],
+            std_errors: vec![Some(0.1); 2],
+            covariance: None,
+            correlation: None,
+            t_values: vec![None; 2],
+            p_values: vec![None; 2],
+            conf_int: vec![None; 2],
+            n_obs: 10,
+            n_fitted: 2,
+            dof: 8,
+            chi2: 1.0,
+            reduced_chi2: Some(0.125),
+            residual_std_dev: None,
+            rss: 1.0,
+            r_squared: Some(0.9),
+            adj_r_squared: Some(0.88),
+            residuals: vec![0.0; 10],
+            iterations: 500,
+            evaluations: 900,
+            termination: Termination::MaxIterations,
+            converged: false,
+            errors_withheld: None,
+        };
+        let o = from_report(r, vec![0.5, 0.5], vec![false; 2], false);
+        assert!(!o.status.usable());
+        assert!(o.status.warns());
+        assert_eq!(o.status.badge(), "Not converged");
+        assert!(o.status.explain(500).contains("not a result"));
+    }
+
+    #[test]
+    fn a_fit_leaves_its_windows_and_undoes_to_the_byte() {
+        let x = grid(60, -2.0, 6.0);
+        let y = synth(ModelKind::Gauss, &[2.0, 0.8, 3.0, 0.1], &x, 0.003, 5);
+        let original = project_with(x, y, None);
+        let mut project = original.clone();
+        let mut book = FitBook::default();
+        let swap = apply(
+            &mut project,
+            &mut book,
+            &target(),
+            Spec::new(ModelKind::Gauss, Weights::None, None),
+        )
+        .unwrap();
+        let fits = &project.root.folders[0];
+        assert_eq!(fits.name, "Fits");
+        assert_eq!(fits.windows.len(), 3);
+        let layer = &find_graph(&project, "Graph1").unwrap().layers[0];
+        assert_eq!(layer.plots.len(), 2);
+        assert_eq!(layer.plots[1].style.color, FIT_COLOR);
+        assert_eq!(
+            layer.legend.as_ref().unwrap().text,
+            "\\l(1) %(1)\n\\l(2) %(2)"
+        );
+        // The residual graph shares the source's frame and X axis.
+        let res = find_graph(&project, "Residuals").unwrap();
+        assert_eq!(res.layers[0].frame, layer.frame);
+        assert_eq!(res.layers[0].x, layer.x);
+        let fitted = project.clone();
+        // Undo, then redo.
+        swap.before.restore(&mut project, &mut book);
+        assert_eq!(project, original);
+        assert_eq!(book, FitBook::default());
+        swap.after.restore(&mut project, &mut book);
+        assert_eq!(project, fitted);
+
+        // A refit with another model replaces in place: same windows, same names.
+        let lorentz = book.records[0].spec.with_model(ModelKind::Lorentz);
+        let swap2 = apply(&mut project, &mut book, &target(), lorentz).unwrap();
+        assert_eq!(project.root.folders[0].windows.len(), 3);
+        assert_eq!(book.records.len(), 1);
+        assert_eq!(book.records[0].spec.model, ModelKind::Lorentz);
+        swap2.before.restore(&mut project, &mut book);
+        assert_eq!(project, fitted);
+
+        // Removing takes the curve and the legend line away again.
+        let rm = remove(&mut project, &mut book, &target()).unwrap();
+        let layer = &find_graph(&project, "Graph1").unwrap().layers[0];
+        assert_eq!(layer.plots.len(), 1);
+        assert_eq!(layer.legend.as_ref().unwrap().text, "\\l(1) %(1)");
+        assert!(project.root.folders[0].windows.is_empty());
+        rm.before.restore(&mut project, &mut book);
+        assert_eq!(project, fitted);
+    }
+
+    #[test]
+    fn a_failed_refit_takes_the_curve_away() {
+        let x = grid(40, 0.0, 12.0);
+        let y = synth(ModelKind::ExpDecay1, &[2.0, 1.6, 0.05], &x, 0.002, 9);
+        let mut project = project_with(x, y, None);
+        let mut book = FitBook::default();
+        apply(
+            &mut project,
+            &mut book,
+            &target(),
+            Spec::new(ModelKind::ExpDecay1, Weights::None, None),
+        )
+        .unwrap();
+        assert_eq!(
+            find_graph(&project, "Graph1").unwrap().layers[0]
+                .plots
+                .len(),
+            2
+        );
+        // Two selected points cannot carry three parameters: the record says why, no curve.
+        let rows: BTreeSet<usize> = [3, 4].into_iter().collect();
+        let spec = Spec {
+            rows: Some(rows),
+            ..book.records[0].spec.clone()
+        };
+        apply(&mut project, &mut book, &target(), spec).unwrap();
+        assert!(book.records[0].result.is_err());
+        assert_eq!(
+            find_graph(&project, "Graph1").unwrap().layers[0]
+                .plots
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_first_fit_that_cannot_start_changes_nothing() {
+        let project0 = project_with(vec![0.0, 1.0], vec![1.0, 2.0], None);
+        let mut project = project0.clone();
+        let mut book = FitBook::default();
+        let e = apply(
+            &mut project,
+            &mut book,
+            &target(),
+            Spec::new(ModelKind::Gauss, Weights::None, None),
+        )
+        .unwrap_err();
+        assert!(e.contains("cannot determine"), "{e}");
+        assert_eq!(project, project0);
+        assert!(book.records.is_empty());
+    }
+
+    #[test]
+    fn residual_ranges_are_round() {
+        assert_eq!(residual_range(&[0.04, -0.051]), 0.1);
+        assert_eq!(residual_range(&[3.0]), 5.0);
+        assert_eq!(residual_range(&[]), 1.0);
+    }
+
+    #[test]
+    fn range_text_reads_naturally() {
+        let x = grid(30, 0.0, 12.0);
+        let y = synth(ModelKind::ExpDecay1, &[2.0, 1.6, 0.05], &x, 0.002, 9);
+        let mut project = project_with(x, y, None);
+        let mut book = FitBook::default();
+        let rows: BTreeSet<usize> = (4..17).collect();
+        apply(
+            &mut project,
+            &mut book,
+            &target(),
+            Spec::new(ModelKind::ExpDecay1, Weights::None, Some(rows)),
+        )
+        .unwrap();
+        assert_eq!(book.records[0].range_text(), "rows 5 to 17 (13 points)");
+        assert!(report_text(&book.records[0]).contains("One-phase decay fit of B vs A"));
+    }
+}

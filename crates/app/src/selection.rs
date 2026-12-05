@@ -18,6 +18,13 @@ pub enum Selection {
         layer: usize,
         kind: AxisKind,
     },
+    /// A whole plot of the graph shown by tree row `graph` (clicked on its curve or its
+    /// legend entry): what a fit takes.
+    Plot {
+        graph: usize,
+        layer: usize,
+        plot: usize,
+    },
     /// Rows of one worksheet, and so the points plotted from them.
     Rows {
         book: String,

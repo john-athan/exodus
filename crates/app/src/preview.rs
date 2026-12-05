@@ -218,8 +218,15 @@ fn fresh(file: &str, dark: bool) -> Result<Viewer, String> {
 
 fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // ORDINATE_UI_ONLY=fit renders only the fit states.
+    let only_fit = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "fit");
     for dark in [false, true] {
         let tone = if dark { "dark" } else { "light" };
+        // 8. Fitting from the graph: card, curve, residuals, report, refits, undo.
+        fit_states(file, dir, dark, tone)?;
+        if only_fit {
+            continue;
+        }
 
         // 1. The single view as it opens, with the bottom axis clicked.
         let mut v = fresh(file, dark)?;
@@ -524,6 +531,207 @@ fn layout_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     let mut ignored = fresh(file, dark)?;
     ignored.read_layout(&bad);
     save(&mut ignored, dir, &format!("23-layout-ignored-{tone}"))?;
+    Ok(())
+}
+
+/// Screen centre of the legend entry of plot `plot` of layer 0 in the focused figure.
+fn legend_point(v: &mut Viewer, plot: usize) -> Option<Point> {
+    let views = v.pane_views();
+    let pv = views.iter().find(|p| p.focused)?;
+    let t = pv.tab?;
+    let pl = v.placement(pv.id, t, pv.parts.body)?;
+    let (_, _, r) = v
+        .graphs
+        .get(&t)?
+        .geom
+        .legend
+        .iter()
+        .find(|(l, k, _)| *l == 0 && *k == plot)
+        .copied()?;
+    Some(pl.to_screen(mid(r)))
+}
+
+/// Screen position of the middle visible point of the focused figure's first plot.
+fn point_of_first_plot(v: &mut Viewer) -> Option<Point> {
+    let views = v.pane_views();
+    let pv = views.iter().find(|p| p.focused)?;
+    let t = pv.tab?;
+    let pl = v.placement(pv.id, t, pv.parts.body)?;
+    let pts: Vec<_> = v
+        .graphs
+        .get(&t)?
+        .geom
+        .points
+        .iter()
+        .filter(|p| p.layer == 0 && p.plot == 0)
+        .copied()
+        .collect();
+    pts.get(pts.len() / 2).map(|q| pl.to_screen(q.at))
+}
+
+fn card(v: &Viewer) -> Option<crate::layout::FitCard> {
+    let ins = v.chrome().inspector?;
+    v.fit_card_rects(ins).map(|(_, c)| c)
+}
+
+fn chip_point(v: &Viewer, m: crate::fitmodel::ModelKind) -> Option<Point> {
+    let k = crate::fitmodel::CATALOGUE
+        .iter()
+        .position(|c| c.same_chip(m))?;
+    card(v).map(|c| mid(c.chips[k]))
+}
+
+fn button_point(v: &Viewer, k: usize) -> Option<Point> {
+    card(v).and_then(|c| c.buttons.get(k).map(|b| mid(*b)))
+}
+
+fn hover(v: &mut Viewer, pos: Point) {
+    v.paint();
+    v.handle(Event::MouseMove {
+        pos,
+        mods: Modifiers::default(),
+    });
+}
+
+/// A band over the points of the focused figure's first plot between fractions `a` and `b`
+/// of its row range.
+fn band_between(v: &mut Viewer, a: f64, b: f64) -> Option<(Point, Point)> {
+    let views = v.pane_views();
+    let pv = views.iter().find(|p| p.focused)?;
+    let t = pv.tab?;
+    let pl = v.placement(pv.id, t, pv.parts.body)?;
+    let pts: Vec<_> = v
+        .graphs
+        .get(&t)?
+        .geom
+        .points
+        .iter()
+        .filter(|p| p.layer == 0 && p.plot == 0)
+        .copied()
+        .collect();
+    if pts.len() < 4 {
+        return None;
+    }
+    let n = pts.len();
+    let sel = &pts[((n as f64 * a) as usize).min(n - 1)..((n as f64 * b) as usize).min(n)];
+    let xs = sel.iter().map(|q| pl.to_screen(q.at));
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for q in xs {
+        x0 = x0.min(q.x);
+        y0 = y0.min(q.y);
+        x1 = x1.max(q.x);
+        y1 = y1.max(q.y);
+    }
+    Some((
+        Point {
+            x: x0 - 4.0,
+            y: y0 - 4.0,
+        },
+        Point {
+            x: x1 + 4.0,
+            y: y1 + 4.0,
+        },
+    ))
+}
+
+fn fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use crate::fitmodel::ModelKind;
+    let mut v = fresh(file, dark)?;
+    // The first plot taken by its legend entry (else by a double click on a point).
+    match legend_point(&mut v, 0) {
+        Some(p) => click(&mut v, p),
+        None => {
+            if let Some(q) = point_of_first_plot(&mut v) {
+                down(&mut v, q, Modifiers::default(), 2);
+                up(&mut v, q);
+            }
+        }
+    }
+    save(&mut v, dir, &format!("30-plot-selected-{tone}"))?;
+    if card(&v).is_none() {
+        eprintln!("no plot to fit in {file}");
+        return Ok(());
+    }
+    // Gaussian is the draft's model: the Fit button fits it.
+    if let Some(b) = button_point(&v, 0) {
+        click(&mut v, b);
+    }
+    save(&mut v, dir, &format!("31-fitted-{tone}"))?;
+    // Hovering a parameter shows all its digits.
+    if let Some(c) = card(&v)
+        && let Some(row) = c.params.first()
+    {
+        hover(&mut v, mid(row.value));
+        save(&mut v, dir, &format!("32-more-digits-{tone}"))?;
+    }
+    // Residuals beside it, X linked; the report under them.
+    if let Some(b) = button_point(&v, 0) {
+        click(&mut v, b);
+    }
+    save(&mut v, dir, &format!("33-residuals-{tone}"))?;
+    if let Some(b) = button_point(&v, 1) {
+        click(&mut v, b);
+    }
+    save(&mut v, dir, &format!("34-report-{tone}"))?;
+    // Another model: one click refits.
+    if let Some(c) = chip_point(&v, ModelKind::Lorentz) {
+        click(&mut v, c);
+    }
+    save(&mut v, dir, &format!("35-lorentz-{tone}"))?;
+    // Lock the baseline at its value.
+    if let Some(c) = card(&v)
+        && let Some(row) = c.params.last()
+    {
+        click(&mut v, mid(row.lock));
+    }
+    save(&mut v, dir, &format!("36-locked-{tone}"))?;
+    // A start value typed over: the width far too small, so the fit cannot get anywhere.
+    if let Some(c) = card(&v)
+        && let Some(row) = c.params.get(1)
+    {
+        click(&mut v, mid(row.value));
+        type_text(&mut v, "1e-7");
+        save(&mut v, dir, &format!("37-typing-start-{tone}"))?;
+        key(&mut v, crate::textedit::KEY_RETURN, Modifiers::default());
+    }
+    save(&mut v, dir, &format!("38-start-refused-{tone}"))?;
+    key(&mut v, crate::view::KEY_Z, cmd());
+    save(&mut v, dir, &format!("39-undone-{tone}"))?;
+    // A range of points: the card offers to fit only those, then follows the selection.
+    let views = v.pane_views();
+    if let Some(left) = views.first() {
+        v.ws.focus = left.id;
+    }
+    if let Some((a, b)) = band_between(&mut v, 0.2, 0.75) {
+        drag(&mut v, a, b);
+        up(&mut v, b);
+    }
+    save(&mut v, dir, &format!("40-range-offered-{tone}"))?;
+    if let Some(c) = card(&v) {
+        click(&mut v, mid(c.range));
+    }
+    save(&mut v, dir, &format!("41-range-fitted-{tone}"))?;
+    if let Some((a, b)) = band_between(&mut v, 0.1, 0.6) {
+        drag(&mut v, a, b);
+        up(&mut v, b);
+    }
+    save(&mut v, dir, &format!("42-range-followed-{tone}"))?;
+    // The report pane scrolled to its matrices.
+    let views = v.pane_views();
+    if let Some(rp) = views
+        .iter()
+        .find(|p| p.tab.is_some_and(|t| v.report_of(t).is_some()))
+    {
+        let at = mid(rp.parts.body);
+        v.handle(Event::Scroll {
+            pos: at,
+            dx: 0.0,
+            dy: -400.0,
+            precise: true,
+            mods: Modifiers::default(),
+        });
+        save(&mut v, dir, &format!("43-report-scrolled-{tone}"))?;
+    }
     Ok(())
 }
 

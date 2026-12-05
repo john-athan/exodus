@@ -1,0 +1,1726 @@
+//! The fit in the window: which plot the card fits, the commands a fit makes, the card in the
+//! inspector, the report pane and the tooltips with more digits. The rules are pure and
+//! tested in `fitting.rs`, `fitmodel.rs`, `numfmt.rs` and `layout.rs`; this file connects them
+//! to the viewer's state and draws them.
+
+use crate::edit::Command;
+use crate::fitmodel::{CATALOGUE, MAX_ORDER, ModelKind, Unit};
+use crate::fitting::{self, FitRecord, Spec, Target, Weights};
+use crate::interact::note_lines;
+use crate::layout::{self, CardShape, FitCard, INSPECTOR_PAD, NOTE_LINE};
+use crate::numfmt;
+use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
+use crate::rows::Kind;
+use crate::selection::Selection;
+use crate::split::{Edge, PaneId};
+use crate::textedit::{Outcome as KeyOutcome, TextEdit};
+use crate::view::{Hover, PaneView, Viewer};
+use ordinate_model::{Plot, Window};
+use ordinate_platform_mac::Modifiers;
+use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect};
+use std::collections::BTreeSet;
+
+/// A number with more to say than the card shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FitHover {
+    /// Parameter `k` of the card's fit.
+    Param(usize),
+    Chi2,
+    AdjR2,
+    /// The status badge: what the status means.
+    Badge,
+    /// A correlation cell of the report (row, column).
+    Cell(usize, usize),
+}
+
+/// What the next fit will be, before there is one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Draft {
+    pub model: ModelKind,
+    pub weights: Weights,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Draft {
+            model: ModelKind::Gauss,
+            weights: Weights::None,
+        }
+    }
+}
+
+/// A start value being typed over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamEdit {
+    pub target: Target,
+    pub index: usize,
+    pub edit: TextEdit,
+}
+
+/// The plot the card is about, and the rows the selection gives it (`None`: all).
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiTarget {
+    pub graph_row: usize,
+    pub target: Target,
+    pub rows: Option<BTreeSet<usize>>,
+}
+
+fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// A parameter's name as the card shows it: digits as subscripts, Greek where Origin's
+/// reports use it (the decay constants are tau), its unit after it.
+fn param_label(name: &str, unit: Unit, rec: Option<&FitRecord>) -> String {
+    let greek = match name.strip_prefix('t') {
+        Some(rest) if rest.chars().all(|c| c.is_ascii_digit()) => format!("\u{3c4}{rest}"),
+        _ => name.to_string(),
+    };
+    let mut s = numfmt::subscript(&greek);
+    let u = rec.map(|r| match unit {
+        Unit::X => r.source.x_units.as_str(),
+        Unit::Y => r.source.y_units.as_str(),
+        Unit::Other => "",
+    });
+    if let Some(u) = u.filter(|u| !u.is_empty() && u.chars().count() <= 6) {
+        s.push(' ');
+        s.push_str(u);
+    }
+    s
+}
+
+const CONV_SQRT: &str = "Errors scaled by \u{221a}\u{3c7}\u{b2}\u{1d63}";
+
+impl Viewer {
+    // -- which plot ---------------------------------------------------------------------------
+
+    /// Books holding a fitted curve (the source layer's fit plots read their sheet `Curve`).
+    pub fn fit_curve_books(&self) -> BTreeSet<String> {
+        self.fits
+            .records
+            .iter()
+            .map(|r| r.curve_book.clone())
+            .collect()
+    }
+
+    fn is_fit_curve(&self, p: &Plot) -> bool {
+        p.y.sheet == "Curve" && self.fits.records.iter().any(|r| r.curve_book == p.y.book)
+    }
+
+    fn graph_name_of(&self, row: usize) -> Option<String> {
+        match self.window(row)? {
+            Window::Graph(g) => Some(g.name.clone()),
+            _ => None,
+        }
+    }
+
+    fn row_named(&self, name: &str) -> Option<usize> {
+        (0..self.rows.len()).find(|&i| {
+            self.rows[i].is_window
+                && match self.window(i) {
+                    Some(Window::Graph(g)) => g.name == name,
+                    Some(Window::Note(n)) => n.name == name,
+                    Some(Window::Workbook(b)) => b.name == name,
+                    _ => false,
+                }
+        })
+    }
+
+    /// The record whose report is the note at tree row `row`.
+    pub fn report_of(&self, row: usize) -> Option<usize> {
+        let Some(Window::Note(n)) = self.window(row) else {
+            return None;
+        };
+        self.fits.records.iter().position(|r| r.report == n.name)
+    }
+
+    /// Selects plot `plot` of graph row `graph`. The fitted curve stands for its source plot;
+    /// the zero line of a residual graph is not a plot to fit.
+    pub fn select_plot(&mut self, graph: usize, layer: usize, plot: usize) {
+        let Some(Window::Graph(g)) = self.window(graph) else {
+            return;
+        };
+        let Some(p) = g.layers.get(layer).and_then(|l| l.plots.get(plot)) else {
+            return;
+        };
+        if self.is_fit_curve(p) {
+            if let Some(rec) = self.fits.records.iter().find(|r| r.curve_book == p.y.book)
+                && let Some(row) = self.row_named(&rec.target.graph)
+            {
+                self.sel = Selection::Plot {
+                    graph: row,
+                    layer: rec.target.layer,
+                    plot: rec.target.plot,
+                };
+            }
+            return;
+        }
+        if p.y.column == "Y0" && self.fits.records.iter().any(|r| r.curve_book == p.y.book) {
+            return;
+        }
+        self.sel = Selection::Plot { graph, layer, plot };
+    }
+
+    /// What the card fits: the selected plot, the plot of the selected points in the focused
+    /// graph, or the fit already made in the graph that is selected or shown.
+    pub fn fit_target(&self) -> Option<UiTarget> {
+        let focused_graph = self
+            .ws
+            .focused()
+            .current()
+            .filter(|&t| self.rows.get(t).is_some_and(|r| r.kind == Kind::Graph));
+        let of_graph = |row: usize| -> Option<UiTarget> {
+            let name = self.graph_name_of(row)?;
+            let rec = self.fits.records.iter().find(|r| r.target.graph == name)?;
+            Some(UiTarget {
+                graph_row: row,
+                target: rec.target.clone(),
+                rows: rec.spec.rows.clone(),
+            })
+        };
+        match &self.sel {
+            Selection::Plot { graph, layer, plot } => Some(UiTarget {
+                graph_row: *graph,
+                target: Target {
+                    graph: self.graph_name_of(*graph)?,
+                    layer: *layer,
+                    plot: *plot,
+                },
+                rows: None,
+            }),
+            Selection::Rows { book, sheet, rows } => {
+                let row = focused_graph?;
+                let Some(Window::Graph(g)) = self.window(row) else {
+                    return None;
+                };
+                let gv = self.graphs.get(&row)?;
+                let q = gv.geom.points.iter().find(|q| {
+                    rows.contains(&q.row)
+                        && g.layers[q.layer]
+                            .plots
+                            .get(q.plot)
+                            .is_some_and(|p| p.y.book == *book && p.y.sheet == *sheet)
+                })?;
+                Some(UiTarget {
+                    graph_row: row,
+                    target: Target {
+                        graph: g.name.clone(),
+                        layer: q.layer,
+                        plot: q.plot,
+                    },
+                    rows: Some(rows.clone()),
+                })
+            }
+            Selection::Axis { graph, .. } => of_graph(*graph),
+            Selection::None => of_graph(focused_graph?),
+        }
+    }
+
+    fn record_for(&self, t: &UiTarget) -> Option<&FitRecord> {
+        self.fits.find(&t.target).map(|i| &self.fits.records[i])
+    }
+
+    fn target_plot(&self, t: &UiTarget) -> Option<&Plot> {
+        let Some(Window::Graph(g)) = self.window(t.graph_row) else {
+            return None;
+        };
+        g.layers.get(t.target.layer)?.plots.get(t.target.plot)
+    }
+
+    // -- commands -----------------------------------------------------------------------------
+
+    /// The tree after a fit step: rows again, every figure laid out again, and nothing that
+    /// points at a window that is gone.
+    pub fn fits_changed(&mut self) {
+        self.rows = crate::rows::flatten(&self.project);
+        self.graphs.clear();
+        let n = self.rows.len();
+        let gone: Vec<usize> = self
+            .ws
+            .panes
+            .values()
+            .flat_map(|p| p.tabs.iter().copied())
+            .filter(|&t| t >= n || !self.rows[t].is_window)
+            .collect();
+        for t in gone {
+            self.ws.forget(t);
+        }
+        self.linked_x.retain(|&g| g < n);
+        let valid = |g: usize| g < n && self.rows[g].kind == Kind::Graph;
+        match self.sel {
+            Selection::Axis { graph, .. } | Selection::Plot { graph, .. } if !valid(graph) => {
+                self.sel = Selection::None
+            }
+            _ => {}
+        }
+        if let Selection::Plot { graph, layer, plot } = self.sel
+            && let Some(Window::Graph(g)) = self.window(graph)
+            && g.layers
+                .get(layer)
+                .and_then(|l| l.plots.get(plot))
+                .is_none()
+        {
+            self.sel = Selection::None;
+        }
+        self.report_hits.clear();
+    }
+
+    /// Runs a fit of `target` with `spec` as one undoable step.
+    fn run_fit(&mut self, target: Target, spec: Spec, label: String) {
+        self.param_edit = None;
+        match fitting::apply(&mut self.project, &mut self.fits, &target, spec) {
+            Ok(swap) => {
+                self.fit_refusal = None;
+                self.history.record(Command {
+                    label: label.clone(),
+                    changes: Vec::new(),
+                    fit: Some(Box::new(swap)),
+                });
+                self.fits_changed();
+                self.flash = Some(label);
+            }
+            Err(e) => self.fit_refusal = Some(e),
+        }
+    }
+
+    fn remove_fit(&mut self, target: &Target) {
+        let name = self
+            .fits
+            .find(target)
+            .map(|i| self.fits.records[i].spec.model.name())
+            .unwrap_or_default();
+        if let Some(swap) = fitting::remove(&mut self.project, &mut self.fits, target) {
+            let label = format!("Removed {name} fit");
+            self.history.record(Command {
+                label: label.clone(),
+                changes: Vec::new(),
+                fit: Some(Box::new(swap)),
+            });
+            self.fits_changed();
+            self.flash = Some(label);
+        }
+    }
+
+    /// A fit made on selected points follows the selection: a new range of that plot's points
+    /// (more points than parameters) refits it. A fit of the whole plot stays as it is.
+    pub fn follow_selection(&mut self) {
+        let Selection::Rows { rows, .. } = &self.sel else {
+            return;
+        };
+        let rows = rows.clone();
+        let Some(t) = self.fit_target() else { return };
+        let Some(rec) = self.record_for(&t).cloned() else {
+            return;
+        };
+        if rec.spec.rows.is_none()
+            || rec.spec.rows.as_ref() == Some(&rows)
+            || rows.len() <= rec.spec.model.n_params()
+        {
+            return;
+        }
+        let spec = Spec {
+            rows: Some(rows.clone()),
+            ..rec.spec.clone()
+        };
+        let sorted: Vec<usize> = rows.into_iter().collect();
+        let label = format!(
+            "Refit {} on {}",
+            rec.spec.model.name(),
+            fitting::range_text(true, &sorted)
+        );
+        self.run_fit(t.target, spec, label);
+    }
+
+    /// Spec of a new fit of `t` with the draft's choices.
+    fn draft_spec(&self, t: &UiTarget) -> Spec {
+        Spec::new(self.fit_draft.model, self.fit_draft.weights, t.rows.clone())
+    }
+
+    fn choose_model(&mut self, t: &UiTarget, m: ModelKind) {
+        match self.record_for(t).cloned() {
+            Some(rec) if rec.spec.model != m => {
+                let label = format!("Fit {}", m.name());
+                self.run_fit(t.target.clone(), rec.spec.with_model(m), label);
+            }
+            Some(_) => {}
+            None => {
+                self.fit_draft.model = m;
+                self.fit_refusal = None;
+            }
+        }
+    }
+
+    fn choose_weights(&mut self, t: &UiTarget, w: Weights) {
+        if w == Weights::Instrumental && self.target_plot(t).is_some_and(|p| p.y_error.is_none()) {
+            self.fit_refusal = Some("This plot has no Y error column to weight by".into());
+            return;
+        }
+        match self.record_for(t).cloned() {
+            Some(rec) if rec.spec.weights != w => {
+                let what = match w {
+                    Weights::None => "without weights",
+                    Weights::Instrumental => "with weights 1/\u{3c3}\u{b2}",
+                };
+                let label = format!("Refit {}", what);
+                self.run_fit(
+                    t.target.clone(),
+                    Spec {
+                        weights: w,
+                        ..rec.spec
+                    },
+                    label,
+                );
+            }
+            Some(_) => {}
+            None => {
+                self.fit_draft.weights = w;
+                self.fit_refusal = None;
+            }
+        }
+    }
+
+    /// The values a refit starts from: the fit's own result where it is one, else where it
+    /// started.
+    fn current_values(rec: &FitRecord) -> Option<Vec<f64>> {
+        let o = rec.outcome()?;
+        Some(if o.status.usable() {
+            o.params.clone()
+        } else {
+            o.starts.clone()
+        })
+    }
+
+    fn toggle_lock(&mut self, t: &UiTarget, k: usize) {
+        let Some(rec) = self.record_for(t).cloned() else {
+            return;
+        };
+        let Some(values) = Viewer::current_values(&rec) else {
+            return;
+        };
+        let mut spec = rec.spec.clone();
+        spec.locked.resize(values.len(), false);
+        spec.locked[k] = !spec.locked[k];
+        spec.starts = Some(values.clone());
+        let (name, unit) = rec.spec.model.params()[k].clone();
+        let label = if spec.locked[k] {
+            format!(
+                "Lock {} at {}",
+                param_label(&name, unit, None),
+                numfmt::value(values[k])
+            )
+        } else {
+            format!("Unlock {}", param_label(&name, unit, None))
+        };
+        self.run_fit(t.target.clone(), spec, label);
+    }
+
+    // -- the card's geometry --------------------------------------------------------------------
+
+    /// Where the card starts in the inspector, when there is one to show.
+    pub fn fit_card_top(&self, ins: Rect) -> Option<f64> {
+        self.fit_target()?;
+        let y0 = ins.y + INSPECTOR_PAD;
+        Some(match &self.sel {
+            Selection::Axis { graph, layer, kind } => {
+                let id = crate::edit::AxisId {
+                    graph: *graph,
+                    layer: *layer,
+                    kind: *kind,
+                };
+                let axis = self.axis_of(id)?;
+                let mut y = self.axis_panel_rects(ins, id).bottom;
+                y += 20.0 * axis.breaks.len() as f64;
+                if id.kind == crate::figure::AxisKind::X && self.linked_x.contains(graph) {
+                    y += 20.0;
+                }
+                y + 16.0
+            }
+            Selection::Plot { .. } => y0 + layout::HEADING_H + 2.0 * 21.0 + 16.0,
+            Selection::Rows { .. } => y0 + layout::HEADING_H + 20.0 + 16.0,
+            Selection::None => y0 + layout::HEADING_H + 21.0 + 16.0,
+        })
+    }
+
+    fn conventions(rec: &FitRecord) -> String {
+        format!(
+            "{CONV_SQRT} \u{b7} {} \u{b7} {:.0} % intervals",
+            rec.weights_text(),
+            fitting::CONFIDENCE * 100.0
+        )
+    }
+
+    /// The note under the parameters, and whether it is a warning.
+    fn card_note(&self, rec: Option<&FitRecord>) -> Option<(String, bool)> {
+        if let Some(e) = &self.fit_refusal {
+            return Some((e.clone(), true));
+        }
+        let rec = rec?;
+        match &rec.result {
+            Err(e) => Some((format!("{e}."), true)),
+            Ok(o) if !o.status.usable() => Some((
+                format!(
+                    "{} Start values shown.",
+                    o.status.explain(fitting::settings().max_iterations)
+                ),
+                true,
+            )),
+            Ok(o) if o.status.warns() => {
+                Some((o.status.explain(fitting::settings().max_iterations), true))
+            }
+            Ok(o) => o.errors_absent.clone().map(|e| (e, false)),
+        }
+    }
+
+    fn card_shape(&self, t: &UiTarget, w: f64) -> CardShape {
+        let rec = self.record_for(t);
+        let model = rec.map_or(self.fit_draft.model, |r| r.spec.model);
+        let o = rec.and_then(FitRecord::outcome);
+        let usable = o.filter(|o| o.status.usable());
+        CardShape {
+            params: o.map_or(0, |o| o.params.len()),
+            poly: matches!(model, ModelKind::Poly(_)),
+            note_lines: self
+                .card_note(rec)
+                .map_or(0, |(s, _)| note_lines(&s, w).len()),
+            stats: usable.is_some_and(|o| o.reduced_chi2.is_some() || o.adj_r_squared.is_some()),
+            conv_lines: match (rec, usable) {
+                (Some(rec), Some(_)) => note_lines(&Viewer::conventions(rec), w).len(),
+                _ => 0,
+            },
+            fitted: rec.is_some(),
+        }
+    }
+
+    /// The card's boxes for the inspector `ins`.
+    pub fn fit_card_rects(&self, ins: Rect) -> Option<(UiTarget, FitCard)> {
+        let top = self.fit_card_top(ins)?;
+        let t = self.fit_target()?;
+        let x = ins.x + INSPECTOR_PAD;
+        let w = ins.width - 2.0 * INSPECTOR_PAD;
+        let shape = self.card_shape(&t, w);
+        Some((t, layout::fit_card(x, top, w, shape)))
+    }
+
+    /// A press on the card. Returns false when it missed the card.
+    pub fn press_fit_card(&mut self, ins: Rect, p: Point) -> bool {
+        let Some((t, card)) = self.fit_card_rects(ins) else {
+            return false;
+        };
+        if p.y < card.top || p.y > card.bottom {
+            return false;
+        }
+        let rec = self.record_for(&t).cloned();
+        if let Some(k) = card.chips.iter().position(|c| layout::contains(*c, p)) {
+            let m = match CATALOGUE[k] {
+                ModelKind::Poly(_) => match rec.as_ref().map(|r| r.spec.model) {
+                    Some(ModelKind::Poly(n)) => ModelKind::Poly(n),
+                    _ => match self.fit_draft.model {
+                        ModelKind::Poly(n) => ModelKind::Poly(n),
+                        _ => ModelKind::Poly(2),
+                    },
+                },
+                m => m,
+            };
+            self.choose_model(&t, m);
+            return true;
+        }
+        if let Some([minus, _, plus]) = card.order {
+            let cur = match rec.as_ref().map_or(self.fit_draft.model, |r| r.spec.model) {
+                ModelKind::Poly(n) => n,
+                _ => 2,
+            };
+            let next = if layout::contains(minus, p) {
+                Some(cur.saturating_sub(1).max(2))
+            } else if layout::contains(plus, p) {
+                Some((cur + 1).min(MAX_ORDER))
+            } else {
+                None
+            };
+            if let Some(n) = next {
+                if n != cur {
+                    self.choose_model(&t, ModelKind::Poly(n));
+                }
+                return true;
+            }
+        }
+        if layout::contains(card.weights, p) {
+            let w = if p.x < card.weights.x + card.weights.width / 2.0 {
+                Weights::None
+            } else {
+                Weights::Instrumental
+            };
+            self.choose_weights(&t, w);
+            return true;
+        }
+        for (k, row) in card.params.iter().enumerate() {
+            if layout::contains(row.lock, p) {
+                self.toggle_lock(&t, k);
+                return true;
+            }
+            if layout::contains(row.value, p)
+                && let Some(rec) = &rec
+                && let Some(values) = Viewer::current_values(rec)
+            {
+                self.param_edit = Some(ParamEdit {
+                    target: t.target.clone(),
+                    index: k,
+                    edit: TextEdit::new(&numfmt::full(values[k])),
+                });
+                return true;
+            }
+        }
+        if layout::contains(card.range, p)
+            && let Some(rec) = &rec
+            && rec.spec.rows != t.rows
+        {
+            let spec = Spec {
+                rows: t.rows.clone(),
+                ..rec.spec.clone()
+            };
+            let label = match &t.rows {
+                None => format!("Refit {} on all points", rec.spec.model.name()),
+                Some(rows) => {
+                    let v: Vec<usize> = rows.iter().copied().collect();
+                    format!(
+                        "Refit {} on {}",
+                        rec.spec.model.name(),
+                        fitting::range_text(true, &v)
+                    )
+                }
+            };
+            self.run_fit(t.target.clone(), spec, label);
+            return true;
+        }
+        if let Some(k) = card.buttons.iter().position(|b| layout::contains(*b, p)) {
+            match (rec, k) {
+                (None, _) => {
+                    let spec = self.draft_spec(&t);
+                    let label = format!("Fit {}", spec.model.name());
+                    self.run_fit(t.target.clone(), spec, label);
+                }
+                (Some(rec), 0) => self.open_residuals(&rec),
+                (Some(rec), 1) => self.open_report(&rec),
+                (Some(_), _) => self.remove_fit(&t.target),
+            }
+            return true;
+        }
+        true
+    }
+
+    /// The tooltip target under `p` in the inspector.
+    pub fn fit_hover(&self, ins: Rect, p: Point) -> Option<Hover> {
+        let (t, card) = self.fit_card_rects(ins)?;
+        let o = self.record_for(&t)?.outcome()?;
+        if let Some(k) = card.params.iter().position(|row| {
+            layout::contains(
+                Rect {
+                    width: row.row.width - layout::LOCK_W,
+                    ..row.row
+                },
+                p,
+            )
+        }) {
+            return Some(Hover::Fit(FitHover::Param(k), card.params[k].row));
+        }
+        if let Some(s) = card.stats {
+            if layout::contains(s[0], p) {
+                return Some(Hover::Fit(FitHover::Chi2, s[0]));
+            }
+            if layout::contains(s[1], p) {
+                return Some(Hover::Fit(FitHover::AdjR2, s[1]));
+            }
+        }
+        let badge = r(ins.x + ins.width / 2.0, card.top, ins.width / 2.0, 34.0);
+        if layout::contains(badge, p) && !o.params.is_empty() {
+            return Some(Hover::Fit(FitHover::Badge, badge));
+        }
+        None
+    }
+
+    // -- typing a start value --------------------------------------------------------------------
+
+    /// The box of the start value being typed, on screen.
+    pub fn param_field(&self) -> Option<Rect> {
+        let e = self.param_edit.as_ref()?;
+        let ins = self.chrome().inspector?;
+        let (t, card) = self.fit_card_rects(ins)?;
+        if t.target != e.target {
+            return None;
+        }
+        let row = card.params.get(e.index)?;
+        Some(r(
+            row.value.x - 4.0,
+            row.row.y - 2.0,
+            row.lock.x - 6.0 - (row.value.x - 4.0),
+            row.row.height + 4.0,
+        ))
+    }
+
+    pub fn place_param_caret(&mut self, p: Point) {
+        let Some(b) = self.param_field() else { return };
+        let Some(e) = self.param_edit.as_ref() else {
+            return;
+        };
+        let inner = b.width - 18.0;
+        let x = p.x - (b.x + 9.0) + self.edit_scroll(&e.edit, inner);
+        let ui = self.ui;
+        if let Some(e) = self.param_edit.as_mut() {
+            e.edit.place(x, &|s: &str| {
+                ordinate_scene::TextMetrics::width(&ui, &paint::sans(s, 13.0, false, Color::BLACK))
+            });
+        }
+    }
+
+    /// Applies the typed start value: the fit runs again from it (a locked parameter stays at
+    /// it). Text that is not a number is refused and the field stays open.
+    pub fn commit_param(&mut self) -> bool {
+        let Some(e) = self.param_edit.clone() else {
+            return true;
+        };
+        let v = match crate::edit::parse_number(&e.edit.text) {
+            Ok(v) => v,
+            Err(why) => {
+                self.fit_refusal = Some(why);
+                return false;
+            }
+        };
+        self.param_edit = None;
+        let Some(i) = self.fits.find(&e.target) else {
+            return true;
+        };
+        let rec = self.fits.records[i].clone();
+        let Some(mut values) = Viewer::current_values(&rec) else {
+            return true;
+        };
+        if values.get(e.index) == Some(&v) && rec.outcome().is_some_and(|o| o.status.usable()) {
+            self.fit_refusal = None;
+            return true;
+        }
+        values[e.index] = v;
+        let (name, unit) = rec.spec.model.params()[e.index].clone();
+        let locked = rec.spec.locked.get(e.index).copied().unwrap_or(false);
+        let label = format!(
+            "{} {} = {}",
+            if locked { "Lock" } else { "Start" },
+            param_label(&name, unit, None),
+            numfmt::value(v)
+        );
+        let spec = Spec {
+            starts: Some(values),
+            ..rec.spec.clone()
+        };
+        self.run_fit(e.target, spec, label);
+        true
+    }
+
+    /// A key while a start value is open. Returns false when the field does not take it.
+    pub fn param_key(&mut self, text: &str, key: u16, mods: Modifiers) -> bool {
+        let Some(e) = self.param_edit.as_mut() else {
+            return false;
+        };
+        if mods.cmd && key == crate::view::KEY_Z {
+            e.edit.revert();
+            return true;
+        }
+        match e.edit.key(text, key, mods.shift, mods.cmd) {
+            KeyOutcome::Edited => true,
+            KeyOutcome::Ignored => false,
+            KeyOutcome::Commit | KeyOutcome::Next { .. } => {
+                self.commit_param();
+                true
+            }
+            KeyOutcome::Cancel => {
+                self.param_edit = None;
+                self.fit_refusal = None;
+                true
+            }
+        }
+    }
+
+    // -- residuals and report in the workspace ------------------------------------------------
+
+    /// The residual graph beside its source, X axes linked.
+    fn open_residuals(&mut self, rec: &FitRecord) {
+        let (Some(src), Some(res)) = (
+            self.row_named(&rec.target.graph),
+            self.row_named(&rec.residual_graph),
+        ) else {
+            return;
+        };
+        // Its X range starts as the source's now (the source may have been zoomed since).
+        let src_x = match self.window(src) {
+            Some(Window::Graph(g)) => g.layers.get(rec.target.layer).map(|l| l.x.clone()),
+            _ => None,
+        };
+        if let (Some(sx), Some(row)) = (src_x, self.rows.get(res).cloned())
+            && let Some(Window::Graph(g)) = crate::rows::window_mut(&mut self.project, &row)
+            && let Some(l) = g.layers.first_mut()
+            && (l.x.from != sx.from || l.x.to != sx.to)
+        {
+            l.x.from = sx.from;
+            l.x.to = sx.to;
+            self.graphs.remove(&res);
+        }
+        if self.ws.find(res).is_some() {
+            self.ws.open(res);
+        } else {
+            let pane = self.ws.find(src).map(|(p, _)| p).unwrap_or(self.ws.focus);
+            if let Some(p) = self.ws.panes.get_mut(&pane)
+                && let Some(i) = p.tabs.iter().position(|&x| x == src)
+            {
+                p.active = i;
+            }
+            self.ws.split(pane, Edge::Right, res);
+        }
+        self.linked_x.insert(src);
+        self.linked_x.insert(res);
+        self.flash = Some(format!(
+            "{}: X linked with {}",
+            rec.residual_graph, rec.target.graph
+        ));
+    }
+
+    /// The report under the residuals, or beside the source when they are not open.
+    fn open_report(&mut self, rec: &FitRecord) {
+        let Some(rep) = self.row_named(&rec.report) else {
+            return;
+        };
+        if self.ws.find(rep).is_some() {
+            self.ws.open(rep);
+            return;
+        }
+        let res = self.row_named(&rec.residual_graph);
+        let src = self.row_named(&rec.target.graph);
+        match (
+            res.and_then(|r| self.ws.find(r)),
+            src.and_then(|s| self.ws.find(s)),
+        ) {
+            (Some((pane, _)), _) => {
+                self.ws.split(pane, Edge::Bottom, rep);
+            }
+            (None, Some((pane, _))) => {
+                self.ws.split(pane, Edge::Right, rep);
+            }
+            _ => self.ws.open(rep),
+        }
+    }
+
+    // -- drawing the card -----------------------------------------------------------------------
+
+    /// The short header above the card when the card takes the inspector: the plot, the points
+    /// or the graph. Heights match [`Viewer::fit_card_top`].
+    pub fn draw_card_header(&self, p: &mut Painter<'_>, ins: Rect) {
+        let th = p.th;
+        let x = ins.x + INSPECTOR_PAD;
+        let w = ins.width - 2.0 * INSPECTOR_PAD;
+        let mut y = ins.y + INSPECTOR_PAD;
+        let Some(t) = self.fit_target() else { return };
+        let plot = self.target_plot(&t).cloned();
+        let what = plot.as_ref().map(|pl| match &pl.x {
+            Some(xr) => format!("{} vs {}", pl.y.column, xr.column),
+            None => pl.y.column.clone(),
+        });
+        match &self.sel {
+            Selection::Plot { .. } => {
+                heading(p, x, &mut y, "PLOT", what.as_deref().unwrap_or(""));
+                if let Some(pl) = &plot {
+                    kv(
+                        p,
+                        x,
+                        &mut y,
+                        w,
+                        "Data",
+                        &format!("{} \u{b7} {}", pl.y.book, pl.y.sheet),
+                    );
+                    let err = pl
+                        .y_error
+                        .as_ref()
+                        .map_or("none".to_string(), |e| format!("{} (yEr)", e.column));
+                    kv(p, x, &mut y, w, "Y error", &err);
+                }
+            }
+            Selection::Rows { rows, .. } => {
+                heading(p, x, &mut y, "POINTS", what.as_deref().unwrap_or(""));
+                p.text(
+                    x,
+                    y + 2.0,
+                    &format!(
+                        "{} selected \u{b7} Shift-click adds",
+                        plural(rows.len(), "row", "rows")
+                    ),
+                    12.0,
+                    false,
+                    th.muted,
+                    HAlign::Left,
+                );
+                y += 20.0;
+            }
+            Selection::None => {
+                let name = self.graph_name_of(t.graph_row).unwrap_or_default();
+                heading(p, x, &mut y, "GRAPH", &name);
+                kv(p, x, &mut y, w, "Fitted", what.as_deref().unwrap_or(""));
+            }
+            Selection::Axis { .. } => return,
+        }
+        p.hline(x, x + w, y + 2.0, th.line);
+    }
+
+    pub fn draw_fit_card(&self, p: &mut Painter<'_>, ins: Rect) {
+        let Some((t, card)) = self.fit_card_rects(ins) else {
+            return;
+        };
+        let th = p.th;
+        let x = ins.x + INSPECTOR_PAD;
+        let w = ins.width - 2.0 * INSPECTOR_PAD;
+        let rec = self.record_for(&t);
+        let model = rec.map_or(self.fit_draft.model, |r| r.spec.model);
+        let weights = rec.map_or(self.fit_draft.weights, |r| r.spec.weights);
+        let o = rec.and_then(FitRecord::outcome);
+        let mut y = card.top;
+        heading(p, x, &mut y, "FIT", &model.name());
+
+        // The badge: the status, and never more than it is.
+        let badge = match (rec, o) {
+            (Some(_), Some(o)) => Some((o.status.badge(), o.status.warns())),
+            (Some(_), None) => Some(("Not fitted".to_string(), true)),
+            _ => None,
+        };
+        if let Some((text, warn)) = badge {
+            let tw = p.text_width(&text, 11.0, true);
+            let b = r(x + w - tw - 16.0, card.top + 15.0, tw + 16.0, 20.0);
+            let (bg, fg) = if warn {
+                (with_alpha(th.warn, 0.14), th.warn)
+            } else {
+                (th.ok_bg, th.ok_fg)
+            };
+            p.round(b, 10.0, Some(bg), None);
+            p.text(
+                b.x + b.width / 2.0,
+                b.y + b.height / 2.0,
+                &text,
+                11.0,
+                true,
+                fg,
+                HAlign::Center,
+            );
+        }
+
+        // Model chips.
+        for (k, c) in card.chips.iter().enumerate() {
+            let m = CATALOGUE[k];
+            let on = m.same_chip(model);
+            if on {
+                p.round(*c, 6.0, Some(th.accent), None);
+            } else {
+                p.round(*c, 6.0, Some(th.field), Some(th.line));
+            }
+            let fg = if on { th.on_accent } else { th.text };
+            p.text(
+                c.x + c.width / 2.0,
+                c.y + c.height / 2.0,
+                m.chip(),
+                12.0,
+                on,
+                fg,
+                HAlign::Center,
+            );
+        }
+        if let (Some([minus, val, plus]), ModelKind::Poly(n)) = (card.order, model) {
+            let cy = minus.y + minus.height / 2.0;
+            p.text(x, cy, "Order", 12.0, false, th.muted, HAlign::Left);
+            for (b, s, on) in [(minus, "\u{2212}", n > 2), (plus, "+", n < MAX_ORDER)] {
+                p.round(b, 6.0, Some(th.field), Some(th.line));
+                let col = if on {
+                    th.text
+                } else {
+                    with_alpha(th.muted, 0.5)
+                };
+                p.text(b.x + b.width / 2.0, cy, s, 14.0, false, col, HAlign::Center);
+            }
+            p.runs(
+                val.x + val.width / 2.0,
+                cy,
+                vec![mono(&n.to_string(), 13.0, th.text)],
+                HAlign::Center,
+            );
+        }
+
+        // Weights: none, or 1/sigma^2 from the error column when there is one.
+        let has_err = self
+            .target_plot(&t)
+            .and_then(|pl| pl.y_error.as_ref().map(|e| e.column.clone()));
+        let seg = card.weights;
+        p.round(seg, 6.0, Some(th.field), Some(th.line));
+        let half = seg.width / 2.0;
+        let labels = [
+            "No weights".to_string(),
+            match &has_err {
+                Some(c) => format!("1/\u{3c3}\u{b2} from {c}"),
+                None => "1/\u{3c3}\u{b2}: no yEr column".into(),
+            },
+        ];
+        for (i, label) in labels.iter().enumerate() {
+            let cell = r(seg.x + i as f64 * half, seg.y, half, seg.height);
+            let on = (i == 0) == (weights == Weights::None);
+            if on {
+                let shape = crate::draw::half_round(cell, 6.0, i == 0);
+                p.path(shape, Some(th.accent), None);
+            }
+            let fg = if on {
+                th.on_accent
+            } else if i == 1 && has_err.is_none() {
+                with_alpha(th.muted, 0.6)
+            } else {
+                th.text
+            };
+            let run = p.fit_run(sans(label, 12.0, on, fg), half - 12.0);
+            p.runs(
+                cell.x + half / 2.0,
+                cell.y + cell.height / 2.0,
+                vec![run],
+                HAlign::Center,
+            );
+        }
+
+        // Parameters: value rounded to its error, the error to two digits; a fit that is not
+        // a result shows only where it started.
+        if let (Some(rec), Some(o)) = (rec, o) {
+            let names = rec.spec.model.params();
+            let editing = self
+                .param_edit
+                .as_ref()
+                .filter(|e| e.target == t.target)
+                .map(|e| e.index);
+            for (k, row) in card.params.iter().enumerate() {
+                let cy = row.row.y + row.row.height / 2.0;
+                let (name, unit) = names[k].clone();
+                let hovered = matches!(self.hover, Hover::Fit(FitHover::Param(h), _) if h == k);
+                if hovered && editing != Some(k) {
+                    p.round(
+                        inset(
+                            r(
+                                row.row.x - 6.0,
+                                row.row.y,
+                                row.row.width + 6.0,
+                                row.row.height,
+                            ),
+                            0.0,
+                        ),
+                        4.0,
+                        Some(with_alpha(th.text, 0.05)),
+                        None,
+                    );
+                }
+                let label = p.fit_run(
+                    mono(&param_label(&name, unit, Some(rec)), 12.0, th.muted),
+                    54.0,
+                );
+                p.runs(row.row.x, cy, vec![label], HAlign::Left);
+                let locked = o.fixed.get(k).copied().unwrap_or(false);
+                if editing != Some(k) {
+                    let vr = row.value.x + row.value.width;
+                    if o.status.usable() {
+                        let (v, e) = numfmt::with_error(o.params[k], o.std_errors[k]);
+                        p.runs(vr, cy, vec![mono(&v, 12.0, th.text)], HAlign::Right);
+                        let tail = if locked {
+                            "locked".to_string()
+                        } else {
+                            e.map(|e| format!("\u{b1} {e}")).unwrap_or_default()
+                        };
+                        p.runs(
+                            vr + layout::ERR_W - 6.0,
+                            cy,
+                            vec![mono(&tail, 12.0, th.muted)],
+                            HAlign::Right,
+                        );
+                    } else {
+                        p.runs(
+                            vr,
+                            cy,
+                            vec![mono(&numfmt::value(o.starts[k]), 12.0, th.muted)],
+                            HAlign::Right,
+                        );
+                        p.runs(
+                            vr + layout::ERR_W - 6.0,
+                            cy,
+                            vec![mono("start", 12.0, th.muted)],
+                            HAlign::Right,
+                        );
+                    }
+                }
+                lock_glyph(
+                    p,
+                    Point {
+                        x: row.lock.x + row.lock.width / 2.0,
+                        y: cy,
+                    },
+                    locked,
+                    if locked {
+                        th.accent
+                    } else {
+                        with_alpha(th.muted, 0.7)
+                    },
+                );
+            }
+            if let Some(e) = self.param_edit.as_ref().filter(|e| e.target == t.target)
+                && let Some(b) = self.param_field()
+            {
+                self.edit_box(p, b, &e.edit, self.fit_refusal.is_some());
+            }
+        }
+
+        if let (Some(nr), Some((text, warn))) = (card.note, self.card_note(rec)) {
+            let col = if warn { th.warn } else { th.muted };
+            for (i, l) in note_lines(&text, w).iter().enumerate() {
+                p.text(
+                    nr.x,
+                    nr.y + 8.0 + i as f64 * NOTE_LINE,
+                    l,
+                    11.0,
+                    false,
+                    col,
+                    HAlign::Left,
+                );
+            }
+        }
+
+        if let (Some(s), Some(o)) = (card.stats, o) {
+            let tiles = [
+                ("Reduced \u{3c7}\u{b2}", o.reduced_chi2.map(numfmt::chi2)),
+                ("Adj. R\u{b2}", o.adj_r_squared.map(numfmt::r_squared)),
+            ];
+            for (b, (label, v)) in s.iter().zip(tiles) {
+                p.round(*b, 6.0, None, Some(th.line));
+                p.text(
+                    b.x + 9.0,
+                    b.y + 14.0,
+                    label,
+                    11.0,
+                    false,
+                    th.muted,
+                    HAlign::Left,
+                );
+                let (v, col) = match v {
+                    Some(v) => (v, th.text),
+                    None => ("not defined".to_string(), th.muted),
+                };
+                p.runs(
+                    b.x + 9.0,
+                    b.y + 32.0,
+                    vec![mono(&v, 13.0, col)],
+                    HAlign::Left,
+                );
+            }
+        }
+        if let (Some(c), Some(rec)) = (card.conventions, rec) {
+            for (i, l) in note_lines(&Viewer::conventions(rec), w).iter().enumerate() {
+                p.text(
+                    c.x,
+                    c.y + 7.0 + i as f64 * NOTE_LINE,
+                    l,
+                    11.0,
+                    false,
+                    th.muted,
+                    HAlign::Left,
+                );
+            }
+        }
+
+        // The data: which columns and which rows; an action when the selection differs.
+        let plot = self.target_plot(&t);
+        let what = plot.map(|pl| match &pl.x {
+            Some(xr) => format!("{} vs {}", pl.y.column, xr.column),
+            None => pl.y.column.clone(),
+        });
+        let sel_rows: Vec<usize> = match &t.rows {
+            Some(rs) => rs.iter().copied().collect(),
+            None => Vec::new(),
+        };
+        let cy = card.range.y + card.range.height / 2.0;
+        let (text, col) = match rec {
+            Some(rec) if rec.spec.rows != t.rows => (
+                match &t.rows {
+                    None => "Fit all points of the plot instead".to_string(),
+                    Some(_) => format!(
+                        "Fit only the {} instead",
+                        plural(sel_rows.len(), "selected point", "selected points")
+                    ),
+                },
+                th.accent,
+            ),
+            Some(rec) => (
+                format!("{} \u{b7} {}", what.unwrap_or_default(), rec.range_text()),
+                th.muted,
+            ),
+            None => {
+                let n = plot
+                    .and_then(|pl| {
+                        fitting::points(&self.project, pl, t.rows.as_ref(), Weights::None).ok()
+                    })
+                    .map(|pts| pts.rows);
+                let range = n.map_or("no points".to_string(), |rows| {
+                    fitting::range_text(t.rows.is_some(), &rows)
+                });
+                (
+                    format!("{} \u{b7} {range}", what.unwrap_or_default()),
+                    th.muted,
+                )
+            }
+        };
+        let run = p.fit_run(sans(&text, 12.0, col == th.accent, col), w);
+        p.runs(x, cy, vec![run], HAlign::Left);
+
+        // Buttons.
+        let labels: Vec<String> = if rec.is_some() {
+            vec!["Residuals".into(), "Report".into(), "Remove".into()]
+        } else {
+            vec![format!("Fit {}", model.name())]
+        };
+        for (b, label) in card.buttons.iter().zip(&labels) {
+            let primary = rec.is_none();
+            if primary {
+                p.round(*b, 6.0, Some(th.accent), None);
+            } else {
+                p.round(*b, 6.0, Some(th.field), Some(th.line));
+            }
+            let fg = if primary { th.on_accent } else { th.text };
+            p.text(
+                b.x + b.width / 2.0,
+                b.y + b.height / 2.0,
+                label,
+                12.0,
+                true,
+                fg,
+                HAlign::Center,
+            );
+        }
+    }
+
+    // -- tooltips -----------------------------------------------------------------------------
+
+    fn tooltip_lines(&self, h: FitHover) -> Vec<String> {
+        let (rec, o) = match h {
+            FitHover::Cell(..) => {
+                let Some(rec) = self.hovered_report() else {
+                    return Vec::new();
+                };
+                match rec.outcome() {
+                    Some(o) => (rec, o),
+                    None => return Vec::new(),
+                }
+            }
+            _ => {
+                let Some(t) = self.fit_target() else {
+                    return Vec::new();
+                };
+                let Some(rec) = self.record_for(&t) else {
+                    return Vec::new();
+                };
+                match rec.outcome() {
+                    Some(o) => (rec, o),
+                    None => return Vec::new(),
+                }
+            }
+        };
+        let names = rec.spec.model.params();
+        let label = |k: usize| param_label(&names[k].0, names[k].1, None);
+        match h {
+            FitHover::Badge => {
+                note_lines(&o.status.explain(fitting::settings().max_iterations), 300.0)
+            }
+            FitHover::Param(k) if !o.status.usable() => vec![format!(
+                "{} started at {}: not a result",
+                label(k),
+                numfmt::full(o.starts[k])
+            )],
+            FitHover::Param(k) => {
+                let mut v = vec![format!("{} = {}", label(k), numfmt::full(o.params[k]))];
+                if o.fixed.get(k).copied().unwrap_or(false) {
+                    v.push("Locked: not fitted, no error".into());
+                    return v;
+                }
+                match o.std_errors[k] {
+                    Some(se) => v.push(format!("Standard error {}", numfmt::full(se))),
+                    None => v.push(
+                        o.errors_absent
+                            .clone()
+                            .unwrap_or_else(|| "No standard error".into()),
+                    ),
+                }
+                if let Some((a, b)) = o.conf_int[k] {
+                    v.push(format!(
+                        "{:.0} % interval {} to {}",
+                        fitting::CONFIDENCE * 100.0,
+                        numfmt::sig(a, 8),
+                        numfmt::sig(b, 8)
+                    ));
+                }
+                if let (Some(t), Some(pv)) = (o.t_values[k], o.p_values[k]) {
+                    v.push(format!(
+                        "t = {}, p = {}",
+                        numfmt::sig(t, 4),
+                        numfmt::p_value(pv)
+                    ));
+                }
+                v.push(format!("Started at {}", numfmt::full(o.starts[k])));
+                v
+            }
+            FitHover::Chi2 => {
+                let mut v = vec![format!("\u{3c7}\u{b2} = {}", numfmt::full(o.chi2))];
+                v.push(format!(
+                    "{} points, {} fitted parameters, {}",
+                    o.n_obs,
+                    o.n_obs - o.dof,
+                    plural(o.dof, "degree of freedom", "degrees of freedom")
+                ));
+                if let Some(c) = o.reduced_chi2 {
+                    v.push(format!("Reduced \u{3c7}\u{b2} = {}", numfmt::full(c)));
+                }
+                v
+            }
+            FitHover::AdjR2 => {
+                let mut v = Vec::new();
+                if let Some(a) = o.adj_r_squared {
+                    v.push(format!("Adj. R\u{b2} = {}", numfmt::full(a)));
+                }
+                if let Some(r2) = o.r_squared {
+                    v.push(format!("R\u{b2} = {}", numfmt::full(r2)));
+                }
+                v
+            }
+            FitHover::Cell(i, j) => {
+                let mut v = Vec::new();
+                if let Some(c) = &o.correlation {
+                    v.push(format!(
+                        "Correlation of {} and {}: {}",
+                        label(i),
+                        label(j),
+                        numfmt::full(c.get(i, j))
+                    ));
+                }
+                if let Some(c) = &o.covariance {
+                    v.push(format!("Covariance {}", numfmt::full(c.get(i, j))));
+                }
+                v
+            }
+        }
+    }
+
+    fn hovered_report(&self) -> Option<&FitRecord> {
+        let Hover::Fit(_, at) = self.hover else {
+            return None;
+        };
+        let views: Vec<(Rect, Option<usize>)> = {
+            let center = self.chrome().center;
+            let (panes, _) = self.ws.layout(center);
+            panes
+                .into_iter()
+                .map(|(id, rect)| (rect, self.ws.panes[&id].current()))
+                .collect()
+        };
+        let c = Point {
+            x: at.x + at.width / 2.0,
+            y: at.y + at.height / 2.0,
+        };
+        views
+            .into_iter()
+            .find(|(rect, _)| layout::contains(*rect, c))
+            .and_then(|(_, t)| t)
+            .and_then(|t| self.report_of(t))
+            .map(|i| &self.fits.records[i])
+    }
+
+    /// The tooltip of the hovered fit number, under it (above when there is no room).
+    pub fn draw_fit_tooltip(&self, p: &mut Painter<'_>) {
+        let Hover::Fit(h, at) = self.hover else {
+            return;
+        };
+        let lines = self.tooltip_lines(h);
+        if lines.is_empty() {
+            return;
+        }
+        let th = p.th;
+        let w = lines
+            .iter()
+            .map(|l| p.width(&mono(l, 11.0, th.text)))
+            .fold(0.0, f64::max)
+            + 20.0;
+        let hgt = lines.len() as f64 * 16.0 + 12.0;
+        let (ww, wh) = (self.size.width, self.size.height);
+        let x = (at.x + at.width - w).clamp(8.0, (ww - w - 8.0).max(8.0));
+        let below = at.y + at.height + 6.0;
+        let y = if below + hgt > wh - 30.0 {
+            at.y - hgt - 6.0
+        } else {
+            below
+        };
+        let b = r(x, y, w, hgt);
+        p.shadow(b);
+        p.round(b, 6.0, Some(th.field), Some(th.line));
+        for (i, l) in lines.iter().enumerate() {
+            p.runs(
+                b.x + 10.0,
+                b.y + 14.0 + i as f64 * 16.0,
+                vec![mono(l, 11.0, th.text)],
+                HAlign::Left,
+            );
+        }
+    }
+
+    // -- the report pane ------------------------------------------------------------------------
+
+    /// The fit report in pane `v`: the card's content in full, the correlation and covariance
+    /// matrices and the confidence intervals. Scrolls when taller than the pane.
+    pub fn draw_report(&mut self, p: &mut Painter<'_>, v: &PaneView, t: usize) {
+        let Some(i) = self.report_of(t) else { return };
+        let rec = self.fits.records[i].clone();
+        let th = p.th;
+        let b = v.parts.body;
+        p.fill(b, th.panel);
+        p.clip(b);
+        let x = b.x + 22.0;
+        let w = (b.width - 44.0).max(100.0);
+        let scroll = self
+            .report_scroll
+            .get(&v.id)
+            .copied()
+            .unwrap_or(0.0)
+            .max(0.0);
+        let mut y = b.y + 18.0 - scroll;
+        self.report_hits.retain(|(hr, _)| {
+            !layout::contains(
+                b,
+                Point {
+                    x: hr.x + 1.0,
+                    y: hr.y + 1.0,
+                },
+            )
+        });
+
+        // Title and badge, as the mockup.
+        let title = format!("{} fit", rec.spec.model.name());
+        p.text(x, y + 10.0, &title, 15.0, true, th.text, HAlign::Left);
+        let badge = match &rec.result {
+            Ok(o) => Some((o.status.badge(), o.status.warns())),
+            Err(_) => Some(("Not fitted".to_string(), true)),
+        };
+        if let Some((text, warn)) = badge {
+            let tw = p.text_width(&text, 11.0, true);
+            let bb = r(x + w - tw - 16.0, y, tw + 16.0, 20.0);
+            let (bg, fg) = if warn {
+                (with_alpha(th.warn, 0.14), th.warn)
+            } else {
+                (th.ok_bg, th.ok_fg)
+            };
+            p.round(bb, 10.0, Some(bg), None);
+            p.text(
+                bb.x + bb.width / 2.0,
+                bb.y + 10.0,
+                &text,
+                11.0,
+                true,
+                fg,
+                HAlign::Center,
+            );
+        }
+        y += 34.0;
+        let src = format!(
+            "{} vs {} \u{b7} {} \u{b7} {} \u{b7} {}",
+            rec.source.y_name,
+            rec.source.x_name,
+            rec.source.book,
+            rec.source.sheet,
+            rec.range_text()
+        );
+        let run = p.fit_run(sans(&src, 12.0, false, th.muted), w);
+        p.runs(x, y, vec![run], HAlign::Left);
+        y += 18.0;
+        let run = p.fit_run(mono(&rec.spec.model.formula(), 11.0, th.muted), w);
+        p.runs(x, y, vec![run], HAlign::Left);
+        y += 22.0;
+
+        let o = match &rec.result {
+            Err(e) => {
+                for l in note_lines(&format!("{e}."), w) {
+                    p.text(x, y, &l, 12.0, false, th.warn, HAlign::Left);
+                    y += 17.0;
+                }
+                p.unclip();
+                self.clamp_report_scroll(v.id, y + scroll - b.y, b.height);
+                return;
+            }
+            Ok(o) => o.clone(),
+        };
+        let explain = o.status.explain(fitting::settings().max_iterations);
+        let col = if o.status.warns() { th.warn } else { th.muted };
+        for l in note_lines(&explain, w) {
+            p.text(x, y, &l, 11.0, false, col, HAlign::Left);
+            y += NOTE_LINE;
+        }
+        y += 10.0;
+
+        let names = rec.spec.model.params();
+        let labels: Vec<String> = names
+            .iter()
+            .map(|(n, u)| param_label(n, *u, Some(&rec)))
+            .collect();
+        if !o.status.usable() {
+            p.text(
+                x,
+                y,
+                "Start values (the fit is not a result):",
+                12.0,
+                false,
+                th.text,
+                HAlign::Left,
+            );
+            y += 22.0;
+            for (k, l) in labels.iter().enumerate() {
+                p.runs(x, y, vec![mono(l, 12.0, th.muted)], HAlign::Left);
+                p.runs(
+                    x + 180.0,
+                    y,
+                    vec![mono(&numfmt::full(o.starts[k]), 12.0, th.text)],
+                    HAlign::Right,
+                );
+                y += 20.0;
+            }
+            p.unclip();
+            self.clamp_report_scroll(v.id, y + scroll - b.y, b.height);
+            return;
+        }
+
+        // Parameter table: value, error, interval, t, p. Narrow panes drop t and p first.
+        let wide = w >= 560.0;
+        let cols: Vec<(&str, f64)> = if wide {
+            vec![
+                ("", 0.0),
+                ("Value", 170.0),
+                ("Std. error", 260.0),
+                ("95 % interval", 440.0),
+                ("t", 500.0),
+                ("p", w.min(580.0)),
+            ]
+        } else {
+            vec![
+                ("", 0.0),
+                ("Value", 150.0),
+                ("Std. error", 230.0),
+                ("95 % interval", w.min(400.0)),
+            ]
+        };
+        for (head, cx) in cols.iter().skip(1) {
+            p.text(x + cx, y, head, 11.0, false, th.muted, HAlign::Right);
+        }
+        y += 8.0;
+        p.hline(x, x + cols.last().map_or(w, |c| c.1), y, th.line);
+        y += 13.0;
+        for (k, l) in labels.iter().enumerate() {
+            let (val, err) = numfmt::with_error(o.params[k], o.std_errors[k]);
+            let locked = o.fixed.get(k).copied().unwrap_or(false);
+            let err = if locked {
+                "locked".to_string()
+            } else {
+                err.unwrap_or_else(|| "none".into())
+            };
+            let ci = o.conf_int[k].map_or(String::new(), |(a, b)| {
+                // The interval to the value's own last digit.
+                let d = with_error_digits(o.params[k], o.std_errors[k]);
+                format!("{} to {}", round_like(a, d), round_like(b, d))
+            });
+            let mut cells = vec![l.clone(), val, err, ci];
+            if wide {
+                cells.push(o.t_values[k].map_or(String::new(), |t| numfmt::sig(t, 3)));
+                cells.push(o.p_values[k].map_or(String::new(), numfmt::p_value));
+            }
+            for (c, (s, (_, cx))) in cells.iter().zip(&cols).enumerate() {
+                let col = if c == 0 || c == 2 { th.muted } else { th.text };
+                if c == 0 {
+                    p.runs(x, y, vec![mono(s, 12.0, col)], HAlign::Left);
+                } else {
+                    let run = p.fit_run(mono(s, 12.0, col), 170.0);
+                    p.runs(x + cx, y, vec![run], HAlign::Right);
+                }
+            }
+            self.report_hits
+                .push((r(x, y - 10.0, cols[2].1 + 4.0, 20.0), FitHover::Param(k)));
+            y += 20.0;
+        }
+        y += 6.0;
+        let mut stats = Vec::new();
+        if let Some(c) = o.reduced_chi2 {
+            stats.push(format!("Reduced \u{3c7}\u{b2} {}", numfmt::chi2(c)));
+        }
+        if let Some(a) = o.adj_r_squared {
+            stats.push(format!("Adj. R\u{b2} {}", numfmt::r_squared(a)));
+        }
+        if let Some(r2) = o.r_squared {
+            stats.push(format!("R\u{b2} {}", numfmt::r_squared(r2)));
+        }
+        stats.push(plural(o.dof, "degree of freedom", "degrees of freedom"));
+        for l in note_lines(&stats.join(" \u{b7} "), w) {
+            p.text(x, y, &l, 12.0, false, th.text, HAlign::Left);
+            y += 17.0;
+        }
+        for l in note_lines(&Viewer::conventions(&rec), w) {
+            p.text(x, y, &l, 11.0, false, th.muted, HAlign::Left);
+            y += NOTE_LINE;
+        }
+        if let Some(why) = &o.errors_absent {
+            for l in note_lines(why, w) {
+                p.text(x, y, &l, 11.0, false, th.muted, HAlign::Left);
+                y += NOTE_LINE;
+            }
+        }
+        y += 12.0;
+
+        // Correlation and covariance.
+        if let (Some(cor), Some(cov)) = (&o.correlation, &o.covariance) {
+            let n = labels.len();
+            let free: Vec<usize> = (0..n).filter(|&k| cor.get(k, k).is_finite()).collect();
+            let cell_w = ((w - 70.0) / free.len().max(1) as f64).clamp(56.0, 86.0);
+            for (caption, which) in [("CORRELATION", 0), ("COVARIANCE", 1)] {
+                p.text(x, y, caption, 11.0, true, th.muted, HAlign::Left);
+                y += 20.0;
+                for (c, &j) in free.iter().enumerate() {
+                    let run = p.fit_run(mono(&labels[j], 11.0, th.muted), cell_w - 6.0);
+                    p.runs(
+                        x + 70.0 + (c + 1) as f64 * cell_w - 6.0,
+                        y,
+                        vec![run],
+                        HAlign::Right,
+                    );
+                }
+                y += 18.0;
+                for &i in &free {
+                    let run = p.fit_run(mono(&labels[i], 11.0, th.muted), 64.0);
+                    p.runs(x, y, vec![run], HAlign::Left);
+                    for (c, &j) in free.iter().enumerate() {
+                        let cell = r(x + 70.0 + c as f64 * cell_w, y - 9.0, cell_w - 2.0, 18.0);
+                        let (s, col) = if which == 0 {
+                            let v = cor.get(i, j);
+                            if i != j {
+                                p.fill(cell, with_alpha(th.accent, (v.abs() * 0.22).min(0.22)));
+                            }
+                            let strong = i != j && v.abs() >= 0.95;
+                            (
+                                numfmt::correlation(v),
+                                if strong { th.warn } else { th.text },
+                            )
+                        } else {
+                            (numfmt::sig(cov.get(i, j), 4), th.text)
+                        };
+                        let run = p.fit_run(mono(&s, 11.0, col), cell_w - 6.0);
+                        p.runs(cell.x + cell_w - 6.0, y, vec![run], HAlign::Right);
+                        self.report_hits.push((cell, FitHover::Cell(i, j)));
+                    }
+                    y += 20.0;
+                }
+                y += 10.0;
+            }
+            // Strongly correlated pairs, named.
+            for (a, &i) in free.iter().enumerate() {
+                for &j in &free[a + 1..] {
+                    let v = cor.get(i, j);
+                    if v.abs() >= 0.95 {
+                        let s = format!(
+                            "{} and {} correlate at {}: the data barely tell them apart.",
+                            labels[i],
+                            labels[j],
+                            numfmt::correlation(v)
+                        );
+                        for l in note_lines(&s, w) {
+                            p.text(x, y, &l, 11.0, false, th.warn, HAlign::Left);
+                            y += NOTE_LINE;
+                        }
+                    }
+                }
+            }
+        }
+        p.unclip();
+        self.clamp_report_scroll(v.id, y + scroll - b.y + 12.0, b.height);
+    }
+
+    fn clamp_report_scroll(&mut self, pane: PaneId, content: f64, view: f64) {
+        let max = (content - view).max(0.0);
+        let s = self.report_scroll.entry(pane).or_insert(0.0);
+        *s = s.clamp(0.0, max);
+    }
+}
+
+/// The decimal place `numfmt::with_error` rounds `v` to (as a count of decimals, may be
+/// negative), or `None` without an error.
+fn with_error_digits(v: f64, se: Option<f64>) -> Option<usize> {
+    let (s, e) = numfmt::with_error(v, se);
+    e?;
+    Some(s.split_once('.').map_or(0, |(_, f)| f.len()))
+}
+
+/// `v` with `d` decimals, or eight significant digits without.
+fn round_like(v: f64, d: Option<usize>) -> String {
+    match d {
+        Some(d) if v.abs() < 1e7 && d <= 12 => {
+            let s = format!("{v:.d$}");
+            if s.starts_with('-') && s.chars().all(|c| matches!(c, '-' | '0' | '.')) {
+                s[1..].to_string()
+            } else {
+                s
+            }
+        }
+        _ => numfmt::sig(v, 8),
+    }
+}
+
+/// Caption and title, as the inspector's other sections start.
+fn heading(p: &mut Painter<'_>, x: f64, y: &mut f64, caption: &str, title: &str) {
+    let th = p.th;
+    p.text(x, *y + 6.0, caption, 11.0, true, th.muted, HAlign::Left);
+    let run = p.fit_run(sans(title, 15.0, true, th.text), 190.0);
+    p.runs(x, *y + 25.0, vec![run], HAlign::Left);
+    *y += layout::HEADING_H;
+}
+
+fn kv(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, k: &str, v: &str) {
+    let th = p.th;
+    let kw = 92.0;
+    p.text(x, *y + 8.0, k, 12.0, false, th.muted, HAlign::Left);
+    let vr = p.fit_run(sans(v, 12.0, false, th.text), w - kw);
+    p.runs(x + kw, *y + 8.0, vec![vr], HAlign::Left);
+    *y += 21.0;
+}
+
+/// A padlock centred on `c`: closed and filled when locked, open and outlined when not.
+fn lock_glyph(p: &mut Painter<'_>, c: Point, locked: bool, col: Color) {
+    let body = r(c.x - 4.5, c.y - 1.0, 9.0, 7.0);
+    let lift = if locked { 0.0 } else { 2.0 };
+    let (l, rr) = (c.x - 2.8, c.x + 2.8);
+    let top = c.y - 5.5 - lift;
+    let k = 2.8 * 0.552_284_749_8;
+    let pt = |x: f64, y: f64| Point { x, y };
+    let shackle = vec![
+        PathCommand::MoveTo(pt(l, c.y - 1.0 - if locked { 0.0 } else { lift + 1.0 })),
+        PathCommand::LineTo(pt(l, top + 2.8)),
+        PathCommand::CubicTo(pt(l, top + 2.8 - k), pt(c.x - k, top), pt(c.x, top)),
+        PathCommand::CubicTo(pt(c.x + k, top), pt(rr, top + 2.8 - k), pt(rr, top + 2.8)),
+        PathCommand::LineTo(pt(rr, c.y - 1.0)),
+    ];
+    p.path(shackle, None, Some(stroke(col, 1.3)));
+    if locked {
+        p.round(body, 1.5, Some(col), None);
+    } else {
+        p.path(
+            paint::round_path(inset(body, 0.6), 1.2),
+            None,
+            Some(stroke(col, 1.2)),
+        );
+    }
+}

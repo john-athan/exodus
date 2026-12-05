@@ -546,7 +546,6 @@ impl Workspace {
     }
 
     /// Removes every tab showing `tab` everywhere (the window went away).
-    #[cfg(test)]
     pub fn forget(&mut self, tab: usize) {
         while let Some((id, i)) = self.find(tab) {
             self.take_tab(id, i);

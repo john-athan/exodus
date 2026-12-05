@@ -15,6 +15,7 @@ ordinate-model = { path = "../model" }
 ordinate-scene = { path = "../scene" }
 ordinate-opj = { path = "../opj" }
 ordinate-plot = { path = "../plot" }
+ordinate-fit = { path = "../fit" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ordinate-platform-mac = { path = "../platform-mac" }

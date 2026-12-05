@@ -368,6 +368,199 @@ pub fn axis_panel(ins: Rect, note: Option<Slot>, note_lines: usize) -> AxisPanel
     }
 }
 
+/// What the fit card holds, as far as its geometry depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CardShape {
+    /// Parameter rows.
+    pub params: usize,
+    /// The polynomial chip is on: a row for its order.
+    pub poly: bool,
+    /// Lines of the note under the parameters (a reason, a refusal).
+    pub note_lines: usize,
+    /// The reduced chi-square and adjusted R-squared tiles.
+    pub stats: bool,
+    /// Lines of the conventions text.
+    pub conv_lines: usize,
+    /// A fit exists: Residuals, Report and Remove instead of one Fit button.
+    pub fitted: bool,
+}
+
+/// One parameter row: the value can be typed over, the lock toggled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParamRow {
+    pub row: Rect,
+    pub value: Rect,
+    pub lock: Rect,
+}
+
+/// The boxes of the fit card: shared by drawing and clicking.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FitCard {
+    /// Top of the FIT caption.
+    pub top: f64,
+    pub chips: Vec<Rect>,
+    /// Minus, value and plus of the polynomial order.
+    pub order: Option<[Rect; 3]>,
+    /// The weights control, two cells.
+    pub weights: Rect,
+    pub params: Vec<ParamRow>,
+    pub note: Option<Rect>,
+    pub stats: Option<[Rect; 2]>,
+    pub conventions: Option<Rect>,
+    /// The line naming the data.
+    pub range: Rect,
+    pub buttons: Vec<Rect>,
+    pub bottom: f64,
+}
+
+pub const CHIP_H: f64 = 26.0;
+pub const PARAM_H: f64 = 22.0;
+pub const LOCK_W: f64 = 18.0;
+/// Width of the error column of a parameter row.
+pub const ERR_W: f64 = 88.0;
+
+/// The fit card in the inspector, from `top`, `x` to `x + w`.
+pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
+    let mut y = top + HEADING_H;
+    let gap = 6.0;
+    let cw = ((w - 3.0 * gap) / 4.0).floor();
+    let mut chips = Vec::new();
+    for row in 0..2 {
+        for k in 0..4 {
+            chips.push(Rect {
+                x: x + k as f64 * (cw + gap),
+                y: y + row as f64 * (CHIP_H + gap),
+                width: if k == 3 { w - 3.0 * (cw + gap) } else { cw },
+                height: CHIP_H,
+            });
+        }
+    }
+    y += 2.0 * CHIP_H + gap + 10.0;
+    let order = shape.poly.then(|| {
+        let r = |dx: f64, width: f64| Rect {
+            x: x + dx,
+            y,
+            width,
+            height: CHIP_H,
+        };
+        let o = [r(64.0, 26.0), r(94.0, 36.0), r(134.0, 26.0)];
+        y += CHIP_H + 10.0;
+        o
+    });
+    let weights = Rect {
+        x,
+        y,
+        width: w,
+        height: 28.0,
+    };
+    y += 28.0 + 12.0;
+    let params = (0..shape.params)
+        .map(|k| {
+            let row = Rect {
+                x,
+                y: y + k as f64 * PARAM_H,
+                width: w,
+                height: PARAM_H,
+            };
+            ParamRow {
+                row,
+                value: Rect {
+                    x: x + 56.0,
+                    width: w - 56.0 - LOCK_W - ERR_W,
+                    ..row
+                },
+                lock: Rect {
+                    x: x + w - LOCK_W,
+                    width: LOCK_W,
+                    ..row
+                },
+            }
+        })
+        .collect();
+    y += shape.params as f64 * PARAM_H;
+    if shape.params > 0 {
+        y += 8.0;
+    }
+    let note = (shape.note_lines > 0).then(|| {
+        let r = Rect {
+            x,
+            y,
+            width: w,
+            height: shape.note_lines as f64 * NOTE_LINE + 4.0,
+        };
+        y += r.height + 8.0;
+        r
+    });
+    let stats = shape.stats.then(|| {
+        let half = ((w - 8.0) / 2.0).floor();
+        let s = [
+            Rect {
+                x,
+                y,
+                width: half,
+                height: 46.0,
+            },
+            Rect {
+                x: x + w - half,
+                y,
+                width: half,
+                height: 46.0,
+            },
+        ];
+        y += 46.0 + 10.0;
+        s
+    });
+    let conventions = (shape.conv_lines > 0).then(|| {
+        let r = Rect {
+            x,
+            y,
+            width: w,
+            height: shape.conv_lines as f64 * NOTE_LINE,
+        };
+        y += r.height + 8.0;
+        r
+    });
+    let range = Rect {
+        x,
+        y,
+        width: w,
+        height: 18.0,
+    };
+    y += 18.0 + 10.0;
+    let buttons = if shape.fitted {
+        let bw = ((w - 16.0) / 3.0).floor();
+        (0..3)
+            .map(|k| Rect {
+                x: x + k as f64 * (bw + 8.0),
+                y,
+                width: if k == 2 { w - 2.0 * (bw + 8.0) } else { bw },
+                height: 28.0,
+            })
+            .collect()
+    } else {
+        vec![Rect {
+            x,
+            y,
+            width: w,
+            height: 28.0,
+        }]
+    };
+    y += 28.0;
+    FitCard {
+        top,
+        chips,
+        order,
+        weights,
+        params,
+        note,
+        stats,
+        conventions,
+        range,
+        buttons,
+        bottom: y,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +590,39 @@ mod tests {
         };
         assert_eq!(noted.field_at(p), Some(Field::Title));
         assert_eq!(plain.field_at(Point { x: 0.0, y: 0.0 }), None);
+    }
+
+    #[test]
+    fn the_fit_card_stacks_without_overlap() {
+        let shape = CardShape {
+            params: 5,
+            poly: true,
+            note_lines: 2,
+            stats: true,
+            conv_lines: 2,
+            fitted: true,
+        };
+        let c = fit_card(1156.0, 340.0, 268.0, shape);
+        assert_eq!(c.chips.len(), 8);
+        assert_eq!(c.chips[3].x + c.chips[3].width, 1156.0 + 268.0);
+        let o = c.order.unwrap();
+        assert!(o[0].y >= c.chips[7].y + c.chips[7].height);
+        assert!(c.weights.y >= o[0].y + o[0].height);
+        assert!(c.params[0].row.y >= c.weights.y + c.weights.height);
+        // Value, error column and lock share a row left to right.
+        let p = c.params[4];
+        assert!(p.value.x + p.value.width + ERR_W <= p.lock.x + 1e-9);
+        let n = c.note.unwrap();
+        assert!(n.y >= p.row.y + p.row.height);
+        let s = c.stats.unwrap();
+        assert!(s[0].y >= n.y + n.height && s[1].x > s[0].x + s[0].width);
+        assert!(c.range.y >= c.conventions.unwrap().y + c.conventions.unwrap().height);
+        assert_eq!(c.buttons.len(), 3);
+        assert!(c.buttons[0].y >= c.range.y + c.range.height);
+        assert_eq!(c.bottom, c.buttons[0].y + 28.0);
+        let first = fit_card(1156.0, 340.0, 268.0, CardShape::default());
+        assert_eq!(first.buttons.len(), 1);
+        assert!(first.params.is_empty() && first.stats.is_none());
     }
 
     #[test]
