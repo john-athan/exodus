@@ -16,6 +16,9 @@ pub enum FitError {
     },
     /// A NaN or infinity in the named input.
     NonFiniteInput(&'static str),
+    /// Origin's missing value (`-1.23456789e-300`) in the named input: it is finite, so
+    /// without this check an empty cell would count as a measurement of almost zero.
+    MissingInput(&'static str),
     /// Fewer observations than fitted parameters.
     InsufficientData { n_obs: usize, n_free_params: usize },
     /// Weights or error values that cannot be used (non-positive, NaN, or
@@ -51,6 +54,10 @@ impl fmt::Display for FitError {
                 write!(f, "{what}: expected length {expected}, found {found}")
             }
             FitError::NonFiniteInput(what) => write!(f, "{what} contains NaN or infinity"),
+            FitError::MissingInput(what) => write!(
+                f,
+                "{what} contains a missing value; leave empty cells out before fitting"
+            ),
             FitError::InsufficientData {
                 n_obs,
                 n_free_params,

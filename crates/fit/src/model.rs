@@ -88,6 +88,12 @@ impl Data {
                 found: self.x.len(),
             });
         }
+        if self.x.iter().any(|v| is_origin_missing(*v)) {
+            return Err(FitError::MissingInput("x"));
+        }
+        if self.y.iter().any(|v| is_origin_missing(*v)) {
+            return Err(FitError::MissingInput("y"));
+        }
         if self.x.iter().any(|v| !v.is_finite()) {
             return Err(FitError::NonFiniteInput("x"));
         }
@@ -96,6 +102,14 @@ impl Data {
         }
         Ok(())
     }
+}
+
+/// Origin's missing value, compared bitwise. The fit crate depends on nothing, so the
+/// constant is repeated here; a test pins it to the bits of `-1.23456789e-300`.
+const ORIGIN_MISSING_BITS: u64 = 0x81AA_74FE_1C13_2C0E;
+
+fn is_origin_missing(v: f64) -> bool {
+    v.to_bits() == ORIGIN_MISSING_BITS
 }
 
 /// One model parameter: start value, bounds, fixed flag.

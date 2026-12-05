@@ -10,6 +10,7 @@ into papers, so every boundary below exists to make one kind of silent error imp
 | `model` | Projects, workbooks, columns, graphs: plain data, no I/O | nothing |
 | `scene` | The display list (paths, rich text, clips) and the text-metrics trait | nothing |
 | `fit` | Nonlinear and linear least squares, statistics | nothing |
+| `expr` | Formulas: parsing, evaluation, symbolic derivatives; user fit models and column formulas | `model`, `fit` |
 | `opj` | Reading and writing `.opj` and `.opju` | `model` |
 | `plot` | Graph in the model to a scene: axes, ticks, plots, legends; SVG export | `model`, `scene` |
 | `platform-mac` | Window, input, drawing a scene with CoreGraphics and CoreText | `scene` |

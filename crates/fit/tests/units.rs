@@ -500,6 +500,19 @@ fn invalid_inputs_are_errors() {
             n_free_params: 2
         })
     ));
+    // Origin's missing value is finite; it must be refused, not fitted as almost zero.
+    let mut gap = d.clone();
+    gap.y[2] = -1.23456789e-300;
+    assert!(matches!(
+        fit(&expo, &gap, &[Param::new(1.0), Param::new(1.0)], &w, &s),
+        Err(FitError::MissingInput("y"))
+    ));
+    let mut gap_x = d.clone();
+    gap_x.x[0] = -1.23456789e-300;
+    assert!(matches!(
+        fit(&expo, &gap_x, &[Param::new(1.0), Param::new(1.0)], &w, &s),
+        Err(FitError::MissingInput("x"))
+    ));
     let mut bad = d.clone();
     bad.y[3] = f64::NAN;
     assert!(matches!(
