@@ -1,6 +1,11 @@
 //! The tiled workspace: panes in a binary split tree, tabs in each pane.
 //!
 //! A tab is a tree row index (a window of the project). Pure data and geometry: no drawing.
+//!
+//! A workspace normally fills the work area. One with a least row height ([`Workspace::row_min`],
+//! set for folders of many windows) is laid out in a taller area, as many least rows high as its
+//! deepest stack of panes, and scrolls vertically through the work area; the split tree, its
+//! ratios, dividers and drops work the same, in the scrolled coordinates.
 
 use ordinate_scene::{Point, Rect};
 use std::collections::BTreeMap;
@@ -74,7 +79,31 @@ pub struct Workspace {
     pub panes: BTreeMap<PaneId, Pane>,
     pub focus: PaneId,
     pub maximized: Option<PaneId>,
+    /// The least height of one row of panes, in points. `None` (the usual case) fits the tree
+    /// into the area; with a value the tree gets at least this much per pane in its deepest
+    /// stack and the workspace scrolls.
+    pub row_min: Option<f64>,
+    /// How far the workspace is scrolled down, in points; kept within what the area allows.
+    pub scroll: f64,
+    /// Whether the user changed the arrangement (split, moved, closed or added a tab, dragged a
+    /// divider, maximized a pane) since it was made automatically. Only such workspaces are
+    /// saved, so a folder left alone gets the current automatic arrangement next time.
+    pub rearranged: bool,
     next: PaneId,
+}
+
+/// The number of panes in the deepest stack of `n`: what its height must hold.
+fn stack_depth(n: &Node) -> usize {
+    match n {
+        Node::Leaf(_) => 1,
+        Node::Split {
+            dir: Dir::Column,
+            a,
+            b,
+            ..
+        } => stack_depth(a) + stack_depth(b),
+        Node::Split { a, b, .. } => stack_depth(a).max(stack_depth(b)),
+    }
 }
 
 fn split_rect(r: Rect, dir: Dir, ratio: f64) -> (Rect, Rect, Rect) {
@@ -243,6 +272,9 @@ impl Workspace {
             panes,
             focus: 1,
             maximized: None,
+            row_min: None,
+            scroll: 0.0,
+            rearranged: false,
             next: 2,
         }
     }
@@ -275,6 +307,9 @@ impl Workspace {
             maximized: maximized.filter(|m| panes.contains_key(m) && panes.len() > 1),
             panes,
             focus,
+            row_min: None,
+            scroll: 0.0,
+            rearranged: false,
         })
     }
 
@@ -289,14 +324,75 @@ impl Workspace {
         &self.panes[&self.focus]
     }
 
-    /// Pane rectangles in tree order, and the dividers between them. A maximized pane takes
-    /// the whole area alone.
+    /// The height the tree is laid out in: the area's, or more for a workspace with a least
+    /// row height whose deepest stack needs more.
+    fn content_height(&self, area: Rect) -> f64 {
+        match (self.row_min, self.maximized) {
+            (Some(h), None) => {
+                let k = stack_depth(&self.root) as f64;
+                area.height.max(k * h + (k - 1.0) * DIVIDER)
+            }
+            _ => area.height,
+        }
+    }
+
+    /// How far the workspace can scroll in `area`: zero unless its content is taller.
+    pub fn max_scroll(&self, area: Rect) -> f64 {
+        (self.content_height(area) - area.height).max(0.0)
+    }
+
+    /// The rectangle the tree is laid out in: `area`, or a taller one moved up by the scroll.
+    pub fn content(&self, area: Rect) -> Rect {
+        let s = self.scroll.clamp(0.0, self.max_scroll(area));
+        Rect {
+            y: area.y - s,
+            height: self.content_height(area),
+            ..area
+        }
+    }
+
+    /// Scrolls down by `dy` points (up when negative), within limits. Returns whether it moved.
+    pub fn scroll_by(&mut self, area: Rect, dy: f64) -> bool {
+        let max = self.max_scroll(area);
+        let before = self.scroll.clamp(0.0, max);
+        self.scroll = (before + dy).clamp(0.0, max);
+        self.scroll != before
+    }
+
+    /// Scrolls the least so that `pane` is in view: its top if it is taller than the area.
+    pub fn reveal(&mut self, area: Rect, pane: PaneId) {
+        let Some(&(_, r)) = self.layout(area).0.iter().find(|(id, _)| *id == pane) else {
+            return;
+        };
+        let max = self.max_scroll(area);
+        let s = self.scroll.clamp(0.0, max);
+        let top = r.y - area.y + s;
+        let bottom = top + r.height;
+        self.scroll = if top < s || r.height > area.height {
+            top
+        } else if bottom > s + area.height {
+            bottom - area.height
+        } else {
+            s
+        }
+        .clamp(0.0, max);
+    }
+
+    /// Pane rectangles in tree order, and the dividers between them, in screen coordinates: a
+    /// scrolled workspace's panes may lie partly or wholly outside `area`. A maximized pane
+    /// takes the whole area alone.
     pub fn layout(&self, area: Rect) -> (Vec<(PaneId, Rect)>, Vec<Divider>) {
         if let Some(m) = self.maximized {
             return (vec![(m, area)], Vec::new());
         }
         let (mut panes, mut divs) = (Vec::new(), Vec::new());
-        walk(&self.root, area, &mut Vec::new(), &mut panes, &mut divs);
+        walk(
+            &self.root,
+            self.content(area),
+            &mut Vec::new(),
+            &mut panes,
+            &mut divs,
+        );
         (panes, divs)
     }
 
@@ -343,6 +439,7 @@ impl Workspace {
             }
             return;
         }
+        self.rearranged = true;
         let p = self.panes.get_mut(&self.focus).expect("focus exists");
         if p.tabs.is_empty() {
             p.tabs.push(tab);
@@ -362,6 +459,7 @@ impl Workspace {
             None => {
                 p.tabs.push(tab);
                 p.active = p.tabs.len() - 1;
+                self.rearranged = true;
             }
         }
         self.focus = pane;
@@ -376,6 +474,7 @@ impl Workspace {
         }
         let id = self.next;
         self.next += 1;
+        self.rearranged = true;
         let dir = match edge {
             Edge::Left | Edge::Right => Dir::Row,
             _ => Dir::Column,
@@ -415,6 +514,7 @@ impl Workspace {
             return None;
         }
         let tab = p.tabs.remove(idx);
+        self.rearranged = true;
         if p.active >= p.tabs.len() || p.active > idx {
             p.active = p.active.saturating_sub(1);
         }
@@ -462,6 +562,7 @@ impl Workspace {
     pub fn set_ratio(&mut self, path: &[bool], ratio: f64) {
         if let Some(Node::Split { ratio: r, .. }) = node_at(&mut self.root, path) {
             *r = ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO);
+            self.rearranged = true;
         }
     }
 
@@ -521,6 +622,7 @@ impl Workspace {
                 if self.maximized.is_some() {
                     self.maximized = Some(id);
                 }
+                self.reveal(area, id);
                 true
             }
             None => false,
@@ -538,6 +640,14 @@ impl Workspace {
             Some(pane)
         };
         self.focus = pane;
+        self.rearranged = true;
+    }
+
+    /// Shows every pane again, if one was maximized.
+    pub fn unmaximize(&mut self) {
+        if self.maximized.take().is_some() {
+            self.rearranged = true;
+        }
     }
 
     /// Closes tab `idx` of `pane`.
@@ -713,5 +823,123 @@ mod tests {
         ws.forget(12);
         assert_eq!(ids(&ws).len(), 1);
         assert!(ws.focused().tabs.is_empty());
+    }
+
+    /// Five panes stacked, each needing at least 300: a workspace that scrolls in `AREA`.
+    fn tall() -> Workspace {
+        let mut ws = Workspace::new(Some(10));
+        for t in 11..15 {
+            let last = *ws.leaves().last().unwrap();
+            ws.split(last, Edge::Bottom, t);
+        }
+        ws.row_min = Some(300.0);
+        ws
+    }
+
+    #[test]
+    fn a_workspace_with_a_least_row_height_scrolls_within_limits() {
+        let mut ws = tall();
+        // Five rows of 300 and four dividers.
+        assert_eq!(ws.max_scroll(AREA), 1504.0 - AREA.height);
+        assert!(ws.scroll_by(AREA, 100.0));
+        assert_eq!(ws.layout(AREA).0[0].1.y, -100.0);
+        assert!(ws.scroll_by(AREA, 1.0e9));
+        assert_eq!(ws.scroll, ws.max_scroll(AREA));
+        assert!(!ws.scroll_by(AREA, 1.0));
+        assert!(ws.scroll_by(AREA, -1.0e9));
+        assert_eq!(ws.scroll, 0.0);
+        // Dividers move with the content and still turn a drag into a ratio.
+        ws.scroll_by(AREA, 200.0);
+        let d = ws.layout(AREA).1;
+        let first = d.iter().find(|d| d.path.is_empty()).unwrap();
+        let r = Workspace::ratio_for(
+            first,
+            Point {
+                x: 0.0,
+                y: first.line.y,
+            },
+        );
+        assert!((r - first_ratio(&ws)).abs() < 0.01, "{r}");
+        // Maximized, a pane fills the area and nothing scrolls.
+        ws.toggle_maximize(1);
+        assert_eq!(ws.max_scroll(AREA), 0.0);
+        assert_eq!(ws.layout(AREA).0, vec![(1, AREA)]);
+        // Without a least row height nothing scrolls.
+        let mut flat = tall();
+        flat.row_min = None;
+        assert!(!flat.scroll_by(AREA, 50.0));
+        // Fewer panes than fill the area: no scrolling either.
+        let mut few = Workspace::new(Some(1));
+        few.row_min = Some(300.0);
+        assert_eq!(few.max_scroll(AREA), 0.0);
+    }
+
+    fn first_ratio(ws: &Workspace) -> f64 {
+        match ws.root {
+            Node::Split { ratio, .. } => ratio,
+            Node::Leaf(_) => f64::NAN,
+        }
+    }
+
+    #[test]
+    fn focus_moved_by_keyboard_is_scrolled_into_view() {
+        let mut ws = tall();
+        ws.focus = ws.find(10).unwrap().0;
+        for _ in 0..4 {
+            assert!(ws.focus_towards(AREA, Edge::Bottom));
+        }
+        assert_eq!(ws.focused().tabs, vec![14]);
+        let r = ws
+            .layout(AREA)
+            .0
+            .into_iter()
+            .find(|p| p.0 == ws.focus)
+            .unwrap()
+            .1;
+        assert!(
+            r.y >= AREA.y && r.y + r.height <= AREA.y + AREA.height + 0.5,
+            "{r:?}"
+        );
+        let top = ws.find(10).unwrap().0;
+        ws.reveal(AREA, top);
+        assert_eq!(ws.scroll, 0.0);
+    }
+
+    #[test]
+    fn only_changes_to_the_arrangement_count_as_rearranged() {
+        let mut ws = grid();
+        ws.rearranged = false;
+        // Focus, tab choice, scrolling: not a rearrangement.
+        ws.focus_towards(AREA, Edge::Right);
+        ws.add_tab(1, 10);
+        ws.open(13);
+        ws.scroll_by(AREA, 10.0);
+        assert!(!ws.rearranged);
+        for change in [
+            |w: &mut Workspace| w.set_ratio(&[], 0.3),
+            |w: &mut Workspace| w.toggle_maximize(1),
+            |w: &mut Workspace| {
+                w.split(1, Edge::Right, 20);
+            },
+            |w: &mut Workspace| w.close_tab(1, 0),
+            |w: &mut Workspace| w.add_tab(1, 21),
+            |w: &mut Workspace| {
+                w.move_tab(1, 0, 2, Edge::Center);
+            },
+            |w: &mut Workspace| w.open(22),
+        ] {
+            let mut w = grid();
+            w.rearranged = false;
+            change(&mut w);
+            assert!(w.rearranged);
+        }
+        let mut w = grid();
+        w.toggle_maximize(2);
+        w.rearranged = false;
+        w.unmaximize();
+        assert!(w.rearranged);
+        w.rearranged = false;
+        w.unmaximize();
+        assert!(!w.rearranged, "nothing was maximized");
     }
 }

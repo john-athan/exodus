@@ -229,8 +229,15 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     // ORDINATE_UI_ONLY=formula renders only the formula states: Set Column Values and the
     // custom fit model.
     let only_formula = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "formula");
+    // ORDINATE_UI_ONLY=arrange renders only the first arrangement of synthetic folders of 2, 4,
+    // 7 and 15 overlapping windows.
+    let only_arrange = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "arrange");
     for dark in [false, true] {
         let tone = if dark { "dark" } else { "light" };
+        if only_arrange {
+            arrange_states(file, dir, dark, tone)?;
+            continue;
+        }
         if only_formula {
             formula_states(file, dir, dark, tone)?;
             custom_fit_states(file, dir, dark, tone)?;
@@ -687,6 +694,156 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
         back.folder == start && back.ws == v.ws
     );
     save(&mut back, dir, &format!("54-folder-reopened-{tone}"))?;
+    Ok(())
+}
+
+/// Where Origin users leave windows: a cascade of `n` windows of 1376 x 562 pixels, each 32
+/// down and right of the one before, starting at (`x`, `y`).
+fn cascade_rects(n: usize, x: f64, y: f64) -> Vec<(f64, f64, f64, f64)> {
+    (0..n)
+        .map(|k| (x + 32.0 * k as f64, y + 32.0 * k as f64, 1376.0, 562.0))
+        .collect()
+}
+
+/// `n` windows of 600 to 1500 pixels scattered over a canvas of 2400 x 1600, overlapping as
+/// they fall; the same every run.
+fn scattered_rects(n: usize, seed: u64) -> Vec<(f64, f64, f64, f64)> {
+    let mut x = seed;
+    let mut next = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (x >> 33) as f64 / (1u64 << 31) as f64
+    };
+    (0..n)
+        .map(|_| {
+            let w = 600.0 + 900.0 * next();
+            let h = 600.0 + 900.0 * next() * 0.6;
+            (next() * (2400.0 - w), next() * (1600.0 - h), w, h)
+        })
+        .collect()
+}
+
+/// Folders of 2, 4, 7 and 15 graphs (copies of the file's graphs) placed as Origin users leave
+/// them, each shown as `folders::arrange` first arranges it; the 15 also scrolled.
+fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use ordinate_model::{Folder, Window};
+    let base = Viewer::load(file)?;
+    fn graphs_in(f: &Folder, out: &mut Vec<ordinate_model::Graph>) {
+        for w in &f.windows {
+            if let Window::Graph(g) = w {
+                out.push(g.clone());
+            }
+        }
+        for sub in &f.folders {
+            graphs_in(sub, out);
+        }
+    }
+    let mut graphs = Vec::new();
+    graphs_in(&base.project.root, &mut graphs);
+    if graphs.is_empty() {
+        return Err(format!("{file} has no graph to copy"));
+    }
+    let both = |a: Vec<(f64, f64, f64, f64)>, b: Vec<(f64, f64, f64, f64)>| {
+        let mut a = a;
+        a.extend(b);
+        a
+    };
+    let sets = [
+        ("Two", scattered_rects(2, 7)),
+        ("Four", cascade_rects(4, 0.0, 0.0)),
+        (
+            "Seven",
+            both(cascade_rects(4, 0.0, 0.0), scattered_rects(3, 11)),
+        ),
+        (
+            "Fifteen",
+            both(cascade_rects(8, 0.0, 0.0), scattered_rects(7, 3)),
+        ),
+    ];
+    let mut project = base.project.clone();
+    let mut placements = base.placements.clone();
+    let first_new = project.root.folders.len();
+    let mut k = 0usize;
+    for (name, rects) in &sets {
+        let mut folder = Folder {
+            name: (*name).into(),
+            ..Folder::default()
+        };
+        for (i, &rect) in rects.iter().enumerate() {
+            let mut g = graphs[k % graphs.len()].clone();
+            k += 1;
+            g.name = format!("{name}{}", i + 1);
+            placements.insert(
+                g.name.clone(),
+                crate::folders::Placement {
+                    rect,
+                    state: crate::folders::Shown::Normal,
+                    // The last placed is in front.
+                    z: (rects.len() - 1 - i) as u32,
+                },
+            );
+            folder.windows.push(Window::Graph(g));
+        }
+        project.root.folders.push(folder);
+    }
+    let mut v = Viewer::from_project(project, "arrange.opju");
+    v.placements = placements;
+    v.preview = true;
+    v.system_dark = dark;
+    v.mode = crate::theme::Mode::System;
+    v.handle(Event::Resize(Size {
+        width: 1440.0,
+        height: 900.0,
+    }));
+    for (j, (name, rects)) in sets.iter().enumerate() {
+        v.switch_folder(vec![first_new + j]);
+        let center = v.chrome().center;
+        eprintln!(
+            "{name}: {} windows, {} panes, rows {:?}, scrolls {:.0}, at {:.0}",
+            rects.len(),
+            v.ws.panes.len(),
+            crate::folders::grid_rows(rects.len(), center.width, center.height),
+            v.ws.max_scroll(center),
+            v.ws.scroll
+        );
+        save(&mut v, dir, &format!("a{}-{tone}", rects.len()))?;
+    }
+    // The fifteen opens scrolled to its front window; scrolled down with Option over a figure,
+    // then to the top over a tab bar.
+    let center = v.chrome().center;
+    let over = Point {
+        x: center.x + center.width / 2.0,
+        y: center.y + center.height / 2.0,
+    };
+    v.handle(Event::Scroll {
+        pos: over,
+        dx: 0.0,
+        dy: -600.0,
+        precise: true,
+        mods: alt(),
+    });
+    eprintln!("Option-scrolled to {:.0}", v.ws.scroll);
+    save(&mut v, dir, &format!("a15-scrolled-{tone}"))?;
+    let bar = v
+        .pane_views()
+        .iter()
+        .find_map(|p| p.parts.bar.filter(|b| b.y >= center.y))
+        .map(|b| Point {
+            x: b.x + b.width - 20.0,
+            y: b.y + b.height / 2.0,
+        });
+    if let Some(at) = bar {
+        v.handle(Event::Scroll {
+            pos: at,
+            dx: 0.0,
+            dy: 5000.0,
+            precise: true,
+            mods: Modifiers::default(),
+        });
+    }
+    eprintln!("scrolled over a tab bar to {:.0}", v.ws.scroll);
+    save(&mut v, dir, &format!("a15-top-{tone}"))?;
     Ok(())
 }
 

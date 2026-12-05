@@ -61,7 +61,8 @@ impl Viewer {
         first.and_then(|r| self.folder_of(r)).unwrap_or_default()
     }
 
-    /// A folder's first arrangement, from where Origin left its windows.
+    /// A folder's first arrangement, from where Origin left its windows, for the work area as
+    /// it is now (a grid's columns follow its shape).
     pub fn arrange_folder(&self, f: &[usize]) -> Workspace {
         let members: Vec<Member> = (0..self.rows.len())
             .filter(|&r| self.rows[r].is_window && self.folder_of(r).as_deref() == Some(f))
@@ -71,7 +72,8 @@ impl Viewer {
                 placement: self.placement_of(r),
             })
             .collect();
-        folders::arrange(&members)
+        let area = self.chrome().center;
+        folders::arrange(&members, area.width, area.height)
     }
 
     /// The names of the folders leading to `f`, for the layout file.

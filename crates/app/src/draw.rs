@@ -87,10 +87,14 @@ impl Viewer {
         } else {
             let views = self.pane_views();
             let several = views.len() > 1 || self.ws.panes.len() > 1;
+            // A scrolled workspace's panes reach past the work area: cut at its edges.
+            p.clip(ch.center);
             for v in &views {
                 self.pane(&mut p, v, several);
             }
             self.drop_overlay(&mut p);
+            self.workspace_scrollbar(&mut p, ch.center);
+            p.unclip();
         }
         self.tree(&mut p, ch.tree);
         p.vline(
@@ -465,6 +469,26 @@ impl Viewer {
             }
         }
         p.unclip();
+    }
+
+    /// Where a workspace taller than the work area is scrolled: a thin bar at its right edge,
+    /// as long as the share on show. Nothing when it fits.
+    fn workspace_scrollbar(&self, p: &mut Painter<'_>, area: Rect) {
+        let max = self.ws.max_scroll(area);
+        if max <= 0.0 || area.height <= 0.0 {
+            return;
+        }
+        let total = area.height + max;
+        let track = inset(area, 4.0).height;
+        let len = (track * area.height / total).max(24.0);
+        let at = self.ws.scroll.clamp(0.0, max) / max * (track - len);
+        let bar = Rect {
+            x: area.x + area.width - 9.0,
+            y: area.y + 4.0 + at,
+            width: 5.0,
+            height: len,
+        };
+        p.round(bar, 2.5, Some(with_alpha(p.th.text, 0.35)), None);
     }
 
     // -- panes -----------------------------------------------------------------------------

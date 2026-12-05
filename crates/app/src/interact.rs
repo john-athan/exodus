@@ -823,7 +823,9 @@ impl Viewer {
         })
     }
 
-    /// The layout file's text: the folder shown, and every visited folder's workspace.
+    /// The layout file's text: the folder shown, the linked graphs, and the workspace of every
+    /// folder the user rearranged. A folder still in its automatic arrangement is left out, so
+    /// it is arranged afresh, by the rules of the ordinate that opens it, every time.
     pub fn layout_text(&self) -> String {
         let linked: Vec<usize> = self.linked_x.iter().copied().collect();
         let folders: Vec<(layoutfile::FolderPath, &crate::split::Workspace)> = self
@@ -875,7 +877,15 @@ impl Viewer {
         };
         let saved = match layoutfile::parse(&text) {
             Ok(s) => s,
-            Err(e) => {
+            Err(layoutfile::Unusable::Older(_)) => {
+                // Not a fault of the file: said once, in the status bar only. The file is
+                // replaced the next time something worth saving changes.
+                self.status_note = Some(
+                    "Saved arrangement is from an older ordinate: folders arranged afresh".into(),
+                );
+                return;
+            }
+            Err(layoutfile::Unusable::Broken(e)) => {
                 self.layout_warning(e);
                 return;
             }
@@ -888,16 +898,8 @@ impl Viewer {
         let mut missing = Vec::new();
         let mut restored = std::collections::BTreeMap::new();
         for (path, fl) in &saved.folders {
-            // A version 1 file holds the arrangement of the folder the project opens in.
-            let folder = match path {
-                None => Some(self.folder.clone()),
-                Some(names) => self.folder_by_names(names),
-            };
-            let Some(folder) = folder else {
-                missing.push(format!(
-                    "folder {}",
-                    path.as_deref().unwrap_or_default().join("/")
-                ));
+            let Some(folder) = self.folder_by_names(path) else {
+                missing.push(format!("folder {}", path.join("/")));
                 continue;
             };
             match layoutfile::restore(fl, &row_of) {

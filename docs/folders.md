@@ -16,29 +16,69 @@ nothing from their parent.
 ## The first arrangement of a folder
 
 The first time a folder is shown in a session (and it has no saved arrangement), its panes come
-from where Origin left its windows, by these rules:
+from where Origin left its windows. In Origin, users pile windows on a large canvas and they
+overlap heavily; they still think of them as many windows side by side. So:
 
-Hidden windows stay in the tree only. Normal and maximized windows tile by their rectangles:
-two that overlap by at least half the smaller one share a pane as tabs (a cascade becomes one
-pane), and the rest are cut apart, recursively, where the gap between them is widest, each split
-keeping the share the rectangles had (at least 12 %), so a large window gets a large pane.
-Minimized windows and windows with an empty rectangle become tabs of the largest pane. In each
-pane the frontmost window is the tab shown, and the frontmost window overall has the focus. A
-maximized window is shown in its pane and that pane fills the area alone (double-click its tab
-to see the others). There are at most six panes; past that the smallest joins its nearest
-neighbour as tabs. Without any placement the folder's first graph opens alone (else its first
-window, else an empty pane), as ordinate did before folders: a folder of ninety windows as
-ninety tabs would help nobody, and the tree lists them all.
+- **One pane per window.** Every normal or maximized window gets a pane of its own, however
+  much it overlaps others. Nothing is merged into tabs.
+- **Reading order.** The panes follow the windows' places on Origin's canvas: rows by top edge
+  (a window joins a row when its top is less than half the height of the row's first window
+  below that window's top), each row left to right. A cascade reads in the order it was
+  cascaded. Windows without a placement, or with an empty rectangle, come after, in folder
+  order.
+- **Up to nine windows fill the area** as a balanced grid, filled row by row, the last row
+  sharing out the whole width. The columns are the ones whose pane body (below the tab bar)
+  comes nearest to square, an empty cell counting against the shape; in the work area of a
+  1440 x 900 window that gives 1, 2 side by side, 2 + 1, 2 x 2, 3 + 2, 3 x 2, 3 + 3 + 1,
+  3 + 3 + 2, 3 x 3. A tall area stacks, a wide one takes more columns.
+- **More than nine** get panes of at least 420 x 320 points and the workspace scrolls
+  vertically. 420 wide leaves a page about 360 points wide after the margins: an Origin page of
+  6.5 inches at three quarters of its size, its tick labels still readable. 320 high is the tab
+  bar, the margins and the height such a page takes. As many columns as fit at that width (one
+  if none does), chosen like the grid above.
+- **Minimized windows** become tabs of the last pane, behind its own window. **Hidden windows**
+  stay in the tree only.
+- **Focus.** The frontmost window's pane has the focus; a scrolling workspace starts scrolled
+  so that pane is in view. A maximized window's pane fills the area alone (double-click its tab
+  or press Escape to see the others).
+- Without any placement the folder's first graph opens alone (else its first window, else an
+  empty pane): a folder of ninety windows as ninety panes would help nobody, and the tree lists
+  them all.
+
+The arrangement is an ordinary split tree, so panes resize, tabs drag between them and panes
+close as anywhere else.
+
+## Scrolling a folder of many windows
+
+A workspace of more than nine panes is taller than the work area; a thin bar at its right edge
+shows where it is. The scroll wheel and trackpad keep their meaning inside a pane: over a graph
+they pan the page (Cmd zooms), over a worksheet or fit report they scroll it. So the workspace
+scrolls
+
+- with **Option** held, anywhere in the work area, and
+- without a modifier over what does not scroll itself: tab bars, dividers, notes, empty panes.
+
+Option was free (Option-drag draws a zoom rectangle, Option-scroll did nothing), and it keeps
+panning and zooming in a graph exactly as before. Moving the focus with Cmd-Option-arrows or
+opening a window from the tree scrolls its pane into view. In the code the workspace has a
+least row height (`Workspace::row_min`): the tree is laid out in an area as many such rows high
+as its deepest stack of panes, moved up by the scroll. Ratios, dividers and drops work in that
+area unchanged.
 
 The project opens in the folder that holds its first graph.
 
 ## Where it lives in the code
 
-- `crates/app/src/folders.rs`: `arrange`, pure and tested on synthetic placements.
+- `crates/app/src/folders.rs`: `arrange`, `reading_order` and `grid_rows`, pure and tested on
+  synthetic placements (cascades of 1376 x 562 windows 32 apart, scattered windows).
 - `crates/app/src/folderview.rs`: the shown folder, the shelf of the others, switching.
   `Viewer::placement_of` is the seam for Origin's window placement: it looks the window up by
   name in what `ordinate_opj::read_placements` gave when the project was read
   (`folders::from_origin`). Origin stores no stacking order, so the window modified last counts
   as the front; a hidden flag beats any state; a maximized window's stored rectangle is the
   one it returns to, and the area it fills is the whole work area.
-- Arrangements are saved per folder in the layout file, see `layout-file.md`.
+- `crates/app/src/split.rs`: the split tree, and the scrolling of a workspace with a least row
+  height.
+- Arrangements the user changed are saved per folder in the layout file, see
+  `layout-file.md`; a folder left as arranged is not saved, so it is arranged by the current
+  rules every time.

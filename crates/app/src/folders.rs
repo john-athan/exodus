@@ -1,9 +1,10 @@
 //! Folders are workspaces: each folder of the project has its own panes and tabs, and the work
 //! area shows the folder picked in the tree. This file derives a folder's first arrangement
-//! from where Origin left its windows. Pure: no drawing, no model, no file system. The rules in
+//! from where Origin left its windows: one pane per window, in their reading order. Pure: no drawing, no model, no file system. The rules in
 //! words are in `docs/folders.md`; keep the two in step.
 
-use crate::split::{Dir, MIN_RATIO, Node, Pane, PaneId, Workspace};
+use crate::layout::TAB_H;
+use crate::split::{DIVIDER, Dir, Node, Pane, PaneId, Workspace};
 use ordinate_opj::opju_placement::{WindowPlacement, WindowState};
 use std::collections::{BTreeMap, HashMap};
 
@@ -38,10 +39,27 @@ pub struct Member {
     pub placement: Option<Placement>,
 }
 
-/// Two windows share a pane when they overlap by at least this share of the smaller one.
-pub const SAME_PANE: f64 = 0.5;
-/// At most this many panes; past it the smallest pane joins its nearest neighbour as tabs.
-pub const MAX_PANES: usize = 6;
+/// Up to this many windows fill the area as a grid; more get panes of a readable least size in
+/// a workspace that scrolls.
+pub const GRID_MAX: usize = 9;
+/// The least width of a pane in a scrolling workspace, in points. A graph's page is fitted into
+/// the pane less a margin of 28 on each side, so 420 leaves a page about 360 wide: an Origin
+/// page of 6.5 inches shows at three quarters of its size, its 22-point tick labels at about
+/// 16 points and 10-point legend text at about 7. Narrower, the labels stop reading.
+pub const MIN_PANE_W: f64 = 420.0;
+/// The least height of a pane in a scrolling workspace, in points: the 32 of the tab bar, the
+/// margins, and a page of about 230 points, the height a 4:3 page of the width above takes
+/// when the pane is the wider way round, so both limits bind about equally.
+pub const MIN_PANE_H: f64 = 320.0;
+/// The body shape the grid aims for, width over height: square-ish panes waste the least of a
+/// landscape page fitted with margins, and make two windows sit side by side, four 2 x 2.
+const TARGET_ASPECT: f64 = 1.0;
+/// What one empty grid cell costs against the aspect, so nine windows make 3 x 3 rather than
+/// 4 + 4 + 1.
+const HOLE_COST: f64 = 0.15;
+/// Two windows are in one row of the reading order when their top edges differ by less than
+/// this share of the height of the row's first window.
+pub const ROW_TOLERANCE: f64 = 0.5;
 
 /// An axis-aligned box, corners `x0 <= x1`, `y0 <= y1`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,43 +68,6 @@ struct Bx {
     y0: f64,
     x1: f64,
     y1: f64,
-}
-
-impl Bx {
-    fn area(&self) -> f64 {
-        (self.x1 - self.x0) * (self.y1 - self.y0)
-    }
-    fn overlap(&self, o: &Bx) -> f64 {
-        let w = (self.x1.min(o.x1) - self.x0.max(o.x0)).max(0.0);
-        let h = (self.y1.min(o.y1) - self.y0.max(o.y0)).max(0.0);
-        w * h
-    }
-    fn union(&self, o: &Bx) -> Bx {
-        Bx {
-            x0: self.x0.min(o.x0),
-            y0: self.y0.min(o.y0),
-            x1: self.x1.max(o.x1),
-            y1: self.y1.max(o.y1),
-        }
-    }
-    fn lo(&self, d: Dir) -> f64 {
-        match d {
-            Dir::Row => self.x0,
-            Dir::Column => self.y0,
-        }
-    }
-    fn hi(&self, d: Dir) -> f64 {
-        match d {
-            Dir::Row => self.x1,
-            Dir::Column => self.y1,
-        }
-    }
-    fn mid(&self, d: Dir) -> f64 {
-        (self.lo(d) + self.hi(d)) / 2.0
-    }
-    fn distance(&self, o: &Bx) -> f64 {
-        (self.mid(Dir::Row) - o.mid(Dir::Row)).hypot(self.mid(Dir::Column) - o.mid(Dir::Column))
-    }
 }
 
 /// The box a window takes as a pane: shown normal or maximized, with a finite rectangle of
@@ -106,201 +87,169 @@ fn tile_box(p: &Placement) -> Option<Bx> {
     ok.then_some(b)
 }
 
-/// Windows that become one pane: indices into the members, and the box around them.
-#[derive(Clone, Debug)]
-struct Group {
-    members: Vec<usize>,
-    b: Bx,
-}
-
-/// Splits `groups` into a tree by cutting where they separate best, recursively. Leaves are
-/// numbered in tree order from 1; `order` receives the group of each leaf.
-fn cut(groups: &[Group], mut idx: Vec<usize>, order: &mut Vec<usize>) -> Node {
-    if idx.len() == 1 {
-        order.push(idx[0]);
-        return Node::Leaf(order.len() as PaneId);
-    }
-    // (score, dir, sorted indices, cut position, ratio)
-    let mut best: Option<(f64, Dir, Vec<usize>, usize, f64)> = None;
-    for dir in [Dir::Row, Dir::Column] {
-        idx.sort_by(|&a, &b| {
-            groups[a]
-                .b
-                .mid(dir)
-                .total_cmp(&groups[b].b.mid(dir))
-                .then(a.cmp(&b))
+/// Windows (any key) with their boxes in reading order: rows by top edge, a window joining the
+/// row whose first window's top is within [`ROW_TOLERANCE`] of that window's height, rows top
+/// to bottom, each row left to right. Ties keep the given order.
+fn reading_order<K: Copy>(items: &[(K, Bx)]) -> Vec<K> {
+    let mut by_top: Vec<usize> = (0..items.len()).collect();
+    by_top.sort_by(|&a, &b| items[a].1.y0.total_cmp(&items[b].1.y0).then(a.cmp(&b)));
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for i in by_top {
+        let b = items[i].1;
+        let joins = rows.last().is_some_and(|r| {
+            let first = items[r[0]].1;
+            b.y0 - first.y0 < ROW_TOLERANCE * (first.y1 - first.y0)
         });
-        let lo = idx
-            .iter()
-            .map(|&i| groups[i].b.lo(dir))
-            .fold(f64::INFINITY, f64::min);
-        let hi = idx
-            .iter()
-            .map(|&i| groups[i].b.hi(dir))
-            .fold(f64::NEG_INFINITY, f64::max);
-        let ext = (hi - lo).max(f64::MIN_POSITIVE);
-        for k in 1..idx.len() {
-            let a_hi = idx[..k]
-                .iter()
-                .map(|&i| groups[i].b.hi(dir))
-                .fold(f64::NEG_INFINITY, f64::max);
-            let b_lo = idx[k..]
-                .iter()
-                .map(|&i| groups[i].b.lo(dir))
-                .fold(f64::INFINITY, f64::min);
-            // The gap between the two sides, negative where they overlap, as a share of the
-            // whole: the cut that leaves the widest gap (or the least overlap) wins.
-            let score = (b_lo - a_hi) / ext;
-            let ratio = (((a_hi + b_lo) / 2.0 - lo) / ext).clamp(MIN_RATIO, 1.0 - MIN_RATIO);
-            if best.as_ref().is_none_or(|b| score > b.0 + 1e-9) {
-                best = Some((score, dir, idx.clone(), k, ratio));
-            }
+        if joins {
+            rows.last_mut().expect("a row").push(i);
+        } else {
+            rows.push(vec![i]);
         }
     }
-    let (_, dir, sorted, k, ratio) = best.expect("two or more groups give a cut");
-    let a = cut(groups, sorted[..k].to_vec(), order);
-    let b = cut(groups, sorted[k..].to_vec(), order);
-    Node::Split {
-        dir,
-        ratio,
-        a: Box::new(a),
-        b: Box::new(b),
+    rows.into_iter()
+        .flat_map(|mut r| {
+            r.sort_by(|&a, &b| items[a].1.x0.total_cmp(&items[b].1.x0).then(a.cmp(&b)));
+            r
+        })
+        .map(|i| items[i].0)
+        .collect()
+}
+
+/// How `n` panes sit in an area of `width` by `height` points: the number of panes in each
+/// row, top to bottom, every row full but the last. Up to [`GRID_MAX`] the rows fill the
+/// height; past it a row is at least [`MIN_PANE_H`] high and a pane at least [`MIN_PANE_W`]
+/// wide (one column if even that is too wide). The columns are the ones whose pane body (below
+/// its tab bar) comes nearest to [`TARGET_ASPECT`], an empty cell costing [`HOLE_COST`]; of
+/// equally good ones the one with more columns.
+pub fn grid_rows(n: usize, width: f64, height: f64) -> Vec<usize> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let tall = n > GRID_MAX;
+    let mut best: Option<(f64, usize)> = None;
+    for c in 1..=n {
+        let r = n.div_ceil(c);
+        let holes = r * c - n;
+        // A shape with an empty row is the same as one with fewer rows.
+        if holes >= c {
+            continue;
+        }
+        let pane_w = (width - (c - 1) as f64 * DIVIDER) / c as f64;
+        if tall && c > 1 && pane_w < MIN_PANE_W {
+            continue;
+        }
+        let mut pane_h = (height - (r - 1) as f64 * DIVIDER) / r as f64;
+        if tall {
+            pane_h = pane_h.max(MIN_PANE_H);
+        }
+        let body_h = (pane_h - TAB_H).max(1.0);
+        let aspect = pane_w.max(1.0) / body_h;
+        let score = (aspect / TARGET_ASPECT).ln().abs() + HOLE_COST * holes as f64;
+        if best.is_none_or(|(s, _)| score <= s + 1e-9) {
+            best = Some((score, c));
+        }
+    }
+    let c = best.map_or(1, |b| b.1);
+    let mut rows = vec![c; n / c];
+    if !n.is_multiple_of(c) {
+        rows.push(n % c);
+    }
+    rows
+}
+
+/// `ids` side by side (`Dir::Row`) or stacked, each an equal share.
+fn equal(dir: Dir, ids: &[Node]) -> Node {
+    match ids {
+        [] => Node::Leaf(1),
+        [one] => one.clone(),
+        [first, rest @ ..] => Node::Split {
+            dir,
+            ratio: 1.0 / ids.len() as f64,
+            a: Box::new(first.clone()),
+            b: Box::new(equal(dir, rest)),
+        },
     }
 }
 
-/// The first arrangement of a folder: its windows as panes and tabs, from where Origin left
-/// them. `members` are the folder's windows in folder order.
+/// The first arrangement of a folder: its windows as panes, from where Origin left them, in an
+/// area of `width` by `height` points. `members` are the folder's windows in folder order.
 ///
 /// - No window has a placement (the reader does not know them yet): the first graph opens
 ///   alone, else the first window, else an empty pane. The tree lists the rest.
-/// - Hidden windows, and windows without a placement, stay in the tree only.
-/// - Normal and maximized windows tile by their rectangles. Two that overlap by half the
-///   smaller one or more share a pane as tabs (cascades); the rest are cut apart where the gap
-///   between them is widest, and each split keeps the share the rectangles had.
-/// - Minimized windows and windows with an empty rectangle become tabs of the largest pane.
-/// - In each pane the frontmost window is the tab shown; the frontmost window overall has the
-///   focus. A maximized window is shown in its pane, and that pane alone fills the area.
-pub fn arrange(members: &[Member]) -> Workspace {
+/// - Hidden windows stay in the tree only.
+/// - Every normal and maximized window gets a pane of its own, however much it overlaps
+///   others. The panes follow the windows' reading order on Origin's canvas (rows by top edge,
+///   then left to right, [`reading_order`]); windows without a placement or with an empty
+///   rectangle come after, in folder order.
+/// - Up to [`GRID_MAX`] panes fill the area as a balanced grid ([`grid_rows`]); past it the
+///   panes keep a readable least size and the workspace scrolls ([`Workspace::row_min`]).
+/// - Minimized windows become tabs of the last pane, behind its own window.
+/// - The frontmost window has the focus; a scrolling workspace starts scrolled to show it. A
+///   maximized window's pane fills the area alone.
+pub fn arrange(members: &[Member], width: f64, height: f64) -> Workspace {
     if members.iter().all(|m| m.placement.is_none()) {
         let first = members.iter().find(|m| m.graph).or(members.first());
         return Workspace::new(first.map(|m| m.tab));
     }
     let z = |i: usize| members[i].placement.map_or(u32::MAX, |p| p.z);
     let frontmost = |v: &[usize]| v.iter().copied().min_by_key(|&i| (z(i), i));
-    let mut tiled: Vec<(usize, Bx)> = Vec::new();
-    let mut aside: Vec<usize> = Vec::new();
+    let mut placed: Vec<(usize, Bx)> = Vec::new();
+    let mut unplaced: Vec<usize> = Vec::new();
+    let mut minimized: Vec<usize> = Vec::new();
     for (i, m) in members.iter().enumerate() {
-        let Some(p) = m.placement else { continue };
-        if p.state == Shown::Hidden {
-            continue;
-        }
-        match tile_box(&p) {
-            Some(b) => tiled.push((i, b)),
-            None => aside.push(i),
+        match m.placement {
+            None => unplaced.push(i),
+            Some(p) => match p.state {
+                Shown::Hidden => {}
+                Shown::Minimized => minimized.push(i),
+                Shown::Normal | Shown::Maximized => match tile_box(&p) {
+                    Some(b) => placed.push((i, b)),
+                    None => unplaced.push(i),
+                },
+            },
         }
     }
     let tabs_of = |v: &[usize]| v.iter().map(|&i| members[i].tab).collect::<Vec<_>>();
-    if tiled.is_empty() {
+    let mut order = reading_order(&placed);
+    order.extend(unplaced);
+    if order.is_empty() {
         let mut ws = Workspace::new(None);
-        if let Some(f) = frontmost(&aside) {
+        if let Some(f) = frontmost(&minimized) {
             let p = ws.panes.get_mut(&ws.focus).expect("one pane");
-            p.tabs = tabs_of(&aside);
-            p.active = aside.iter().position(|&i| i == f).unwrap_or(0);
+            p.tabs = tabs_of(&minimized);
+            p.active = minimized.iter().position(|&i| i == f).unwrap_or(0);
         }
         return ws;
     }
 
-    // Windows that overlap heavily share a pane: union-find over the pairs.
-    let n = tiled.len();
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn root(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
+    // One pane per window, numbered in reading order from 1; the grid fills row by row.
+    let n = order.len();
+    let shape = grid_rows(n, width, height);
+    let mut rows = Vec::new();
+    let mut k = 0usize;
+    for &c in &shape {
+        let leaves: Vec<Node> = (k..k + c).map(|i| Node::Leaf(i as PaneId + 1)).collect();
+        rows.push(equal(Dir::Row, &leaves));
+        k += c;
     }
-    for a in 0..n {
-        for b in a + 1..n {
-            let (ba, bb) = (tiled[a].1, tiled[b].1);
-            if ba.overlap(&bb) >= SAME_PANE * ba.area().min(bb.area()) {
-                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-                parent[ra.max(rb)] = ra.min(rb);
-            }
-        }
-    }
-    let mut groups: Vec<Group> = Vec::new();
-    let mut group_of: BTreeMap<usize, usize> = BTreeMap::new();
-    for (k, &(i, b)) in tiled.iter().enumerate() {
-        let r = root(&mut parent, k);
-        match group_of.get(&r) {
-            Some(&g) => {
-                groups[g].members.push(i);
-                groups[g].b = groups[g].b.union(&b);
-            }
-            None => {
-                group_of.insert(r, groups.len());
-                groups.push(Group {
-                    members: vec![i],
-                    b,
-                });
-            }
-        }
-    }
-    // Too many panes: the smallest joins the one it overlaps most, else the nearest.
-    while groups.len() > MAX_PANES {
-        let s = (0..groups.len())
-            .min_by(|&a, &b| groups[a].b.area().total_cmp(&groups[b].b.area()))
-            .expect("more than one group");
-        let small = groups.remove(s);
-        let t = (0..groups.len())
-            .min_by(|&a, &b| {
-                let (ga, gb) = (&groups[a].b, &groups[b].b);
-                gb.overlap(&small.b)
-                    .total_cmp(&ga.overlap(&small.b))
-                    .then(ga.distance(&small.b).total_cmp(&gb.distance(&small.b)))
-            })
-            .expect("groups remain");
-        let g = &mut groups[t];
-        g.members.extend(small.members);
-        g.members.sort_unstable();
-        g.b = g.b.union(&small.b);
-    }
-
-    let mut order = Vec::new();
-    let tree = cut(&groups, (0..groups.len()).collect(), &mut order);
+    let tree = equal(Dir::Column, &rows);
     let mut panes = BTreeMap::new();
-    for (k, &g) in order.iter().enumerate() {
-        let m = &groups[g].members;
-        let f = frontmost(m).expect("a group has members");
+    for (k, &i) in order.iter().enumerate() {
         panes.insert(
             k as PaneId + 1,
             Pane {
-                tabs: tabs_of(m),
-                active: m.iter().position(|&i| i == f).unwrap_or(0),
+                tabs: vec![members[i].tab],
+                active: 0,
             },
         );
     }
-    let pane_of = |i: usize| {
-        order
-            .iter()
-            .position(|&g| groups[g].members.contains(&i))
-            .map(|k| k as PaneId + 1)
-    };
-    // Minimized windows: tabs behind the largest pane's shown one.
-    if !aside.is_empty() {
-        let area = |k: usize| groups[order[k]].b.area();
-        // The first of equally large panes.
-        let largest = (0..order.len())
-            .max_by(|&a, &b| area(a).total_cmp(&area(b)).then(b.cmp(&a)))
-            .map_or(1, |k| k as PaneId + 1);
-        if let Some(p) = panes.get_mut(&largest) {
-            p.tabs.extend(tabs_of(&aside));
-        }
+    // Minimized windows: tabs of the last pane, behind the window it shows.
+    if let Some(p) = panes.get_mut(&(n as PaneId)) {
+        p.tabs.extend(tabs_of(&minimized));
     }
-    let tiled_ids: Vec<usize> = tiled.iter().map(|t| t.0).collect();
-    let mut focus = frontmost(&tiled_ids).and_then(pane_of).unwrap_or(1);
-    let maxed: Vec<usize> = tiled_ids
+    let pane_of = |i: usize| order.iter().position(|&o| o == i).map(|k| k as PaneId + 1);
+    let mut focus = frontmost(&order).and_then(pane_of).unwrap_or(1);
+    let maxed: Vec<usize> = order
         .iter()
         .copied()
         .filter(|&i| {
@@ -310,20 +259,24 @@ pub fn arrange(members: &[Member]) -> Workspace {
         })
         .collect();
     let mut maximized = None;
-    if let Some(m) = frontmost(&maxed)
-        && let Some(id) = pane_of(m)
-    {
-        if let Some(p) = panes.get_mut(&id) {
-            p.active = p
-                .tabs
-                .iter()
-                .position(|&t| t == members[m].tab)
-                .unwrap_or(0);
-        }
+    if let Some(id) = frontmost(&maxed).and_then(pane_of) {
         focus = id;
         maximized = Some(id);
     }
-    Workspace::restore(tree, panes, focus, maximized).unwrap_or_else(|| Workspace::new(None))
+    let mut ws =
+        Workspace::restore(tree, panes, focus, maximized).unwrap_or_else(|| Workspace::new(None));
+    if n > GRID_MAX {
+        ws.row_min = Some(MIN_PANE_H);
+        // The focused pane in view, wherever the front window landed in the grid.
+        let area = ordinate_scene::Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        };
+        ws.reveal(area, ws.focus);
+    }
+    ws
 }
 
 /// Origin's stored placements as `arrange` takes them, by window name. Origin keeps no
@@ -367,12 +320,17 @@ mod tests {
     use super::*;
     use ordinate_scene::Rect;
 
+    /// The work area of a 1440 x 900 window with tree and inspector.
     const AREA: Rect = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 1001.0,
-        height: 801.0,
+        x: 241.0,
+        y: 40.0,
+        width: 898.0,
+        height: 834.0,
     };
+
+    fn arr(m: &[Member]) -> Workspace {
+        arrange(m, AREA.width, AREA.height)
+    }
 
     fn at(tab: usize, x: f64, y: f64, w: f64, h: f64, z: u32) -> Member {
         Member {
@@ -393,6 +351,14 @@ mod tests {
         m
     }
 
+    fn unplaced(tab: usize) -> Member {
+        Member {
+            tab,
+            graph: true,
+            placement: None,
+        }
+    }
+
     /// Panes in tree order: their tabs and the one shown.
     fn panes(ws: &Workspace) -> Vec<(Vec<usize>, usize)> {
         ws.leaves()
@@ -404,216 +370,275 @@ mod tests {
             .collect()
     }
 
+    /// The window shown in each pane, in tree order.
+    fn shown_tabs(ws: &Workspace) -> Vec<usize> {
+        panes(ws).into_iter().map(|p| p.1).collect()
+    }
+
     fn rects(ws: &Workspace) -> Vec<Rect> {
         ws.layout(AREA).0.into_iter().map(|p| p.1).collect()
     }
 
-    /// Every window not hidden and with a placement is in exactly one pane.
-    fn each_once(ws: &Workspace, members: &[Member]) {
-        let mut all: Vec<usize> = ws.panes.values().flat_map(|p| p.tabs.clone()).collect();
-        all.sort_unstable();
-        let mut want: Vec<usize> = members
-            .iter()
-            .filter(|m| m.placement.is_some_and(|p| p.state != Shown::Hidden))
-            .map(|m| m.tab)
-            .collect();
-        want.sort_unstable();
-        assert_eq!(all, want);
+    /// A cascade as Origin makes it: `n` windows of 1376 x 562 pixels, each 32 down and right
+    /// of the one before, the last made in front.
+    fn cascade(n: usize) -> Vec<Member> {
+        (0..n)
+            .map(|k| {
+                let o = 32.0 * k as f64;
+                at(k, o, o, 1376.0, 562.0, (n - 1 - k) as u32)
+            })
+            .collect()
     }
 
     #[test]
-    fn one_maximized_window_is_one_pane() {
-        let m = [shown(at(4, 10.0, 10.0, 300.0, 200.0, 0), Shown::Maximized)];
-        let ws = arrange(&m);
-        assert_eq!(panes(&ws), vec![(vec![4], 4)]);
-        assert_eq!(ws.maximized, None, "one pane fills the area anyway");
-    }
-
-    #[test]
-    fn a_maximized_window_among_others_is_shown_alone_and_the_tiling_kept() {
-        let m = [
-            at(1, 0.0, 0.0, 500.0, 400.0, 1),
-            shown(at(2, 500.0, 0.0, 500.0, 400.0, 0), Shown::Maximized),
-        ];
-        let ws = arrange(&m);
-        assert_eq!(panes(&ws), vec![(vec![1], 1), (vec![2], 2)]);
-        assert_eq!(ws.maximized, Some(2));
-        assert_eq!(ws.focus, 2);
-        assert_eq!(ws.layout(AREA).0, vec![(2, AREA)]);
-        each_once(&ws, &m);
-    }
-
-    #[test]
-    fn two_windows_side_by_side_are_two_panes_in_a_row() {
-        let m = [
-            at(7, 0.0, 0.0, 600.0, 400.0, 1),
-            at(3, 610.0, 0.0, 400.0, 400.0, 0),
-        ];
-        let ws = arrange(&m);
-        assert_eq!(panes(&ws), vec![(vec![7], 7), (vec![3], 3)]);
-        let Node::Split { dir, ratio, .. } = ws.root else {
-            panic!("a split")
+    fn reading_order_is_rows_by_top_then_left_to_right() {
+        let b = |x: f64, y: f64, w: f64, h: f64| Bx {
+            x0: x,
+            y0: y,
+            x1: x + w,
+            y1: y + h,
         };
-        assert_eq!(dir, Dir::Row);
-        // The cut sits in the middle of the gap: 605 of 1010.
-        assert!((ratio - 605.0 / 1010.0).abs() < 1e-12, "{ratio}");
-        // The right window is in front, so its pane has the focus.
-        assert_eq!(ws.focused().current(), Some(3));
-        let r = rects(&ws);
-        assert!(
-            r[0].width > r[1].width,
-            "the wider window gets the wider pane"
-        );
-    }
-
-    #[test]
-    fn stacked_windows_are_a_column() {
-        let m = [
-            at(1, 0.0, 300.0, 500.0, 300.0, 0),
-            at(2, 0.0, 0.0, 500.0, 290.0, 1),
+        // Tops a few pixels apart are one row; a window half its height lower starts the next.
+        let items = [
+            ('c', b(600.0, 5.0, 300.0, 400.0)),
+            ('a', b(0.0, 0.0, 300.0, 400.0)),
+            ('b', b(300.0, -8.0, 300.0, 400.0)),
+            ('e', b(310.0, 420.0, 300.0, 400.0)),
+            ('d', b(0.0, 410.0, 300.0, 400.0)),
+            // The row starts with the highest top, b's -8. 198 below it, under half of b's 400:
+            // still the first row.
+            ('f', b(900.0, 190.0, 100.0, 100.0)),
+            // 208 below: a row of its own, above d and e.
+            ('g', b(950.0, 200.0, 100.0, 100.0)),
         ];
-        let ws = arrange(&m);
-        // Top first, whatever the folder order.
-        assert_eq!(panes(&ws), vec![(vec![2], 2), (vec![1], 1)]);
-        assert!(matches!(
-            ws.root,
-            Node::Split {
-                dir: Dir::Column,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn a_two_by_two_grid_stays_a_grid() {
-        // Slight overlaps and offsets, as hand-placed windows have.
-        let m = [
-            at(0, 0.0, 0.0, 505.0, 402.0, 3),
-            at(1, 500.0, 2.0, 500.0, 400.0, 2),
-            at(2, 3.0, 400.0, 498.0, 400.0, 1),
-            at(3, 500.0, 398.0, 500.0, 402.0, 0),
-        ];
-        let ws = arrange(&m);
-        assert_eq!(ws.panes.len(), 4);
-        // A row of two columns: left column 0 over 2, right column 1 over 3.
         assert_eq!(
-            panes(&ws).iter().map(|p| p.1).collect::<Vec<_>>(),
-            vec![0, 2, 1, 3]
+            reading_order(&items),
+            vec!['a', 'b', 'c', 'f', 'g', 'd', 'e']
+        );
+        // A cascade reads in the order it was cascaded, whatever the folder order.
+        let casc: Vec<(usize, Bx)> = (0..6)
+            .rev()
+            .map(|k| (k, b(32.0 * k as f64, 32.0 * k as f64, 1376.0, 562.0)))
+            .collect();
+        assert_eq!(reading_order(&casc), vec![0, 1, 2, 3, 4, 5]);
+        // Equal boxes keep the given order.
+        let same = [(7, b(0.0, 0.0, 9.0, 9.0)), (3, b(0.0, 0.0, 9.0, 9.0))];
+        assert_eq!(reading_order(&same), vec![7, 3]);
+    }
+
+    #[test]
+    fn up_to_nine_windows_fill_the_area_as_a_balanced_grid() {
+        let (w, h) = (AREA.width, AREA.height);
+        let shapes: Vec<Vec<usize>> = (1..=9).map(|n| grid_rows(n, w, h)).collect();
+        assert_eq!(
+            shapes,
+            vec![
+                vec![1],
+                vec![2],
+                vec![2, 1],
+                vec![2, 2],
+                vec![3, 2],
+                vec![3, 3],
+                vec![3, 3, 1],
+                vec![3, 3, 2],
+                vec![3, 3, 3],
+            ]
+        );
+        // The columns follow the area's shape: a tall area stacks two, a wide one rows up six.
+        assert_eq!(grid_rows(2, 600.0, 1200.0), vec![1, 1]);
+        assert_eq!(grid_rows(6, 1600.0, 500.0), vec![6]);
+        assert_eq!(grid_rows(0, w, h), Vec::<usize>::new());
+        // As panes: one per window, filling the area exactly, no scrolling.
+        for n in 1..=9 {
+            let ws = arr(&cascade(n));
+            assert_eq!(ws.panes.len(), n);
+            assert_eq!(ws.row_min, None);
+            assert_eq!(ws.max_scroll(AREA), 0.0);
+            let r = rects(&ws);
+            let covered: f64 = r.iter().map(|q| q.width * q.height).sum();
+            assert!(covered <= AREA.width * AREA.height, "{n}");
+            assert!(covered > 0.98 * AREA.width * AREA.height, "{n}: {covered}");
+            for q in &r {
+                assert!(q.y >= AREA.y && q.y + q.height <= AREA.y + AREA.height + 0.5);
+            }
+        }
+        // Panes of one row are equally wide, rows equally high.
+        let r = rects(&arr(&cascade(9)));
+        for q in &r {
+            assert!((q.width - r[0].width).abs() <= 1.0, "{r:?}");
+            assert!((q.height - r[0].height).abs() <= 1.0, "{r:?}");
+        }
+        // A last row with fewer panes shares out the whole width.
+        let r = rects(&arr(&cascade(3)));
+        assert!((r[2].width - AREA.width).abs() < 0.5, "{r:?}");
+    }
+
+    #[test]
+    fn overlapping_windows_each_get_a_pane_in_reading_order() {
+        // The old rule made this cascade one pane of five tabs.
+        let m = cascade(5);
+        let ws = arr(&m);
+        assert_eq!(
+            panes(&ws),
+            vec![
+                (vec![0], 0),
+                (vec![1], 1),
+                (vec![2], 2),
+                (vec![3], 3),
+                (vec![4], 4)
+            ]
+        );
+        // The last cascaded is in front, so it has the focus.
+        assert_eq!(ws.focused().current(), Some(4));
+        assert_eq!(ws.maximized, None);
+        // Scattered windows of 600 to 1500 pixels, heavily overlapping, folder order shuffled:
+        // two rows on Origin's canvas.
+        let m = [
+            at(10, 700.0, 40.0, 1500.0, 900.0, 3),
+            at(11, 0.0, 600.0, 800.0, 600.0, 0),
+            at(12, 20.0, 0.0, 1200.0, 700.0, 1),
+            at(13, 500.0, 630.0, 600.0, 650.0, 2),
+        ];
+        let ws = arr(&m);
+        assert_eq!(shown_tabs(&ws), vec![12, 10, 11, 13]);
+        assert_eq!(ws.focused().current(), Some(11));
+        let r = rects(&ws);
+        assert!(r[0].y == r[1].y && r[0].x < r[1].x, "{r:?}");
+        assert!(r[2].y > r[0].y, "{r:?}");
+    }
+
+    #[test]
+    fn more_than_nine_windows_keep_a_readable_size_and_scroll() {
+        let m = cascade(15);
+        let ws = arr(&m);
+        assert_eq!(ws.panes.len(), 15);
+        assert_eq!(ws.row_min, Some(MIN_PANE_H));
+        assert_eq!(
+            grid_rows(15, AREA.width, AREA.height),
+            vec![2, 2, 2, 2, 2, 2, 2, 1]
+        );
+        // Eight rows of 320 and seven dividers: the content is 2567 high, 1733 more than shown.
+        assert_eq!(
+            ws.max_scroll(AREA),
+            8.0 * MIN_PANE_H + 7.0 * DIVIDER - AREA.height
         );
         let r = rects(&ws);
         for q in &r {
-            assert!((q.width - 500.0).abs() < 5.0 && (q.height - 400.0).abs() < 5.0);
+            assert!(
+                q.width >= MIN_PANE_W && q.height >= MIN_PANE_H - 1.0,
+                "{q:?}"
+            );
         }
-        assert_eq!(ws.focused().current(), Some(3));
-        each_once(&ws, &m);
-    }
-
-    #[test]
-    fn cascaded_windows_become_tabs_of_one_pane() {
-        let m: Vec<Member> = (0..5)
-            .map(|k| {
-                let o = 30.0 * k as f64;
-                at(10 + k, o, o, 600.0, 450.0, (4 - k) as u32)
-            })
-            .collect();
-        let ws = arrange(&m);
-        // Folder order, the frontmost (last cascaded) shown.
-        assert_eq!(panes(&ws), vec![(vec![10, 11, 12, 13, 14], 14)]);
-        assert_eq!(ws.maximized, None);
-    }
-
-    #[test]
-    fn a_dominant_window_keeps_most_of_the_area() {
-        let m = [
-            at(0, 0.0, 0.0, 800.0, 600.0, 3),
-            at(1, 810.0, 0.0, 190.0, 195.0, 0),
-            at(2, 810.0, 200.0, 190.0, 195.0, 1),
-            at(3, 810.0, 400.0, 190.0, 200.0, 2),
-            // A small window floating on the big one: a tab behind it, unless in front.
-            at(4, 100.0, 100.0, 200.0, 150.0, 4),
-        ];
-        let ws = arrange(&m);
-        assert_eq!(
-            panes(&ws),
-            vec![(vec![0, 4], 0), (vec![1], 1), (vec![2], 2), (vec![3], 3)]
+        assert_eq!(shown_tabs(&ws), (0..15).collect::<Vec<_>>());
+        // The front window (the last cascaded) sits in the last row: the workspace starts there.
+        assert_eq!(ws.focused().current(), Some(14));
+        let f = ws
+            .layout(AREA)
+            .0
+            .into_iter()
+            .find(|p| p.0 == ws.focus)
+            .unwrap()
+            .1;
+        assert!(
+            f.y >= AREA.y && f.y + f.height <= AREA.y + AREA.height + 0.5,
+            "{f:?}"
         );
-        let r = rects(&ws);
-        assert!(r[0].width > 3.5 * r[1].width, "{:?}", r);
-        assert!((r[0].height - AREA.height).abs() < 1.0);
-        // The three small ones stack in about equal thirds.
-        assert!((r[1].height - r[3].height).abs() < 20.0, "{:?}", r);
-        each_once(&ws, &m);
-    }
-
-    #[test]
-    fn a_tiny_window_beside_a_big_one_still_gets_a_usable_pane() {
-        let m = [
-            at(0, 0.0, 0.0, 1000.0, 600.0, 0),
-            at(1, 1000.0, 0.0, 20.0, 20.0, 1),
-        ];
-        let ws = arrange(&m);
-        let Node::Split { ratio, .. } = ws.root else {
-            panic!("a split")
+        // Seen from the top, every pane keeps the least size.
+        let mut ws = ws;
+        ws.scroll = 0.0;
+        // Scrolled to the end, the last pane's bottom is the area's bottom.
+        assert!(ws.scroll_by(AREA, 1.0e6));
+        let last = *rects(&ws).last().expect("panes");
+        assert!(
+            (last.y + last.height - (AREA.y + AREA.height)).abs() < 1.0,
+            "{last:?}"
+        );
+        assert!(!ws.scroll_by(AREA, 10.0), "already at the end");
+        // A wide area takes more columns, each still at least the least width.
+        assert_eq!(grid_rows(15, 1800.0, 1000.0), vec![4, 4, 4, 3]);
+        // Ten windows in a big area that holds their rows do not scroll.
+        let ws = arrange(&cascade(10), 2400.0, 1400.0);
+        let big = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 2400.0,
+            height: 1400.0,
         };
-        assert!(ratio <= 1.0 - MIN_RATIO + 1e-12);
+        assert_eq!(ws.max_scroll(big), 0.0);
+        // An area narrower than the least width: one column.
+        assert_eq!(grid_rows(12, 400.0, 800.0), vec![1; 12]);
     }
 
     #[test]
-    fn all_minimized_windows_are_tabs_of_one_pane() {
+    fn minimized_windows_are_tabs_of_the_last_pane_and_hidden_ones_stay_in_the_tree() {
+        let m = [
+            at(0, 0.0, 0.0, 300.0, 400.0, 1),
+            shown(at(1, 0.0, 0.0, 100.0, 30.0, 0), Shown::Minimized),
+            at(2, 310.0, 0.0, 690.0, 400.0, 2),
+            shown(at(3, 500.0, 0.0, 400.0, 300.0, 3), Shown::Hidden),
+            shown(at(4, 0.0, 30.0, 100.0, 30.0, 4), Shown::Minimized),
+        ];
+        let ws = arr(&m);
+        assert_eq!(panes(&ws), vec![(vec![0], 0), (vec![2, 1, 4], 2)]);
+        // The minimized window was in front, but a minimized window is not on show.
+        assert_eq!(ws.focused().current(), Some(0));
+        // All minimized: one pane of tabs, the frontmost shown.
         let m = [
             shown(at(5, 0.0, 0.0, 100.0, 30.0, 2), Shown::Minimized),
             shown(at(6, 100.0, 0.0, 100.0, 30.0, 0), Shown::Minimized),
             shown(at(7, 200.0, 0.0, 100.0, 30.0, 1), Shown::Minimized),
         ];
-        let ws = arrange(&m);
-        assert_eq!(panes(&ws), vec![(vec![5, 6, 7], 6)]);
+        assert_eq!(panes(&arr(&m)), vec![(vec![5, 6, 7], 6)]);
+        // All hidden: an empty pane.
+        let ws = arr(&[shown(at(1, 0.0, 0.0, 9.0, 9.0, 0), Shown::Hidden)]);
+        assert_eq!(panes(&ws), vec![(vec![], usize::MAX)]);
     }
 
     #[test]
-    fn minimized_windows_join_the_largest_pane_behind_its_tab() {
+    fn windows_without_a_rectangle_come_after_in_folder_order() {
         let m = [
-            at(0, 0.0, 0.0, 300.0, 400.0, 1),
-            at(1, 310.0, 0.0, 690.0, 400.0, 2),
-            shown(at(2, 0.0, 0.0, 100.0, 30.0, 0), Shown::Minimized),
+            unplaced(9),
+            at(0, 0.0, 0.0, 0.0, 0.0, 0),
+            at(1, 400.0, 0.0, 300.0, 300.0, 2),
+            at(2, f64::NAN, 0.0, 400.0, 300.0, 3),
+            at(3, 0.0, 0.0, 300.0, 300.0, 1),
         ];
-        let ws = arrange(&m);
-        assert_eq!(panes(&ws), vec![(vec![0], 0), (vec![1, 2], 1)]);
-        // The minimized window was in front, but a minimized window is not on show.
+        let ws = arr(&m);
+        assert_eq!(shown_tabs(&ws), vec![3, 1, 9, 0, 2]);
+        // The empty rectangle was in front.
         assert_eq!(ws.focused().current(), Some(0));
     }
 
     #[test]
-    fn empty_rectangles_are_tabs_not_panes() {
+    fn the_frontmost_window_has_the_focus_and_a_maximized_one_fills_the_area() {
         let m = [
-            at(0, 0.0, 0.0, 0.0, 0.0, 0),
-            at(1, 50.0, 50.0, 400.0, 0.0, 1),
-            at(2, f64::NAN, 0.0, 400.0, 300.0, 2),
+            at(1, 0.0, 0.0, 500.0, 400.0, 1),
+            shown(at(2, 500.0, 0.0, 500.0, 400.0, 0), Shown::Maximized),
+            at(3, 0.0, 400.0, 500.0, 400.0, 2),
         ];
-        let ws = arrange(&m);
-        assert_eq!(panes(&ws), vec![(vec![0, 1, 2], 0)]);
-        // With one real window they line up behind it.
-        let mut m2 = m.to_vec();
-        m2.push(at(3, 0.0, 0.0, 400.0, 300.0, 3));
-        let ws = arrange(&m2);
-        assert_eq!(panes(&ws), vec![(vec![3, 0, 1, 2], 3)]);
-    }
-
-    #[test]
-    fn hidden_windows_stay_in_the_tree_only() {
-        let m = [
-            at(0, 0.0, 0.0, 400.0, 300.0, 1),
-            shown(at(1, 500.0, 0.0, 400.0, 300.0, 0), Shown::Hidden),
-            Member {
-                tab: 2,
-                graph: true,
-                placement: None,
-            },
-        ];
-        let ws = arrange(&m);
-        assert_eq!(panes(&ws), vec![(vec![0], 0)]);
-        // All hidden: an empty pane.
-        let ws = arrange(&[shown(at(1, 0.0, 0.0, 9.0, 9.0, 0), Shown::Hidden)]);
-        assert_eq!(panes(&ws), vec![(vec![], usize::MAX)]);
+        let ws = arr(&m);
+        assert_eq!(shown_tabs(&ws), vec![1, 2, 3]);
+        assert_eq!(ws.maximized, Some(2));
+        assert_eq!(ws.focused().current(), Some(2));
+        assert_eq!(ws.layout(AREA).0, vec![(2, AREA)]);
+        // One maximized window alone: one pane, nothing to maximize over.
+        let ws = arr(&[shown(at(4, 10.0, 10.0, 300.0, 200.0, 0), Shown::Maximized)]);
+        assert_eq!(panes(&ws), vec![(vec![4], 4)]);
+        assert_eq!(ws.maximized, None);
+        // The front window in the middle of a grid.
+        let m: Vec<Member> = (0..4)
+            .map(|k| {
+                at(
+                    k,
+                    500.0 * (k % 2) as f64,
+                    400.0 * (k / 2) as f64,
+                    490.0,
+                    390.0,
+                    (k + 2) as u32 % 4,
+                )
+            })
+            .collect();
+        assert_eq!(arr(&m).focused().current(), Some(2));
     }
 
     #[test]
@@ -623,38 +648,18 @@ mod tests {
             graph,
             placement: None,
         };
-        let ws = arrange(&[none(3, false), none(4, true), none(5, true)]);
+        let ws = arr(&[none(3, false), none(4, true), none(5, true)]);
         assert_eq!(panes(&ws), vec![(vec![4], 4)]);
-        let ws = arrange(&[none(3, false), none(8, false)]);
+        let ws = arr(&[none(3, false), none(8, false)]);
         assert_eq!(panes(&ws), vec![(vec![3], 3)]);
-        let ws = arrange(&[]);
+        let ws = arr(&[]);
         assert_eq!(panes(&ws), vec![(vec![], usize::MAX)]);
     }
 
     #[test]
-    fn many_windows_are_capped_at_six_panes_none_lost() {
-        let m: Vec<Member> = (0..10)
-            .map(|k| at(k, 110.0 * k as f64, 0.0, 100.0 + k as f64, 300.0, k as u32))
-            .collect();
-        let ws = arrange(&m);
-        assert_eq!(ws.panes.len(), MAX_PANES);
-        each_once(&ws, &m);
-        // The cut keeps folder order left to right.
-        let firsts: Vec<usize> = panes(&ws).iter().map(|p| p.0[0]).collect();
-        let mut sorted = firsts.clone();
-        sorted.sort_unstable();
-        assert_eq!(firsts, sorted);
-    }
-
-    #[test]
-    fn the_same_placements_give_the_same_arrangement() {
-        let m = [
-            at(0, 0.0, 0.0, 505.0, 402.0, 3),
-            at(1, 500.0, 2.0, 500.0, 400.0, 2),
-            at(2, 3.0, 400.0, 498.0, 400.0, 1),
-        ];
-        assert_eq!(arrange(&m), arrange(&m));
-        // Units do not matter: the same windows in twips arrange alike.
+    fn the_same_placements_give_the_same_arrangement_in_any_unit() {
+        let m = cascade(7);
+        assert_eq!(arr(&m), arr(&m));
         let twips: Vec<Member> = m
             .iter()
             .map(|x| {
@@ -666,7 +671,8 @@ mod tests {
                 x
             })
             .collect();
-        assert_eq!(rects(&arrange(&m)), rects(&arrange(&twips)));
+        assert_eq!(arr(&m), arr(&twips));
+        assert!(!arr(&m).rearranged, "a first arrangement is not the user's");
     }
 
     #[test]

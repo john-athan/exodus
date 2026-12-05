@@ -65,12 +65,13 @@ pub enum Drag {
         at: Point,
     },
     Divider(Divider),
-    /// An end handle of the selected axis, held. `start` is the axis when it was pressed.
+    /// An end handle of the selected axis, held. `start` is the axis when it was pressed
+    /// (boxed: an axis is large, and a drag is moved around a lot).
     Handle {
         pane: PaneId,
         axis: AxisId,
         end: End,
-        start: Axis,
+        start: Box<Axis>,
     },
     /// Option-drag over a figure: the rectangle becomes both axis ranges of its layer.
     Zoom {
@@ -484,7 +485,9 @@ impl Viewer {
     /// Every pane as it is on screen now. Lays out the graphs it shows.
     pub fn pane_views(&mut self) -> Vec<PaneView> {
         let center = self.chrome().center;
-        let (panes, _) = self.ws.layout(center);
+        let (mut panes, _) = self.ws.layout(center);
+        // A scrolled workspace: panes wholly out of view are neither drawn nor laid out.
+        panes.retain(|(_, r)| r.y < center.y + center.height && r.y + r.height > center.y);
         let several = self.ws.panes.len() > 1;
         for (id, _) in &panes {
             if let Some(t) = self.ws.panes[id].current() {
@@ -648,6 +651,9 @@ impl Viewer {
         } else {
             self.ws.open(row);
         }
+        // In a scrolled workspace the pane that shows it comes into view.
+        let (center, f) = (self.chrome().center, self.ws.focus);
+        self.ws.reveal(center, f);
         self.show_warnings = false;
         self.ensure_graph(row);
     }
@@ -878,7 +884,7 @@ impl Viewer {
                 pane: v.id,
                 axis,
                 end,
-                start,
+                start: Box::new(start),
             };
             return;
         }
@@ -1146,7 +1152,12 @@ impl Viewer {
         }
     }
 
-    fn scroll_by(&mut self, pos: Point, dx: f64, dy: f64, cmd: bool) {
+    /// Scrolls what is under `pos`. In the work area, Option scrolls the workspace itself (a
+    /// folder of many windows is taller than the area); without it a figure pans (Cmd zooms),
+    /// a grid or fit report scrolls, and only what takes no scrolling (tab bars, dividers,
+    /// notes, empty panes) passes it on to the workspace.
+    fn scroll_by(&mut self, pos: Point, dx: f64, dy: f64, mods: Modifiers) {
+        let cmd = mods.cmd;
         let ch = self.chrome();
         if layout::contains(ch.tree, pos) {
             self.tree_scroll -= dy;
@@ -1156,19 +1167,24 @@ impl Viewer {
             self.warn_scroll -= dy;
             return;
         }
+        if !layout::contains(ch.center, pos) {
+            return;
+        }
+        if mods.alt {
+            self.ws.scroll_by(ch.center, -dy);
+            return;
+        }
         // Over a figure: Cmd zooms around the pointer, plain scrolling pans the page.
-        if !self.show_warnings && layout::contains(ch.center, pos) {
-            let on_figure = self
-                .figure_under(pos)
-                .is_some_and(|(_, t, _)| self.rows[t].kind == Kind::Graph);
-            if on_figure {
-                if cmd {
-                    self.zoom_at(pos, (dy * 0.01).exp());
-                } else {
-                    self.pan_at(pos, dx, dy);
-                }
-                return;
+        let on_figure = self
+            .figure_under(pos)
+            .is_some_and(|(_, t, _)| self.rows[t].kind == Kind::Graph);
+        if on_figure {
+            if cmd {
+                self.zoom_at(pos, (dy * 0.01).exp());
+            } else {
+                self.pan_at(pos, dx, dy);
             }
+            return;
         }
         let views = self.pane_views();
         for v in &views {
@@ -1194,6 +1210,7 @@ impl Viewer {
                 }
             }
         }
+        self.ws.scroll_by(ch.center, -dy);
     }
 
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
@@ -1258,7 +1275,7 @@ impl Viewer {
                 } else if self.sel != Selection::None {
                     self.sel = Selection::None;
                 } else {
-                    self.ws.maximized = None;
+                    self.ws.unmaximize();
                 }
             }
             _ if text == "w" && !mods.cmd => {
@@ -1368,7 +1385,7 @@ impl Viewer {
                 mods,
             } => {
                 let k = if precise { 1.0 } else { 18.0 };
-                self.scroll_by(pos, dx * k, dy * k, mods.cmd);
+                self.scroll_by(pos, dx * k, dy * k, mods);
                 Redraw::Yes
             }
             Event::KeyDown {
