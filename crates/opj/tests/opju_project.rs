@@ -703,3 +703,277 @@ fn window_placement_on_proving_files() {
     let pl = read("reader-tests/labplot__origin8_test_tree_import.opj");
     assert!(pl.iter().any(|p| p.folder.len() > 1), "{pl:?}");
 }
+
+/// Every window tail holds Origin's thumbnail: a PNG 200 px wide, one per window.
+#[test]
+fn window_thumbnails_come_from_the_walk() {
+    let Some(dir) = corpus_dir() else { return };
+    let b = std::fs::read(dir.join("13959907__NF_GapRadDam_Data.opju")).unwrap();
+    let t = ordinate_opj::read_thumbnails(&b).unwrap();
+    assert_eq!(t.len(), 97);
+    assert!(t.iter().any(|(n, _)| n == "Fig6b_Rh_Rh3d"));
+    for (n, png) in &t {
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "{n}");
+        assert!(
+            png.ends_with(&[0xAE, 0x42, 0x60, 0x82]),
+            "{n}: IEND CRC last"
+        );
+        let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        assert_eq!(width, 200, "{n}");
+    }
+    // An .opj stores none.
+    let opj = std::fs::read(dir.join("reader-tests/labplot__2graphs.opj")).unwrap();
+    assert!(ordinate_opj::read_thumbnails(&opj).unwrap().is_empty());
+}
+
+fn column<'a>(
+    cols: &'a [(String, String, ordinate_model::Column)],
+    sheet: &str,
+    name: &str,
+) -> &'a ordinate_model::ColumnData {
+    &cols
+        .iter()
+        .find(|(_, s, c)| s == sheet && c.name == name)
+        .unwrap_or_else(|| panic!("no column {sheet}!{name}"))
+        .2
+        .data
+}
+
+fn numbers(d: &ordinate_model::ColumnData) -> &[f64] {
+    match d {
+        ordinate_model::ColumnData::Numeric(v) => v,
+        other => panic!("not numeric: {other:?}"),
+    }
+}
+
+/// The layouts without items, UTF-8 texts, cell formulas and links, each on the file that
+/// proves it (`docs/format/opju.md`, "Columns without items" and "Cell formulas").
+#[test]
+fn values_and_formulas_as_origin_shows_them() {
+    let Some(dir) = corpus_dir() else { return };
+    let books = |name: &str, book: &str| {
+        let d = open(&dir, name);
+        let mut out = Vec::new();
+        fn go(f: &Folder, book: &str, out: &mut Vec<(String, String, ordinate_model::Column)>) {
+            for w in &f.windows {
+                if let Window::Workbook(b) = w
+                    && b.name == book
+                {
+                    for s in &b.sheets {
+                        for c in &s.columns {
+                            out.push((b.name.clone(), s.name.clone(), c.clone()));
+                        }
+                    }
+                }
+            }
+            for s in &f.folders {
+                go(s, book, out);
+            }
+        }
+        go(&d.project.root, book, &mut out);
+        (d, out)
+    };
+
+    // A text column without items: one `<len> <bytes>` per row.
+    let (_, cols) = books("15300633__Carbon_Trends_Paper_Data.opju", "Book1");
+    match column(&cols, "Average Values", "A") {
+        ordinate_model::ColumnData::Text(v) => {
+            assert_eq!(v.len(), 32);
+            assert_eq!(v[0], "For voltage window of 1.0 V");
+            assert_eq!(&v[1..3], ["YP-80F", "AWC 2-700"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A link to a cell of another sheet: `cell://"Performance Values, 1.0 V"!H[7]`, which is
+    // itself `=mean(H1:H6)` over stored numbers.
+    let h = numbers(column(&cols, "Performance Values, 1.0 V", "H"));
+    let mean = h[..6].iter().sum::<f64>() / 6.0;
+    assert!((h[6] - mean).abs() < 1e-12, "{} vs {mean}", h[6]);
+    match column(&cols, "Average Values", "D") {
+        ordinate_model::ColumnData::Mixed(c) => {
+            assert_eq!(c[1], ordinate_model::Cell::Number(h[6]))
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Formulas of the same row: `=100*B1/0.0035`, the Figure 8a CV curves.
+    let (_, cols) = books("17948755__Data_and_Graphs.opju", "Book1");
+    let b = numbers(column(&cols, "TiYP60 Voltage", "B"));
+    let c = numbers(column(&cols, "TiYP60 Voltage", "C"));
+    assert_eq!(c.len(), 202);
+    for (x, y) in b.iter().zip(c) {
+        if *x == ordinate_model::MISSING {
+            assert_eq!(
+                *y,
+                ordinate_model::MISSING,
+                "a missing operand gives missing"
+            );
+        } else {
+            assert_eq!(*y, 100.0 * x / 0.0035);
+        }
+    }
+
+    // `=mean(B2:F2)` and its error column `=stddev(B2:F2)`, the sample deviation.
+    let (_, cols) = books("17864264__carrier_Zenodo.opju", "Book87");
+    let row: Vec<f64> = ["B", "C", "D", "E", "F"]
+        .iter()
+        .map(|n| numbers(column(&cols, "cis", n))[1])
+        .collect();
+    let m = row.iter().sum::<f64>() / 5.0;
+    let sd = (row.iter().map(|x| (x - m).powi(2)).sum::<f64>() / 4.0).sqrt();
+    assert!((numbers(column(&cols, "cis", "G"))[1] - m).abs() < 1e-15);
+    assert!((numbers(column(&cols, "cis", "H"))[1] - sd).abs() < 1e-15);
+
+    // UTF-8 texts: a degree sign, and Korean in a codec 04 string set whose blob has no
+    // length (the walk reads its length without the set).
+    let (_, cols) = books("24147135__OB_data_for_Li_and_Mg_salts.opju", "Book1");
+    assert!(matches!(column(&cols, "Sheet1", "B"),
+        ordinate_model::ColumnData::Text(v) if v[0] == "500 \u{b0}C"));
+    let (_, cols) = books("24455445__Figure_3d_3rd_layer_retention.opju", "Book5");
+    assert!(matches!(column(&cols, "Sheet1", "B"),
+        ordinate_model::ColumnData::Mixed(v) if v[1] == ordinate_model::Cell::Text("\u{c624}\u{c804} 1:06:00".into())));
+
+    // A matrix of doubles without items: 190 x 523 values of a normalized field.
+    let d = open(&dir, "22643708__AlGaAs_data.opju");
+    let mut found = None;
+    fn mats(f: &Folder, out: &mut Option<ordinate_model::MatrixSheet>) {
+        for w in &f.windows {
+            if let Window::Matrix(m) = w
+                && m.name == "MBook31"
+            {
+                *out = m.sheets.first().cloned();
+            }
+        }
+        for s in &f.folders {
+            mats(s, out);
+        }
+    }
+    mats(&d.project.root, &mut found);
+    let s = found.expect("MBook31");
+    assert_eq!((s.rows, s.columns, s.values.len()), (190, 523, 190 * 523));
+    let max = s.values.iter().copied().fold(f64::MIN, f64::max);
+    assert_eq!(max, 1.0);
+    assert!(
+        !d.warnings
+            .iter()
+            .any(|w| w.message.contains("matrix values"))
+    );
+
+    // A function dataset is named as one, not as a row count mismatch.
+    let d = open(&dir, "20767290__Origin_dataset_TbAl2Ge2.opju");
+    assert!(
+        d.warnings
+            .iter()
+            .any(|w| w.subject == "F1" && w.message.contains("a function or virtual dataset"))
+    );
+}
+
+fn all_graphs(f: &Folder, out: &mut Vec<ordinate_model::Graph>) {
+    for w in &f.windows {
+        if let Window::Graph(g) = w {
+            out.push(g.clone());
+        }
+    }
+    for s in &f.folders {
+        all_graphs(s, out);
+    }
+}
+
+/// Every plot of every graph in the corpus names columns that exist and hold numbers: what
+/// the layout needs. Before the layouts without items, cell formulas and text x columns, 55
+/// plots in 13 files named text columns (`[PdMocompariso]Vergleich 160\u{b0}C_OhneWOx!A` in
+/// 19818494).
+#[test]
+fn every_plot_names_a_column_of_numbers() {
+    let Some(dir) = corpus_dir() else { return };
+    let mut bad = Vec::new();
+    let mut plots = 0;
+    for p in opju_files(&dir) {
+        let d = ordinate_opj::read_project(&std::fs::read(&p).unwrap()).unwrap();
+        let mut cols = BTreeMap::new();
+        fn go(f: &Folder, out: &mut BTreeMap<(String, String, String), bool>) {
+            for w in &f.windows {
+                if let Window::Workbook(b) = w {
+                    for s in &b.sheets {
+                        for c in &s.columns {
+                            let numeric = !matches!(c.data, ordinate_model::ColumnData::Text(_));
+                            out.insert((b.name.clone(), s.name.clone(), c.name.clone()), numeric);
+                        }
+                    }
+                }
+            }
+            for s in &f.folders {
+                go(s, out);
+            }
+        }
+        go(&d.project.root, &mut cols);
+        let mut gs = Vec::new();
+        all_graphs(&d.project.root, &mut gs);
+        for g in &gs {
+            for l in &g.layers {
+                for pl in &l.plots {
+                    plots += 1;
+                    for r in [
+                        Some(&pl.y),
+                        pl.x.as_ref(),
+                        pl.x_error.as_ref(),
+                        pl.y_error.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        let key = (r.book.clone(), r.sheet.clone(), r.column.clone());
+                        if cols.get(&key) != Some(&true) {
+                            bad.push(format!(
+                                "{} {}: [{}]{}!{}",
+                                p.file_name().unwrap().to_string_lossy(),
+                                g.name,
+                                r.book,
+                                r.sheet,
+                                r.column
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{plots} plots checked");
+    assert!(
+        bad.is_empty(),
+        "{} plots name no column of numbers: {bad:#?}",
+        bad.len()
+    );
+}
+
+/// Legends number plots per layer by curve record, from 1 (the plots the model leaves out
+/// included); `\l(p,i)` is point `i` of plot `p`, not layer and plot: 15300633 Graph8 has one
+/// layer of two plots and names `\l(1,3)` .. `\l(2,6)`, rows 3 to 6 of the categories
+/// (Graph9 names rows 10 to 13, the 1.2 V block of the same sheet). A legend line naming a
+/// plot past the layer's curves is stale (Origin does not draw it: 13879849 Graph4 lists 17
+/// entries for its 17 plots and stores an 18th).
+#[test]
+fn legend_numbers_as_origin_keeps_them() {
+    let Some(dir) = corpus_dir() else { return };
+    let d = open(&dir, "15300633__Carbon_Trends_Paper_Data.opju");
+    let mut gs = Vec::new();
+    all_graphs(&d.project.root, &mut gs);
+    let g8 = gs.iter().find(|g| g.name == "Graph8").unwrap();
+    assert_eq!((g8.layers.len(), g8.layers[0].plots.len()), (1, 2));
+    let legend = &g8.layers[0].legend.as_ref().unwrap().text;
+    assert!(legend.contains("\\l(2,3)AWC 2-700"), "{legend}");
+    assert!(legend.contains("\\l(2,6)AWC 3-800"), "{legend}");
+
+    let d = open(&dir, "13879849__ABDA_8.6.24.opju");
+    let mut gs = Vec::new();
+    all_graphs(&d.project.root, &mut gs);
+    let g4 = gs.iter().find(|g| g.name == "Graph4").unwrap();
+    assert_eq!(g4.layers[0].plots.len(), 17);
+    let legend = &g4.layers[0].legend.as_ref().unwrap().text;
+    assert_eq!(legend.matches("\\l(").count(), 17, "{legend}");
+    assert!(
+        d.warnings.iter().any(
+            |w| w.subject == "Graph4" && w.message.starts_with("layer 1: legend names plot 18")
+        )
+    );
+}

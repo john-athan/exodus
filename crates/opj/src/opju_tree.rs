@@ -606,8 +606,9 @@ impl Walker<'_> {
             .get(0x19..0x1D)
             .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
             .ok_or_else(|| Error::structure(header.offset, "dataset header too short"))?;
-        let skip = match blob::decode(&self.d[self.p..], rows, blob::MAX_FILE_BYTES) {
-            Ok((_, used)) => return Ok(used),
+        let layout = blob::Layout::of_header(&header.payload);
+        let skip = match layout.and_then(|l| blob::blob_len(&self.d[self.p..], rows, l)) {
+            Ok(used) => return Ok(used),
             Err(s) => s,
         };
         let here = self.base + self.p;

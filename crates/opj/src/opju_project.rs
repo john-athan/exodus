@@ -134,7 +134,9 @@ fn values(o: &Opju, t: &Tree, warnings: &mut Vec<Warning>) -> Vec<Option<ColumnD
             let strings = (bytes.first() == Some(&4))
                 .then(|| opju_strings::string_set(&d.extras))
                 .flatten();
-            match blob::decode_with(bytes, rows, budget, strings.as_deref()) {
+            let decoded = blob::Layout::of_header(&d.header.payload)
+                .and_then(|l| blob::decode_as(bytes, rows, budget, strings.as_deref(), l));
+            match decoded {
                 Ok((data, _)) => {
                     budget = budget.saturating_sub(blob::cost(&data));
                     Some(data)
@@ -433,6 +435,7 @@ pub fn project(o: &Opju) -> Result<Decoded> {
         }
     }
     fill(&mut project.root, &mut by_ref);
+    crate::cellformula::evaluate(&mut project, &mut warnings);
     // graph.rs flags text with two bytes from 0xA1..=0xFE in a row as possibly East Asian;
     // in UTF-8 every non-ASCII character is such a pair, and the text decoded right.
     warnings.extend(d.warnings.into_iter().filter(|w| {

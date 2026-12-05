@@ -14,6 +14,7 @@
 //! the column records of the preview block and their FPC-compressed values.
 
 pub mod blob;
+mod cellformula;
 pub mod codepage;
 pub mod decode;
 pub mod error;
@@ -25,6 +26,7 @@ pub mod opju;
 pub mod opju_placement;
 mod opju_project;
 mod opju_strings;
+mod opju_thumbs;
 pub mod opju_tree;
 pub mod records;
 
@@ -35,6 +37,7 @@ pub use error::{Error, ErrorKind, Result};
 pub use framing::{Framing, OpjFraming, OpjuFraming};
 pub use opju::{Opju, OpjuColumn};
 pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, WindowState};
+pub use opju_thumbs::MAX_THUMBNAILS;
 pub use records::RecordFile;
 
 use decode::{Decoder, DsKind};
@@ -74,7 +77,8 @@ impl Opj {
     /// Decodes the project into the model.
     pub fn project(&self) -> Result<Decoded> {
         let mut d = Decoder::new(&self.records)?;
-        let project = d.project()?;
+        let mut project = d.project()?;
+        cellformula::evaluate(&mut project, &mut d.warnings);
         Ok(Decoded {
             project,
             warnings: d.warnings,
@@ -158,6 +162,16 @@ pub fn read_placements(bytes: &[u8]) -> Result<Vec<WindowPlacement>> {
         return Ok(Opju::parse(bytes)?.placements());
     }
     Ok(opju_placement::placements_opj(Opj::parse(bytes)?.records()))
+}
+
+/// The thumbnail Origin stored for each window of an `.opju` file: `(window name, PNG)`, in
+/// file order, at most [`MAX_THUMBNAILS`]. An `.opj` stores none and gives an
+/// empty list.
+pub fn read_thumbnails(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    if is_opju(bytes) {
+        return Ok(opju_thumbs::thumbnails(Opju::parse(bytes)?.tree()));
+    }
+    Ok(Vec::new())
 }
 
 /// Decodes `.opj` or `.opju` bytes (told apart by the first line) into a project, and what

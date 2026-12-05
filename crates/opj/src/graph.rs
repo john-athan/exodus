@@ -653,7 +653,7 @@ impl Decoder<'_> {
                         off,
                         name,
                         format!(
-                            "legend names plot {n}, which was not decoded; its entry is left out"
+                            "layer {}: legend names plot {n}, which was not decoded; its entry is left out", li + 1
                         ),
                     );
                 }
@@ -771,6 +771,15 @@ impl Decoder<'_> {
                 to: bh.f64(0x13)?,
                 position: break_fraction(bh.f64(0x23)?),
             });
+        }
+        for (axis, which) in [(&mut x, "x"), (&mut y, "y")] {
+            for dropped in drop_unusable_breaks(axis) {
+                self.warn(
+                    off,
+                    gname,
+                    format!("{which} axis break {dropped}; not drawn"),
+                );
+            }
         }
         let (l, t_, r, b) = (
             f64::from(lh.i16(0x71)?),
@@ -1102,6 +1111,49 @@ fn dash_pattern(code: u8) -> Option<&'static [f64]> {
     })
 }
 
+/// Removes the breaks an axis cannot show, in position order, and says why for each: a break
+/// whose range is not strictly inside the axis range or not past the previous break (Origin
+/// keeps the settings of a break whose range the axis no longer reaches), or whose position is
+/// not between 0 and 100 % after the previous one. Before this, one such break made the whole
+/// graph fail to lay out.
+fn drop_unusable_breaks(axis: &mut ordinate_model::Axis) -> Vec<String> {
+    let (from, to) = (axis.from, axis.to);
+    let sign = if to >= from { 1.0 } else { -1.0 };
+    let key = |v: f64| v * sign;
+    let mut breaks = std::mem::take(&mut axis.breaks);
+    breaks.sort_by(|a, b| a.position.total_cmp(&b.position));
+    let mut dropped = Vec::new();
+    let (mut start, mut last_pos) = (from, 0.0);
+    for b in breaks {
+        let (lo, hi) = (b.from.min(b.to), b.from.max(b.to));
+        let (end, next) = if sign > 0.0 { (lo, hi) } else { (hi, lo) };
+        let finite = b.from.is_finite() && b.to.is_finite() && b.position.is_finite();
+        let why = if !finite {
+            Some("is not a finite number")
+        } else if !(key(start) < key(end) && key(end) < key(next) && key(next) < key(to)) {
+            Some("lies outside the axis range or overlaps the previous break")
+        } else if b.position <= last_pos || b.position >= 1.0 {
+            Some("sits outside the axis or before the previous break")
+        } else {
+            None
+        };
+        match why {
+            Some(why) => dropped.push(format!(
+                "{}..{} at {} % {why} (axis {from}..{to})",
+                b.from,
+                b.to,
+                b.position * 100.0
+            )),
+            None => {
+                start = next;
+                last_pos = b.position;
+                axis.breaks.push(b);
+            }
+        }
+    }
+    dropped
+}
+
 /// The file stores an axis break's position as a percent of the axis length (30.0 for 30 %);
 /// the model holds a fraction.
 fn break_fraction(percent: f64) -> f64 {
@@ -1193,6 +1245,34 @@ mod break_tests {
         assert!(looks_double_byte(b"(\xa1\xe6)"));
         assert!(!looks_double_byte(b"25 \xb0C"));
         assert!(!looks_double_byte(b""));
+    }
+
+    #[test]
+    fn breaks_the_axis_cannot_show_are_dropped_not_fatal() {
+        use ordinate_model::{Axis, AxisBreak};
+        let br = |from, to, position| AxisBreak { from, to, position };
+        let mut a = Axis {
+            from: 0.0,
+            to: 52.0,
+            breaks: vec![
+                br(20.0, 40.0, 0.5),
+                br(45.0, 60.0, 0.8),
+                br(30.0, 35.0, 0.6),
+            ],
+            ..Axis::default()
+        };
+        let dropped = super::drop_unusable_breaks(&mut a);
+        assert_eq!(a.breaks, vec![br(20.0, 40.0, 0.5)]);
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        // a reversed axis keeps a break inside it
+        let mut a = Axis {
+            from: 300.0,
+            to: 0.0,
+            breaks: vec![br(4.5, 5.0, 0.3), br(10.0, 20.0, 1.0)],
+            ..Axis::default()
+        };
+        assert_eq!(super::drop_unusable_breaks(&mut a).len(), 1);
+        assert_eq!(a.breaks, vec![br(4.5, 5.0, 0.3)]);
     }
 
     #[test]

@@ -109,6 +109,22 @@ as before the grammar was known: 32 766 records (180 more than with the old rule
 one-byte span length missed spans of 128 token bytes or more). The walk uses them to resync after a blob
 without a length.
 
+## Embedded images
+
+Every window ends in a raw tail record: a 24-byte head and then one PNG (200 px wide), Origin's own thumbnail of the window (workbooks and graphs alike). The PNG is
+exactly `signature .. IEND` (chunk lengths walked, none past the file end), and the tail
+record that holds it is the one the grammar walk assigns to that window header, so the
+image to window association is structural, not guessed. `ordinate_opj::read_thumbnails`
+(`crates/opj/src/opju_thumbs.rs`) takes them from the Rust walk, which also reads the files
+the Python grammar stops on (a raw record of 128k bytes, the raw retry); bounds: the PNG ends
+inside its record, every chunk length is checked against the bytes left, at most 10 000
+images. `cargo run --release -p ordinate-opj --example thumbs <file> <outdir>` writes
+`<NNN>_<window>.png` (the same names `tools/re/thumbs.py` wrote: identical files for
+`13959907__NF_GapRadDam_Data.opju`); `tools/re/compare.sh <file> <outdir>` puts them next to our
+`--png` render (`side/<window>.png`, Origin left, ours right). Proof:
+`13959907__NF_GapRadDam_Data.opju` has 97 windows and 97 PNGs, each inside its own window
+tail; `Fig6b_Rh_Rh3d` shows the `(b) [Rh(COD)Cl]2 / Rh 3d` graph that window holds.
+
 ## As a project
 
 `ordinate_opj::read_project` reads `.opju` (first line `CPYUA`) through
@@ -120,11 +136,14 @@ block loses its length varint; column values are decoded from the blob and put i
 column reference; a matrix gets its values as doubles. Two things the `.opj` decoder refuses
 are made readable, each with a warning: a column whose dataset is named for another book
 (`data6pwaveBB_A` in book `data6pwaveA`, three times in `17713921__Master_Origin_data.opju`)
-reads under the book's name; a matrix whose values do not decode (9, none in the corpus
-decodes: their blobs have a layout not yet known) keeps its window with empty sheets.
+reads under the book's name; a matrix whose values do not decode keeps its window with empty
+sheets (1 left: `MBook1` of `20995634__Fig2.opju`, value size 4, a layout not seen twice).
+8 of the 9 corpus matrices decode since their blobs are read as "numbers without items"
+(below): `22643708__AlGaAs_data.opju` `MBook31` is 190 x 523 smooth simulated values with
+maximum exactly 1, `4012308__data.opju` `Fig4bmatrix` 507 x 31 values of 5 digits.
 
 Public corpus: all 138 files open, with 454 folders, 1 759 workbooks, 3 420 sheets,
-32 955 columns, 9 matrices (empty), 1 106 graphs (1 507 layers, 6 802 plots) and 16 notes (the
+32 955 columns, 9 matrices (8 with values), 1 106 graphs (1 507 layers, 6 802 plots) and 16 notes (the
 other 138 note records are the Results Log, which is not a window). 337 windows are not in the
 project tree (`Table1` in `11181663__LocakThickness.opju`); they go to the root folder.
 
@@ -213,9 +232,34 @@ the file named):
 | Kind 1 text | the 11 link strings of a fit report column, `cell://Notes.Description` ... `cell://Notes.DataFilter`, then 14 empty cells (`10056580__..._truncated_and_fit.opju` `Book1_C@2`) |
 
 The model gets `Numeric` when no cell is a non-empty text (an empty text is
-`model::MISSING`, as in `.opj`), `Text` when no cell is a number, and `Mixed` otherwise. Every
-text in the corpus is ASCII (49 500 non-empty texts); a text with a byte above `0x7F` is a skip
-until its encoding is seen.
+`model::MISSING`, as in `.opj`), `Text` when no cell is a number, and `Mixed` otherwise. Texts
+are UTF-8 like every other `.opju` string; a text that is not UTF-8 is a skip. Proof: `500 °C`
+is `35 30 30 20 c2 b0 43` (`24147135__OB_data_for_Li_and_Mg_salts.opju` `Book1_B`), the codec
+04 string set of `24455445__Figure_3d_3rd_layer_retention.opju` `Book5_B` holds `오전 1:06:00`
+(a Korean time stamp, `ec 98 a4 ec a0 84`), and all 22 texts the ASCII-only rule refused
+decode as UTF-8.
+
+**Columns without items.** The items above are the layout of a "text and numeric" column: bit
+`0x100` of the data type (u16 at `0x16` of the dataset header, the bit liborigin reads the
+same way in `.opj`). Every item blob of the corpus has it, and no blob without it reads as
+items. Without it the header names one of these layouts (`blob::Layout::of_header`):
+
+| Data type, value size (at `0x3D`) | Blob | Seen in |
+|---|---|---|
+| bit `0x80` set (`0x60b1`, `0x20b1`, `0x60a4`, `0x60a5`) | `05 01` and a formula, or `_virtual_series`: a function or virtual matrix, values computed by Origin; a skip that says so | `20767290__Origin_dataset_TbAl2Ge2.opju` `F1` (`0.08593*x-0.26664`), `21819240__Raman_data.opju` `VM1` |
+| size 8 (`0x6001`, `0x5001`, `0x0401`, `0x0001`) | `05 <rows>`, then the runs of one kind 0 segment over all rows (odd `x` stored, even `x` repeated, as above); no `ce fa` | `10715905__Fig2b.opju` `Book1_B.Y2`: `05 32 09 0c <FPC 5 values> 5a 65`, 5 values and 45 missing; 8 matrices |
+| size 16 (`0x0601`) | the same runs, two doubles per cell (complex): read for the length, a skip | `17853876__Figure_6_Keratinization_origin_file.opju` `CS_1`: `07 0c` and FPC of 8 doubles for 4 cells, then `de 44 65 64`, 4 399 repeats of (missing, `+0.0`) |
+| size above 16 (`0x5021`, `0x6021`; 50 or 28) | `05 <rows>`, then every row `<varint len> <bytes>`; no `ce fa` | `15300633__Carbon_Trends_Paper_Data.opju` `Book1_A@3`: `06 YP-80F` 6 times, `00`, `09 AWC 2-700` ... 34 rows |
+
+Each layout ends exactly where the next raw records land on the next dataset header: the walk
+measured these blobs by that landing before (`blob_len`), and the layouts give the same ends.
+In the project the 154 "unknown segment" skips of the public corpus all decode; 30 functions
+and virtual matrices and 45 complex columns (all in loose `CS_` workbooks) are named as such.
+
+A codec 04 blob without a length used to be measured by that landing too, which could take the
+next records into the blob and lose the string set (`24455445__Figure_3d_3rd_layer_retention.opju`
+`Book5_B`, 1 725 bytes instead of 1 703); `blob::blob_len` now reads its indices without the
+set. With that, all 41 codec 04 blobs "with no string set" find theirs.
 
 Validation scan result (138 files, 32 766 column records, codec 05 only): 31 157 columns decode,
 19 958 numeric and 11 199 text (51.9 million cells); the canonical encoder reproduces 32 585 of
@@ -236,10 +280,8 @@ the 32 766 stored heads. Left out, with the reason:
   `11043571__Figure_3.opju` `Book1_A@2` (indices 1, 7, 14, 21, 28: `1 min`, `27 min`,
   `35 min`, `60 min`, `24 hrs`, the time column of panel c) and `11181663__LocakThickness.opju`
   `Table1_A` (`cell://` links). 1 586 of the 1 649 codec 04 blobs the walk places decode this
-  way (in the project; the validation scan of `opju.rs` still reports them as skips). Left:
-  41 with no string set (`14780459__Transport_Data.opju`), 22 whose strings are not ASCII
-  (`17864264__carrier_Zenodo.opju`; the strings are probably UTF-8, but the cell decoder keeps
-  ASCII only until that is proven).
+  way (in the project; the validation scan of `opju.rs` still reports them as skips); the 41
+  without a length and the 22 with UTF-8 strings decode since 2026-12-05 (above).
 - Decoder bounds (each has a crafted test in `blob.rs`, `opju.rs` or `tests/opju.rs`): rows at
   most 2^22 (a repeat has no byte cost, so this is a decoder limit, not a format fact), a
   segment count and every run at most the cells left and never zero, FPC level 1..=24, FPC
@@ -251,6 +293,60 @@ the 32 766 stored heads. Left out, with the reason:
   skip. Above level 16 the FPC tables are sparse so level 24 does not allocate 128 MiB per
   table.
 
+## Cell formulas and links
+
+A worksheet cell may hold a formula (`=2*B1/(0.005*0.0088)`) or a link
+(`cell://"Performance Values, 1.0 V"!H[7]`). The file keeps the text only: the
+`_Storage_Cell_Ref_Data_` node after such a column lists the cells, and no record holds the
+value Origin shows, so a reader that keeps the text has a text column where Origin plots
+numbers. 55 plots in 13 public files named such columns or text x columns and failed to lay
+out (`[PdMocompariso]Vergleich 160°C_OhneWOx!A` in `19818494__Hydrogenolysis-PG_Data.opju`).
+`crates/opj/src/cellformula.rs` evaluates the grammar the corpus uses (14 858 formula cells,
+40 shapes): numbers, `+ - * / ^`, signs, parentheses, `B1` and `$B$1` in the same sheet,
+`mean`, `stddev` (the sample deviation, as Origin's LabTalk reference defines it) and `sum`
+over a block, `="text"`, `=`, and links to a cell of another sheet of the same book. A missing
+operand, a division by zero and a cell typed `--` give the missing value, and statistics leave
+missing cells out. Anything else stays text, with one warning per book and reason (503 such
+warnings in the public corpus, 502 of them for fit report links such as `cell://Parameters.xc.Value`, whose values live in the report
+tree, not read).
+
+| Rule | Proof (`tools/re/compare.sh`, Origin's thumbnail beside our render) |
+|---|---|
+| `=100*B1/0.0035` row by row | `17948755__Data_and_Graphs.opju` Figure8a: the three CV loops coincide with Origin's, -30 to 40 mA/g |
+| Links and `mean` leaving out `--` | `15300633__Carbon_Trends_Paper_Data.opju` Figure5: every bar of Origin's four panels appears with the same heights; bars whose average spans a `--` cell were missing while `--` was refused |
+| `=(9.9154*L1)+30.748` | `22106814__All_Data_and_Graphs.opju` Graph13: both fit lines lie where Origin draws them |
+
+**Text x columns.** A plot whose x column holds text (`C20`, `C25`, ... in
+`24713672__C-Yield.opju` Graph1) is categorical in Origin: the plot runs over the row numbers
+and the texts label the ticks. The plot gets `x` none (row numbers 1, 2, 3, the stored x axis
+range of `15300633` Figure5, 1.1 to 6.9, holds exactly rows 2 to 6, the bars Origin draws); the
+tick texts are not drawn, and a warning says so. A text error column has its bars left out.
+After both, all 1 106 public graphs lay out (1 051 before).
+
+## Legends
+
+A legend names plots per layer by curve record, from 1, the records the model leaves out (plot
+kinds 206 box, 213 stacked column, 226, 232, 243) included; `\l(L.n)` names plot `n` of layer
+`L`. `\l(p,i)` is point `i` of plot `p`, not layer and plot: `15300633` Graph8 has one layer
+of two plots and names `\l(1,3)` to `\l(2,6)`, rows 3 to 6 of its x categories, and Graph9
+names rows 10 to 13, the 1.2 V block of the same sheet; the thumbnail colours the entries per
+point. The 404 legend entries the public corpus leaves out are of two kinds, checked against
+the curve records of each layer: 118 name a plot past the layer's last curve (stale lines
+Origin keeps in the text but does not draw: `13879849__ABDA_8.6.24.opju` Graph4 shows 17
+entries for 17 plots and stores an 18th; `10056580__..._truncated_and_fit.opju` Graph2 has a
+layer with no curve at all and 24 entries), and the rest name a plot of a kind the model does
+not hold. None names a plot under a different numbering.
+
+## Axis breaks and loose columns
+
+A break the axis cannot show (its range not strictly inside the axis range, overlapping the
+previous one, or a position outside 0 to 100 %) is dropped with a warning instead of failing
+the graph; the 9 breaks of the public corpus are all inside their axes.
+
+A dataset without a window (a loose column) has no designation anywhere: the dataset header
+was checked over the 32 102 windowed columns of the corpus, and no byte or bit predicts the
+designation better than 76 % (bit 5 of `0x17`, which follows the number format). It stays Y.
+
 ## Traps already seen
 
 | Trap | Where |
@@ -261,6 +357,7 @@ the 32 766 stored heads. Left out, with the reason:
 | A table size read from the file drove an allocation: a misread byte took all memory | `tools/re/fpc.py`, 2026-12-05; every size from a file is now bounded first |
 | A raw record of 128k bytes starts with `80` and reads as a token record | window tails, note contents; raw-only slots and a raw retry fix it |
 | The first resync point after a blob without a length can skip datasets | `17853876__Figure_4_IOP_origin_flie.opju`; the nearest landing point wins |
+| A thumbnail drawn before the data changed | `15300633` Graph8: Origin's points sit at 0.89 times the stored numbers of `Average Values` I and K, which are plain stored numbers; compare shapes and structure, not exact values |
 | Research scripts built on the old token rule | deleted 2026-12-05 (`span.py`, `tokens.py`, `walk_opju.py`, `scan_records.py`, `survey_records.py`, `items.py`, `span_ends.py`); `expand.py` fixed; use `grammar.py` |
 
 Walker bounds (crafted tests in `opju_tree.rs` and `opju_strings.rs`): a token or LZ4 record

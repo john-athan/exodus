@@ -11,8 +11,15 @@
 //!
 //! A value code is one byte: `9n + 8` (n = 1..8) followed by the top `n` bytes of the double
 //! (the low bytes are zero), `0x64` for `+0.0`, `0x65` for Origin's missing value. An empty
-//! text is an empty cell. Everything else seen in the corpus is a [`Skip`], never a guess.
-//! See `docs/format/opju.md` for the proof of each rule.
+//! text is an empty cell. Texts are UTF-8.
+//!
+//! That is the layout of a "text and numeric" column (bit 0x100 of the data type at 0x16 in
+//! the header, as in `.opj`). A column without that bit has no items ([`Layout`]): a numeric
+//! one holds the runs of one kind 0 segment of all rows, a text one (value size above 8)
+//! holds every row as `<varint len> <bytes>`; neither ends with `ce fa`.
+//!
+//! Everything else seen in the corpus is a [`Skip`], never a guess. See
+//! `docs/format/opju.md` for the proof of each rule.
 
 use crate::fpc;
 use ordinate_model::{Cell, ColumnData, MISSING};
@@ -43,9 +50,15 @@ pub enum Skip {
     Segment,
     /// A value code that is not `9n + 8`, `0x64` or `0x65`.
     ValueCode(u8),
-    /// A text cell with bytes above 0x7F: every text in the corpus is ASCII, so the encoding
-    /// of the others is not proven.
+    /// A text cell that is not UTF-8 (every other text of an `.opju` is).
     TextEncoding,
+    /// A function or virtual dataset: its values are computed by Origin, not stored.
+    Computed,
+    /// A data type and value size whose blob layout is not known.
+    Layout { dtype: u16, size: u8 },
+    /// A column whose cells are 16 bytes (complex numbers): the layout is read, the values
+    /// have no place in the model.
+    Complex,
     /// The values would take more memory than the file's budget has left
     /// ([`MAX_FILE_BYTES`]).
     MemoryLimit,
@@ -68,7 +81,10 @@ impl Skip {
             Skip::RowsMismatch { .. } => "row count differs from the header",
             Skip::Segment => "unknown segment",
             Skip::ValueCode(_) => "unknown value code",
-            Skip::TextEncoding => "text cell not ASCII",
+            Skip::TextEncoding => "text cell not UTF-8",
+            Skip::Complex => "complex values have no model equivalent",
+            Skip::Layout { .. } => "blob layout of this data type not known",
+            Skip::Computed => "a function or virtual dataset: values computed, not stored",
             Skip::MemoryLimit => "decoded size over the decoder limit",
             Skip::Fpc(_) => "FPC refused or ran out",
             Skip::NoEndMarker => "no end marker after a complete layout",
@@ -86,6 +102,13 @@ impl std::fmt::Display for Skip {
                 write!(f, "{}: header {header}, blob {blob}", self.reason())
             }
             Skip::Fpc(m) => write!(f, "{}: {m}", self.reason()),
+            Skip::Layout { dtype, size } => {
+                write!(
+                    f,
+                    "{}: type 0x{dtype:04x}, value size {size}",
+                    self.reason()
+                )
+            }
             Skip::LengthMismatch { used, announced } => {
                 write!(f, "{}: used {used}, announced {announced}", self.reason())
             }
@@ -141,7 +164,7 @@ fn text(blob: &[u8], pos: usize) -> Result<(&[u8], usize), Skip> {
     }
     let len = len as usize;
     let s = &blob[p..p + len];
-    if !s.is_ascii() {
+    if std::str::from_utf8(s).is_err() {
         return Err(Skip::TextEncoding);
     }
     Ok((s, p + len))
@@ -165,21 +188,33 @@ fn indexed<'a>(blob: &[u8], pos: usize, set: &'a [u8]) -> Result<(&'a [u8], usiz
         .position(|&b| b == 0)
         .ok_or(Skip::Segment)?;
     let s = &set[off..off + end];
-    if !s.is_ascii() {
+    if std::str::from_utf8(s).is_err() {
         return Err(Skip::TextEncoding);
     }
     Ok((s, p))
 }
 
+/// Where a column's texts are.
+#[derive(Clone, Copy)]
+enum Strings<'a> {
+    /// In the blob (codec 05).
+    Inline,
+    /// In the string set, the blob holds indices (codec 04).
+    Set(&'a [u8]),
+    /// Indices into a string set not at hand: read for the blob's length only, every text
+    /// is taken as empty and the cells are not kept.
+    Unresolved,
+}
+
 /// A text cell: in place (codec 05) or an index into the string set (codec 04).
-fn text_cell<'a>(
-    blob: &'a [u8],
-    pos: usize,
-    set: Option<&'a [u8]>,
-) -> Result<(&'a [u8], usize), Skip> {
+fn text_cell<'a>(blob: &'a [u8], pos: usize, set: Strings<'a>) -> Result<(&'a [u8], usize), Skip> {
     match set {
-        Some(set) => indexed(blob, pos, set),
-        None => text(blob, pos),
+        Strings::Set(set) => indexed(blob, pos, set),
+        Strings::Inline => text(blob, pos),
+        Strings::Unresolved => {
+            let (_, p) = varint(blob, pos).ok_or(Skip::Truncated)?;
+            Ok((&[], p))
+        }
     }
 }
 
@@ -236,9 +271,9 @@ impl Cells {
             last.1 += times;
             return Ok(());
         }
-        // ASCII was checked, so this is the text as stored.
-        self.texts
-            .push((at, times, s.iter().map(|&b| char::from(b)).collect()));
+        // UTF-8 was checked where the text was read.
+        let s = std::str::from_utf8(s).map_err(|_| Skip::TextEncoding)?;
+        self.texts.push((at, times, s.to_string()));
         Ok(())
     }
 
@@ -276,6 +311,55 @@ impl Cells {
     }
 }
 
+/// How a column's cells are laid out in its blob, from the column header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Items (`ff ff` segments, single numbers and texts) and `ce fa`: a text and numeric
+    /// column, the data type at 0x16 has bit 0x100.
+    Items,
+    /// The runs of one kind 0 segment over all rows: a numeric column of doubles.
+    Numbers,
+    /// Every row a `<varint len> <bytes>` text: a text column (value size above 8).
+    Texts,
+    /// Runs as in [`Layout::Numbers`] whose FPC pieces hold two doubles per cell.
+    Complex,
+}
+
+/// The data type field and the value size field of a column header.
+const DTYPE_OFF: usize = 0x16;
+const VALUESIZE_OFF: usize = 0x3D;
+/// Bit of the data type that marks a dataset whose values are computed, not stored: a
+/// function (`0x6081` in `.opj`, `0x60b1` and `0x20b1` here, the blob `05 01` and the formula,
+/// `0.08593*x-0.26664` in `20767290__Origin_dataset_TbAl2Ge2.opju`) or a virtual matrix
+/// (`0x60a4`, `0x60a5`, `_virtual_series` in `21819240__Raman_data.opju`).
+const COMPUTED: u16 = 0x80;
+/// Bit of the data type that marks a text and numeric column (liborigin reads the same bit
+/// in `.opj`).
+const TEXT_NUMERIC: u16 = 0x100;
+
+impl Layout {
+    /// The layout a column header announces. A value size the corpus does not prove (4, or
+    /// 9 to 15 without the text and numeric bit) is a [`Skip::Layout`].
+    pub fn of_header(h: &[u8]) -> Result<Layout, Skip> {
+        let (Some(d), Some(&size)) = (h.get(DTYPE_OFF..DTYPE_OFF + 2), h.get(VALUESIZE_OFF)) else {
+            return Err(Skip::Truncated);
+        };
+        let dtype = u16::from_le_bytes([d[0], d[1]]);
+        if dtype & COMPUTED != 0 {
+            return Err(Skip::Computed);
+        }
+        if dtype & TEXT_NUMERIC != 0 {
+            return Ok(Layout::Items);
+        }
+        match size {
+            8 => Ok(Layout::Numbers),
+            16 => Ok(Layout::Complex),
+            s if s > 16 => Ok(Layout::Texts),
+            s => Err(Skip::Layout { dtype, size: s }),
+        }
+    }
+}
+
 /// Decodes a blob that starts at `blob[0]`. Returns the cells and the number of bytes used,
 /// the end marker included. `blob` may continue after the marker. The values may take at most
 /// `budget` bytes of memory ([`cost`]); the check comes before the memory is taken.
@@ -291,12 +375,44 @@ pub fn decode_with(
     budget: usize,
     strings: Option<&[u8]>,
 ) -> Result<(ColumnData, usize), Skip> {
+    decode_as(blob, header_rows, budget, strings, Layout::Items)
+}
+
+/// [`decode_with`] for the layout the column header names ([`Layout::of_header`]).
+pub fn decode_as(
+    blob: &[u8],
+    header_rows: u32,
+    budget: usize,
+    strings: Option<&[u8]>,
+    layout: Layout,
+) -> Result<(ColumnData, usize), Skip> {
     let codec = *blob.first().ok_or(Skip::Truncated)?;
     let set = match (codec, strings) {
-        (0x05, _) => None,
-        (0x04, Some(s)) => Some(s),
+        (0x05, _) => Strings::Inline,
+        (0x04, Some(s)) => Strings::Set(s),
         _ => return Err(Skip::Codec(codec)),
     };
+    decode_strings(blob, header_rows, budget, set, layout)
+}
+
+/// The length of a blob in `layout`, the end marker included, without its values: a codec 04
+/// blob is read without its string set (the walk meets the blob before the record that holds
+/// the set).
+pub fn blob_len(blob: &[u8], header_rows: u32, layout: Layout) -> Result<usize, Skip> {
+    let set = match blob.first() {
+        Some(0x04) => Strings::Unresolved,
+        _ => Strings::Inline,
+    };
+    decode_strings(blob, header_rows, MAX_FILE_BYTES, set, layout).map(|(_, n)| n)
+}
+
+fn decode_strings(
+    blob: &[u8],
+    header_rows: u32,
+    budget: usize,
+    set: Strings<'_>,
+    layout: Layout,
+) -> Result<(ColumnData, usize), Skip> {
     let (rows, mut pos) = varint(blob, 1).ok_or(Skip::Truncated)?;
     if rows > MAX_ROWS {
         return Err(Skip::RowsLimit(rows));
@@ -317,6 +433,35 @@ pub fn decode_with(
         text_bytes: 0,
         budget,
     };
+    match layout {
+        Layout::Items => {}
+        Layout::Numbers | Layout::Complex if rows == 0 => {
+            return Ok((ColumnData::Numeric(Vec::new()), pos));
+        }
+        Layout::Numbers => {
+            let end = runs(blob, pos, rows, 0, &mut cells, set, 1)?;
+            return Ok((cells.finish()?, end));
+        }
+        Layout::Complex => {
+            // read to know where the blob ends; two doubles per cell are not a column
+            let mut scratch = Cells {
+                nums: Vec::new(),
+                texts: Vec::new(),
+                text_bytes: 0,
+                budget,
+            };
+            runs(blob, pos, rows, 0, &mut scratch, set, 2)?;
+            return Err(Skip::Complex);
+        }
+        Layout::Texts => {
+            for _ in 0..rows {
+                let (s, p) = text_cell(blob, pos, set)?;
+                cells.text(s, 1)?;
+                pos = p;
+            }
+            return Ok((cells.finish()?, pos));
+        }
+    }
     while cells.nums.len() < rows {
         match blob.get(pos..pos + 2) {
             Some([0x00, 0x00]) => {
@@ -346,17 +491,31 @@ fn segment(
     pos: usize,
     rows: usize,
     cells: &mut Cells,
-    set: Option<&[u8]>,
+    set: Strings<'_>,
 ) -> Result<usize, Skip> {
     let (count, p) = varint(blob, pos).ok_or(Skip::Truncated)?;
     let kind = *blob.get(p).ok_or(Skip::Truncated)?;
-    let mut pos = p + 1;
     // A count that does not fit the rows left is refused before anything is allocated.
     let left = rows - cells.nums.len();
     if count == 0 || count > left as u64 || kind > 1 {
         return Err(Skip::Segment);
     }
-    let mut left = count as usize;
+    runs(blob, p + 1, count as usize, kind, cells, set, 1)
+}
+
+/// The runs of a segment of `count` cells of `kind`, from `blob[pos]`; returns the position
+/// after them. `per_cell` doubles make one cell of an FPC piece (2 for complex numbers; such
+/// cells are only counted, the caller does not keep them).
+fn runs(
+    blob: &[u8],
+    mut pos: usize,
+    count: usize,
+    kind: u8,
+    cells: &mut Cells,
+    set: Strings<'_>,
+    per_cell: usize,
+) -> Result<usize, Skip> {
+    let mut left = count;
     while left > 0 {
         let (x, p) = varint(blob, pos).ok_or(Skip::Truncated)?;
         pos = p;
@@ -369,16 +528,22 @@ fn segment(
         match (kind, stored) {
             (0, true) if m >= 2 => {
                 let level = *blob.get(pos).ok_or(Skip::Truncated)?;
-                let (vals, end) =
-                    fpc::decode(blob, pos + 1, m, level).map_err(|e| Skip::Fpc(e.to_string()))?;
-                cells.nums.extend(vals);
+                let (vals, end) = fpc::decode(blob, pos + 1, m * per_cell, level)
+                    .map_err(|e| Skip::Fpc(e.to_string()))?;
+                if per_cell == 1 {
+                    cells.nums.extend(vals);
+                } else {
+                    cells.number(MISSING, m);
+                }
                 pos = end;
             }
             (0, _) => {
                 // one stored number, or one number repeated
-                let (v, p) = value(blob, pos)?;
+                let mut v = 0.0;
+                for _ in 0..per_cell {
+                    (v, pos) = value(blob, pos)?;
+                }
                 cells.number(v, m);
-                pos = p;
             }
             (_, true) => {
                 for _ in 0..m {
@@ -630,6 +795,129 @@ mod tests {
         let mut b = head(1);
         b.extend([1, 0, 1, 0xE4, 0xCE, 0xFA]);
         assert_eq!(decode(&b, 1, MAX_FILE_BYTES), Err(Skip::TextEncoding));
+    }
+
+    /// A header with the data type at 0x16 and the value size at 0x3D.
+    fn header(dtype: u16, size: u8) -> Vec<u8> {
+        let mut h = vec![0u8; 0x40];
+        h[0x16..0x18].copy_from_slice(&dtype.to_le_bytes());
+        h[0x3D] = size;
+        h
+    }
+
+    #[test]
+    fn the_header_names_the_layout() {
+        let l = |d, s| Layout::of_header(&header(d, s));
+        assert_eq!(l(0x6121, 0x0A), Ok(Layout::Items));
+        assert_eq!(l(0x6001, 8), Ok(Layout::Numbers));
+        assert_eq!(l(0x0401, 8), Ok(Layout::Numbers));
+        assert_eq!(l(0x0601, 16), Ok(Layout::Complex));
+        assert_eq!(l(0x5021, 0x32), Ok(Layout::Texts));
+        assert_eq!(l(0x60B1, 0x12), Err(Skip::Computed));
+        assert_eq!(l(0x60A5, 8), Err(Skip::Computed));
+        assert_eq!(
+            l(0x6801, 4),
+            Err(Skip::Layout {
+                dtype: 0x6801,
+                size: 4
+            })
+        );
+        assert_eq!(Layout::of_header(&[0; 0x20]), Err(Skip::Truncated));
+    }
+
+    #[test]
+    fn numbers_without_items_and_without_end_marker() {
+        // 50 rows: 5 FPC values, then 45 times the missing value (`10715905__Fig2b` Book1_B.Y2)
+        let vals = [1.5, 2.5, -3.0, 4.0, 0.125];
+        let mut b = head(50);
+        b.extend(varint_bytes(9));
+        b.push(12);
+        b.extend(fpc::encode(&vals, 12));
+        b.extend(varint_bytes(90));
+        b.push(CODE_MISSING);
+        let (d, used) = decode_as(&b, 50, MAX_FILE_BYTES, None, Layout::Numbers).unwrap();
+        assert_eq!(used, b.len());
+        let ColumnData::Numeric(v) = d else { panic!() };
+        assert_eq!(&v[..5], &vals);
+        assert!(v[5..].iter().all(|&x| x == MISSING) && v.len() == 50);
+        assert_eq!(blob_len(&b, 50, Layout::Numbers), Ok(b.len()));
+        // the same bytes read as items are refused
+        assert!(decode(&b, 50, MAX_FILE_BYTES).is_err());
+        // a run past the rows is refused
+        assert_eq!(
+            decode_as(&b, 49, MAX_FILE_BYTES, None, Layout::Numbers),
+            Err(Skip::RowsMismatch {
+                header: 49,
+                blob: 50
+            })
+        );
+        // the rows bound the memory before anything is read
+        let big = head(MAX_ROWS);
+        assert_eq!(
+            decode_as(&big, MAX_ROWS as u32, 1024, None, Layout::Numbers),
+            Err(Skip::MemoryLimit)
+        );
+    }
+
+    #[test]
+    fn texts_one_per_row_in_utf8() {
+        // `24147135__OB_data_for_Li_and_Mg_salts` Book1_B: "500 °C", "525 °C", then empty
+        let mut b = head(4);
+        for t in ["500 \u{b0}C", "525 \u{b0}C", "", ""] {
+            b.extend(varint_bytes(t.len() as u64));
+            b.extend(t.as_bytes());
+        }
+        let (d, used) = decode_as(&b, 4, MAX_FILE_BYTES, None, Layout::Texts).unwrap();
+        assert_eq!(used, b.len());
+        assert_eq!(
+            d,
+            ColumnData::Text(vec![
+                "500 \u{b0}C".into(),
+                "525 \u{b0}C".into(),
+                "".into(),
+                "".into()
+            ])
+        );
+        // a text that is not UTF-8
+        let b = [0x05, 0x01, 0x01, 0xE4];
+        assert_eq!(
+            decode_as(&b, 1, MAX_FILE_BYTES, None, Layout::Texts),
+            Err(Skip::TextEncoding)
+        );
+        // many rows announced, few bytes: refused when the bytes end, after at most one cell
+        // per byte was kept
+        let mut b = head(MAX_ROWS);
+        b.extend([0; 16]);
+        assert_eq!(
+            decode_as(&b, MAX_ROWS as u32, MAX_FILE_BYTES, None, Layout::Texts),
+            Err(Skip::Truncated)
+        );
+    }
+
+    #[test]
+    fn complex_cells_are_read_for_their_length_and_refused() {
+        // `17853876__Figure_6_Keratinization` CS_1: 4 cells of two doubles, then a repeat of
+        // two value codes (missing, zero)
+        let mut b = head(10);
+        b.extend(varint_bytes(7));
+        b.push(12);
+        b.extend(fpc::encode(&[0.0, 4.0, 0.0, 3.0, 0.0, 6.0, 0.0, 6.0], 12));
+        b.extend(varint_bytes(12));
+        b.extend([CODE_MISSING, CODE_ZERO]);
+        assert_eq!(
+            decode_as(&b, 10, MAX_FILE_BYTES, None, Layout::Complex),
+            Err(Skip::Complex)
+        );
+        assert_eq!(blob_len(&b, 10, Layout::Complex), Err(Skip::Complex));
+    }
+
+    #[test]
+    fn codec_04_length_without_the_string_set() {
+        // index 1, then a numeric segment: the walk needs the length before the set
+        let mut b = vec![0x04, 0x02, 0x01, 0x00, 0x05];
+        b.extend([0, 0, CODE_ZERO, 0xCE, 0xFA]);
+        assert_eq!(blob_len(&b, 2, Layout::Items), Ok(b.len()));
+        assert_eq!(decode(&b, 2, MAX_FILE_BYTES), Err(Skip::Codec(4)));
     }
 
     #[test]
