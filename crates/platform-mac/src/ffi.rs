@@ -118,6 +118,7 @@ unsafe extern "C" {
     fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
     static kCFTypeDictionaryKeyCallBacks: Opaque;
     static kCFTypeDictionaryValueCallBacks: Opaque;
+    static kCFBooleanTrue: *const c_void;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -171,6 +172,7 @@ unsafe extern "C" {
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
     static kCTFontAttributeName: *const c_void;
+    static kCTForegroundColorFromContextAttributeName: *const c_void;
     fn CTFontCreateWithName(name: *const c_void, size: f64, matrix: *const c_void)
     -> *const c_void;
     fn CTFontGetUnderlinePosition(font: *const c_void) -> f64;
@@ -511,12 +513,16 @@ pub struct Line {
 impl Line {
     pub fn new(font: &Font, text: &str) -> Result<Line, Error> {
         let string = cf_string(text)?;
+        // Without the second key CoreText draws in its default black and ignores the fill
+        // colour set on the context, so text of any other colour came out black.
         let keys = [
-            // SAFETY: a constant CFString exported by CoreText.
+            // SAFETY: constant CFStrings exported by CoreText.
             unsafe { kCTFontAttributeName },
+            unsafe { kCTForegroundColorFromContextAttributeName },
         ];
-        let values = [font.0.ptr()];
-        // SAFETY: one key and one value, both live CF objects; the standard callbacks retain
+        // SAFETY: a constant CFBoolean exported by CoreFoundation.
+        let values = [font.0.ptr(), unsafe { kCFBooleanTrue }];
+        // SAFETY: two keys and two values, all live CF objects; the standard callbacks retain
         // them, so the dictionary stays valid after `font` drops.
         let attrs = Cf::own(
             unsafe {
@@ -524,7 +530,7 @@ impl Line {
                     ptr::null(),
                     keys.as_ptr(),
                     values.as_ptr(),
-                    1,
+                    keys.len() as isize,
                     (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
                     (&raw const kCFTypeDictionaryValueCallBacks).cast(),
                 )
@@ -1014,18 +1020,23 @@ pub fn run(host: Box<dyn Host>) -> Result<(), Error> {
             },
         };
         let view = msg!(Id, msg!(Id, view_class, "alloc"), "initWithFrame:", CGRect => frame);
-        // titled | closable | miniaturizable | resizable
+        // titled | closable | miniaturizable | resizable | full-size content view: the scene
+        // draws under a transparent title bar, so the app's own title strip is the only one
+        // and the window buttons sit on it.
         let window = msg!(
             Id,
             msg!(Id, class("NSWindow\0"), "alloc"),
             "initWithContentRect:styleMask:backing:defer:",
             CGRect => frame,
-            usize => 15,
+            usize => 15 | (1 << 15),
             usize => 2,
             bool => false
         );
         msg!((), window, "setReleasedWhenClosed:", bool => false);
         msg!((), window, "setTitle:", *const c_void => title_cf.ptr());
+        msg!((), window, "setTitlebarAppearsTransparent:", bool => true);
+        // NSWindowTitleHidden: the title stays for the Window menu and Mission Control.
+        msg!((), window, "setTitleVisibility:", isize => 1);
         msg!((), window, "setContentView:", Id => view);
         msg!((), window, "setDelegate:", Id => delegate);
         msg!((), window, "setAcceptsMouseMovedEvents:", bool => true);

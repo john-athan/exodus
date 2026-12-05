@@ -1,0 +1,372 @@
+//! Where the regions of the window are. Pure geometry: the drawing and the event handling
+//! both ask here, so a click lands on what was drawn.
+
+use ordinate_scene::{Point, Rect};
+
+pub const TITLE_H: f64 = 40.0;
+pub const STATUS_H: f64 = 26.0;
+pub const TREE_W: f64 = 240.0;
+pub const INSPECTOR_W: f64 = 300.0;
+/// The worksheet under a graph in the single view.
+pub const SHEET_H: f64 = 228.0;
+pub const TAB_H: f64 = 32.0;
+pub const CAPTION_H: f64 = 32.0;
+
+/// Tree: rows start below the PROJECT heading; a row is 28 high with 2 between.
+pub const TREE_TOP: f64 = 38.0;
+pub const TREE_ROW: f64 = 28.0;
+pub const TREE_PITCH: f64 = 30.0;
+pub const TREE_PAD: f64 = 10.0;
+pub const TREE_INDENT: f64 = 14.0;
+
+/// Grid: header row and body rows.
+pub const GRID_HEAD: f64 = 28.0;
+pub const GRID_ROW: f64 = 22.0;
+pub const GRID_NUM: f64 = 52.0;
+pub const GRID_MIN_COL: f64 = 132.0;
+
+/// Room around the page of a figure.
+pub const PAGE_MARGIN: f64 = 28.0;
+
+/// The fixed regions of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chrome {
+    pub title: Rect,
+    pub tree: Rect,
+    /// Where the panes go.
+    pub center: Rect,
+    pub inspector: Option<Rect>,
+    pub status: Rect,
+}
+
+pub fn chrome(width: f64, height: f64, inspector: bool) -> Chrome {
+    let body_y = TITLE_H;
+    let body_h = (height - TITLE_H - STATUS_H).max(0.0);
+    let tree_w = TREE_W.min(width * 0.3).max(0.0);
+    // The inspector gives way first when the window is narrow.
+    let ins_w = if inspector && width - tree_w - INSPECTOR_W >= 360.0 {
+        INSPECTOR_W
+    } else {
+        0.0
+    };
+    let center_x = tree_w + 1.0;
+    let center_w = (width - center_x - if ins_w > 0.0 { ins_w + 1.0 } else { 0.0 }).max(0.0);
+    Chrome {
+        title: Rect {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height: TITLE_H,
+        },
+        tree: Rect {
+            x: 0.0,
+            y: body_y,
+            width: tree_w,
+            height: body_h,
+        },
+        center: Rect {
+            x: center_x,
+            y: body_y,
+            width: center_w,
+            height: body_h,
+        },
+        inspector: (ins_w > 0.0).then_some(Rect {
+            x: width - ins_w,
+            y: body_y,
+            width: ins_w,
+            height: body_h,
+        }),
+        status: Rect {
+            x: 0.0,
+            y: height - STATUS_H,
+            width,
+            height: STATUS_H,
+        },
+    }
+}
+
+pub fn contains(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
+}
+
+/// Rectangle of the `k`th visible tree row.
+pub fn tree_row(tree: Rect, k: usize, scroll: f64) -> Rect {
+    Rect {
+        x: tree.x + TREE_PAD,
+        y: tree.y + TREE_TOP + k as f64 * TREE_PITCH - scroll,
+        width: tree.width - 2.0 * TREE_PAD,
+        height: TREE_ROW,
+    }
+}
+
+/// The visible row under `p`, of `n`.
+pub fn tree_hit(tree: Rect, p: Point, scroll: f64, n: usize) -> Option<usize> {
+    if !contains(tree, p) || p.y < tree.y + TREE_TOP {
+        return None;
+    }
+    let k = ((p.y - tree.y - TREE_TOP + scroll) / TREE_PITCH).floor();
+    if k < 0.0 {
+        return None;
+    }
+    let k = k as usize;
+    (k < n && contains(tree_row(tree, k, scroll), p)).then_some(k)
+}
+
+pub fn tree_content_h(n: usize) -> f64 {
+    TREE_TOP + n as f64 * TREE_PITCH + 12.0
+}
+
+/// The parts of one pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneParts {
+    pub bar: Option<Rect>,
+    /// Figure, grid or note.
+    pub body: Rect,
+    /// The worksheet linked under a graph.
+    pub sheet: Option<Rect>,
+}
+
+pub fn pane_parts(r: Rect, tabs: bool, linked_sheet: bool) -> PaneParts {
+    let bar_h = if tabs { TAB_H } else { 0.0 };
+    let bar = tabs.then_some(Rect { height: TAB_H, ..r });
+    let rest = Rect {
+        y: r.y + bar_h,
+        height: (r.height - bar_h).max(0.0),
+        ..r
+    };
+    // The linked sheet keeps its mockup height while the figure keeps at least as much.
+    let sheet_h = if linked_sheet {
+        SHEET_H.min((rest.height / 2.0).floor())
+    } else {
+        0.0
+    };
+    let body = Rect {
+        height: (rest.height - sheet_h).max(0.0),
+        ..rest
+    };
+    let sheet = linked_sheet.then_some(Rect {
+        y: body.y + body.height,
+        height: sheet_h,
+        ..rest
+    });
+    PaneParts { bar, body, sheet }
+}
+
+/// Tab rectangles left to right; each is its label width plus padding, at least 72.
+pub fn tab_rects(bar: Rect, label_widths: &[f64]) -> Vec<Rect> {
+    let mut x = bar.x;
+    label_widths
+        .iter()
+        .map(|w| {
+            let tw = (w + 28.0).max(72.0).round();
+            let r = Rect {
+                x,
+                width: tw,
+                ..bar
+            };
+            x += tw;
+            r
+        })
+        .collect()
+}
+
+/// Rows and columns of a grid in `area`, optionally under a caption bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub caption: Option<Rect>,
+    pub head: Rect,
+    pub body: Rect,
+    pub col_w: f64,
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Grid {
+    pub fn new(area: Rect, caption: bool, cols: usize, rows: usize) -> Grid {
+        let cap_h = if caption { CAPTION_H } else { 0.0 };
+        let head = Rect {
+            y: area.y + cap_h,
+            height: GRID_HEAD,
+            ..area
+        };
+        let body = Rect {
+            y: head.y + GRID_HEAD,
+            height: (area.height - cap_h - GRID_HEAD).max(0.0),
+            ..area
+        };
+        // Columns share the width like the mockup's 100 % table, but never get narrower
+        // than a number needs; past that the grid scrolls sideways.
+        let free = area.width - GRID_NUM;
+        let col_w = if cols == 0 {
+            GRID_MIN_COL
+        } else {
+            (free / cols as f64).max(GRID_MIN_COL).floor()
+        };
+        Grid {
+            caption: caption.then_some(Rect {
+                height: CAPTION_H,
+                ..area
+            }),
+            head,
+            body,
+            col_w,
+            cols,
+            rows,
+        }
+    }
+
+    pub fn max_scroll(&self) -> (f64, f64) {
+        (
+            (GRID_NUM + self.cols as f64 * self.col_w - self.body.width).max(0.0),
+            (self.rows as f64 * GRID_ROW + 8.0 - self.body.height).max(0.0),
+        )
+    }
+
+    /// The row under `p`, scrolled down by `sy`.
+    pub fn row_at(&self, p: Point, sy: f64) -> Option<usize> {
+        if !contains(self.body, p) {
+            return None;
+        }
+        let r = ((p.y - self.body.y + sy) / GRID_ROW).floor();
+        (r >= 0.0 && (r as usize) < self.rows).then_some(r as usize)
+    }
+
+    /// The scroll that brings `row` into view, starting from `sy`.
+    pub fn reveal(&self, row: usize, sy: f64) -> f64 {
+        let top = row as f64 * GRID_ROW;
+        let bottom = top + GRID_ROW;
+        if top < sy {
+            top
+        } else if bottom > sy + self.body.height {
+            bottom - self.body.height
+        } else {
+            sy
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_cut_like_the_mockup() {
+        let c = chrome(1440.0, 900.0, true);
+        assert_eq!(c.tree.width, 240.0);
+        assert_eq!(c.inspector.unwrap().width, 300.0);
+        assert_eq!(c.center.x, 241.0);
+        assert_eq!(c.center.width, 1440.0 - 241.0 - 301.0);
+        assert_eq!(c.center.height, 900.0 - 40.0 - 26.0);
+        // Too narrow: the inspector goes.
+        assert!(chrome(800.0, 600.0, true).inspector.is_none());
+        let p = pane_parts(c.center, false, true);
+        assert_eq!(p.sheet.unwrap().height, 228.0);
+        assert_eq!(p.body.height + 228.0, c.center.height);
+    }
+
+    #[test]
+    fn tree_clicks_find_rows() {
+        let tree = Rect {
+            x: 0.0,
+            y: 40.0,
+            width: 240.0,
+            height: 600.0,
+        };
+        let y0 = 40.0 + TREE_TOP;
+        assert_eq!(
+            tree_hit(
+                tree,
+                Point {
+                    x: 50.0,
+                    y: y0 + 5.0
+                },
+                0.0,
+                3
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            tree_hit(
+                tree,
+                Point {
+                    x: 50.0,
+                    y: y0 + 65.0
+                },
+                0.0,
+                3
+            ),
+            Some(2)
+        );
+        assert_eq!(
+            tree_hit(
+                tree,
+                Point {
+                    x: 50.0,
+                    y: y0 + 95.0
+                },
+                0.0,
+                3
+            ),
+            None
+        );
+        // In the 2 pt gap between rows.
+        assert_eq!(
+            tree_hit(
+                tree,
+                Point {
+                    x: 50.0,
+                    y: y0 + 29.0
+                },
+                0.0,
+                3
+            ),
+            None
+        );
+        assert_eq!(
+            tree_hit(
+                tree,
+                Point {
+                    x: 50.0,
+                    y: y0 + 5.0
+                },
+                30.0,
+                3
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn grid_rows_and_reveal() {
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 600.0,
+            height: 228.0,
+        };
+        let g = Grid::new(area, true, 3, 100);
+        assert_eq!(g.body.y, CAPTION_H + GRID_HEAD);
+        let y = g.body.y + 2.5 * GRID_ROW;
+        assert_eq!(g.row_at(Point { x: 10.0, y }, 0.0), Some(2));
+        assert_eq!(g.row_at(Point { x: 10.0, y }, GRID_ROW), Some(3));
+        assert_eq!(g.reveal(0, 50.0), 0.0);
+        let far = g.reveal(50, 0.0);
+        assert!((far - (51.0 * GRID_ROW - g.body.height)).abs() < 1e-9);
+        assert_eq!(g.col_w, ((600.0 - GRID_NUM) / 3.0_f64).floor());
+    }
+
+    #[test]
+    fn tabs_line_up() {
+        let bar = Rect {
+            x: 100.0,
+            y: 0.0,
+            width: 500.0,
+            height: TAB_H,
+        };
+        let t = tab_rects(bar, &[60.0, 10.0]);
+        assert_eq!(t[0].x, 100.0);
+        assert_eq!(t[0].width, 88.0);
+        assert_eq!(t[1].x, 188.0);
+        assert_eq!(t[1].width, 72.0);
+    }
+}

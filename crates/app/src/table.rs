@@ -3,8 +3,9 @@
 use ordinate_model::{Cell, Column, ColumnData, Designation, MatrixSheet, Window, is_missing};
 
 pub struct Table {
-    /// Window and sheet shown, for the caption.
-    pub caption: String,
+    /// Book and sheet names, for matching a selection.
+    pub book: String,
+    pub sheet: String,
     /// Up to three header lines per column: short name, long name, units.
     pub heads: Vec<[String; 3]>,
     pub rows: usize,
@@ -70,19 +71,10 @@ fn tag(d: Designation) -> &'static str {
     }
 }
 
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
-fn matrix_table(book: &str, m: &MatrixSheet, sheets: usize) -> Table {
+fn matrix_table(book: &str, m: &MatrixSheet) -> Table {
     Table {
-        caption: format!(
-            "{book} / {} ({sheets} sheet{}), matrix {} rows x {} columns",
-            m.name,
-            plural(sheets),
-            m.rows,
-            m.columns
-        ),
+        book: book.to_string(),
+        sheet: m.name.clone(),
         heads: (0..m.columns)
             .map(|c| [(c + 1).to_string(), String::new(), String::new()])
             .collect(),
@@ -91,34 +83,34 @@ fn matrix_table(book: &str, m: &MatrixSheet, sheets: usize) -> Table {
     }
 }
 
-/// The first sheet of a workbook or matrix book; `None` for graphs and notes.
-pub fn of_window(w: &Window) -> Option<Table> {
+fn empty(book: &str, right_align: bool) -> Table {
+    Table {
+        book: book.to_string(),
+        sheet: String::new(),
+        heads: Vec::new(),
+        rows: 0,
+        right_align,
+    }
+}
+
+/// Sheet `sheet` of a workbook or matrix book (the first when out of range); `None` for
+/// graphs and notes.
+pub fn of_window(w: &Window, sheet: usize) -> Option<Table> {
     match w {
         Window::Workbook(b) => {
-            let Some(s) = b.sheets.first() else {
-                return Some(Table {
-                    caption: format!("{}: no sheets", b.name),
-                    heads: Vec::new(),
-                    rows: 0,
-                    right_align: false,
-                });
+            let Some(s) = b.sheets.get(sheet).or(b.sheets.first()) else {
+                return Some(empty(&b.name, false));
             };
             let rows = s.columns.iter().map(column_len).max().unwrap_or(0);
             Some(Table {
-                caption: format!(
-                    "{} / {} ({} sheet{}), {rows} rows x {} columns",
-                    b.name,
-                    s.name,
-                    b.sheets.len(),
-                    plural(b.sheets.len()),
-                    s.columns.len()
-                ),
+                book: b.name.clone(),
+                sheet: s.name.clone(),
                 heads: s
                     .columns
                     .iter()
                     .map(|c| {
                         [
-                            format!("{}{}", c.name, tag(c.designation)),
+                            format!("{} {}", c.name, tag(c.designation)),
                             c.long_name.clone(),
                             c.units.clone(),
                         ]
@@ -128,24 +120,35 @@ pub fn of_window(w: &Window) -> Option<Table> {
                 right_align: false,
             })
         }
-        Window::Matrix(m) => Some(match m.sheets.first() {
-            Some(s) => matrix_table(&m.name, s, m.sheets.len()),
-            None => Table {
-                caption: format!("{}: no sheets", m.name),
-                heads: Vec::new(),
-                rows: 0,
-                right_align: true,
-            },
+        Window::Matrix(m) => Some(match m.sheets.get(sheet).or(m.sheets.first()) {
+            Some(s) => matrix_table(&m.name, s),
+            None => empty(&m.name, true),
         }),
         _ => None,
     }
 }
 
-/// Text of one cell of the table `of_window` made for `w`; empty past the end of a column.
-pub fn cell(w: &Window, col: usize, row: usize) -> String {
+/// Index of the sheet named `name` in a workbook, 0 when there is none.
+pub fn sheet_index(w: &Window, name: &str) -> usize {
+    match w {
+        Window::Workbook(b) => b.sheets.iter().position(|s| s.name == name),
+        Window::Matrix(m) => m.sheets.iter().position(|s| s.name == name),
+        _ => None,
+    }
+    .unwrap_or(0)
+}
+
+/// Text of one cell of the table `of_window` made for `w` and `sheet`; empty past the end of
+/// a column.
+pub fn cell(w: &Window, sheet: usize, col: usize, row: usize) -> String {
     match w {
         Window::Workbook(b) => {
-            let Some(c) = b.sheets.first().and_then(|s| s.columns.get(col)) else {
+            let Some(c) = b
+                .sheets
+                .get(sheet)
+                .or(b.sheets.first())
+                .and_then(|s| s.columns.get(col))
+            else {
                 return String::new();
             };
             match &c.data {
@@ -160,7 +163,7 @@ pub fn cell(w: &Window, col: usize, row: usize) -> String {
             }
         }
         Window::Matrix(m) => {
-            let Some(s) = m.sheets.first() else {
+            let Some(s) = m.sheets.get(sheet).or(m.sheets.first()) else {
                 return String::new();
             };
             if col >= s.columns || row >= s.rows {

@@ -100,3 +100,95 @@ pub fn graphs(project: &Project) -> Vec<&ordinate_model::Graph> {
     go(&project.root, &mut out);
     out
 }
+
+/// The rows the tree shows: the root folder itself is left out (it is the project), and the
+/// contents of a folder in `collapsed` are hidden.
+pub fn visible(rows: &[Row], collapsed: &std::collections::BTreeSet<usize>) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut hide_below: Option<usize> = None;
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(d) = hide_below {
+            if r.depth > d {
+                continue;
+            }
+            hide_below = None;
+        }
+        if i == 0 && r.kind == Kind::Folder && r.depth == 0 {
+            continue;
+        }
+        out.push(i);
+        if r.kind == Kind::Folder && collapsed.contains(&i) {
+            hide_below = Some(r.depth);
+        }
+    }
+    out
+}
+
+/// Number of graphs, workbooks (and matrix books), notes.
+pub fn counts(rows: &[Row]) -> (usize, usize, usize) {
+    let n = |k: &[Kind]| rows.iter().filter(|r| k.contains(&r.kind)).count();
+    (
+        n(&[Kind::Graph]),
+        n(&[Kind::Workbook, Kind::Matrix]),
+        n(&[Kind::Note]),
+    )
+}
+
+/// The tree row of the workbook named `book`.
+pub fn find_book(project: &Project, rows: &[Row], book: &str) -> Option<usize> {
+    rows.iter().position(|r| {
+        r.kind == Kind::Workbook
+            && matches!(window(project, r), Some(Window::Workbook(b)) if b.name == book)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn project() -> Project {
+        let note = |n: &str| {
+            Window::Note(ordinate_model::Note {
+                name: n.into(),
+                text: String::new(),
+            })
+        };
+        Project {
+            version: None,
+            description: String::new(),
+            root: Folder {
+                name: String::new(),
+                windows: vec![note("N0")],
+                folders: vec![
+                    Folder {
+                        name: "Raw".into(),
+                        windows: vec![note("N1"), note("N2")],
+                        folders: Vec::new(),
+                    },
+                    Folder {
+                        name: "Figures".into(),
+                        windows: vec![note("N3")],
+                        folders: Vec::new(),
+                    },
+                ],
+            },
+        }
+    }
+
+    #[test]
+    fn collapsed_folders_hide_their_contents() {
+        let rows = flatten(&project());
+        let names = |v: Vec<usize>| v.iter().map(|&i| rows[i].text.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            names(visible(&rows, &BTreeSet::new())),
+            ["N0", "Raw", "N1", "N2", "Figures", "N3"]
+        );
+        let raw = rows.iter().position(|r| r.text == "Raw").unwrap();
+        assert_eq!(
+            names(visible(&rows, &BTreeSet::from([raw]))),
+            ["N0", "Raw", "Figures", "N3"]
+        );
+        assert_eq!(counts(&rows), (0, 0, 4));
+    }
+}

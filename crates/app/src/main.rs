@@ -3,13 +3,30 @@
 //!   ordinate <file.opj>                 window
 //!   ordinate --svg <file.opj> <outdir>  every graph as SVG
 //!   ordinate --png <file.opj> <outdir>  every graph as PNG at scale 2
+//!   ordinate --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking)
 
 #[cfg(target_os = "macos")]
+mod draw;
+#[cfg(target_os = "macos")]
 mod export;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod figure;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod layout;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod paint;
 #[cfg(target_os = "macos")]
+mod preview;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod rows;
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod selection;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod split;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod table;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod theme;
 #[cfg(target_os = "macos")]
 mod view;
 
@@ -24,10 +41,11 @@ fn main() {
     {
         ["--svg", file, dir] => export::run(file, dir, export::Format::Svg),
         ["--png", file, dir] => export::run(file, dir, export::Format::Png),
+        ["--ui", file, dir] => preview::run(file, dir),
         [file] if !file.starts_with("--") => view::open(file),
         _ => {
             eprintln!(
-                "usage: ordinate <file.opj>\n       ordinate --svg <file.opj> <outdir>\n       ordinate --png <file.opj> <outdir>"
+                "usage: ordinate <file.opj>\n       ordinate --svg <file.opj> <outdir>\n       ordinate --png <file.opj> <outdir>\n       ordinate --ui <file.opj> <outdir>"
             );
             2
         }
