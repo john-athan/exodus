@@ -19,6 +19,10 @@ mod fitmodel;
 mod fitting;
 #[cfg(target_os = "macos")]
 mod fitview;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod folders;
+#[cfg(target_os = "macos")]
+mod folderview;
 #[cfg(target_os = "macos")]
 mod interact;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

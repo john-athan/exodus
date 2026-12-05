@@ -181,6 +181,12 @@ pub struct Viewer {
     pub report_scroll: HashMap<PaneId, f64>,
     /// The fit report's numbers as drawn in the last frame, for their tooltips.
     pub report_hits: Vec<(Rect, crate::fitview::FitHover)>,
+    /// The folder whose workspace is shown (`folderview.rs`).
+    pub folder: crate::folderview::FolderId,
+    /// Where Origin left each window, by window name, for a folder's first arrangement.
+    pub placements: HashMap<String, crate::folders::Placement>,
+    /// The other folders' workspaces, as they were left.
+    pub shelved: std::collections::BTreeMap<crate::folderview::FolderId, crate::folderview::Shelf>,
 }
 
 pub fn tab_label(project: &Project, row: &Row) -> String {
@@ -209,11 +215,18 @@ impl Viewer {
             .map(|w| format!("{}: {} (offset 0x{:x})", w.subject, w.message, w.offset))
             .collect();
         let rows = rows::flatten(&decoded.project);
-        let first = rows
-            .iter()
-            .position(|r| r.kind == Kind::Graph)
-            .or_else(|| rows.iter().position(|r| r.is_window));
-        Ok(Viewer {
+        let mut reader_warnings: Vec<String> = reader_warnings;
+        // Window placement only shapes a folder's first arrangement: without it the folders
+        // open with their first graph, so a failure is a warning, not an error.
+        let placements = match ordinate_opj::read_placements(&bytes) {
+            Ok(p) => crate::folders::from_origin(&p),
+            Err(e) => {
+                reader_warnings.push(format!("Window placement not read: {e}"));
+                HashMap::new()
+            }
+        };
+        let mut v = Viewer {
+            placements,
             file: std::path::Path::new(file)
                 .file_name()
                 .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned()),
@@ -222,7 +235,7 @@ impl Viewer {
             reader_warnings,
             read_ms,
             collapsed: BTreeSet::new(),
-            ws: Workspace::new(first),
+            ws: Workspace::new(None),
             sel: Selection::None,
             anchor: None,
             size: Size {
@@ -261,7 +274,13 @@ impl Viewer {
             fit_refusal: None,
             report_scroll: HashMap::new(),
             report_hits: Vec::new(),
-        })
+            folder: Vec::new(),
+            shelved: std::collections::BTreeMap::new(),
+        };
+        // The work area shows one folder: the one the project opens in, arranged.
+        v.folder = v.opening_folder();
+        v.ws = v.arrange_folder(&v.folder);
+        Ok(v)
     }
 
     /// Opens `file` and, for the window, its saved layout, which is kept up to date from then on.
@@ -644,12 +663,24 @@ impl Viewer {
             return;
         }
         if layout::contains(ch.tree, pos) {
+            // The PROJECT heading stands for the root folder.
+            if layout::contains(layout::tree_header(ch.tree, self.tree_scroll), pos) {
+                self.switch_folder(Vec::new());
+                return;
+            }
             let vis = self.visible_rows();
             if let Some(k) = layout::tree_hit(ch.tree, pos, self.tree_scroll, vis.len()) {
                 let row = vis[k];
+                let rr = layout::tree_row(ch.tree, k, self.tree_scroll);
+                let depth = self.rows[row].depth.saturating_sub(1);
                 if self.rows[row].kind == Kind::Folder {
-                    if !self.collapsed.remove(&row) {
-                        self.collapsed.insert(row);
+                    // The disclosure triangle folds; the rest of the row shows the folder.
+                    if pos.x < layout::tree_glyph(rr, depth).x + 22.0 {
+                        if !self.collapsed.remove(&row) {
+                            self.collapsed.insert(row);
+                        }
+                    } else {
+                        self.switch_folder(self.rows[row].path.clone());
                     }
                 } else {
                     self.drag = Drag::Pending {

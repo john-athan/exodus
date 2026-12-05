@@ -14,15 +14,15 @@
 //! What a fit reports is never dressed up: a fit that did not converge has a [`Status::Failed`]
 //! and no curve; errors that are not there have a reason ([`Outcome::errors_absent`]).
 
-use crate::fitmodel::{FitModel, ModelKind};
+use crate::fitmodel::{FitModel, ModelKind, Unit};
 use ordinate_fit::{
     Data, FitReport, FitSettings, LinearOptions, Matrix, Param, ParamState, Precision, Termination,
     Weighting, fit, polynomial_fit,
 };
 use ordinate_model::{
     Axis, Column, ColumnData, ColumnRef, Designation, Folder, Graph, Layer, MISSING, Note, Plot,
-    PlotKind, PlotStyle, Project, Rgba, Scale, Symbol, TextLabel, Window, Workbook, Worksheet,
-    is_missing,
+    PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel, Window, Workbook,
+    Worksheet, is_missing,
 };
 use ordinate_plot::{DataSource, ProjectData};
 use std::collections::BTreeSet;
@@ -245,6 +245,132 @@ pub struct Outcome {
     /// Why there are no standard errors, when there are none for a usable fit.
     pub errors_absent: Option<String>,
     pub weighted: bool,
+    /// Range and finest spacing of the fitted x values, for [`poor_reasons`].
+    pub x_extent: Option<XExtent>,
+    /// Why a converged fit is poorly determined, in plain words (empty when it is not).
+    pub poor: Vec<String>,
+}
+
+/// The fitted x values: their range and the smallest gap between neighbours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct XExtent {
+    pub min: f64,
+    pub max: f64,
+    pub min_dx: f64,
+}
+
+impl XExtent {
+    /// `None` without a finite x value.
+    pub fn of(x: &[f64]) -> Option<XExtent> {
+        let mut v: Vec<f64> = x.iter().copied().filter(|a| a.is_finite()).collect();
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_by(f64::total_cmp);
+        let min_dx = v
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|d| *d > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        Some(XExtent {
+            min: v[0],
+            max: v[v.len() - 1],
+            min_dx,
+        })
+    }
+}
+
+/// A pair of free parameters this correlated cannot be told apart.
+pub const POOR_CORRELATION: f64 = 0.999;
+
+/// The sentence for the badge's tooltip: the rule, once.
+pub const POOR_RULE: &str = "Converged, but a parameter's error exceeds its value, two parameters are almost perfectly correlated (|r| of 0.999 or more), or a peak lies outside the data or is narrower than the point spacing, so the numbers do not pin the model down.";
+
+/// Why a converged fit of `model` is poorly determined, one plain sentence per reason, first
+/// reason first (parameters in catalogue order, then correlations, then the peak checks).
+///
+/// 1. A free parameter whose error is larger than its value (`|se| > |value|`). A value of
+///    exactly 0 counts only for an x-unit parameter (location or width, `Unit::X`), and then
+///    for any `se > 0`; for the others (an offset or an area at 0) the relative error says
+///    nothing.
+/// 2. Two free parameters with `|r| >= 0.999`.
+/// 3. A peak model (Gaussian, Lorentzian) with its centre outside the fitted x range.
+/// 4. A peak model with a width below the smallest x spacing of the fitted points.
+///
+/// Missing errors or correlations never flag anything: nothing is known then.
+pub fn poor_reasons(model: ModelKind, o: &Outcome) -> Vec<String> {
+    if !matches!(o.status, Status::Converged { .. }) {
+        return Vec::new();
+    }
+    let names = model.params();
+    let free = |k: usize| !o.fixed.get(k).copied().unwrap_or(false);
+    let mut out = Vec::new();
+    for (k, (name, unit)) in names.iter().enumerate() {
+        let (Some(&v), Some(Some(se))) = (o.params.get(k), o.std_errors.get(k)) else {
+            continue;
+        };
+        if !free(k) || !se.is_finite() {
+            continue;
+        }
+        let bad = if v == 0.0 {
+            *se > 0.0 && *unit == Unit::X
+        } else {
+            se.abs() > v.abs()
+        };
+        if bad {
+            out.push(format!(
+                "{name} is not determined: its error is larger than its value"
+            ));
+        }
+    }
+    if let Some(c) = &o.correlation {
+        for i in 0..names.len().min(c.n_rows) {
+            for j in (i + 1)..names.len().min(c.n_cols) {
+                let r = c.get(i, j);
+                if free(i) && free(j) && r.is_finite() && r.abs() >= POOR_CORRELATION {
+                    out.push(format!(
+                        "{} and {} cannot be told apart: correlation {:.3}",
+                        names[i].0, names[j].0, r
+                    ));
+                }
+            }
+        }
+    }
+    if matches!(model, ModelKind::Gauss | ModelKind::Lorentz)
+        && let Some(e) = o.x_extent
+    {
+        let (xc, w) = (o.params[0], o.params[1]);
+        if xc < e.min || xc > e.max {
+            out.push(format!(
+                "xc lies outside the data ({} to {})",
+                crate::numfmt::sig(e.min, 4),
+                crate::numfmt::sig(e.max, 4)
+            ));
+        }
+        if e.min_dx.is_finite() && w.abs() < e.min_dx {
+            out.push(format!(
+                "w is narrower than the point spacing ({})",
+                crate::numfmt::sig(e.min_dx, 3)
+            ));
+        }
+    }
+    out
+}
+
+impl Outcome {
+    /// The badge: the status, and "poorly determined" when [`Outcome::poor`] says so.
+    pub fn badge(&self) -> String {
+        if self.poor.is_empty() {
+            self.status.badge()
+        } else {
+            "Converged, poorly determined".into()
+        }
+    }
+
+    /// Warning colour for the badge.
+    pub fn warns(&self) -> bool {
+        self.status.warns() || !self.poor.is_empty()
+    }
 }
 
 /// Settings every fit of the app uses: `ordinate_fit`'s defaults, Origin's conventions.
@@ -383,33 +509,20 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
         &s,
     )
     .map_err(|e| match e {
-        // The check compares slopes with finite differences at the start; a start value far
-        // from the data (a width far below the step) makes the two disagree.
+        // The check compares slopes with finite differences at the start, down to steps of a
+        // thousand units in the last place; a start where even those disagree (overflow far
+        // from the data) is the user's to change.
         ordinate_fit::FitError::InvalidJacobian { param } => format!(
             "Cannot start: at these start values the slope check fails for {}. A start value is far from the data; change it",
             m.params().get(param).map_or("a parameter".to_string(), |p| p.0.clone())
         ),
         e => format!("Cannot fit: {e}"),
     })?;
+    // `ordinate_fit` withholds the errors of a residual at its noise floor on every path.
     let mut o = from_report(report, starts, locked, pts.sigma.is_some());
-    // `ordinate_fit` withholds errors when it stops at its noise floor; a fit that reaches a
-    // residual of exactly zero through another criterion would otherwise report errors of 0.
-    if o.status.usable() && o.dof > 0 && at_noise_floor(&o.residuals, &pts.y) {
-        withhold(&mut o);
-    }
+    o.x_extent = XExtent::of(&pts.x);
+    o.poor = poor_reasons(m, &o);
     Ok(o)
-}
-
-/// No errors for an exact fit: they would be rounding noise.
-fn withhold(o: &mut Outcome) {
-    let n = o.params.len();
-    o.std_errors = vec![None; n];
-    o.conf_int = vec![None; n];
-    o.t_values = vec![None; n];
-    o.p_values = vec![None; n];
-    o.covariance = None;
-    o.correlation = None;
-    o.errors_absent = Some(exact());
 }
 
 /// A report of `ordinate_fit` as the card shows it.
@@ -432,10 +545,10 @@ pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: b
         .any(|(e, s)| e.is_some() && *s == ParamState::Free);
     let errors_absent = if !status.usable() || any_error {
         None
-    } else if r.errors_withheld.is_some() {
-        Some(exact())
     } else if r.dof == 0 {
         Some(no_dof())
+    } else if r.errors_withheld.is_some() {
+        Some(exact())
     } else if r.state.iter().all(|s| *s == ParamState::Fixed) {
         Some("Every parameter is locked: nothing was fitted".into())
     } else {
@@ -461,6 +574,8 @@ pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: b
         residuals: r.residuals,
         errors_absent,
         weighted,
+        x_extent: None,
+        poor: Vec::new(),
     }
 }
 
@@ -548,6 +663,8 @@ fn run_linear(m: ModelKind, pts: &Points) -> Result<Outcome, String> {
         residuals: r.residuals,
         errors_absent,
         weighted: pts.sigma.is_some(),
+        x_extent: XExtent::of(&pts.x),
+        poor: Vec::new(),
     })
 }
 
@@ -1006,9 +1123,18 @@ pub fn apply(
         width: page_w,
         height: page_h,
         layers: vec![Layer {
-            frame: layer.frame,
-            x: kept_x.unwrap_or_else(|| layer.x.clone()),
+            frame: residual_frame(layer.frame, &layer.y, r_lim),
+            // A fresh residual graph labels both axes, whatever the source layer hides (the
+            // second layer of a double-Y graph hides its labels, for one).
+            x: kept_x.unwrap_or_else(|| Axis {
+                tick_labels_hidden: false,
+                ..layer.x.clone()
+            }),
             y: Axis {
+                tick_labels_hidden: false,
+                // Beside the tick labels: an offset stored for a layer without them would
+                // put the title on top of them.
+                title_offset: None,
                 from: -r_lim,
                 to: r_lim,
                 scale: Scale::Linear,
@@ -1044,11 +1170,8 @@ pub fn apply(
                     style: PlotStyle {
                         color: Rgba(0x1B, 0x1B, 0x19, 255),
                         symbol,
-                        symbol_size: if plot.style.symbol_size > 0.0 {
-                            plot.style.symbol_size
-                        } else {
-                            6.0
-                        },
+                        // 3 pt radius at 100 %: the source's own size is often a dot.
+                        symbol_size: RESIDUAL_SYMBOL_SIZE,
                         ..PlotStyle::default()
                     },
                     ..Plot::default()
@@ -1154,6 +1277,33 @@ fn pts_len(project: &Project, plot: &Plot) -> usize {
         .values(&plot.y)
         .map_or(0, |v| v.len())
 }
+
+/// The source layer's frame, its left edge moved in far enough for the residual axis's tick
+/// labels and title (a source that hides its Y labels leaves no room for them). The right
+/// edge stays, so the plot area still lines up with the source's on the right.
+fn residual_frame(frame: Rect, y: &Axis, r_lim: f64) -> Rect {
+    if y.side == ordinate_model::AxisSide::Right {
+        return frame;
+    }
+    let size = |v: f64, d: f64| if v > 0.0 && v.is_finite() { v } else { d };
+    // The longest label is the negative end, e.g. "-20" or "-0.5"; digits are about 0.6 em.
+    let chars = format!("{}", -r_lim).chars().count() as f64;
+    let labels = chars * 0.6 * size(y.label_size, 10.0);
+    // Tick, gaps, labels, title line, and a little air at the page edge.
+    let room = 5.0 + 3.0 + labels + 5.0 + 1.2 * size(y.title_size, 12.0) + 4.0;
+    if frame.x >= room || frame.width <= room - frame.x {
+        return frame;
+    }
+    let shift = room - frame.x;
+    Rect {
+        x: room,
+        width: frame.width - shift,
+        ..frame
+    }
+}
+
+/// Symbol diameter of the residual points in points.
+const RESIDUAL_SYMBOL_SIZE: f64 = 6.0;
 
 /// Ends for the zero line of the residuals: well past the axis range either way.
 fn wide(a: &Axis) -> (f64, f64) {
@@ -1461,7 +1611,7 @@ pub(crate) mod tests {
             "{:?}",
             o.std_errors
         );
-        assert!(o.errors_absent.is_some());
+        assert!(o.errors_absent.as_deref().unwrap().starts_with("Exact fit"));
     }
 
     #[test]
@@ -1644,6 +1794,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_residual_graph_is_readable_whatever_the_source_hides() {
+        let x = grid(30, -3.0, 3.0);
+        let y = synth(ModelKind::Gauss, &[0.2, 1.1, 2.0, 0.3], &x, 0.01, 4);
+        let mut project = project_with(x, y, None);
+        // A source layer with hidden tick labels and dots for symbols.
+        let Some(Window::Graph(g)) = project
+            .root
+            .windows
+            .iter_mut()
+            .find(|w| matches!(w, Window::Graph(g) if g.name == "Graph1"))
+        else {
+            panic!("no Graph1");
+        };
+        let l = &mut g.layers[0];
+        l.x.tick_labels_hidden = true;
+        l.y.tick_labels_hidden = true;
+        l.y.title_offset = Some(4.0);
+        l.plots[0].style.symbol = Symbol::Square;
+        l.plots[0].style.symbol_size = 1.0;
+        // A narrow left margin, as a source without Y labels has.
+        l.frame.width += l.frame.x - 20.0;
+        l.frame.x = 20.0;
+        let src = l.frame;
+        let mut book = FitBook::default();
+        apply(
+            &mut project,
+            &mut book,
+            &target(),
+            Spec::new(ModelKind::Gauss, Weights::None, None),
+        )
+        .unwrap();
+        let res = find_graph(&project, "Residuals").unwrap();
+        let l = &res.layers[0];
+        assert!(!l.x.tick_labels_hidden && !l.y.tick_labels_hidden);
+        assert_eq!(l.y.title_offset, None);
+        // Room on the left for labels and title; the right edge stays with the source's.
+        assert!(l.frame.x > 40.0, "{:?}", l.frame);
+        assert!((l.frame.x + l.frame.width - (src.x + src.width)).abs() < 1e-9);
+        // A zero line, then the points at 3 pt radius in the source's shape.
+        assert_eq!(l.plots[0].kind, PlotKind::Line);
+        assert_eq!(l.plots[1].style.symbol, Symbol::Square);
+        assert_eq!(l.plots[1].style.symbol_size, 6.0);
+    }
+
+    #[test]
     fn residual_ranges_are_round() {
         assert_eq!(residual_range(&[0.04, -0.051]), 0.1);
         assert_eq!(residual_range(&[3.0]), 5.0);
@@ -1666,5 +1861,167 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(book.records[0].range_text(), "rows 5 to 17 (13 points)");
         assert!(report_text(&book.records[0]).contains("One-phase decay fit of B vs A"));
+    }
+    // -- poorly determined fits ------------------------------------------------------------------
+
+    /// A converged Gaussian outcome with chosen errors, as the rule sees it.
+    fn gauss_outcome(params: [f64; 4], se: [f64; 4], r: f64) -> Outcome {
+        let mut data = vec![0.0; 16];
+        for i in 0..4 {
+            data[i * 4 + i] = 1.0;
+        }
+        data[1] = r;
+        data[4] = r;
+        Outcome {
+            status: Status::Converged {
+                termination: Termination::ConvergedChi2,
+                iterations: 9,
+            },
+            params: params.to_vec(),
+            starts: params.to_vec(),
+            fixed: vec![false; 4],
+            std_errors: se.iter().map(|e| Some(*e)).collect(),
+            conf_int: vec![None; 4],
+            t_values: vec![None; 4],
+            p_values: vec![None; 4],
+            covariance: None,
+            correlation: Some(Matrix {
+                n_rows: 4,
+                n_cols: 4,
+                data,
+            }),
+            n_obs: 50,
+            dof: 46,
+            chi2: 1.0,
+            reduced_chi2: Some(0.02),
+            r_squared: Some(0.99),
+            adj_r_squared: Some(0.99),
+            residuals: vec![0.0; 50],
+            errors_absent: None,
+            weighted: false,
+            x_extent: Some(XExtent {
+                min: 400.0,
+                max: 450.0,
+                min_dx: 0.5,
+            }),
+            poor: Vec::new(),
+        }
+    }
+
+    const HEALTHY: [f64; 4] = [437.39, 8.2, 120.0, 3.0];
+    const HEALTHY_SE: [f64; 4] = [0.16, 0.4, 5.0, 0.5];
+
+    #[test]
+    fn a_healthy_fit_is_not_flagged() {
+        let o = gauss_outcome(HEALTHY, HEALTHY_SE, 0.6);
+        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        assert_eq!(o.badge(), "Converged \u{b7} 9 it.");
+        assert!(!o.warns());
+    }
+
+    #[test]
+    fn an_error_above_the_value_is_flagged() {
+        let mut o = gauss_outcome(HEALTHY, [0.16, 9.0, 5.0, 0.5], 0.0);
+        let why = poor_reasons(ModelKind::Gauss, &o);
+        assert_eq!(
+            why,
+            ["w is not determined: its error is larger than its value"]
+        );
+        o.poor = why;
+        assert_eq!(o.badge(), "Converged, poorly determined");
+        assert!(o.warns());
+    }
+
+    #[test]
+    fn a_zero_value_counts_only_for_locations_and_widths() {
+        // y0 = 0 with an error: an offset, nothing to say.
+        let o = gauss_outcome([437.0, 8.0, 120.0, 0.0], [0.1, 0.4, 5.0, 2.0], 0.0);
+        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        // xc = 0 (inside a range around 0) with any error: flagged.
+        let mut o = gauss_outcome([0.0, 8.0, 120.0, 3.0], [0.1, 0.4, 5.0, 0.5], 0.0);
+        o.x_extent = Some(XExtent {
+            min: -5.0,
+            max: 5.0,
+            min_dx: 0.1,
+        });
+        assert_eq!(poor_reasons(ModelKind::Gauss, &o).len(), 1);
+    }
+
+    #[test]
+    fn locked_parameters_and_missing_errors_are_not_flagged() {
+        let mut o = gauss_outcome(HEALTHY, [0.16, 9.0, 5.0, 50.0], 0.9995);
+        o.fixed = vec![false, true, false, true];
+        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        o.fixed = vec![false; 4];
+        o.std_errors = vec![None; 4];
+        o.correlation = None;
+        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+    }
+
+    #[test]
+    fn a_near_perfect_correlation_is_flagged() {
+        let o = gauss_outcome(HEALTHY, HEALTHY_SE, -0.999);
+        assert_eq!(
+            poor_reasons(ModelKind::Gauss, &o),
+            ["xc and w cannot be told apart: correlation -0.999"]
+        );
+        let o = gauss_outcome(HEALTHY, HEALTHY_SE, 0.9989);
+        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+    }
+
+    #[test]
+    fn a_centre_outside_the_data_is_flagged() {
+        let o = gauss_outcome([200.0, 8.0, 120.0, 3.0], HEALTHY_SE, 0.0);
+        assert_eq!(
+            poor_reasons(ModelKind::Gauss, &o),
+            ["xc lies outside the data (400 to 450)"]
+        );
+        // The same centre in a model that is no peak: no such check.
+        assert!(poor_reasons(ModelKind::Boltzmann, &o).is_empty());
+    }
+
+    #[test]
+    fn a_width_below_the_point_spacing_is_flagged() {
+        let o = gauss_outcome([437.0, 0.3, 120.0, 3.0], [0.1, 0.05, 5.0, 0.5], 0.0);
+        assert_eq!(
+            poor_reasons(ModelKind::Gauss, &o),
+            ["w is narrower than the point spacing (0.5)"]
+        );
+    }
+
+    #[test]
+    fn only_a_converged_fit_is_judged() {
+        let mut o = gauss_outcome([200.0, 8.0, 120.0, 3.0], HEALTHY_SE, 0.0);
+        o.status = Status::Failed {
+            termination: Termination::MaxIterations,
+            iterations: 500,
+        };
+        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+    }
+
+    #[test]
+    fn a_real_gaussian_fit_stays_plain_and_a_stuck_lorentzian_is_flagged() {
+        let x = grid(200, 400.0, 450.0);
+        let truth = [437.39, 8.2, 120.0, 3.0];
+        let y = synth(ModelKind::Gauss, &truth, &x, 0.05, 11);
+        let pts = Points {
+            rows: (0..x.len()).collect(),
+            x: x.clone(),
+            y: y.clone(),
+            sigma: None,
+        };
+        let o = run(&Spec::new(ModelKind::Gauss, Weights::None, None), &pts).unwrap();
+        assert!(o.poor.is_empty(), "{:?}", o.poor);
+        assert!(o.badge().starts_with("Converged \u{b7}"));
+        // A start width of 1e-7 gets nowhere useful: whatever it converges to is flagged or
+        // fails, never a plain "Converged".
+        let mut spec = Spec::new(ModelKind::Lorentz, Weights::None, None);
+        spec.starts = Some(vec![200.0, 1e-7, 1.0, 0.0]);
+        spec.locked = vec![false, false, false, true];
+        if let Ok(o) = run(&spec, &pts)
+            && matches!(o.status, Status::Converged { .. })
+        {
+            assert!(!o.poor.is_empty(), "{:?} {:?}", o.params, o.std_errors);
+        }
     }
 }

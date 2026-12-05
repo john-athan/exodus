@@ -1,6 +1,7 @@
-//! The companion file that keeps a project's pane layout: `<file name>.ordinate-layout` next
-//! to the project. Plain text, versioned; the format is described in
-//! `docs/layout-file.md`. Pure: printing and parsing only, no file system.
+//! The companion file that keeps a project's pane layout, one arrangement per folder:
+//! `<file name>.ordinate-layout` next to the project. Plain text, versioned; the format is
+//! described in `docs/layout-file.md`. Version 2 is written; version 1 (one arrangement for the
+//! whole project) is still read. Pure: printing and parsing only, no file system.
 //!
 //! Windows are named, not numbered, so the file still means the same after the project gained
 //! or lost a window; a name the project no longer has is left out when the layout is applied.
@@ -9,7 +10,7 @@ use crate::split::{Dir, Node, Pane, PaneId, Workspace};
 use std::collections::BTreeMap;
 
 pub const MAGIC: &str = "ordinate-layout";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SavedNode {
@@ -25,15 +26,28 @@ pub enum SavedNode {
     },
 }
 
+/// One folder's arrangement: its split tree, focus and maximized pane.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Saved {
+pub struct FolderLayout {
     pub root: SavedNode,
     /// Index of the focused pane in tree order (first leaf is 0).
     pub focus: usize,
     /// Index of the maximized pane in tree order, if one is.
     pub maximized: Option<usize>,
+}
+
+/// A folder by the names of the folders leading to it from the root; empty is the root.
+pub type FolderPath = Vec<String>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    /// The folder shown. `None` in a version 1 file: the folder the project opens in.
+    pub active: Option<FolderPath>,
     /// Graphs whose X axes are linked, by name.
     pub linked_x: Vec<String>,
+    /// The folders' arrangements. A version 1 file has one, for no folder in particular
+    /// (`None`): it is the arrangement of the folder the project opens in.
+    pub folders: Vec<(Option<FolderPath>, FolderLayout)>,
 }
 
 /// A name on one line: newlines and backslashes escaped, so any window name round-trips.
@@ -48,6 +62,52 @@ fn escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// A folder path: `/` for the root, else `/` before each name, a `/` inside a name as `\\/`.
+fn path_text(p: &[String]) -> String {
+    if p.is_empty() {
+        return "/".into();
+    }
+    p.iter()
+        .map(|n| format!("/{}", escape(n).replace('/', "\\/")))
+        .collect()
+}
+
+fn parse_path(s: &str, line: usize) -> Result<FolderPath, String> {
+    let s = s.trim();
+    let Some(rest) = s.strip_prefix('/') else {
+        return Err(format!("line {line}: folder {s:?} does not start with /"));
+    };
+    if rest.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut it = rest.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '/' => out.push(std::mem::take(&mut cur)),
+            '\\' => match it.next() {
+                Some('/') => cur.push('/'),
+                Some('\\') => cur.push('\\'),
+                Some('n') => cur.push('\n'),
+                Some('r') => cur.push('\r'),
+                other => {
+                    return Err(format!(
+                        "line {line}: unknown escape \\{}",
+                        other.unwrap_or(' ')
+                    ));
+                }
+            },
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    if out.iter().any(|n| n.is_empty()) {
+        return Err(format!("line {line}: folder {s:?} has an empty name"));
+    }
+    Ok(out)
 }
 
 fn unescape(s: &str, line: usize) -> Result<String, String> {
@@ -99,16 +159,27 @@ fn print_node(n: &SavedNode, depth: usize, out: &mut String) {
     }
 }
 
+/// The file text, always in the current version. Folders without a path (from a version 1
+/// file) are written as the root.
 pub fn print(s: &Saved) -> String {
     let mut out = format!("{MAGIC} {VERSION}\n");
-    out.push_str(&format!("focus {}\n", s.focus));
-    if let Some(m) = s.maximized {
-        out.push_str(&format!("maximized {m}\n"));
+    if let Some(a) = &s.active {
+        out.push_str(&format!("active {}\n", path_text(a)));
     }
     for l in &s.linked_x {
         out.push_str(&format!("link-x {}\n", escape(l)));
     }
-    print_node(&s.root, 0, &mut out);
+    for (path, f) in &s.folders {
+        out.push_str(&format!(
+            "folder {}\n",
+            path_text(path.as_deref().unwrap_or_default())
+        ));
+        out.push_str(&format!("  focus {}\n", f.focus));
+        if let Some(m) = f.maximized {
+            out.push_str(&format!("  maximized {m}\n"));
+        }
+        print_node(&f.root, 1, &mut out);
+    }
     out
 }
 
@@ -196,8 +267,91 @@ fn leaves(n: &SavedNode) -> usize {
     }
 }
 
-/// Reads a layout file. Any deviation from the format is an error that says where; the caller
-/// ignores the file then and keeps its default layout.
+/// A tree with its focus and maximized pane, checked against each other.
+fn layout(root: SavedNode, focus: usize, maximized: Option<usize>) -> Result<FolderLayout, String> {
+    let count = leaves(&root);
+    if focus >= count || maximized.is_some_and(|m| m >= count) {
+        return Err(format!(
+            "focus or maximized names a pane past the {count} there are"
+        ));
+    }
+    Ok(FolderLayout {
+        root,
+        focus,
+        maximized,
+    })
+}
+
+/// Header lines before a tree: `focus`, `maximized`, and in version 1 also `link-x`.
+fn parse_head(
+    ls: &mut Lines<'_>,
+    linked_x: Option<&mut Vec<String>>,
+) -> Result<(usize, Option<usize>), String> {
+    let (mut focus, mut maximized) = (0usize, None);
+    let mut linked_x = linked_x;
+    while let Some((n, l)) = ls.peek() {
+        let (w, rest) = word(l);
+        match (w, linked_x.as_deref_mut()) {
+            ("focus", _) => focus = index(rest, n, "focus")?,
+            ("maximized", _) => maximized = Some(index(rest, n, "maximized")?),
+            ("link-x", Some(v)) => v.push(unescape(rest, n)?),
+            _ => break,
+        }
+        ls.next();
+    }
+    Ok((focus, maximized))
+}
+
+/// Version 1: `focus`, `maximized` and `link-x` lines, then one tree.
+fn parse_v1(ls: &mut Lines<'_>) -> Result<Saved, String> {
+    let mut linked_x = Vec::new();
+    let (focus, maximized) = parse_head(ls, Some(&mut linked_x))?;
+    let root = parse_node(ls, 0)?;
+    Ok(Saved {
+        active: None,
+        linked_x,
+        folders: vec![(None, layout(root, focus, maximized)?)],
+    })
+}
+
+/// Version 2: `active` and `link-x` lines, then one `folder` block per folder.
+fn parse_v2(ls: &mut Lines<'_>) -> Result<Saved, String> {
+    let (mut active, mut linked_x) = (None, Vec::new());
+    while let Some((n, l)) = ls.peek() {
+        let (w, rest) = word(l);
+        match w {
+            "active" => active = Some(parse_path(rest, n)?),
+            "link-x" => linked_x.push(unescape(rest, n)?),
+            _ => break,
+        }
+        ls.next();
+    }
+    let mut folders: Vec<(Option<FolderPath>, FolderLayout)> = Vec::new();
+    while let Some((n, l)) = ls.next() {
+        let (w, rest) = word(l);
+        if w != "folder" {
+            return Err(format!("line {n}: expected folder, found {w:?}"));
+        }
+        let path = parse_path(rest, n)?;
+        if folders.iter().any(|(p, _)| p.as_ref() == Some(&path)) {
+            return Err(format!("line {n}: folder {} comes twice", path_text(&path)));
+        }
+        let (focus, maximized) = parse_head(ls, None)?;
+        let root = parse_node(ls, 0)?;
+        folders.push((Some(path), layout(root, focus, maximized)?));
+    }
+    if folders.is_empty() {
+        return Err("the file names no folder".into());
+    }
+    Ok(Saved {
+        active,
+        linked_x,
+        folders,
+    })
+}
+
+/// Reads a layout file of version 1 or 2. Any deviation from the format is an error that says
+/// where; the caller ignores the file then and keeps its default layout.
 pub fn parse(text: &str) -> Result<Saved, String> {
     let lines: Vec<(usize, &str)> = text
         .lines()
@@ -211,39 +365,19 @@ pub fn parse(text: &str) -> Result<Saved, String> {
     if magic != MAGIC {
         return Err(format!("not a layout file (first line {head:?})"));
     }
-    let ver = ver.trim();
-    if ver != VERSION.to_string() {
-        return Err(format!(
-            "unknown layout version {ver:?} (this ordinate reads {VERSION})"
-        ));
-    }
-    let (mut focus, mut maximized, mut linked_x) = (0usize, None, Vec::new());
-    while let Some((n, l)) = ls.peek() {
-        let (w, rest) = word(l);
-        match w {
-            "focus" => focus = index(rest, n, "focus")?,
-            "maximized" => maximized = Some(index(rest, n, "maximized")?),
-            "link-x" => linked_x.push(unescape(rest, n)?),
-            _ => break,
+    let saved = match ver.trim() {
+        "1" => parse_v1(&mut ls)?,
+        "2" => parse_v2(&mut ls)?,
+        v => {
+            return Err(format!(
+                "unknown layout version {v:?} (this ordinate reads 1 and {VERSION})"
+            ));
         }
-        ls.next();
-    }
-    let root = parse_node(&mut ls, 0)?;
+    };
     if let Some((n, l)) = ls.next() {
         return Err(format!("line {n}: unexpected {l:?} after the layout"));
     }
-    let count = leaves(&root);
-    if focus >= count || maximized.is_some_and(|m| m >= count) {
-        return Err(format!(
-            "focus or maximized names a pane past the {count} there are"
-        ));
-    }
-    Ok(Saved {
-        root,
-        focus,
-        maximized,
-        linked_x,
-    })
+    Ok(saved)
 }
 
 fn save_node(n: &Node, ws: &Workspace, name_of: &dyn Fn(usize) -> Option<String>) -> SavedNode {
@@ -273,29 +407,41 @@ fn save_node(n: &Node, ws: &Workspace, name_of: &dyn Fn(usize) -> Option<String>
     }
 }
 
-/// The layout of `ws` with windows named by `name_of` (tree row to window name).
-pub fn save(
-    ws: &Workspace,
-    linked_x: &[usize],
-    name_of: &dyn Fn(usize) -> Option<String>,
-) -> Saved {
+/// One folder's arrangement as `ws` has it, windows named by `name_of` (tree row to name).
+pub fn save_folder(ws: &Workspace, name_of: &dyn Fn(usize) -> Option<String>) -> FolderLayout {
     let order = ws.leaves();
     let pos = |id: PaneId| order.iter().position(|&p| p == id);
-    Saved {
+    FolderLayout {
         root: save_node(&ws.root, ws, name_of),
         focus: pos(ws.focus).unwrap_or(0),
         maximized: ws.maximized.and_then(pos),
-        linked_x: linked_x.iter().filter_map(|&g| name_of(g)).collect(),
     }
 }
 
-/// A saved layout made into a workspace again, windows found by `row_of` (window name to tree
-/// row). Names it cannot find are left out and returned. A pane left without tabs stays, so
-/// the split looks as it was saved.
+/// The whole file: the folder shown, the linked graphs and each folder's workspace.
+pub fn save(
+    active: FolderPath,
+    folders: &[(FolderPath, &Workspace)],
+    linked_x: &[usize],
+    name_of: &dyn Fn(usize) -> Option<String>,
+) -> Saved {
+    Saved {
+        active: Some(active),
+        linked_x: linked_x.iter().filter_map(|&g| name_of(g)).collect(),
+        folders: folders
+            .iter()
+            .map(|(p, ws)| (Some(p.clone()), save_folder(ws, name_of)))
+            .collect(),
+    }
+}
+
+/// A saved arrangement made into a workspace again, windows found by `row_of` (window name to
+/// tree row). Names it cannot find are left out and returned. A pane left without tabs stays,
+/// so the split looks as it was saved.
 pub fn restore(
-    s: &Saved,
+    s: &FolderLayout,
     row_of: &dyn Fn(&str) -> Option<usize>,
-) -> Option<(Workspace, Vec<usize>, Vec<String>)> {
+) -> Option<(Workspace, Vec<String>)> {
     fn go(
         n: &SavedNode,
         row_of: &dyn Fn(&str) -> Option<usize>,
@@ -346,14 +492,7 @@ pub fn restore(
     // Leaves are numbered in tree order from 1, so a tree position is an id less one.
     let id = |i: usize| i as PaneId + 1;
     let ws = Workspace::restore(root, panes, id(s.focus), s.maximized.map(id))?;
-    let mut linked = Vec::new();
-    for name in &s.linked_x {
-        match row_of(name) {
-            Some(r) => linked.push(r),
-            None => missing.push(name.clone()),
-        }
-    }
-    Some((ws, linked, missing))
+    Some((ws, missing))
 }
 
 #[cfg(test)]
@@ -368,22 +507,50 @@ mod tests {
         }
     }
 
+    fn path(p: &[&str]) -> Option<FolderPath> {
+        Some(p.iter().map(|s| s.to_string()).collect())
+    }
+
     fn sample() -> Saved {
         Saved {
-            root: SavedNode::Split {
-                dir: Dir::Row,
-                ratio: 0.37,
-                a: Box::new(pane(&["Graph1", "Book1"], 1)),
-                b: Box::new(SavedNode::Split {
-                    dir: Dir::Column,
-                    ratio: 0.5,
-                    a: Box::new(pane(&["Decay fit \\ two\nlines"], 0)),
-                    b: Box::new(pane(&[], 0)),
-                }),
-            },
-            focus: 2,
-            maximized: Some(1),
+            active: path(&["Figures"]),
             linked_x: vec!["Graph1".into(), "Decay fit".into()],
+            folders: vec![
+                (
+                    path(&[]),
+                    FolderLayout {
+                        root: pane(&["Book1"], 0),
+                        focus: 0,
+                        maximized: None,
+                    },
+                ),
+                (
+                    path(&["Figures"]),
+                    FolderLayout {
+                        root: SavedNode::Split {
+                            dir: Dir::Row,
+                            ratio: 0.37,
+                            a: Box::new(pane(&["Graph1", "Book1"], 1)),
+                            b: Box::new(SavedNode::Split {
+                                dir: Dir::Column,
+                                ratio: 0.5,
+                                a: Box::new(pane(&["Decay fit \\ two\nlines"], 0)),
+                                b: Box::new(pane(&[], 0)),
+                            }),
+                        },
+                        focus: 2,
+                        maximized: Some(1),
+                    },
+                ),
+                (
+                    path(&["Raw", "a/b \\ c"]),
+                    FolderLayout {
+                        root: pane(&["Book2"], 0),
+                        focus: 0,
+                        maximized: None,
+                    },
+                ),
+            ],
         }
     }
 
@@ -391,11 +558,11 @@ mod tests {
     fn print_then_parse_gives_the_same_layout() {
         let s = sample();
         let text = print(&s);
-        assert!(text.starts_with("ordinate-layout 1\n"));
+        assert!(text.starts_with("ordinate-layout 2\n"));
         assert_eq!(parse(&text).unwrap(), s);
         // Ratios survive exactly.
         let mut odd = sample();
-        if let SavedNode::Split { ratio, .. } = &mut odd.root {
+        if let SavedNode::Split { ratio, .. } = &mut odd.folders[1].1.root {
             *ratio = 1.0 / 3.0;
         }
         assert_eq!(parse(&print(&odd)).unwrap(), odd);
@@ -404,8 +571,30 @@ mod tests {
     #[test]
     fn the_printed_form_is_readable() {
         let text = print(&sample());
-        assert!(text.contains("row 0.37\n  pane 1\n    tab Graph1\n    tab Book1\n"));
+        assert!(text.contains("active /Figures\n"), "{text}");
         assert!(text.contains("link-x Decay fit\n"));
+        assert!(text.contains("folder /\n  focus 0\n  pane 0\n    tab Book1\n"));
+        assert!(text.contains(
+            "folder /Figures\n  focus 2\n  maximized 1\n  row 0.37\n    pane 1\n      tab Graph1\n"
+        ));
+        assert!(text.contains("folder /Raw/a\\/b \\\\ c\n"), "{text}");
+    }
+
+    #[test]
+    fn a_version_1_file_is_still_read_as_the_opening_folder() {
+        let v1 = "ordinate-layout 1\nfocus 1\nmaximized 0\nlink-x Graph1\nrow 0.25\n  pane 0\n    tab Graph1\n  pane 0\n    tab Book1\n";
+        let s = parse(v1).unwrap();
+        assert_eq!(s.active, None);
+        assert_eq!(s.linked_x, vec!["Graph1".to_string()]);
+        assert_eq!(s.folders.len(), 1);
+        let (p, f) = &s.folders[0];
+        assert_eq!(*p, None);
+        assert_eq!((f.focus, f.maximized), (1, Some(0)));
+        // Header lines in any order, as version 1 allowed.
+        let swapped = "ordinate-layout 1\nlink-x Graph1\nmaximized 0\nfocus 1\nrow 0.25\n  pane 0\n    tab Graph1\n  pane 0\n    tab Book1\n";
+        assert_eq!(parse(swapped).unwrap(), s);
+        // Written again, it is version 2 with the arrangement under the root.
+        assert!(print(&s).starts_with("ordinate-layout 2\nlink-x Graph1\nfolder /\n"));
     }
 
     #[test]
@@ -419,10 +608,17 @@ mod tests {
         ws.split(right, Edge::Bottom, 3);
         ws.set_ratio(&[], 0.3);
         ws.focus = right;
-        let saved = save(&ws, &[0, 1], &name_of);
-        let text = print(&saved);
-        let (back, linked, missing) = restore(&parse(&text).unwrap(), &row_of).unwrap();
-        assert_eq!(linked, vec![0, 1]);
+        let other = Workspace::new(Some(3));
+        let saved = save(
+            vec!["A".into()],
+            &[(vec!["A".into()], &ws), (vec![], &other)],
+            &[0, 1],
+            &name_of,
+        );
+        let back = parse(&print(&saved)).unwrap();
+        assert_eq!(back, saved);
+        assert_eq!(back.linked_x, vec!["Graph1".to_string(), "Graph2".into()]);
+        let (ws2, missing) = restore(&back.folders[0].1, &row_of).unwrap();
         assert!(missing.is_empty());
         let area = ordinate_scene::Rect {
             x: 0.0,
@@ -431,20 +627,21 @@ mod tests {
             height: 800.0,
         };
         let rects = |w: &Workspace| w.layout(area).0.iter().map(|p| p.1).collect::<Vec<_>>();
-        assert_eq!(rects(&back), rects(&ws));
+        assert_eq!(rects(&ws2), rects(&ws));
         let tabs = |w: &Workspace| {
             w.leaves()
                 .iter()
                 .map(|id| (w.panes[id].tabs.clone(), w.panes[id].active))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(tabs(&back), tabs(&ws));
-        assert_eq!(back.focused().tabs, vec![1]);
+        assert_eq!(tabs(&ws2), tabs(&ws));
+        assert_eq!(ws2.focused().tabs, vec![1]);
+        let (o2, _) = restore(&back.folders[1].1, &row_of).unwrap();
+        assert_eq!(tabs(&o2), tabs(&other));
         // A window the project lost is left out and named.
         let fewer = |n: &str| (n != "Graph2").then(|| row_of(n)).flatten();
-        let (_, linked, missing) = restore(&saved, &fewer).unwrap();
-        assert_eq!(linked, vec![0]);
-        assert_eq!(missing, vec!["Graph2".to_string(), "Graph2".to_string()]);
+        let (_, missing) = restore(&back.folders[0].1, &fewer).unwrap();
+        assert_eq!(missing, vec!["Graph2".to_string()]);
     }
 
     #[test]
@@ -453,16 +650,38 @@ mod tests {
         assert!(parse("something else 1\npane 0\n").is_err());
         let v = parse("ordinate-layout 7\npane 0\n").unwrap_err();
         assert!(v.contains("unknown layout version"), "{v}");
-        assert!(parse("ordinate-layout 1\nrow 0.5\npane 0\n").is_err());
-        assert!(parse("ordinate-layout 1\nrow 1.5\npane 0\npane 0\n").is_err());
-        assert!(parse("ordinate-layout 1\npane 0\npane 0\n").is_err());
-        assert!(parse("ordinate-layout 1\nfocus 3\npane 0\n").is_err());
-        assert!(parse("ordinate-layout 1\npane x\n").is_err());
-        assert!(parse("ordinate-layout 1\npane 0\n  tab a\\q\n").is_err());
+        for v1 in [
+            "ordinate-layout 1\nrow 0.5\npane 0\n",
+            "ordinate-layout 1\nrow 1.5\npane 0\npane 0\n",
+            "ordinate-layout 1\npane 0\npane 0\n",
+            "ordinate-layout 1\nfocus 3\npane 0\n",
+            "ordinate-layout 1\npane x\n",
+            "ordinate-layout 1\npane 0\n  tab a\\q\n",
+            "ordinate-layout 1\nfolder /\npane 0\n",
+        ] {
+            assert!(parse(v1).is_err(), "{v1}");
+        }
         let deep = format!("ordinate-layout 1\n{}", "row 0.5\n".repeat(100));
         assert!(parse(&deep).is_err());
+        for v2 in [
+            // No folder at all, a tree outside a folder, a folder twice, bad paths.
+            "ordinate-layout 2\n",
+            "ordinate-layout 2\npane 0\n",
+            "ordinate-layout 2\nfolder /\npane 0\nfolder /\npane 0\n",
+            "ordinate-layout 2\nfolder Raw\npane 0\n",
+            "ordinate-layout 2\nfolder /Raw//x\npane 0\n",
+            "ordinate-layout 2\nfolder /Raw\\q\npane 0\n",
+            "ordinate-layout 2\nactive Raw\nfolder /\npane 0\n",
+            "ordinate-layout 2\nfolder /\nfocus 1\npane 0\n",
+            "ordinate-layout 2\nfolder /\n",
+            "ordinate-layout 2\nfolder /\npane 0\nlink-x Graph1\n",
+        ] {
+            assert!(parse(v2).is_err(), "{v2}");
+        }
         // Comments and blank lines are fine.
         let ok = parse("# saved by hand\nordinate-layout 1\n\npane 0\n  tab Graph1\n").unwrap();
-        assert_eq!(ok.root, pane(&["Graph1"], 0));
+        assert_eq!(ok.folders[0].1.root, pane(&["Graph1"], 0));
+        let ok = parse("ordinate-layout 2\n# x\nfolder /\n\n  pane 0\n").unwrap();
+        assert_eq!(ok.folders[0].0, path(&[]));
     }
 }

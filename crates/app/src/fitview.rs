@@ -476,6 +476,7 @@ impl Viewer {
             Ok(o) if o.status.warns() => {
                 Some((o.status.explain(fitting::settings().max_iterations), true))
             }
+            Ok(o) if !o.poor.is_empty() => Some((format!("{}.", o.poor[0]), true)),
             Ok(o) => o.errors_absent.clone().map(|e| (e, false)),
         }
     }
@@ -890,7 +891,7 @@ impl Viewer {
 
         // The badge: the status, and never more than it is.
         let badge = match (rec, o) {
-            (Some(_), Some(o)) => Some((o.status.badge(), o.status.warns())),
+            (Some(_), Some(o)) => Some((o.badge(), o.warns())),
             (Some(_), None) => Some(("Not fitted".to_string(), true)),
             _ => None,
         };
@@ -1235,7 +1236,11 @@ impl Viewer {
         let label = |k: usize| param_label(&names[k].0, names[k].1, None);
         match h {
             FitHover::Badge => {
-                note_lines(&o.status.explain(fitting::settings().max_iterations), 300.0)
+                let mut t = o.status.explain(fitting::settings().max_iterations);
+                if !o.poor.is_empty() {
+                    t = format!("{} {}", fitting::POOR_RULE, t);
+                }
+                note_lines(&t, 300.0)
             }
             FitHover::Param(k) if !o.status.usable() => vec![format!(
                 "{} started at {}: not a result",
@@ -1410,7 +1415,7 @@ impl Viewer {
         let title = format!("{} fit", rec.spec.model.name());
         p.text(x, y + 10.0, &title, 15.0, true, th.text, HAlign::Left);
         let badge = match &rec.result {
-            Ok(o) => Some((o.status.badge(), o.status.warns())),
+            Ok(o) => Some((o.badge(), o.warns())),
             Err(_) => Some(("Not fitted".to_string(), true)),
         };
         if let Some((text, warn)) = badge {
@@ -1465,6 +1470,12 @@ impl Viewer {
         for l in note_lines(&explain, w) {
             p.text(x, y, &l, 11.0, false, col, HAlign::Left);
             y += NOTE_LINE;
+        }
+        for reason in &o.poor {
+            for l in note_lines(&format!("{reason}."), w) {
+                p.text(x, y, &l, 11.0, false, th.warn, HAlign::Left);
+                y += NOTE_LINE;
+            }
         }
         y += 10.0;
 

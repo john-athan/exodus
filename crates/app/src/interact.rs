@@ -780,7 +780,7 @@ impl Viewer {
 
     // -- the layout file ---------------------------------------------------------------------
 
-    fn window_name(&self, row: usize) -> Option<String> {
+    pub fn window_name(&self, row: usize) -> Option<String> {
         Some(match self.window(row)? {
             Window::Workbook(b) => b.name.clone(),
             Window::Matrix(m) => m.name.clone(),
@@ -789,9 +789,16 @@ impl Viewer {
         })
     }
 
+    /// The layout file's text: the folder shown, and every visited folder's workspace.
     pub fn layout_text(&self) -> String {
         let linked: Vec<usize> = self.linked_x.iter().copied().collect();
-        let saved = layoutfile::save(&self.ws, &linked, &|r| self.window_name(r));
+        let folders: Vec<(layoutfile::FolderPath, &crate::split::Workspace)> = self
+            .workspaces()
+            .into_iter()
+            .filter_map(|(f, ws)| Some((self.folder_names(&f)?, ws)))
+            .collect();
+        let active = self.folder_names(&self.folder).unwrap_or_default();
+        let saved = layoutfile::save(active, &folders, &linked, &|r| self.window_name(r));
         layoutfile::print(&saved)
     }
 
@@ -843,21 +850,74 @@ impl Viewer {
             (0..self.rows.len())
                 .find(|&r| self.rows[r].is_window && self.window_name(r).as_deref() == Some(name))
         };
-        match layoutfile::restore(&saved, &row_of) {
-            None => self.layout_warning("its panes do not form one layout".into()),
-            Some((ws, linked, missing)) => {
-                self.ws = ws;
-                self.linked_x = linked.into_iter().collect();
-                self.saved_layout = self.layout_text();
-                if !missing.is_empty() {
-                    let mut m = missing;
-                    m.dedup();
-                    self.status_note = Some(format!(
-                        "Layout: {} no longer in the project, left out",
-                        m.join(", ")
-                    ));
+        // Every folder first, so a file that cannot be used changes nothing.
+        let mut missing = Vec::new();
+        let mut restored = std::collections::BTreeMap::new();
+        for (path, fl) in &saved.folders {
+            // A version 1 file holds the arrangement of the folder the project opens in.
+            let folder = match path {
+                None => Some(self.folder.clone()),
+                Some(names) => self.folder_by_names(names),
+            };
+            let Some(folder) = folder else {
+                missing.push(format!(
+                    "folder {}",
+                    path.as_deref().unwrap_or_default().join("/")
+                ));
+                continue;
+            };
+            match layoutfile::restore(fl, &row_of) {
+                None => {
+                    self.layout_warning("its panes do not form one layout".into());
+                    return;
+                }
+                Some((ws, gone)) => {
+                    missing.extend(gone);
+                    restored.insert(folder, ws);
                 }
             }
+        }
+        let mut linked = Vec::new();
+        for name in &saved.linked_x {
+            match row_of(name) {
+                Some(r) => linked.push(r),
+                None => missing.push(name.clone()),
+            }
+        }
+        let active = match &saved.active {
+            None => self.folder.clone(),
+            Some(names) => self.folder_by_names(names).unwrap_or_else(|| {
+                missing.push(format!("folder {}", names.join("/")));
+                self.folder.clone()
+            }),
+        };
+        self.ws = restored
+            .remove(&active)
+            .unwrap_or_else(|| self.arrange_folder(&active));
+        self.folder = active;
+        self.zooms.clear();
+        self.scroll.clear();
+        self.report_scroll.clear();
+        self.shelved = restored
+            .into_iter()
+            .map(|(f, ws)| {
+                let shelf = crate::folderview::Shelf {
+                    ws,
+                    zooms: Default::default(),
+                    scroll: Default::default(),
+                    report_scroll: Default::default(),
+                };
+                (f, shelf)
+            })
+            .collect();
+        self.linked_x = linked.into_iter().collect();
+        self.saved_layout = self.layout_text();
+        if !missing.is_empty() {
+            missing.dedup();
+            self.status_note = Some(format!(
+                "Layout: {} no longer in the project, left out",
+                missing.join(", ")
+            ));
         }
     }
 

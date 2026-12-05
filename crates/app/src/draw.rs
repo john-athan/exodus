@@ -166,14 +166,25 @@ impl Viewer {
             }
         }
         let n = self.ws.panes.len();
+        // The folder on show, unless it is the root (the project itself).
+        let folder = self
+            .folder_names(&self.folder)
+            .and_then(|v| v.last().cloned())
+            .map(|f| format!("  \u{b7}  {f}"))
+            .unwrap_or_default();
         let sub = if n > 1 {
-            format!("  \u{b7}  {} views", n)
+            format!("{folder}  \u{b7}  {} views", n)
         } else {
             self.ws
                 .focused()
                 .current()
-                .map(|t| format!("  \u{b7}  {}", tab_label(&self.project, &self.rows[t])))
-                .unwrap_or_default()
+                .map(|t| {
+                    format!(
+                        "{folder}  \u{b7}  {}",
+                        tab_label(&self.project, &self.rows[t])
+                    )
+                })
+                .unwrap_or(folder)
         };
         p.runs(
             a.x + a.width / 2.0,
@@ -288,13 +299,18 @@ impl Viewer {
         let max = (layout::tree_content_h(vis.len()) - a.height).max(0.0);
         self.tree_scroll = self.tree_scroll.clamp(0.0, max);
         p.clip(a);
+        // The PROJECT heading stands for the root folder, marked like a folder when shown.
+        let root_on = self.folder.is_empty();
+        if root_on {
+            folder_mark(p, layout::tree_header(a, self.tree_scroll));
+        }
         p.text(
             a.x + layout::TREE_PAD + 8.0,
             a.y + 22.0 - self.tree_scroll,
             "PROJECT",
             11.0,
             true,
-            th.muted,
+            if root_on { th.accent } else { th.muted },
             HAlign::Left,
         );
         let current = self.ws.focused().current();
@@ -315,17 +331,31 @@ impl Viewer {
             let row = &self.rows[i];
             let active = current == Some(i);
             let hovered = self.hover == Hover::Tree(i);
+            // The folder on show: a tint, a bar at its edge, its name in the accent.
+            let shown = row.kind == Kind::Folder && row.path == self.folder;
             if active {
                 p.round(rr, 6.0, Some(th.accent), None);
+            } else if shown {
+                folder_mark(p, rr);
             } else if hovered {
                 p.round(rr, 6.0, Some(with_alpha(th.text, 0.06)), None);
             }
-            let depth = row.depth.saturating_sub(1) as f64;
-            let gx = rr.x + 8.0 + depth * layout::TREE_INDENT;
             let cy = rr.y + rr.height / 2.0;
-            let fg = if active { th.on_accent } else { th.text };
-            let glyph_fg = if active { th.on_accent } else { th.muted };
-            let glyph = r(gx, cy - 9.0, 18.0, 18.0);
+            let fg = if active {
+                th.on_accent
+            } else if shown {
+                th.accent
+            } else {
+                th.text
+            };
+            let glyph_fg = if active {
+                th.on_accent
+            } else if shown {
+                th.accent
+            } else {
+                th.muted
+            };
+            let glyph = layout::tree_glyph(rr, row.depth.saturating_sub(1));
             if row.kind == Kind::Folder {
                 let c = Point {
                     x: glyph.x + 9.0,
@@ -404,7 +434,7 @@ impl Viewer {
                 Some(Window::Note(n)) => (n.name.clone(), String::new()),
                 None => (row.text.clone(), String::new()),
             };
-            let name_run = p.fit_run(sans(&name, 13.0, active, fg), max_w);
+            let name_run = p.fit_run(sans(&name, 13.0, active || shown, fg), max_w);
             let nw = p.width(&name_run);
             let mut runs = vec![name_run];
             if !label.trim().is_empty() && label.trim() != name.trim() && nw + 24.0 < max_w {
@@ -1548,6 +1578,18 @@ impl Viewer {
         }
         p.unclip();
     }
+}
+
+/// The mark of the folder on show: a faint accent tint and a short accent bar at the left.
+fn folder_mark(p: &mut Painter<'_>, row: Rect) {
+    let th = p.th;
+    p.round(row, 6.0, Some(with_alpha(th.accent, 0.12)), None);
+    p.round(
+        r(row.x + 1.0, row.y + 6.0, 3.0, row.height - 12.0),
+        1.5,
+        Some(th.accent),
+        None,
+    );
 }
 
 fn blend(base: Color, over: Color) -> Color {

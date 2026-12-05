@@ -220,8 +220,14 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // ORDINATE_UI_ONLY=fit renders only the fit states.
     let only_fit = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "fit");
+    // ORDINATE_UI_ONLY=folders renders only the folder states.
+    let only_folders = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "folders");
     for dark in [false, true] {
         let tone = if dark { "dark" } else { "light" };
+        if only_folders {
+            folder_states(file, dir, dark, tone)?;
+            continue;
+        }
         // 8. Fitting from the graph: card, curve, residuals, report, refits, undo.
         fit_states(file, dir, dark, tone)?;
         if only_fit {
@@ -344,6 +350,9 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
         linked_states(file, dir, dark, tone, &graphs)?;
         // 7. A saved layout read back, and a broken one ignored.
         layout_states(file, dir, dark, tone)?;
+
+        // 9. Folders as workspaces: switch, switch back, a window of another folder.
+        folder_states(file, dir, dark, tone)?;
 
         // 4. A workbook on its own, inspector on.
         if let Some(&b) = books.first() {
@@ -534,6 +543,129 @@ fn layout_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     Ok(())
 }
 
+/// A point on the tree row of folder `f` away from its disclosure triangle (the heading for
+/// the root).
+fn folder_point(v: &Viewer, f: &[usize]) -> Option<Point> {
+    let tree = v.chrome().tree;
+    if f.is_empty() {
+        return Some(mid(crate::layout::tree_header(tree, v.tree_scroll)));
+    }
+    let row = v.folder_row(f)?;
+    let k = v.visible_rows().iter().position(|&i| i == row)?;
+    let r = crate::layout::tree_row(tree, k, v.tree_scroll);
+    Some(Point {
+        x: r.x + r.width - 30.0,
+        y: r.y + r.height / 2.0,
+    })
+}
+
+fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    let mut v = fresh(file, dark)?;
+    let start = v.folder.clone();
+    let windows_of = |v: &Viewer, f: &[usize]| -> Vec<usize> {
+        (0..v.rows.len())
+            .filter(|&r| v.rows[r].is_window && v.folder_of(r).as_deref() == Some(f))
+            .collect()
+    };
+    let others: Vec<Vec<usize>> = (0..v.rows.len())
+        .filter(|&r| v.rows[r].kind == Kind::Folder)
+        .filter_map(|r| v.folder_of(r))
+        .filter(|f| *f != start && !windows_of(&v, f).is_empty())
+        .collect();
+    let Some(other) = others
+        .iter()
+        .find(|f| {
+            windows_of(&v, f)
+                .iter()
+                .any(|&r| v.rows[r].kind == Kind::Graph)
+        })
+        .or(others.first())
+        .cloned()
+    else {
+        eprintln!("{file} has no second folder with windows: no folder states");
+        return Ok(());
+    };
+    // The opening folder as Origin left it (`folders::arrange`).
+    save(&mut v, dir, &format!("49-folder-placed-{tone}"))?;
+    // The opening folder rearranged: split, a second window beside, the left figure zoomed.
+    key(&mut v, KEY_BACKSLASH, cmd());
+    let shown = v.ws.focused().current();
+    if let Some(&w) = windows_of(&v, &start).iter().find(|&&r| Some(r) != shown)
+        && let Some(p) = tree_point(&v, w)
+    {
+        click(&mut v, p);
+    }
+    let views = v.pane_views();
+    if let Some(left) = views.first() {
+        let at = mid(left.parts.body);
+        click(&mut v, at);
+        v.handle(Event::Scroll {
+            pos: at,
+            dx: 0.0,
+            dy: 50.0,
+            precise: true,
+            mods: cmd(),
+        });
+    }
+    save(&mut v, dir, &format!("50-folder-arranged-{tone}"))?;
+    let before = (v.ws.clone(), v.zooms.clone());
+    // Another folder: its own arrangement, the first one's windows gone from view.
+    if let Some(p) = folder_point(&v, &other) {
+        click(&mut v, p);
+    }
+    eprintln!("switched to folder {:?}: {}", other, v.folder == other);
+    save(&mut v, dir, &format!("51-folder-switched-{tone}"))?;
+    // Back: exactly as left.
+    if let Some(p) = folder_point(&v, &start) {
+        click(&mut v, p);
+    }
+    eprintln!(
+        "back in folder {:?}, restored exactly: {}",
+        start,
+        v.folder == start && (v.ws.clone(), v.zooms.clone()) == before
+    );
+    save(&mut v, dir, &format!("52-folder-back-{tone}"))?;
+    // A window of the other folder, Cmd-clicked: a tab here, the folder stays.
+    if let Some(&w) = windows_of(&v, &other).first()
+        && let Some(p) = tree_point(&v, w)
+    {
+        down(&mut v, p, cmd(), 1);
+        up(&mut v, p);
+    }
+    eprintln!(
+        "foreign window as a tab, folder kept: {}",
+        v.folder == start
+    );
+    save(&mut v, dir, &format!("53-folder-foreign-tab-{tone}"))?;
+    // The triangle still only folds.
+    if let Some(row) = v.folder_row(&other)
+        && let Some(k) = v.visible_rows().iter().position(|&i| i == row)
+    {
+        let r = crate::layout::tree_row(v.chrome().tree, k, v.tree_scroll);
+        let g = crate::layout::tree_glyph(r, v.rows[row].depth.saturating_sub(1));
+        click(&mut v, mid(g));
+        eprintln!(
+            "triangle folded: {}, folder kept: {}",
+            v.collapsed.contains(&row),
+            v.folder == start
+        );
+        click(&mut v, mid(g));
+    }
+    // Saved and read back by a new window: both folders as they were left.
+    let path = dir.join(format!("folders-{tone}.ordinate-layout"));
+    v.layout_path = Some(path.clone());
+    v.saved_layout.clear();
+    v.persist_layout();
+    let mut back = fresh(file, dark)?;
+    back.read_layout(&path);
+    eprintln!(
+        "reopened from the layout file: same workspace {}",
+        back.folder == start && back.ws == v.ws
+    );
+    save(&mut back, dir, &format!("54-folder-reopened-{tone}"))?;
+    Ok(())
+}
+
 /// Screen centre of the legend entry of plot `plot` of layer 0 in the focused figure.
 fn legend_point(v: &mut Viewer, plot: usize) -> Option<Point> {
     let views = v.pane_views();
@@ -694,7 +826,7 @@ fn fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), Stri
         save(&mut v, dir, &format!("37-typing-start-{tone}"))?;
         key(&mut v, crate::textedit::KEY_RETURN, Modifiers::default());
     }
-    save(&mut v, dir, &format!("38-start-refused-{tone}"))?;
+    save(&mut v, dir, &format!("38-narrow-start-{tone}"))?;
     key(&mut v, crate::view::KEY_Z, cmd());
     save(&mut v, dir, &format!("39-undone-{tone}"))?;
     // A range of points: the card offers to fit only those, then follows the selection.

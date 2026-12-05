@@ -99,6 +99,27 @@ pub fn tree_row(tree: Rect, k: usize, scroll: f64) -> Rect {
     }
 }
 
+/// The PROJECT heading above the rows, which stands for the root folder.
+pub fn tree_header(tree: Rect, scroll: f64) -> Rect {
+    Rect {
+        x: tree.x + TREE_PAD,
+        y: tree.y + 8.0 - scroll,
+        width: tree.width - 2.0 * TREE_PAD,
+        height: TREE_ROW,
+    }
+}
+
+/// The glyph box of a tree row at `depth` (the root's contents are depth 0): a window's kind
+/// letter, a folder's disclosure triangle.
+pub fn tree_glyph(row: Rect, depth: usize) -> Rect {
+    Rect {
+        x: row.x + 8.0 + depth as f64 * TREE_INDENT,
+        y: row.y + (row.height - 18.0) / 2.0,
+        width: 18.0,
+        height: 18.0,
+    }
+}
+
 /// The visible row under `p`, of `n`.
 pub fn tree_hit(tree: Rect, p: Point, scroll: f64, n: usize) -> Option<usize> {
     if !contains(tree, p) || p.y < tree.y + TREE_TOP {
