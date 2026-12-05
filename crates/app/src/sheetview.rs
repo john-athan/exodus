@@ -84,7 +84,7 @@ pub enum MenuCmd {
     InsertRowsBelow,
     DeleteRows,
     Clear,
-    /// Formulas: the seam for the expression engine, not built yet.
+    /// Opens the formula form of the column inspector.
     SetColumnValues,
 }
 
@@ -424,7 +424,7 @@ impl Viewer {
     }
 
     /// The size of the sheet as the keys move over it.
-    fn extent(&self, book_row: usize, sheet: usize) -> Extent {
+    pub(crate) fn extent(&self, book_row: usize, sheet: usize) -> Extent {
         self.worksheet(book_row, sheet)
             .map_or(Extent { rows: 0, cols: 0 }, |ws| Extent {
                 rows: sheetedit::rows(ws),
@@ -606,10 +606,12 @@ impl Viewer {
             items.push(Some(("Delete Column".into(), MenuCmd::DeleteColumns, true)));
             items.push(None);
             items.push(Some(("Clear Column".into(), MenuCmd::Clear, true)));
+            // One column at a time, as its fields in the inspector.
+            let one = self.target().is_some_and(|t| t.block.width() == 1);
             items.push(Some((
                 "Set Column Values...".into(),
                 MenuCmd::SetColumnValues,
-                false,
+                one,
             )));
             items
         } else if let Some(row) = g.row_at(pos, sy) {
@@ -718,7 +720,7 @@ impl Viewer {
             .position(|b| b.is_some_and(|b| layout::contains(b, pos)))
     }
 
-    fn book_name(&self, book_row: usize) -> String {
+    pub(crate) fn book_name(&self, book_row: usize) -> String {
         match self.window(book_row) {
             Some(Window::Workbook(b)) => b.name.clone(),
             _ => String::new(),
@@ -1437,9 +1439,7 @@ impl Viewer {
             MenuCmd::Clear => {
                 self.clear_cells();
             }
-            MenuCmd::SetColumnValues => {
-                self.flash = Some("Set Column Values comes with the formula engine".into());
-            }
+            MenuCmd::SetColumnValues => self.open_set_values(),
         }
     }
 
@@ -1488,6 +1488,10 @@ impl Viewer {
             self.designate(d);
             return true;
         }
+        if self.set_values.is_some() {
+            self.press_form(ins, pos);
+            return true;
+        }
         let ext = self.extent(b, s);
         let block = sel.block(ext.rows, ext.cols);
         if block.width() == 1
@@ -1496,8 +1500,8 @@ impl Viewer {
             self.begin_meta_edit(b, s, block.cols.start, f);
             return true;
         }
-        if layout::contains(panel.set_values, pos) {
-            self.flash = Some("Set Column Values comes with the formula engine".into());
+        if block.width() == 1 && layout::contains(panel.set_values, pos) {
+            self.open_set_values();
             return true;
         }
         false
@@ -1508,6 +1512,9 @@ impl Viewer {
         let (_, _, sel) = self.cells_sel()?;
         if sel.shape != Shape::Columns {
             return None;
+        }
+        if let Some(f) = self.form_rects(ins) {
+            return f.slot_at(pos).map(|_| true);
         }
         let panel = column_panel(ins);
         if panel.field_at(pos).is_some() {
@@ -1639,7 +1646,15 @@ impl Viewer {
             let editing = self.cell_edit.clone().filter(|e| {
                 e.book_row == b && e.sheet == s && matches!(e.target, Target::Meta { .. })
             });
-            for f in MetaField::ALL {
+            let form = self
+                .set_values
+                .as_ref()
+                .is_some_and(|f| {
+                    single && f.book_row == b && f.sheet == s && f.col == block.cols.start
+                })
+                .then(|| self.draw_set_values(p, ins))
+                .flatten();
+            for f in MetaField::ALL.into_iter().filter(|_| form.is_none()) {
                 let r = panel.field(f);
                 p.text(
                     r.x,
@@ -1681,28 +1696,23 @@ impl Viewer {
                     }
                 }
             }
-            // The seam for formulas: shown, not yet working.
-            let sv = panel.set_values;
-            p.round(sv, 6.0, None, Some(th.line));
-            p.text(
-                sv.x + sv.width / 2.0,
-                sv.y + sv.height / 2.0,
-                "Set Column Values...",
-                12.0,
-                false,
-                th.muted,
-                HAlign::Center,
-            );
-            p.text(
-                x,
-                sv.y + sv.height + 11.0,
-                "Formulas come with the expression engine.",
-                11.0,
-                false,
-                th.muted,
-                HAlign::Left,
-            );
-            y = panel.bottom;
+            if let Some(bottom) = form {
+                y = bottom;
+            } else {
+                // Formulas: the button opens the form in place of the fields above.
+                let sv = panel.set_values;
+                p.round(sv, 6.0, Some(th.field), Some(th.line));
+                p.text(
+                    sv.x + sv.width / 2.0,
+                    sv.y + sv.height / 2.0,
+                    "Set Column Values...",
+                    12.0,
+                    false,
+                    if single { th.text } else { th.muted },
+                    HAlign::Center,
+                );
+                y = panel.bottom;
+            }
         } else {
             heading(p, x, &mut y, "CELLS", &name);
             // The cursor cell with every digit it holds.

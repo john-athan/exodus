@@ -463,6 +463,10 @@ pub struct CardShape {
     pub conv_lines: usize,
     /// A fit exists: Residuals, Report and Remove instead of one Fit button.
     pub fitted: bool,
+    /// The custom model is shown: a field for its formula.
+    pub formula: bool,
+    /// Lines under the formula field (what is wrong with it, or a hint).
+    pub formula_lines: usize,
 }
 
 /// One parameter row: the value can be typed over, the lock toggled.
@@ -483,6 +487,9 @@ pub struct FitCard {
     pub order: Option<[Rect; 3]>,
     /// The weights control, two cells.
     pub weights: Rect,
+    /// The custom model's formula field, and the lines under it.
+    pub formula: Option<Rect>,
+    pub formula_note: Option<Rect>,
     pub params: Vec<ParamRow>,
     pub note: Option<Rect>,
     pub stats: Option<[Rect; 2]>,
@@ -494,6 +501,8 @@ pub struct FitCard {
 }
 
 pub const CHIP_H: f64 = 26.0;
+/// Chips of the card: the built-in models, then Custom.
+pub const CHIPS: usize = 9;
 pub const PARAM_H: f64 = 22.0;
 pub const LOCK_W: f64 = 18.0;
 /// Width of the error column of a parameter row.
@@ -505,8 +514,11 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
     let gap = 6.0;
     let cw = ((w - 3.0 * gap) / 4.0).floor();
     let mut chips = Vec::new();
-    for row in 0..2 {
+    for row in 0..3 {
         for k in 0..4 {
+            if row * 4 + k >= CHIPS {
+                break;
+            }
             chips.push(Rect {
                 x: x + k as f64 * (cw + gap),
                 y: y + row as f64 * (CHIP_H + gap),
@@ -515,7 +527,7 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
             });
         }
     }
-    y += 2.0 * CHIP_H + gap + 10.0;
+    y += 3.0 * CHIP_H + 2.0 * gap + 10.0;
     let order = shape.poly.then(|| {
         let r = |dx: f64, width: f64| Rect {
             x: x + dx,
@@ -527,6 +539,29 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
         y += CHIP_H + 10.0;
         o
     });
+    let formula = shape.formula.then(|| {
+        let r = Rect {
+            x,
+            y: y + FIELD_LABEL,
+            width: w,
+            height: FIELD_H,
+        };
+        y += FIELD_LABEL + FIELD_H + 4.0;
+        r
+    });
+    let formula_note = (shape.formula && shape.formula_lines > 0).then(|| {
+        let r = Rect {
+            x,
+            y,
+            width: w,
+            height: shape.formula_lines as f64 * NOTE_LINE + 4.0,
+        };
+        y += r.height + 4.0;
+        r
+    });
+    if shape.formula {
+        y += 8.0;
+    }
     let weights = Rect {
         x,
         y,
@@ -631,6 +666,8 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
         chips,
         order,
         weights,
+        formula,
+        formula_note,
         params,
         note,
         stats,
@@ -681,12 +718,14 @@ mod tests {
             stats: true,
             conv_lines: 2,
             fitted: true,
+            formula: false,
+            formula_lines: 0,
         };
         let c = fit_card(1156.0, 340.0, 268.0, shape);
-        assert_eq!(c.chips.len(), 8);
+        assert_eq!(c.chips.len(), CHIPS);
         assert_eq!(c.chips[3].x + c.chips[3].width, 1156.0 + 268.0);
         let o = c.order.unwrap();
-        assert!(o[0].y >= c.chips[7].y + c.chips[7].height);
+        assert!(o[0].y >= c.chips[8].y + c.chips[8].height);
         assert!(c.weights.y >= o[0].y + o[0].height);
         assert!(c.params[0].row.y >= c.weights.y + c.weights.height);
         // Value, error column and lock share a row left to right.
@@ -700,7 +739,23 @@ mod tests {
         assert_eq!(c.buttons.len(), 3);
         assert!(c.buttons[0].y >= c.range.y + c.range.height);
         assert_eq!(c.bottom, c.buttons[0].y + 28.0);
+        let custom = fit_card(
+            1156.0,
+            340.0,
+            268.0,
+            CardShape {
+                params: 3,
+                formula: true,
+                formula_lines: 2,
+                ..CardShape::default()
+            },
+        );
+        let (f, n) = (custom.formula.unwrap(), custom.formula_note.unwrap());
+        assert!(f.y >= custom.chips[8].y + custom.chips[8].height);
+        assert!(n.y >= f.y + f.height && custom.weights.y >= n.y + n.height);
+        assert!(custom.order.is_none() && custom.params.len() == 3);
         let first = fit_card(1156.0, 340.0, 268.0, CardShape::default());
+        assert!(first.formula.is_none() && first.formula_note.is_none());
         assert_eq!(first.buttons.len(), 1);
         assert!(first.params.is_empty() && first.stats.is_none());
     }

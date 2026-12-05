@@ -7,12 +7,14 @@
 //! width from the half-height crossings). The heuristics only start the iteration: a fit that
 //! does not converge from them says so, and every start value can be typed over.
 
+use crate::customfit::CustomModel;
 use ordinate_fit::{Data, FitSettings, Model, Param, Weighting, fit, linear_fit};
+use std::sync::Arc;
 
 /// Most significant digits of a polynomial order the card offers.
 pub const MAX_ORDER: u8 = 9;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ModelKind {
     /// `y = a + b x`
     Linear,
@@ -32,6 +34,8 @@ pub enum ModelKind {
     Boltzmann,
     /// Origin's Allometric1: `y = a x^b`.
     Power,
+    /// A formula the user typed: `y = y0 + A*exp(-x/t)`.
+    Custom(Arc<CustomModel>),
 }
 
 /// What a parameter is measured in, for the unit shown beside it.
@@ -43,6 +47,8 @@ pub enum Unit {
     Y,
     /// Something else (an area, a slope, an exponent).
     Other,
+    /// A name the user typed: shown as typed, no unit.
+    Typed,
 }
 
 /// The models the card offers, in its order. The polynomial appears once, at order 2.
@@ -61,7 +67,7 @@ const SQRT_PI_2: f64 = 1.253_314_137_315_500_3;
 
 impl ModelKind {
     /// The name in the card's heading.
-    pub fn name(self) -> String {
+    pub fn name(&self) -> String {
         match self {
             ModelKind::Linear => "Linear".into(),
             ModelKind::Poly(n) => format!("Polynomial, order {n}"),
@@ -71,11 +77,12 @@ impl ModelKind {
             ModelKind::Lorentz => "Lorentzian".into(),
             ModelKind::Boltzmann => "Boltzmann sigmoid".into(),
             ModelKind::Power => "Power".into(),
+            ModelKind::Custom(_) => "Custom model".into(),
         }
     }
 
     /// The short label of its chip.
-    pub fn chip(self) -> &'static str {
+    pub fn chip(&self) -> &'static str {
         match self {
             ModelKind::Linear => "Linear",
             ModelKind::Poly(_) => "Poly",
@@ -85,21 +92,25 @@ impl ModelKind {
             ModelKind::Lorentz => "Lorentz",
             ModelKind::Boltzmann => "Sigmoid",
             ModelKind::Power => "Power",
+            ModelKind::Custom(_) => "Custom",
         }
     }
 
     /// Whether two kinds share a chip (polynomials of any order do).
-    pub fn same_chip(self, other: ModelKind) -> bool {
-        matches!((self, other), (ModelKind::Poly(_), ModelKind::Poly(_))) || self == other
+    pub fn same_chip(&self, other: &ModelKind) -> bool {
+        matches!(
+            (self, other),
+            (ModelKind::Poly(_), ModelKind::Poly(_)) | (ModelKind::Custom(_), ModelKind::Custom(_))
+        ) || self == other
     }
 
     /// The formula, as the report prints it.
-    pub fn formula(self) -> String {
+    pub fn formula(&self) -> String {
         match self {
             ModelKind::Linear => "y = a + b x".into(),
             ModelKind::Poly(n) => {
                 let mut s = "y = a0 + a1 x".to_string();
-                for k in 2..=n {
+                for k in 2..=*n {
                     s.push_str(&format!(" + a{k} x^{k}"));
                 }
                 s
@@ -110,20 +121,21 @@ impl ModelKind {
             ModelKind::Lorentz => "y = y0 + (2A/pi) w/(4 (x - xc)^2 + w^2)".into(),
             ModelKind::Boltzmann => "y = A2 + (A1 - A2)/(1 + exp((x - x0)/dx))".into(),
             ModelKind::Power => "y = a x^b".into(),
+            ModelKind::Custom(c) => c.formula(),
         }
     }
 
     /// Whether the model is linear in its parameters (solved by QR, not iterated).
-    pub fn is_linear(self) -> bool {
+    pub fn is_linear(&self) -> bool {
         matches!(self, ModelKind::Linear | ModelKind::Poly(_))
     }
 
     /// Parameter names, ASCII (the card subscripts the digits), with their units.
-    pub fn params(self) -> Vec<(String, Unit)> {
+    pub fn params(&self) -> Vec<(String, Unit)> {
         let p = |n: &str, u: Unit| (n.to_string(), u);
         match self {
             ModelKind::Linear => vec![p("a", Unit::Y), p("b", Unit::Other)],
-            ModelKind::Poly(n) => (0..=n)
+            ModelKind::Poly(n) => (0..=*n)
                 .map(|k| (format!("a{k}"), if k == 0 { Unit::Y } else { Unit::Other }))
                 .collect(),
             ModelKind::ExpDecay1 => vec![p("A", Unit::Y), p("t", Unit::X), p("y0", Unit::Y)],
@@ -147,15 +159,16 @@ impl ModelKind {
                 p("dx", Unit::X),
             ],
             ModelKind::Power => vec![p("a", Unit::Other), p("b", Unit::Other)],
+            ModelKind::Custom(c) => c.params().iter().map(|n| p(n, Unit::Typed)).collect(),
         }
     }
 
-    pub fn n_params(self) -> usize {
+    pub fn n_params(&self) -> usize {
         self.params().len()
     }
 
     /// `y` at `x` for parameters `p` (in the order of [`ModelKind::params`]).
-    pub fn eval(self, x: f64, p: &[f64]) -> f64 {
+    pub fn eval(&self, x: f64, p: &[f64]) -> f64 {
         match self {
             ModelKind::Linear => p[0] + p[1] * x,
             ModelKind::Poly(_) => p.iter().rev().fold(0.0, |acc, c| acc * x + c),
@@ -176,11 +189,12 @@ impl ModelKind {
                 a2 + (a1 - a2) * logistic((x - x0) / dx)
             }
             ModelKind::Power => p[0] * x.powf(p[1]),
+            ModelKind::Custom(c) => c.eval(x, p),
         }
     }
 
     /// `df/dp_j` at `x` into `out`.
-    pub fn jacobian(self, x: f64, p: &[f64], out: &mut [f64]) {
+    pub fn jacobian(&self, x: f64, p: &[f64], out: &mut [f64]) {
         match self {
             ModelKind::Linear => {
                 out[0] = 1.0;
@@ -241,11 +255,12 @@ impl ModelKind {
                 out[0] = v;
                 out[1] = p[0] * v * x.ln();
             }
+            ModelKind::Custom(c) => c.jacobian(x, p, out),
         }
     }
 
     /// Start values for data `x`, `y` (any order, finite), or why there are none.
-    pub fn guess(self, x: &[f64], y: &[f64]) -> Result<Vec<f64>, String> {
+    pub fn guess(&self, x: &[f64], y: &[f64]) -> Result<Vec<f64>, String> {
         let n = self.n_params();
         if x.len() < n {
             return Err(format!(
@@ -265,7 +280,7 @@ impl ModelKind {
             ModelKind::ExpDecay2 => guess_exp2(&x, &y),
             ModelKind::Gauss | ModelKind::Lorentz => {
                 let pk = peak(&x, &y)?;
-                Ok(if self == ModelKind::Gauss {
+                Ok(if *self == ModelKind::Gauss {
                     // FWHM = w sqrt(ln 4); height = A / (w sqrt(pi/2)).
                     let w = pk.fwhm / 4f64.ln().sqrt();
                     vec![pk.xc, w, pk.height * w * SQRT_PI_2, pk.base]
@@ -282,12 +297,14 @@ impl ModelKind {
             }
             ModelKind::Boltzmann => guess_sigmoid(&x, &y),
             ModelKind::Power => guess_power(&x, &y),
+            // Nothing is known of a typed formula: every parameter starts at 1, as in Origin.
+            ModelKind::Custom(_) => Ok(vec![1.0; n]),
         }
     }
 
     /// What the model needs of the data, checked before fitting: `None` when it can be fitted.
-    pub fn refuses(self, x: &[f64]) -> Option<String> {
-        if self == ModelKind::Power && x.iter().any(|&v| v <= 0.0) {
+    pub fn refuses(&self, x: &[f64]) -> Option<String> {
+        if *self == ModelKind::Power && x.iter().any(|&v| v <= 0.0) {
             return Some("A power law needs x > 0 at every point".into());
         }
         None
@@ -305,9 +322,9 @@ fn logistic(z: f64) -> f64 {
 }
 
 /// The model in the form `ordinate_fit` takes, with its analytic Jacobian.
-pub struct FitModel(pub ModelKind);
+pub struct FitModel<'a>(pub &'a ModelKind);
 
-impl Model for FitModel {
+impl Model for FitModel<'_> {
     fn eval(&self, x: &[f64], p: &[f64]) -> f64 {
         self.0.eval(x[0], p)
     }
@@ -385,7 +402,7 @@ fn guess_exp1(x: &[f64], y: &[f64]) -> Result<Vec<f64>, String> {
 fn guess_exp2(x: &[f64], y: &[f64]) -> Result<Vec<f64>, String> {
     let g = guess_exp1(x, y)?;
     let one = fit(
-        &FitModel(ModelKind::ExpDecay1),
+        &FitModel(&ModelKind::ExpDecay1),
         &Data::new(x.to_vec(), y.to_vec()),
         &g.iter().map(|&v| Param::new(v)).collect::<Vec<_>>(),
         &Weighting::None,
@@ -632,8 +649,8 @@ mod tests {
             assert!(m.formula().starts_with("y = "));
         }
         assert_eq!(ModelKind::Poly(4).n_params(), 5);
-        assert!(ModelKind::Poly(4).same_chip(ModelKind::Poly(2)));
-        assert!(!ModelKind::Gauss.same_chip(ModelKind::Lorentz));
+        assert!(ModelKind::Poly(4).same_chip(&ModelKind::Poly(2)));
+        assert!(!ModelKind::Gauss.same_chip(&ModelKind::Lorentz));
         assert_eq!(ModelKind::Poly(2).eval(2.0, &[1.0, 2.0, 3.0]), 17.0);
     }
 }

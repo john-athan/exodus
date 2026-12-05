@@ -6,12 +6,21 @@ version = 4
 name = "ordinate-app"
 version = "0.1.0"
 dependencies = [
+ "ordinate-expr",
  "ordinate-fit",
  "ordinate-model",
  "ordinate-opj",
  "ordinate-platform-mac",
  "ordinate-plot",
  "ordinate-scene",
+]
+
+[[package]]
+name = "ordinate-expr"
+version = "0.1.0"
+dependencies = [
+ "ordinate-fit",
+ "ordinate-model",
 ]
 
 [[package]]

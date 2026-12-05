@@ -10,6 +10,8 @@
 
 #[cfg(target_os = "macos")]
 mod bandzoom;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod customfit;
 #[cfg(target_os = "macos")]
 mod draw;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -18,6 +20,8 @@ mod edit;
 mod export;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod figure;
+#[cfg(target_os = "macos")]
+mod fitcustom;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod fitmodel;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -28,6 +32,8 @@ mod fitview;
 mod folders;
 #[cfg(target_os = "macos")]
 mod folderview;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod formula;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod gridsel;
 #[cfg(target_os = "macos")]
@@ -64,6 +70,8 @@ mod table;
 mod textedit;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod theme;
+#[cfg(target_os = "macos")]
+mod valuesview;
 #[cfg(target_os = "macos")]
 mod view;
 

@@ -4,6 +4,7 @@
 //! to the viewer's state and draws them.
 
 use crate::edit::Command;
+pub use crate::fitcustom::{CustomDraft, FormulaEdit};
 use crate::fitmodel::{CATALOGUE, MAX_ORDER, ModelKind, Unit};
 use crate::fitting::{self, FitRecord, Spec, Target, Weights};
 use crate::interact::note_lines;
@@ -34,7 +35,7 @@ pub enum FitHover {
 }
 
 /// What the next fit will be, before there is one.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
     pub model: ModelKind,
     pub weights: Weights,
@@ -80,16 +81,18 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// A parameter's name as the card shows it: digits as subscripts, Greek where Origin's
 /// reports use it (the decay constants are tau), its unit after it.
-fn param_label(name: &str, unit: Unit, rec: Option<&FitRecord>) -> String {
+pub(crate) fn param_label(name: &str, unit: Unit, rec: Option<&FitRecord>) -> String {
     let greek = match name.strip_prefix('t') {
-        Some(rest) if rest.chars().all(|c| c.is_ascii_digit()) => format!("\u{3c4}{rest}"),
+        Some(rest) if unit != Unit::Typed && rest.chars().all(|c| c.is_ascii_digit()) => {
+            format!("\u{3c4}{rest}")
+        }
         _ => name.to_string(),
     };
     let mut s = numfmt::subscript(&greek);
     let u = rec.map(|r| match unit {
         Unit::X => r.source.x_units.as_str(),
         Unit::Y => r.source.y_units.as_str(),
-        Unit::Other => "",
+        Unit::Other | Unit::Typed => "",
     });
     if let Some(u) = u.filter(|u| !u.is_empty() && u.chars().count() <= 6) {
         s.push(' ');
@@ -227,11 +230,11 @@ impl Viewer {
         }
     }
 
-    fn record_for(&self, t: &UiTarget) -> Option<&FitRecord> {
+    pub(crate) fn record_for(&self, t: &UiTarget) -> Option<&FitRecord> {
         self.fits.find(&t.target).map(|i| &self.fits.records[i])
     }
 
-    fn target_plot(&self, t: &UiTarget) -> Option<&Plot> {
+    pub(crate) fn target_plot(&self, t: &UiTarget) -> Option<&Plot> {
         let Some(Window::Graph(g)) = self.window(t.graph_row) else {
             return None;
         };
@@ -277,11 +280,19 @@ impl Viewer {
     }
 
     /// Runs a fit of `target` with `spec` as one undoable step.
-    fn run_fit(&mut self, target: Target, spec: Spec, label: String) {
+    pub(crate) fn run_fit(&mut self, target: Target, spec: Spec, label: String) {
         self.param_edit = None;
+        let typed = match &spec.model {
+            ModelKind::Custom(c) => Some(c.text().to_string()),
+            _ => None,
+        };
         match fitting::apply(&mut self.project, &mut self.fits, &target, spec) {
             Ok(swap) => {
                 self.fit_refusal = None;
+                if let Some(text) = typed {
+                    self.fit_custom.text = text;
+                    self.fit_custom.open = None;
+                }
                 self.history.record(Command {
                     label: label.clone(),
                     changes: Vec::new(),
@@ -346,7 +357,11 @@ impl Viewer {
 
     /// Spec of a new fit of `t` with the draft's choices.
     fn draft_spec(&self, t: &UiTarget) -> Spec {
-        Spec::new(self.fit_draft.model, self.fit_draft.weights, t.rows.clone())
+        Spec::new(
+            self.fit_draft.model.clone(),
+            self.fit_draft.weights,
+            t.rows.clone(),
+        )
     }
 
     fn choose_model(&mut self, t: &UiTarget, m: ModelKind) {
@@ -368,7 +383,7 @@ impl Viewer {
             self.fit_refusal = Some("This plot has no Y error column to weight by".into());
             return;
         }
-        match self.record_for(t).cloned() {
+        match self.shown_record(t).cloned() {
             Some(rec) if rec.spec.weights != w => {
                 let what = match w {
                     Weights::None => "without weights",
@@ -394,8 +409,17 @@ impl Viewer {
 
     /// The values a refit starts from: the fit's own result where it is one, else where it
     /// started.
-    fn current_values(rec: &FitRecord) -> Option<Vec<f64>> {
-        let o = rec.outcome()?;
+    pub(crate) fn current_values(rec: &FitRecord) -> Option<Vec<f64>> {
+        let Some(o) = rec.outcome() else {
+            // A typed model that could not even start (too few points) still has its start
+            // values to change.
+            return matches!(rec.spec.model, ModelKind::Custom(_)).then(|| {
+                rec.spec
+                    .starts
+                    .clone()
+                    .unwrap_or_else(|| vec![1.0; rec.spec.model.n_params()])
+            });
+        };
         Some(if o.status.usable() {
             o.params.clone()
         } else {
@@ -404,7 +428,7 @@ impl Viewer {
     }
 
     fn toggle_lock(&mut self, t: &UiTarget, k: usize) {
-        let Some(rec) = self.record_for(t).cloned() else {
+        let Some(rec) = self.shown_record(t).cloned() else {
             return;
         };
         let Some(values) = Viewer::current_values(&rec) else {
@@ -487,13 +511,24 @@ impl Viewer {
     }
 
     fn card_shape(&self, t: &UiTarget, w: f64) -> CardShape {
-        let rec = self.record_for(t);
-        let model = rec.map_or(self.fit_draft.model, |r| r.spec.model);
+        let rec = self.shown_record(t);
+        let model = self.model_of(rec);
+        let custom = self.custom_shown(t);
         let o = rec.and_then(FitRecord::outcome);
         let usable = o.filter(|o| o.status.usable());
         CardShape {
-            params: o.map_or(0, |o| o.params.len()),
-            poly: matches!(model, ModelKind::Poly(_)),
+            params: match o {
+                Some(o) => o.params.len(),
+                None if custom => self.custom_params(t).len(),
+                None => 0,
+            },
+            poly: !custom && matches!(model, ModelKind::Poly(_)),
+            formula: custom,
+            formula_lines: if custom {
+                self.formula_note_lines(t, w)
+            } else {
+                0
+            },
             note_lines: self
                 .card_note(rec)
                 .map_or(0, |(s, _)| note_lines(&s, w).len()),
@@ -524,23 +559,38 @@ impl Viewer {
         if p.y < card.top || p.y > card.bottom {
             return false;
         }
-        let rec = self.record_for(&t).cloned();
+        let real = self.record_for(&t).cloned();
+        let rec = self.shown_record(&t).cloned();
         if let Some(k) = card.chips.iter().position(|c| layout::contains(*c, p)) {
-            let m = match CATALOGUE[k] {
-                ModelKind::Poly(_) => match rec.as_ref().map(|r| r.spec.model) {
-                    Some(ModelKind::Poly(n)) => ModelKind::Poly(n),
-                    _ => match self.fit_draft.model {
-                        ModelKind::Poly(n) => ModelKind::Poly(n),
+            let Some(chosen) = CATALOGUE.get(k) else {
+                self.open_custom(&t, rec.as_ref());
+                return true;
+            };
+            if self.fit_custom.open.take().is_some() {
+                self.fit_refusal = None;
+            }
+            self.formula_edit = None;
+            let m = match chosen {
+                ModelKind::Poly(_) => match real.as_ref().map(|r| &r.spec.model) {
+                    Some(ModelKind::Poly(n)) => ModelKind::Poly(*n),
+                    _ => match &self.fit_draft.model {
+                        ModelKind::Poly(n) => ModelKind::Poly(*n),
                         _ => ModelKind::Poly(2),
                     },
                 },
-                m => m,
+                m => m.clone(),
             };
             self.choose_model(&t, m);
             return true;
         }
+        if let Some(f) = card.formula
+            && layout::contains(f, p)
+        {
+            self.begin_formula_edit(&t);
+            return true;
+        }
         if let Some([minus, _, plus]) = card.order {
-            let cur = match rec.as_ref().map_or(self.fit_draft.model, |r| r.spec.model) {
+            let cur = match self.model_of(rec.as_ref()) {
                 ModelKind::Poly(n) => n,
                 _ => 2,
             };
@@ -572,16 +622,27 @@ impl Viewer {
                 self.toggle_lock(&t, k);
                 return true;
             }
-            if layout::contains(row.value, p)
-                && let Some(rec) = &rec
-                && let Some(values) = Viewer::current_values(rec)
-            {
-                self.param_edit = Some(ParamEdit {
-                    target: t.target.clone(),
-                    index: k,
-                    edit: TextEdit::new(&numfmt::full(values[k])),
-                });
-                return true;
+            if layout::contains(row.value, p) {
+                if let Some(rec) = &rec
+                    && let Some(values) = Viewer::current_values(rec)
+                {
+                    self.param_edit = Some(ParamEdit {
+                        target: t.target.clone(),
+                        index: k,
+                        edit: TextEdit::new(&numfmt::full(values[k])),
+                    });
+                    return true;
+                }
+                if rec.as_ref().is_none_or(|r| r.outcome().is_none())
+                    && let Some(v) = self.draft_start(&t, k)
+                {
+                    self.param_edit = Some(ParamEdit {
+                        target: t.target.clone(),
+                        index: k,
+                        edit: TextEdit::new(&numfmt::full(v)),
+                    });
+                    return true;
+                }
             }
         }
         if layout::contains(card.range, p)
@@ -609,7 +670,17 @@ impl Viewer {
         if let Some(k) = card.buttons.iter().position(|b| layout::contains(*b, p)) {
             match (rec, k) {
                 (None, _) => {
-                    let spec = self.draft_spec(&t);
+                    let spec = if self.pending_custom(&t.target) {
+                        match self.custom_spec(&t) {
+                            Ok(spec) => spec,
+                            Err(why) => {
+                                self.fit_refusal = Some(why);
+                                return true;
+                            }
+                        }
+                    } else {
+                        self.draft_spec(&t)
+                    };
                     let label = format!("Fit {}", spec.model.name());
                     self.run_fit(t.target.clone(), spec, label);
                 }
@@ -625,7 +696,7 @@ impl Viewer {
     /// The tooltip target under `p` in the inspector.
     pub fn fit_hover(&self, ins: Rect, p: Point) -> Option<Hover> {
         let (t, card) = self.fit_card_rects(ins)?;
-        let o = self.record_for(&t)?.outcome()?;
+        let o = self.shown_record(&t)?.outcome()?;
         if let Some(k) = card.params.iter().position(|row| {
             layout::contains(
                 Rect {
@@ -700,6 +771,10 @@ impl Viewer {
             }
         };
         self.param_edit = None;
+        if self.set_draft_start(&e.target, e.index, v) {
+            self.fit_refusal = None;
+            return true;
+        }
         let Some(i) = self.fits.find(&e.target) else {
             return true;
         };
@@ -887,12 +962,18 @@ impl Viewer {
         let th = p.th;
         let x = ins.x + INSPECTOR_PAD;
         let w = ins.width - 2.0 * INSPECTOR_PAD;
-        let rec = self.record_for(&t);
-        let model = rec.map_or(self.fit_draft.model, |r| r.spec.model);
+        let rec = self.shown_record(&t);
+        let model = self.model_of(rec);
+        let custom = self.custom_shown(&t);
         let weights = rec.map_or(self.fit_draft.weights, |r| r.spec.weights);
         let o = rec.and_then(FitRecord::outcome);
+        let model_name = if custom {
+            "Custom model".to_string()
+        } else {
+            model.name()
+        };
         let mut y = card.top;
-        heading(p, x, &mut y, "FIT", &model.name());
+        heading(p, x, &mut y, "FIT", &model_name);
 
         // The badge: the status, and never more than it is.
         let badge = match (rec, o) {
@@ -922,8 +1003,10 @@ impl Viewer {
 
         // Model chips.
         for (k, c) in card.chips.iter().enumerate() {
-            let m = CATALOGUE[k];
-            let on = m.same_chip(model);
+            let (chip, on) = match CATALOGUE.get(k) {
+                Some(m) => (m.chip(), !custom && m.same_chip(&model)),
+                None => ("Custom", custom),
+            };
             if on {
                 p.round(*c, 6.0, Some(th.accent), None);
             } else {
@@ -933,13 +1016,14 @@ impl Viewer {
             p.text(
                 c.x + c.width / 2.0,
                 c.y + c.height / 2.0,
-                m.chip(),
+                chip,
                 12.0,
                 on,
                 fg,
                 HAlign::Center,
             );
         }
+        self.draw_formula(p, &t, &card);
         if let (Some([minus, val, plus]), ModelKind::Poly(n)) = (card.order, model) {
             let cy = minus.y + minus.height / 2.0;
             p.text(x, cy, "Order", 12.0, false, th.muted, HAlign::Left);
@@ -1084,6 +1168,10 @@ impl Viewer {
             }
         }
 
+        if o.is_none() {
+            self.draw_start_rows(p, &t, &card);
+        }
+
         if let (Some(nr), Some((text, warn))) = (card.note, self.card_note(rec)) {
             let col = if warn { th.warn } else { th.muted };
             for (i, l) in note_lines(&text, w).iter().enumerate() {
@@ -1189,7 +1277,7 @@ impl Viewer {
         let labels: Vec<String> = if rec.is_some() {
             vec!["Residuals".into(), "Report".into(), "Remove".into()]
         } else {
-            vec![format!("Fit {}", model.name())]
+            vec![format!("Fit {model_name}")]
         };
         for (b, label) in card.buttons.iter().zip(&labels) {
             let primary = rec.is_none();

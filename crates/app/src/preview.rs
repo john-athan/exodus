@@ -226,8 +226,16 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     let only_mac = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "mac");
     // ORDINATE_UI_ONLY=sheet renders only the worksheet states (and measures a long sheet).
     let only_sheet = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "sheet");
+    // ORDINATE_UI_ONLY=formula renders only the formula states: Set Column Values and the
+    // custom fit model.
+    let only_formula = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "formula");
     for dark in [false, true] {
         let tone = if dark { "dark" } else { "light" };
+        if only_formula {
+            formula_states(file, dir, dark, tone)?;
+            custom_fit_states(file, dir, dark, tone)?;
+            continue;
+        }
         // 11. The worksheet as an editor: cells, ranges, columns, paste, structure, statistics.
         if only_sheet || !(only_fit || only_folders || only_mac) {
             sheet_states(file, dir, dark, tone)?;
@@ -725,7 +733,7 @@ fn card(v: &Viewer) -> Option<crate::layout::FitCard> {
 fn chip_point(v: &Viewer, m: crate::fitmodel::ModelKind) -> Option<Point> {
     let k = crate::fitmodel::CATALOGUE
         .iter()
-        .position(|c| c.same_chip(m))?;
+        .position(|c| c.same_chip(&m))?;
     card(v).map(|c| mid(c.chips[k]))
 }
 
@@ -1122,6 +1130,168 @@ fn plotted_column(v: &Viewer) -> Option<(usize, usize, usize)> {
         return Some((g, b, c));
     }
     None
+}
+
+/// The name of column `col` of the workbook at tree row `book`, first sheet.
+fn column_name(v: &Viewer, book: usize, col: usize) -> Option<String> {
+    match v.window(book)? {
+        ordinate_model::Window::Workbook(b) => {
+            Some(b.sheets.first()?.columns.get(col)?.name.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Set Column Values: the form opened from the inspector, a formula typed, a mistake with its
+/// span underlined, rows, applied, undone, and the formula back when the column is reselected.
+fn formula_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use crate::textedit::{KEY_ESC, KEY_RETURN, KEY_TAB};
+    let mut v = fresh(file, dark)?;
+    let Some((graph, book, col)) = plotted_column(&v) else {
+        eprintln!("{file} has no graph plotted from a workbook: no formula states");
+        return Ok(());
+    };
+    let y = column_name(&v, book, col).ok_or("no column name")?;
+    let x = column_name(&v, book, 0).ok_or("no X column")?;
+    v.ws.open(graph);
+    v.paint();
+    if let Some(p) = header_point(&mut v, col) {
+        click(&mut v, p);
+    }
+    save(&mut v, dir, &format!("f01-column-{tone}"))?;
+    let ins = v.chrome().inspector.ok_or("no inspector")?;
+    click(&mut v, mid(crate::sheetview::column_panel(ins).set_values));
+    save(&mut v, dir, &format!("f02-form-empty-{tone}"))?;
+    // A formula that reads another column and the row number.
+    type_text(&mut v, &format!("col({y}) * 2 + i / 100"));
+    save(&mut v, dir, &format!("f03-formula-typed-{tone}"))?;
+    // A mistake: the span is underlined in the field and named under it.
+    key(&mut v, crate::textedit::KEY_END, Modifiers::default());
+    type_text(&mut v, &format!(" + sinn(col({x}))"));
+    save(&mut v, dir, &format!("f04-error-span-{tone}"))?;
+    // A column that is not there.
+    for _ in 0..17 {
+        key(&mut v, crate::textedit::KEY_BACKSPACE, Modifiers::default());
+    }
+    type_text(&mut v, " + col(Q)");
+    save(&mut v, dir, &format!("f05-no-column-{tone}"))?;
+    for _ in 0..9 {
+        key(&mut v, crate::textedit::KEY_BACKSPACE, Modifiers::default());
+    }
+    // Rows 3 to 8 only.
+    key(&mut v, KEY_TAB, Modifiers::default());
+    type_text(&mut v, "3");
+    key(&mut v, KEY_TAB, Modifiers::default());
+    type_text(&mut v, "8");
+    save(&mut v, dir, &format!("f06-rows-{tone}"))?;
+    key(&mut v, KEY_RETURN, Modifiers::default());
+    save(&mut v, dir, &format!("f07-applied-{tone}"))?;
+    key(&mut v, crate::view::KEY_Z, cmd());
+    save(&mut v, dir, &format!("f08-undone-{tone}"))?;
+    // The form again: the formula that was applied to this column is in the field.
+    let ins = v.chrome().inspector.ok_or("no inspector")?;
+    click(&mut v, mid(crate::sheetview::column_panel(ins).set_values));
+    save(&mut v, dir, &format!("f09-formula-remembered-{tone}"))?;
+    key(&mut v, KEY_ESC, Modifiers::default());
+    // The context menu item opens it too.
+    if let Some(p) = header_point(&mut v, col) {
+        right_click(&mut v, p);
+        save(&mut v, dir, &format!("f10-menu-{tone}"))?;
+        menu_click(&mut v, "Set Column Values...");
+    }
+    save(&mut v, dir, &format!("f11-from-menu-{tone}"))?;
+    Ok(())
+}
+
+/// A custom fit model: the chip, a formula typed, a mistake, start values, the result, a model
+/// the data cannot determine, undo.
+fn custom_fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use crate::fitmodel::ModelKind;
+    use crate::textedit::{KEY_BACKSPACE, KEY_END, KEY_RETURN};
+    let mut v = fresh(file, dark)?;
+    match legend_point(&mut v, 0) {
+        Some(p) => click(&mut v, p),
+        None => {
+            if let Some(q) = point_of_first_plot(&mut v) {
+                down(&mut v, q, Modifiers::default(), 2);
+                up(&mut v, q);
+            }
+        }
+    }
+    let Some(t) = v.fit_target() else {
+        eprintln!("no plot to fit in {file}");
+        return Ok(());
+    };
+    // Start values read off the data the way the Gaussian's own guess does.
+    let starts = v
+        .target_plot(&t)
+        .and_then(|pl| {
+            crate::fitting::points(&v.project, pl, None, crate::fitting::Weights::None).ok()
+        })
+        .and_then(|pts| ModelKind::Gauss.guess(&pts.x, &pts.y).ok());
+    let Some(g) = starts else {
+        eprintln!("no start values for {file}");
+        return Ok(());
+    };
+    let (xc, w, area, base) = (g[0], g[1], g[2], g[3]);
+    let height = area / (w * (std::f64::consts::PI / 2.0).sqrt());
+    let chip = |v: &Viewer| card(v).and_then(|c| c.chips.last().map(|r| mid(*r)));
+    if let Some(p) = chip(&v) {
+        click(&mut v, p);
+    }
+    save(&mut v, dir, &format!("f20-custom-chip-{tone}"))?;
+    type_text(&mut v, "y = y0 + A*exp(-2*((x-xc)/w)^2)");
+    save(&mut v, dir, &format!("f21-custom-typed-{tone}"))?;
+    // A typo: unknown function, underlined.
+    key(&mut v, KEY_END, Modifiers::default());
+    for _ in 0..20 {
+        key(&mut v, KEY_BACKSPACE, Modifiers::default());
+    }
+    type_text(&mut v, "exq(-2*((x-xc)/w)^2)");
+    save(&mut v, dir, &format!("f22-custom-error-{tone}"))?;
+    for _ in 0..20 {
+        key(&mut v, KEY_BACKSPACE, Modifiers::default());
+    }
+    type_text(&mut v, "exp(-2*((x-xc)/w)^2)");
+    key(&mut v, KEY_RETURN, Modifiers::default());
+    save(&mut v, dir, &format!("f23-custom-start-rows-{tone}"))?;
+    // A start value for each parameter, by name: y0, A, xc, w.
+    for (k, val) in [base, height, xc, w].into_iter().enumerate() {
+        if let Some(c) = card(&v)
+            && let Some(row) = c.params.get(k)
+        {
+            click(&mut v, mid(row.value));
+            type_text(&mut v, &format!("{val}"));
+            key(&mut v, KEY_RETURN, Modifiers::default());
+        }
+    }
+    save(&mut v, dir, &format!("f24-custom-starts-{tone}"))?;
+    if let Some(b) = button_point(&v, 0) {
+        click(&mut v, b);
+    }
+    save(&mut v, dir, &format!("f25-custom-fitted-{tone}"))?;
+    if let Some(c) = card(&v)
+        && let Some(row) = c.params.first()
+    {
+        hover(&mut v, mid(row.value));
+        save(&mut v, dir, &format!("f26-custom-digits-{tone}"))?;
+    }
+    if let Some(b) = button_point(&v, 1) {
+        click(&mut v, b);
+    }
+    save(&mut v, dir, &format!("f27-custom-report-{tone}"))?;
+    // A model with two offsets: the data cannot tell them apart.
+    if let Some(c) = card(&v)
+        && let Some(f) = c.formula
+    {
+        click(&mut v, mid(f));
+        type_text(&mut v, "y = y0 + y1 + A*exp(-2*((x-xc)/w)^2)");
+        key(&mut v, KEY_RETURN, Modifiers::default());
+    }
+    save(&mut v, dir, &format!("f28-custom-two-offsets-{tone}"))?;
+    key(&mut v, crate::view::KEY_Z, cmd());
+    save(&mut v, dir, &format!("f29-custom-undone-{tone}"))?;
+    Ok(())
 }
 
 fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {

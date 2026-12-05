@@ -86,9 +86,27 @@ changes.
 
 ## Set Column Values
 
-Formulas are not built yet. They plug in at `sheetedit::set_cells`: whatever computes values
-hands them over as `Value`s and gets one undoable command, with the same rules as a paste. The
-inspector's "Set Column Values..." button and the context menu item are in place, disabled.
+With one column selected, the inspector's "Set Column Values..." button or the same item of the
+header's context menu replaces the column's fields with a form: a formula, the first and last
+row (empty means the first and the last row of the sheet), Apply and Cancel. Return applies,
+Tab moves between the fields, Esc closes. The formula is compiled by `ordinate-expr`
+(`ColumnFormula`) as you type: a mistake shows under the field and its span is underlined in
+it. Apply writes the values through `sheetedit::set_cells`, so it is one undoable command with
+the rules of a paste, graphs that plot from the column lay out again, and Cmd-Z restores the
+old cells bit for bit.
+
+| In a formula | Means |
+| --- | --- |
+| `col(A)`, `col("Time")`, `col(2)` | that column in the same row (short name, long name, position) |
+| `col(A)[k]` | its row `k` (past the end: missing) |
+| `i` | the 1-based row number |
+| any missing, NaN or infinite result | stored as missing, shown `--` |
+
+A text cell of a Text & Numeric column reads as missing; a Text column cannot be read or
+written. A column may read itself: every row is computed before anything is written. Nothing
+recalculates by itself. The formula last applied to a column is kept in the app for the session
+(not in the project file, which has no place for it) and is in the field when the form opens
+again. Code: `formula.rs` (pure, tested), `valuesview.rs` (form, keys, drawing).
 
 ## Speed
 

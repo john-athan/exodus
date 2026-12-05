@@ -57,10 +57,10 @@ pub struct Spec {
 impl Spec {
     pub fn new(model: ModelKind, weights: Weights, rows: Option<BTreeSet<usize>>) -> Spec {
         Spec {
+            locked: vec![false; model.n_params()],
             model,
             weights,
             starts: None,
-            locked: vec![false; model.n_params()],
             rows,
         }
     }
@@ -68,9 +68,9 @@ impl Spec {
     /// The same fit with another model: start values and locks belong to the old one.
     pub fn with_model(&self, model: ModelKind) -> Spec {
         Spec {
+            locked: vec![false; model.n_params()],
             model,
             starts: None,
-            locked: vec![false; model.n_params()],
             ..self.clone()
         }
     }
@@ -298,7 +298,7 @@ pub const POOR_RULE: &str = "Converged, but a parameter's error exceeds its valu
 /// 4. A peak model with a width below the smallest x spacing of the fitted points.
 ///
 /// Missing errors or correlations never flag anything: nothing is known then.
-pub fn poor_reasons(model: ModelKind, o: &Outcome) -> Vec<String> {
+pub fn poor_reasons(model: &ModelKind, o: &Outcome) -> Vec<String> {
     if !matches!(o.status, Status::Converged { .. }) {
         return Vec::new();
     }
@@ -336,7 +336,7 @@ pub fn poor_reasons(model: ModelKind, o: &Outcome) -> Vec<String> {
             }
         }
     }
-    if matches!(model, ModelKind::Gauss | ModelKind::Lorentz)
+    if matches!(*model, ModelKind::Gauss | ModelKind::Lorentz)
         && let Some(e) = o.x_extent
     {
         let (xc, w) = (o.params[0], o.params[1]);
@@ -474,7 +474,7 @@ fn exact() -> String {
 /// Fits `pts` with `spec`. Models linear in their parameters are solved by QR unless a
 /// parameter is locked; everything else goes through Levenberg-Marquardt.
 pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
-    let m = spec.model;
+    let m = &spec.model;
     if let Some(why) = m.refuses(&pts.x) {
         return Err(why);
     }
@@ -516,13 +516,25 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
             "Cannot start: at these start values the slope check fails for {}. A start value is far from the data; change it",
             m.params().get(param).map_or("a parameter".to_string(), |p| p.0.clone())
         ),
-        e => format!("Cannot fit: {e}"),
+        e => fit_error_text(&e),
     })?;
     // `ordinate_fit` withholds the errors of a residual at its noise floor on every path.
     let mut o = from_report(report, starts, locked, pts.sigma.is_some());
     o.x_extent = XExtent::of(&pts.x);
     o.poor = poor_reasons(m, &o);
     Ok(o)
+}
+
+/// An error of `ordinate_fit` in plain words. A missing value reaching the fit is the one the
+/// fit refuses by name ([`ordinate_fit::FitError::MissingInput`]): [`points`] leaves such rows
+/// out, so seeing it means a row slipped past, and the sentence says what to do.
+pub fn fit_error_text(e: &ordinate_fit::FitError) -> String {
+    match e {
+        ordinate_fit::FitError::MissingInput(what) => format!(
+            "Cannot fit: a {what} value is missing (an empty cell). Rows with a missing x or y are left out of a fit, so select the rows that hold values"
+        ),
+        e => format!("Cannot fit: {e}"),
+    }
 }
 
 /// A report of `ordinate_fit` as the card shows it.
@@ -579,7 +591,7 @@ pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: b
     }
 }
 
-fn run_linear(m: ModelKind, pts: &Points) -> Result<Outcome, String> {
+fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
     let order = m.n_params() - 1;
     let opts = LinearOptions {
         weights: pts
@@ -594,7 +606,7 @@ fn run_linear(m: ModelKind, pts: &Points) -> Result<Outcome, String> {
         ordinate_fit::FitError::RankDeficient { .. } => format!(
             "The data cannot determine a polynomial of order {order}: {e}. Choose a lower order"
         ),
-        e => format!("Cannot fit: {e}"),
+        e => fit_error_text(&e),
     })?;
     let n = r.coefficients.len();
     let exact_fit = r.dof > 0 && at_noise_floor(&r.residuals, &pts.y);
@@ -1472,7 +1484,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn synth(m: ModelKind, truth: &[f64], x: &[f64], amp: f64, seed: u64) -> Vec<f64> {
+    fn synth(m: &ModelKind, truth: &[f64], x: &[f64], amp: f64, seed: u64) -> Vec<f64> {
         let e = noise(x.len(), seed);
         x.iter()
             .zip(e)
@@ -1504,14 +1516,14 @@ pub(crate) mod tests {
         ];
         for (m, truth, (a, b)) in cases {
             let x = grid(120, a, b);
-            let y = synth(m, &truth, &x, 0.002, 7);
+            let y = synth(&m, &truth, &x, 0.002, 7);
             let mut project = project_with(x, y, None);
             let mut book = FitBook::default();
             apply(
                 &mut project,
                 &mut book,
                 &target(),
-                Spec::new(m, Weights::None, None),
+                Spec::new(m.clone(), Weights::None, None),
             )
             .unwrap_or_else(|e| panic!("{m:?}: {e}"));
             let o = book.records[0].outcome().expect("fitted");
@@ -1637,7 +1649,7 @@ pub(crate) mod tests {
     fn a_locked_parameter_keeps_its_value_and_costs_no_freedom() {
         let x = grid(50, -2.0, 6.0);
         let truth = [2.0, 0.8, 3.0, 0.1];
-        let y = synth(ModelKind::Gauss, &truth, &x, 0.003, 11);
+        let y = synth(&ModelKind::Gauss, &truth, &x, 0.003, 11);
         let project = project_with(x, y, None);
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
         let pts = points(&project, plot, None, Weights::None).unwrap();
@@ -1689,7 +1701,7 @@ pub(crate) mod tests {
     #[test]
     fn a_fit_leaves_its_windows_and_undoes_to_the_byte() {
         let x = grid(60, -2.0, 6.0);
-        let y = synth(ModelKind::Gauss, &[2.0, 0.8, 3.0, 0.1], &x, 0.003, 5);
+        let y = synth(&ModelKind::Gauss, &[2.0, 0.8, 3.0, 0.1], &x, 0.003, 5);
         let original = project_with(x, y, None);
         let mut project = original.clone();
         let mut book = FitBook::default();
@@ -1744,7 +1756,7 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_refit_takes_the_curve_away() {
         let x = grid(40, 0.0, 12.0);
-        let y = synth(ModelKind::ExpDecay1, &[2.0, 1.6, 0.05], &x, 0.002, 9);
+        let y = synth(&ModelKind::ExpDecay1, &[2.0, 1.6, 0.05], &x, 0.002, 9);
         let mut project = project_with(x, y, None);
         let mut book = FitBook::default();
         apply(
@@ -1796,7 +1808,7 @@ pub(crate) mod tests {
     #[test]
     fn a_residual_graph_is_readable_whatever_the_source_hides() {
         let x = grid(30, -3.0, 3.0);
-        let y = synth(ModelKind::Gauss, &[0.2, 1.1, 2.0, 0.3], &x, 0.01, 4);
+        let y = synth(&ModelKind::Gauss, &[0.2, 1.1, 2.0, 0.3], &x, 0.01, 4);
         let mut project = project_with(x, y, None);
         // A source layer with hidden tick labels and dots for symbols.
         let Some(Window::Graph(g)) = project
@@ -1848,7 +1860,7 @@ pub(crate) mod tests {
     #[test]
     fn range_text_reads_naturally() {
         let x = grid(30, 0.0, 12.0);
-        let y = synth(ModelKind::ExpDecay1, &[2.0, 1.6, 0.05], &x, 0.002, 9);
+        let y = synth(&ModelKind::ExpDecay1, &[2.0, 1.6, 0.05], &x, 0.002, 9);
         let mut project = project_with(x, y, None);
         let mut book = FitBook::default();
         let rows: BTreeSet<usize> = (4..17).collect();
@@ -1914,7 +1926,7 @@ pub(crate) mod tests {
     #[test]
     fn a_healthy_fit_is_not_flagged() {
         let o = gauss_outcome(HEALTHY, HEALTHY_SE, 0.6);
-        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        assert!(poor_reasons(&ModelKind::Gauss, &o).is_empty());
         assert_eq!(o.badge(), "Converged \u{b7} 9 it.");
         assert!(!o.warns());
     }
@@ -1922,7 +1934,7 @@ pub(crate) mod tests {
     #[test]
     fn an_error_above_the_value_is_flagged() {
         let mut o = gauss_outcome(HEALTHY, [0.16, 9.0, 5.0, 0.5], 0.0);
-        let why = poor_reasons(ModelKind::Gauss, &o);
+        let why = poor_reasons(&ModelKind::Gauss, &o);
         assert_eq!(
             why,
             ["w is not determined: its error is larger than its value"]
@@ -1936,7 +1948,7 @@ pub(crate) mod tests {
     fn a_zero_value_counts_only_for_locations_and_widths() {
         // y0 = 0 with an error: an offset, nothing to say.
         let o = gauss_outcome([437.0, 8.0, 120.0, 0.0], [0.1, 0.4, 5.0, 2.0], 0.0);
-        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        assert!(poor_reasons(&ModelKind::Gauss, &o).is_empty());
         // xc = 0 (inside a range around 0) with any error: flagged.
         let mut o = gauss_outcome([0.0, 8.0, 120.0, 3.0], [0.1, 0.4, 5.0, 0.5], 0.0);
         o.x_extent = Some(XExtent {
@@ -1944,47 +1956,47 @@ pub(crate) mod tests {
             max: 5.0,
             min_dx: 0.1,
         });
-        assert_eq!(poor_reasons(ModelKind::Gauss, &o).len(), 1);
+        assert_eq!(poor_reasons(&ModelKind::Gauss, &o).len(), 1);
     }
 
     #[test]
     fn locked_parameters_and_missing_errors_are_not_flagged() {
         let mut o = gauss_outcome(HEALTHY, [0.16, 9.0, 5.0, 50.0], 0.9995);
         o.fixed = vec![false, true, false, true];
-        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        assert!(poor_reasons(&ModelKind::Gauss, &o).is_empty());
         o.fixed = vec![false; 4];
         o.std_errors = vec![None; 4];
         o.correlation = None;
-        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        assert!(poor_reasons(&ModelKind::Gauss, &o).is_empty());
     }
 
     #[test]
     fn a_near_perfect_correlation_is_flagged() {
         let o = gauss_outcome(HEALTHY, HEALTHY_SE, -0.999);
         assert_eq!(
-            poor_reasons(ModelKind::Gauss, &o),
+            poor_reasons(&ModelKind::Gauss, &o),
             ["xc and w cannot be told apart: correlation -0.999"]
         );
         let o = gauss_outcome(HEALTHY, HEALTHY_SE, 0.9989);
-        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        assert!(poor_reasons(&ModelKind::Gauss, &o).is_empty());
     }
 
     #[test]
     fn a_centre_outside_the_data_is_flagged() {
         let o = gauss_outcome([200.0, 8.0, 120.0, 3.0], HEALTHY_SE, 0.0);
         assert_eq!(
-            poor_reasons(ModelKind::Gauss, &o),
+            poor_reasons(&ModelKind::Gauss, &o),
             ["xc lies outside the data (400 to 450)"]
         );
         // The same centre in a model that is no peak: no such check.
-        assert!(poor_reasons(ModelKind::Boltzmann, &o).is_empty());
+        assert!(poor_reasons(&ModelKind::Boltzmann, &o).is_empty());
     }
 
     #[test]
     fn a_width_below_the_point_spacing_is_flagged() {
         let o = gauss_outcome([437.0, 0.3, 120.0, 3.0], [0.1, 0.05, 5.0, 0.5], 0.0);
         assert_eq!(
-            poor_reasons(ModelKind::Gauss, &o),
+            poor_reasons(&ModelKind::Gauss, &o),
             ["w is narrower than the point spacing (0.5)"]
         );
     }
@@ -1996,14 +2008,14 @@ pub(crate) mod tests {
             termination: Termination::MaxIterations,
             iterations: 500,
         };
-        assert!(poor_reasons(ModelKind::Gauss, &o).is_empty());
+        assert!(poor_reasons(&ModelKind::Gauss, &o).is_empty());
     }
 
     #[test]
     fn a_real_gaussian_fit_stays_plain_and_a_stuck_lorentzian_is_flagged() {
         let x = grid(200, 400.0, 450.0);
         let truth = [437.39, 8.2, 120.0, 3.0];
-        let y = synth(ModelKind::Gauss, &truth, &x, 0.05, 11);
+        let y = synth(&ModelKind::Gauss, &truth, &x, 0.05, 11);
         let pts = Points {
             rows: (0..x.len()).collect(),
             x: x.clone(),
@@ -2023,5 +2035,125 @@ pub(crate) mod tests {
         {
             assert!(!o.poor.is_empty(), "{:?} {:?}", o.params, o.std_errors);
         }
+    }
+
+    fn custom(src: &str) -> ModelKind {
+        ModelKind::Custom(std::sync::Arc::new(
+            crate::customfit::CustomModel::new(src).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn a_typed_model_fits_like_the_built_in_one_with_the_same_formula() {
+        let x = grid(60, 0.0, 12.0);
+        let y = synth(&ModelKind::ExpDecay1, &[2.0, 1.6, 0.05], &x, 0.002, 9);
+        let pts = Points {
+            rows: (0..x.len()).collect(),
+            x: x.clone(),
+            y,
+            sigma: None,
+        };
+        let built = run(&Spec::new(ModelKind::ExpDecay1, Weights::None, None), &pts).unwrap();
+        // The typed model's parameters follow its text: y0, A, t.
+        let mut spec = Spec::new(custom("y = y0 + A*exp(-x/t)"), Weights::None, None);
+        spec.starts = Some(vec![0.0, 2.0, 1.5]);
+        let typed = run(&spec, &pts).unwrap();
+        assert!(
+            matches!(typed.status, Status::Converged { .. }),
+            "{:?}",
+            typed.status
+        );
+        // Built-in order is A, t, y0.
+        let (a, t, y0) = (built.params[0], built.params[1], built.params[2]);
+        for (got, want) in typed.params.iter().zip([y0, a, t]) {
+            assert!(
+                (got - want).abs() < 1e-6 * want.abs().max(1.0),
+                "{got} {want}"
+            );
+        }
+        assert_eq!(typed.params.len(), 3);
+        assert!(typed.std_errors.iter().all(Option::is_some));
+        assert_eq!(typed.n_obs, built.n_obs);
+        assert_eq!(typed.dof, built.dof);
+    }
+
+    #[test]
+    fn a_typed_model_without_start_values_starts_at_one() {
+        let x = grid(40, 0.0, 4.0);
+        let y: Vec<f64> = x.iter().map(|&v| 0.5 + 1.5 * v).collect();
+        let pts = Points {
+            rows: (0..x.len()).collect(),
+            x,
+            y,
+            sigma: None,
+        };
+        let o = run(&Spec::new(custom("y = a + b*x"), Weights::None, None), &pts).unwrap();
+        assert_eq!(o.starts, vec![1.0, 1.0]);
+        assert!(o.status.usable());
+        assert!((o.params[0] - 0.5).abs() < 1e-8 && (o.params[1] - 1.5).abs() < 1e-8);
+    }
+
+    #[test]
+    fn rows_with_a_missing_x_or_y_are_left_out_of_a_typed_fit() {
+        let mut x = grid(30, 0.0, 6.0);
+        let mut y: Vec<f64> = x.iter().map(|&v| 3.0 * (-v / 2.0).exp()).collect();
+        x[4] = MISSING;
+        y[9] = MISSING;
+        let mut project = project_with(x, y, None);
+        let mut book = FitBook::default();
+        let mut spec = Spec::new(custom("y = A*exp(-x/t)"), Weights::None, None);
+        spec.starts = Some(vec![2.0, 1.0]);
+        let swap = apply(&mut project, &mut book, &target(), spec).unwrap();
+        let rec = &book.records[0];
+        assert_eq!(rec.rows.len(), 28);
+        assert!(!rec.rows.contains(&4) && !rec.rows.contains(&9));
+        let o = rec.outcome().unwrap();
+        assert!(o.status.usable(), "{:?}", o.status);
+        assert!((o.params[0] - 3.0).abs() < 1e-6 && (o.params[1] - 2.0).abs() < 1e-6);
+        // One undoable step takes the whole fit back, and forward again.
+        swap.before.restore(&mut project, &mut book);
+        assert!(book.records.is_empty());
+        swap.after.restore(&mut project, &mut book);
+        assert_eq!(book.records[0].spec.model.name(), "Custom model");
+    }
+
+    #[test]
+    fn a_typed_model_that_cannot_fit_here_says_why() {
+        // `1/(a - 5)` is infinite at the start value a = 5.
+        let x = grid(20, 0.0, 2.0);
+        let y: Vec<f64> = x.iter().map(|&v| v + 1.0).collect();
+        let pts = Points {
+            rows: (0..x.len()).collect(),
+            x,
+            y,
+            sigma: None,
+        };
+        let mut spec = Spec::new(custom("y = 1/(a - 5) + b*x"), Weights::None, None);
+        spec.starts = Some(vec![5.0, 1.0]);
+        match run(&spec, &pts) {
+            Ok(o) => assert!(!o.status.usable(), "{:?}", o.status),
+            Err(e) => assert!(!e.is_empty()),
+        }
+    }
+
+    #[test]
+    fn the_fits_missing_value_refusal_is_a_plain_sentence() {
+        let e = fit_error_text(&ordinate_fit::FitError::MissingInput("x"));
+        assert!(e.starts_with("Cannot fit: a x value is missing"), "{e}");
+        assert!(e.contains("left out"), "{e}");
+        assert!(!e.contains("MissingInput"));
+        // Every other error keeps the fit crate's own words.
+        let e = fit_error_text(&ordinate_fit::FitError::EmptyData);
+        assert_eq!(e, "Cannot fit: no data");
+    }
+
+    #[test]
+    fn a_typed_model_reports_with_its_own_formula_and_parameter_names() {
+        let m = custom("a*x + b");
+        assert_eq!(m.formula(), "y = a*x + b");
+        let names: Vec<String> = m.params().iter().map(|p| p.0.clone()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert!(m.params().iter().all(|p| p.1 == Unit::Typed));
+        assert!(!m.is_linear());
     }
 }

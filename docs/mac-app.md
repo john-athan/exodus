@@ -45,6 +45,19 @@ the drag started in, one undoable step, the X range carried to linked graphs. A 
 the empty plot area puts both back to the file's ranges, also undoable. Axes with a break or a
 probability scale are not zoomed this way.
 
+## Custom fit model
+
+The fit card's ninth chip, Custom, takes a formula in x, such as `y = y0 + A*exp(-x/t)`
+(`customfit.rs`, `fitcustom.rs`). The independent variable is `x`; every other name is a
+parameter, listed in the order it first appears, each with a start value (1 until typed over,
+by name). The formula goes through `ordinate_expr::FitModel`, so the fit uses the analytic
+Jacobian. A mistake shows under the field with its span underlined. The result, the badge
+("Converged, poorly determined" and the others), locks, report, residuals and undo are those of
+the built-in models, because a typed model is the same kind of fit record. Rows with a missing
+x or y are left out before the fit; the fit crate's refusal of a missing value
+(`FitError::MissingInput`) is shown as a plain sentence if one ever got through. Editing the
+formula of a fitted typed model fits again as one undoable step.
+
 ## The bundle
 
 `tools/bundle.sh` builds release, draws the icon with `ordinate --icon` (an ordinate axis, a

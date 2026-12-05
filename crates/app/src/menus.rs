@@ -39,21 +39,36 @@ impl Viewer {
     /// The field being typed into: a start value of a fit, an axis field, a worksheet cell or
     /// column field.
     pub fn field(&self) -> Option<&TextEdit> {
-        match (&self.param_edit, &self.editing, &self.cell_edit) {
-            (Some(p), _, _) => Some(&p.edit),
-            (None, Some(e), _) => Some(&e.edit),
-            (None, None, Some(c)) => Some(&c.edit),
-            (None, None, None) => None,
+        match (
+            &self.param_edit,
+            &self.formula_edit,
+            &self.editing,
+            &self.cell_edit,
+        ) {
+            (Some(p), _, _, _) => Some(&p.edit),
+            (None, Some(f), _, _) => Some(&f.edit),
+            (None, None, Some(e), _) => Some(&e.edit),
+            (None, None, None, Some(c)) => Some(&c.edit),
+            (None, None, None, None) => self.form_field(),
         }
     }
 
     pub fn field_mut(&mut self) -> Option<&mut TextEdit> {
-        match (&mut self.param_edit, &mut self.editing, &mut self.cell_edit) {
-            (Some(p), _, _) => Some(&mut p.edit),
-            (None, Some(e), _) => Some(&mut e.edit),
-            (None, None, Some(c)) => Some(&mut c.edit),
-            (None, None, None) => None,
+        if let Some(p) = self.param_edit.as_mut() {
+            return Some(&mut p.edit);
         }
+        if let Some(f) = self.formula_edit.as_mut() {
+            return Some(&mut f.edit);
+        }
+        if let Some(e) = self.editing.as_mut() {
+            return Some(&mut e.edit);
+        }
+        if let Some(c) = self.cell_edit.as_mut() {
+            return Some(&mut c.edit);
+        }
+        self.set_values
+            .as_mut()
+            .map(|f| &mut f.fields[f.focus as usize])
     }
 
     /// Where the caret of the open field is on screen (where a composition starts), for the
@@ -61,10 +76,14 @@ impl Viewer {
     pub fn caret_box(&mut self) -> Option<Rect> {
         let (b, e) = if let Some(p) = self.param_edit.clone() {
             (self.param_field()?, p.edit)
+        } else if let Some(f) = self.formula_edit.clone() {
+            (self.formula_field()?, f.edit)
         } else if let Some(e) = self.editing.clone() {
             (self.editing_box()?, e.edit)
         } else if let Some(c) = self.cell_edit.clone() {
             (self.cell_edit_box()?, c.edit)
+        } else if self.set_values.is_some() {
+            (self.form_field_box()?, self.form_field()?.clone())
         } else {
             // A cell selected in the focused grid takes typing (and input methods) too: the
             // first key starts editing it.

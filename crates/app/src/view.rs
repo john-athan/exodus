@@ -190,6 +190,14 @@ pub struct Viewer {
     pub fits: crate::fitting::FitBook,
     /// Model and weights chosen for the next fit, before there is one.
     pub fit_draft: crate::fitview::Draft,
+    /// The typed fit model of the card: its text, start values, and where it is shown.
+    pub fit_custom: crate::fitview::CustomDraft,
+    /// The formula field of the card being typed into.
+    pub formula_edit: Option<crate::fitview::FormulaEdit>,
+    /// The Set Column Values form of the column inspector.
+    pub set_values: Option<crate::valuesview::SetValues>,
+    /// The formula last applied to each column this session, by workbook, sheet and column.
+    pub column_formulas: std::collections::BTreeMap<crate::valuesview::FormulaKey, String>,
     /// A start value being typed into.
     pub param_edit: Option<crate::fitview::ParamEdit>,
     /// Why the last fit action did nothing, shown in the card until the next one.
@@ -327,6 +335,10 @@ impl Viewer {
             preview: false,
             fits: crate::fitting::FitBook::default(),
             fit_draft: crate::fitview::Draft::default(),
+            fit_custom: crate::fitview::CustomDraft::default(),
+            formula_edit: None,
+            set_values: None,
+            column_formulas: std::collections::BTreeMap::new(),
             param_edit: None,
             fit_refusal: None,
             report_scroll: HashMap::new(),
@@ -722,6 +734,16 @@ impl Viewer {
                 return;
             }
             self.commit_param();
+        }
+        if self.formula_edit.is_some() {
+            if self
+                .formula_field()
+                .is_some_and(|r| layout::contains(r, pos))
+            {
+                self.place_formula_caret(pos);
+                return;
+            }
+            self.commit_or_drop_formula();
         }
         if self.editing.is_some() {
             let on_field = match self.editing.as_ref().and_then(|e| e.on_figure) {
@@ -1177,6 +1199,8 @@ impl Viewer {
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
         self.sheet_warning = None;
         if self.param_key(text, key, mods)
+            || self.formula_key(text, key, mods)
+            || self.form_key(text, key, mods)
             || self.edit_key(text, key, mods)
             || self.sheet_key(text, key, mods)
         {
@@ -1267,6 +1291,7 @@ impl Viewer {
                 self.sheet_warning = None;
                 let before = self.sel.clone();
                 self.press(pos, mods, clicks);
+                self.sync_set_values();
                 if self.sel != before {
                     self.follow_selection();
                 }
