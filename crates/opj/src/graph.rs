@@ -220,7 +220,7 @@ impl Decoder<'_> {
             target.breaks.push(AxisBreak {
                 from: bh.f64(0x0B)?,
                 to: bh.f64(0x13)?,
-                position: bh.f64(0x23)?,
+                position: break_fraction(bh.f64(0x23)?),
             });
         }
         let (l, t, r, b) = (
@@ -365,5 +365,22 @@ impl Decoder<'_> {
             symbol_size,
             dash: Vec::new(),
         })
+    }
+}
+
+/// The file stores an axis break's position as a percent of the axis length (30.0 for 30 %);
+/// the model holds a fraction.
+fn break_fraction(percent: f64) -> f64 {
+    percent / 100.0
+}
+
+#[cfg(test)]
+mod break_tests {
+    use super::break_fraction;
+
+    #[test]
+    fn a_break_at_30_percent_is_0_3() {
+        assert_eq!(break_fraction(30.0), 0.3);
+        assert_eq!(break_fraction(100.0), 1.0);
     }
 }

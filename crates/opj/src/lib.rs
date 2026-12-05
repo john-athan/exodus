@@ -9,21 +9,27 @@
 //! * [`Opj`] wraps a `RecordFile` and decodes it into an [`ordinate_model::Project`], and lets
 //!   a column's values be replaced so that only that column's dataset records change.
 //!
-//! The record framing is a seam ([`Framing`]): `.opj` frames records raw, `.opju` will plug in
-//! its zero-run compressed framing and reuse the layers above.
+//! The record framing is a seam ([`Framing`]): `.opj` frames records raw, `.opju` uses the
+//! zero-run token framing ([`OpjuFraming`]). [`Opju`] reads `.opju` files: the file layout,
+//! the column records of the preview block and their FPC-compressed values.
 
+pub mod blob;
 pub mod codepage;
 pub mod decode;
 pub mod error;
 mod fields;
+pub mod fpc;
 pub mod framing;
 mod graph;
+pub mod opju;
 pub mod records;
 
+pub use blob::Skip;
 pub use codepage::CodePage;
 pub use decode::{Decoded, Warning, parse_version_line};
 pub use error::{Error, ErrorKind, Result};
-pub use framing::{Framing, OpjFraming};
+pub use framing::{Framing, OpjFraming, OpjuFraming};
+pub use opju::{Opju, OpjuColumn};
 pub use records::RecordFile;
 
 use decode::{Decoder, DsKind};
