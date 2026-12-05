@@ -178,11 +178,31 @@ pub enum Scale {
     Probability,
 }
 
+/// The side of the layer frame an axis is drawn on: its line, ticks, tick labels and title.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AxisSide {
+    #[default]
+    Bottom,
+    Left,
+    Top,
+    Right,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Axis {
     pub from: f64,
     pub to: f64,
     pub scale: Scale,
+    /// Where the axis is drawn. The x axis is drawn at the top when this is `Top` and at the
+    /// bottom otherwise; the y axis at the right when this is `Right` and at the left otherwise
+    /// (so the default `Bottom` means the usual side for both).
+    pub side: AxisSide,
+    /// Tick labels show `value / factor` (Origin's "divide by factor", e.g. `1e-9` to label
+    /// seconds in ns). `None` labels the values as they are.
+    pub factor: Option<f64>,
+    /// The axis has ticks but no tick labels (the second axis of a double-Y graph shares its
+    /// partner's x labels this way).
+    pub tick_labels_hidden: bool,
     /// Major tick spacing; `None` means automatic.
     pub major_step: Option<f64>,
     pub minor_count: u32,
@@ -212,11 +232,16 @@ pub enum PlotKind {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plot {
+    /// Origin's name for the plot: the dataset name of its y column (`Book1_B`).
+    pub name: String,
     pub kind: PlotKind,
     pub x: Option<ColumnRef>,
     pub y: ColumnRef,
     pub y_error: Option<ColumnRef>,
     pub x_error: Option<ColumnRef>,
+    /// Added to every y value when the plot is drawn (Origin's per-plot offset, used to stack
+    /// spectra); the column data are not changed.
+    pub y_offset: f64,
     pub style: PlotStyle,
 }
 
@@ -231,15 +256,30 @@ impl Default for Rgba {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Symbol {
+    /// No symbol is drawn.
+    None,
     #[default]
     Square,
     Circle,
     TriangleUp,
     TriangleDown,
+    TriangleLeft,
+    TriangleRight,
     Diamond,
+    /// `+`
     Plus,
+    /// `x`
     Cross,
+    /// `*`: a plus and a cross on top of each other.
     Star,
+    /// A short horizontal bar `-`.
+    HBar,
+    /// A short vertical bar `|`.
+    VBar,
+    Hexagon,
+    Pentagon,
+    /// A five-pointed star.
+    FivePointStar,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -250,15 +290,20 @@ pub struct PlotStyle {
     pub symbol: Symbol,
     /// Symbol size in points.
     pub symbol_size: f64,
+    /// The symbol is drawn as an outline instead of filled.
+    pub symbol_hollow: bool,
     /// Dash pattern in points; empty is solid.
     pub dash: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextLabel {
-    /// Origin rich-text escape syntax, see [`Axis::title`].
+    /// Origin rich-text escape syntax, see [`Axis::title`]. In a legend, `\l(n)` draws the
+    /// line and symbol of plot `n` (counted from 1) and `%(n)` stands for that plot's name in
+    /// the legend (its column's long name, else its short name). An empty legend text lists
+    /// every plot.
     pub text: String,
-    /// Position in axis coordinates of the layer.
+    /// Position in axis coordinates of the layer. For a legend, its top-left corner.
     pub x: f64,
     pub y: f64,
     pub size: f64,

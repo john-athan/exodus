@@ -64,6 +64,7 @@ pub fn layout_with_warnings(
     }
     let mut cx = Ctx {
         data,
+        layers: &graph.layers,
         metrics,
         items: Vec::new(),
         warnings: Vec::new(),
@@ -85,6 +86,8 @@ pub fn layout_with_warnings(
 
 struct Ctx<'a> {
     data: &'a dyn DataSource,
+    /// Every layer of the graph: a legend may name plots of other layers (`\l(2.1)`).
+    layers: &'a [m::Layer],
     metrics: &'a dyn TextMetrics,
     items: Vec<Item>,
     warnings: Vec<Warning>,
@@ -226,20 +229,46 @@ impl Cell<'_> {
     }
 }
 
+/// A closed polygon through `n` points on a circle of radius `r`, the first at angle `a0`
+/// (radians, 0 is to the right, counted towards the top of the page).
+fn polygon(c: Point, r: f64, n: usize, a0: f64, inner: Option<f64>) -> Vec<PathCommand> {
+    let mut cmds = Vec::new();
+    let steps = if inner.is_some() { 2 * n } else { n };
+    for i in 0..steps {
+        let a = a0 + std::f64::consts::TAU * i as f64 / steps as f64;
+        let rr = match inner {
+            Some(ri) if i % 2 == 1 => ri,
+            _ => r,
+        };
+        let p = pt(c.x + rr * a.cos(), c.y - rr * a.sin());
+        cmds.push(if i == 0 {
+            PathCommand::MoveTo(p)
+        } else {
+            PathCommand::LineTo(p)
+        });
+    }
+    cmds.push(PathCommand::Close);
+    cmds
+}
+
+/// Appends a symbol's outline to `shapes` (filled, or stroked when hollow) or its lines to
+/// `strokes` (symbols that are only lines).
 fn symbol_commands(
     sym: m::Symbol,
     c: Point,
     size: f64,
-    filled: &mut Vec<PathCommand>,
-    stroked: &mut Vec<PathCommand>,
+    shapes: &mut Vec<PathCommand>,
+    strokes: &mut Vec<PathCommand>,
 ) {
+    use std::f64::consts::FRAC_PI_2;
     let h = size / 2.0;
     let (x, y) = (c.x, c.y);
     match sym {
-        m::Symbol::Square => filled.extend(rect_commands(x - h, y - h, size, size)),
+        m::Symbol::None => {}
+        m::Symbol::Square => shapes.extend(rect_commands(x - h, y - h, size, size)),
         m::Symbol::Circle => {
             let k = KAPPA * h;
-            filled.extend([
+            shapes.extend([
                 PathCommand::MoveTo(pt(x + h, y)),
                 PathCommand::CubicTo(pt(x + h, y + k), pt(x + k, y + h), pt(x, y + h)),
                 PathCommand::CubicTo(pt(x - k, y + h), pt(x - h, y + k), pt(x - h, y)),
@@ -248,57 +277,80 @@ fn symbol_commands(
                 PathCommand::Close,
             ]);
         }
-        m::Symbol::TriangleUp => filled.extend([
+        m::Symbol::TriangleUp => shapes.extend([
             PathCommand::MoveTo(pt(x, y - h)),
             PathCommand::LineTo(pt(x + h, y + h)),
             PathCommand::LineTo(pt(x - h, y + h)),
             PathCommand::Close,
         ]),
-        m::Symbol::TriangleDown => filled.extend([
+        m::Symbol::TriangleDown => shapes.extend([
             PathCommand::MoveTo(pt(x, y + h)),
             PathCommand::LineTo(pt(x - h, y - h)),
             PathCommand::LineTo(pt(x + h, y - h)),
             PathCommand::Close,
         ]),
-        m::Symbol::Diamond => filled.extend([
+        m::Symbol::TriangleLeft => shapes.extend([
+            PathCommand::MoveTo(pt(x - h, y)),
+            PathCommand::LineTo(pt(x + h, y - h)),
+            PathCommand::LineTo(pt(x + h, y + h)),
+            PathCommand::Close,
+        ]),
+        m::Symbol::TriangleRight => shapes.extend([
+            PathCommand::MoveTo(pt(x + h, y)),
+            PathCommand::LineTo(pt(x - h, y + h)),
+            PathCommand::LineTo(pt(x - h, y - h)),
+            PathCommand::Close,
+        ]),
+        m::Symbol::Diamond => shapes.extend([
             PathCommand::MoveTo(pt(x, y - h)),
             PathCommand::LineTo(pt(x + h, y)),
             PathCommand::LineTo(pt(x, y + h)),
             PathCommand::LineTo(pt(x - h, y)),
             PathCommand::Close,
         ]),
+        m::Symbol::Hexagon => shapes.extend(polygon(c, h, 6, 0.0, None)),
+        m::Symbol::Pentagon => shapes.extend(polygon(c, h, 5, FRAC_PI_2, None)),
+        m::Symbol::FivePointStar => shapes.extend(polygon(c, h, 5, FRAC_PI_2, Some(h * 0.4))),
         m::Symbol::Plus => {
-            stroked.extend(line(pt(x - h, y), pt(x + h, y)));
-            stroked.extend(line(pt(x, y - h), pt(x, y + h)));
+            strokes.extend(line(pt(x - h, y), pt(x + h, y)));
+            strokes.extend(line(pt(x, y - h), pt(x, y + h)));
         }
         m::Symbol::Cross => {
-            stroked.extend(line(pt(x - h, y - h), pt(x + h, y + h)));
-            stroked.extend(line(pt(x - h, y + h), pt(x + h, y - h)));
+            strokes.extend(line(pt(x - h, y - h), pt(x + h, y + h)));
+            strokes.extend(line(pt(x - h, y + h), pt(x + h, y - h)));
         }
         m::Symbol::Star => {
-            stroked.extend(line(pt(x - h, y), pt(x + h, y)));
-            stroked.extend(line(pt(x, y - h), pt(x, y + h)));
-            stroked.extend(line(pt(x - h, y - h), pt(x + h, y + h)));
-            stroked.extend(line(pt(x - h, y + h), pt(x + h, y - h)));
+            strokes.extend(line(pt(x - h, y), pt(x + h, y)));
+            strokes.extend(line(pt(x, y - h), pt(x, y + h)));
+            strokes.extend(line(pt(x - h, y - h), pt(x + h, y + h)));
+            strokes.extend(line(pt(x - h, y + h), pt(x + h, y - h)));
         }
+        m::Symbol::HBar => strokes.extend(line(pt(x - h, y), pt(x + h, y))),
+        m::Symbol::VBar => strokes.extend(line(pt(x, y - h), pt(x, y + h))),
     }
 }
 
-fn push_symbols(items: &mut Vec<Item>, sym: m::Symbol, size: f64, col: Color, centers: &[Point]) {
-    let (mut filled, mut stroked) = (Vec::new(), Vec::new());
+fn push_symbols(items: &mut Vec<Item>, style: &m::PlotStyle, col: Color, centers: &[Point]) {
+    let size = effective_symbol_size(style);
+    let (mut shapes, mut strokes) = (Vec::new(), Vec::new());
     for c in centers {
-        symbol_commands(sym, *c, size, &mut filled, &mut stroked);
+        symbol_commands(style.symbol, *c, size, &mut shapes, &mut strokes);
     }
-    if !filled.is_empty() {
+    if !shapes.is_empty() {
+        let (stroke_, fill) = if style.symbol_hollow {
+            (Some(stroke(col, 1.0)), None)
+        } else {
+            (None, Some(col))
+        };
         items.push(Item::Path {
-            commands: filled,
-            stroke: None,
-            fill: Some(col),
+            commands: shapes,
+            stroke: stroke_,
+            fill,
         });
     }
-    if !stroked.is_empty() {
+    if !strokes.is_empty() {
         items.push(Item::Path {
-            commands: stroked,
+            commands: strokes,
             stroke: Some(stroke(col, 1.0)),
             fill: None,
         });
@@ -441,13 +493,7 @@ fn draw_plot(
     }
     if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
         let centers: Vec<Point> = placed.iter().flatten().copied().collect();
-        push_symbols(
-            items,
-            style.symbol,
-            effective_symbol_size(style),
-            col,
-            &centers,
-        );
+        push_symbols(items, style, col, &centers);
     }
     draw_error_bars(items, cell, plot, pd);
 }
@@ -523,7 +569,7 @@ fn error_bar(
 
 // ---------------------------------------------------------------------------------------------
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
     fn warn(&mut self, context: &str, message: String) {
         self.warnings.push(Warning {
             context: context.to_string(),
@@ -633,7 +679,7 @@ impl Ctx<'_> {
         let mut skipped = 0usize;
         let mut pts = Vec::with_capacity(n);
         for i in 0..n {
-            let (mut px, mut py) = (clean(x[i]), clean(y[i]));
+            let (mut px, mut py) = (clean(x[i]), clean(y[i]) + plot.y_offset);
             if !px.is_nan()
                 && !py.is_nan()
                 && (transform(sx, px).is_none() || transform(sy, py).is_none())
@@ -757,6 +803,85 @@ impl Ctx<'_> {
         });
     }
 
+    /// Name of plot `i` in a legend: its column's long name, else its short name.
+    fn plot_label(&self, p: &m::Plot) -> String {
+        self.data.label(&p.y).unwrap_or_else(|| p.y.column.clone())
+    }
+
+    /// One legend line: the plot whose sample `\l(n)` asks for, and the text with `\l(n)`
+    /// removed and `%(n)` replaced by plot `n`'s name. A reference is `n` (plot `n` of this
+    /// layer) or `L.n` (plot `n` of layer `L`, both counted from 1); options after a comma are
+    /// ignored for `\l` (sample size, box style) and must be `@LG` or absent for `%`.
+    fn legend_line(
+        &mut self,
+        li: usize,
+        line: &str,
+        context: &str,
+    ) -> (Option<&'a m::Plot>, String) {
+        let chars: Vec<char> = line.chars().collect();
+        let mut out = String::new();
+        let mut sample = None;
+        let mut i = 0;
+        while i < chars.len() {
+            let lead = if chars[i..].starts_with(&['\\', 'l', '('])
+                || chars[i..].starts_with(&['\\', 'L', '('])
+            {
+                3
+            } else if chars[i..].starts_with(&['%', '(']) {
+                2
+            } else {
+                0
+            };
+            let close = chars[i + lead..].iter().position(|&c| c == ')');
+            let (true, Some(close)) = (lead > 0, close) else {
+                out.push(chars[i]);
+                i += 1;
+                continue;
+            };
+            let body: String = chars[i + lead..i + lead + close].iter().collect();
+            let whole: String = chars[i..i + lead + close + 1].iter().collect();
+            let (reference, option) = match body.split_once(',') {
+                Some((r, o)) => (r.trim(), o.trim()),
+                None => (body.trim(), ""),
+            };
+            let (lk, pk) = match reference.split_once('.') {
+                Some((l, n)) => (
+                    l.trim()
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|l| l.checked_sub(1)),
+                    n.trim().parse::<usize>().ok(),
+                ),
+                None => (Some(li), reference.parse::<usize>().ok()),
+            };
+            let layers = self.layers;
+            let plot = lk
+                .and_then(|l| layers.get(l))
+                .zip(pk.and_then(|n| n.checked_sub(1)))
+                .and_then(|(l, k)| l.plots.get(k));
+            i += lead + close + 1;
+            if lead == 3 {
+                match plot {
+                    Some(k) => {
+                        sample.get_or_insert(k);
+                    }
+                    None => self.warn(context, format!("{whole} names no plot of the graph")),
+                }
+                continue;
+            }
+            match plot {
+                Some(p) if option.is_empty() || option == "@LG" => {
+                    out.push_str(&self.plot_label(p));
+                }
+                _ => {
+                    self.warn(context, format!("{whole} not resolved, kept as text"));
+                    out.push_str(&whole);
+                }
+            }
+        }
+        (sample, out.trim().to_string())
+    }
+
     fn legend(
         &mut self,
         li: usize,
@@ -766,35 +891,43 @@ impl Ctx<'_> {
         xm: &AxisMap,
         ym: &AxisMap,
     ) {
-        if layer.plots.is_empty() {
-            return;
-        }
+        let context = format!("layer {li} legend");
         let size = if l.size > 0.0 { l.size } else { LEGEND_SIZE };
         let style = Style::new(size, FontFamily::Sans, Color::BLACK);
-        let entries: Vec<Vec<TextRun>> = layer
-            .plots
-            .iter()
-            .map(|p| {
-                let name = self.data.label(&p.y).unwrap_or_else(|| p.y.column.clone());
-                richtext::plain(&name, &style)
-            })
-            .collect();
-        let (pad, sample, gap) = (5.0, 24.0, 5.0);
+        let mut entries: Vec<(Option<&m::Plot>, Vec<TextRun>)> = Vec::new();
+        if l.text.trim().is_empty() {
+            for p in &layer.plots {
+                let name = self.plot_label(p);
+                entries.push((Some(p), richtext::plain(&name, &style)));
+            }
+        } else {
+            for raw in l.text.split('\n') {
+                let (sample, text) = self.legend_line(li, raw.trim_end_matches('\r'), &context);
+                let runs = self.rich(&text, &style, &context);
+                entries.push((sample, runs));
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+        let (pad, sample_w, gap) = (5.0, 24.0, 5.0);
         let row_h = size * 1.5;
+        let any_sample = entries.iter().any(|(s, _)| s.is_some());
+        let text_x = if any_sample { sample_w + gap } else { 0.0 };
         let text_w = entries
             .iter()
-            .map(|r| runs_width(self.metrics, r))
+            .map(|(s, r)| runs_width(self.metrics, r) + if s.is_some() { text_x } else { 0.0 })
             .fold(0.0_f64, f64::max);
-        let w = pad * 2.0 + sample + gap + text_w;
+        let w = pad * 2.0 + text_w;
         let h = pad * 2.0 + row_h * entries.len() as f64;
-        let placed = match (xm.locate(l.x), ym.locate(l.y)) {
+        let placed = match (xm.extrapolate(l.x), ym.extrapolate(l.y)) {
             (Some(ax), Some(ay)) => Some((frame.x + ax, frame.y + frame.h - ay)),
             _ => None,
         };
         let (x0, y0) = placed.unwrap_or_else(|| {
             self.warn(
-                &format!("layer {li} legend"),
-                "position is not inside the axes, legend placed top right".to_string(),
+                &context,
+                "position is not on the axes, legend placed top right".to_string(),
             );
             (frame.x + frame.w - w - 8.0, frame.y + 8.0)
         });
@@ -811,20 +944,30 @@ impl Ctx<'_> {
             )),
             fill: Some(Color::WHITE),
         });
-        for (i, (plot, runs)) in layer.plots.iter().zip(entries).enumerate() {
+        for (i, (sample, runs)) in entries.into_iter().enumerate() {
             let cy = y0 + pad + row_h * (i as f64 + 0.5);
             let sx = x0 + pad;
+            let Some(plot) = sample else {
+                self.items.push(Item::Text {
+                    at: pt(sx, cy),
+                    runs,
+                    h: HAlign::Left,
+                    v: VAlign::Middle,
+                    rotation: 0.0,
+                });
+                continue;
+            };
             let col = color(plot.style.color);
             match plot.kind {
                 m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area => {
                     self.items.push(Item::Path {
-                        commands: line(pt(sx, cy), pt(sx + sample, cy)).to_vec(),
+                        commands: line(pt(sx, cy), pt(sx + sample_w, cy)).to_vec(),
                         stroke: Some(line_stroke(&plot.style)),
                         fill: None,
                     });
                 }
                 m::PlotKind::Column | m::PlotKind::Bar => self.items.push(Item::Path {
-                    commands: rect_commands(sx + sample / 2.0 - 6.0, cy - 4.0, 12.0, 8.0),
+                    commands: rect_commands(sx + sample_w / 2.0 - 6.0, cy - 4.0, 12.0, 8.0),
                     stroke: Some(stroke(Color::BLACK, 0.5)),
                     fill: Some(col),
                 }),
@@ -833,14 +976,13 @@ impl Ctx<'_> {
             if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
                 push_symbols(
                     &mut self.items,
-                    plot.style.symbol,
-                    effective_symbol_size(&plot.style),
+                    &plot.style,
                     col,
-                    &[pt(sx + sample / 2.0, cy)],
+                    &[pt(sx + sample_w / 2.0, cy)],
                 );
             }
             self.items.push(Item::Text {
-                at: pt(sx + sample + gap, cy),
+                at: pt(sx + text_x, cy),
                 runs,
                 h: HAlign::Left,
                 v: VAlign::Middle,
@@ -859,19 +1001,20 @@ impl Ctx<'_> {
         xm: &AxisMap,
         ym: &AxisMap,
     ) -> Result<(), PlotError> {
-        let origin = pt(frame.x, frame.y + frame.h);
-        let bottom = Side {
-            horizontal: true,
-            origin,
+        let x_side = if layer.x.side == m::AxisSide::Top {
+            Side::top(frame)
+        } else {
+            Side::bottom(frame)
         };
-        let left = Side {
-            horizontal: false,
-            origin,
+        let y_side = if layer.y.side == m::AxisSide::Right {
+            Side::right(frame)
+        } else {
+            Side::left(frame)
         };
         let black = Color::BLACK;
-        // Top and right of the frame: lines only.
+        // The opposite sides of the frame: lines only.
         let mut lines = Vec::new();
-        for (side, map, off) in [(&bottom, xm, -frame.h), (&left, ym, -frame.w)] {
+        for (side, map, off) in [(&x_side, xm, -frame.h), (&y_side, ym, -frame.w)] {
             for s in &map.segs {
                 lines.extend(line(side.at(s.a0, off), side.at(s.a1, off)));
             }
@@ -881,8 +1024,8 @@ impl Ctx<'_> {
             stroke: Some(stroke(black, AXIS_WIDTH)),
             fill: None,
         });
-        self.axis(li, "x", &layer.x, xm, &bottom)?;
-        self.axis(li, "y", &layer.y, ym, &left)?;
+        self.axis(li, "x", &layer.x, xm, &x_side)?;
+        self.axis(li, "y", &layer.y, ym, &y_side)?;
         Ok(())
     }
 
@@ -923,22 +1066,18 @@ impl Ctx<'_> {
                     continue;
                 };
                 cmds.extend(line(side.at(a, 0.0), side.at(a, MAJOR_LEN)));
+                if axis.tick_labels_hidden {
+                    continue;
+                }
                 let runs = t.label.to_runs(LABEL_SIZE, black);
                 max_w = max_w.max(runs_width(self.metrics, &runs));
                 max_h = max_h.max(runs_height(self.metrics, &runs));
+                let (h, v) = side.label_align();
                 labels.push(Item::Text {
                     at: side.at(a, MAJOR_LEN + LABEL_GAP),
                     runs,
-                    h: if side.horizontal {
-                        HAlign::Center
-                    } else {
-                        HAlign::Right
-                    },
-                    v: if side.horizontal {
-                        VAlign::Top
-                    } else {
-                        VAlign::Middle
-                    },
+                    h,
+                    v,
                     rotation: 0.0,
                 });
             }
@@ -963,21 +1102,35 @@ impl Ctx<'_> {
             );
             let extent = if side.horizontal { max_h } else { max_w };
             let off = MAJOR_LEN + LABEL_GAP + extent + TITLE_GAP;
+            // Titles face away from the frame: below the bottom axis, above the top one, and
+            // read upwards beside the left and right ones.
+            let item = Item::Text {
+                at: side.at(map.length / 2.0, off),
+                runs,
+                h: HAlign::Center,
+                v: if side.far {
+                    VAlign::Bottom
+                } else {
+                    VAlign::Top
+                },
+                rotation: 0.0,
+            };
             let item = if side.horizontal {
-                Item::Text {
-                    at: side.at(map.length / 2.0, off),
-                    runs,
-                    h: HAlign::Center,
-                    v: VAlign::Top,
-                    rotation: 0.0,
-                }
+                item
             } else {
-                Item::Text {
-                    at: side.at(map.length / 2.0, off),
-                    runs,
-                    h: HAlign::Center,
-                    v: VAlign::Bottom,
-                    rotation: 90.0,
+                match item {
+                    Item::Text { at, runs, h, .. } => Item::Text {
+                        at,
+                        runs,
+                        h,
+                        v: if side.far {
+                            VAlign::Top
+                        } else {
+                            VAlign::Bottom
+                        },
+                        rotation: 90.0,
+                    },
+                    other => other,
                 }
             };
             self.items.push(item);
@@ -986,6 +1139,8 @@ impl Ctx<'_> {
     }
 
     /// Ticks for one segment, thinned until the labels do not touch (automatic steps only).
+    /// With a factor, ticks are chosen and labelled in `value / factor` and placed at their
+    /// data value.
     fn pick_ticks(
         &self,
         axis: &m::Axis,
@@ -993,10 +1148,27 @@ impl Ctx<'_> {
         s: &Seg,
         horizontal: bool,
     ) -> Result<TickSet, PlotError> {
+        let f = axis.factor.filter(|f| f.is_finite() && *f != 0.0);
+        let k = f.unwrap_or(1.0);
         let len = (s.a1 - s.a0).abs();
         let mut target = ((len / 60.0).round() as usize).clamp(2, 10);
         loop {
-            let set = ticks::ticks(scale, s.d0, s.d1, axis.major_step, axis.minor_count, target)?;
+            let mut set = ticks::ticks(
+                scale,
+                s.d0 / k,
+                s.d1 / k,
+                axis.major_step.map(|st| st / k.abs()),
+                axis.minor_count,
+                target,
+            )?;
+            if f.is_some() {
+                for t in &mut set.majors {
+                    t.value *= k;
+                }
+                for v in &mut set.minors {
+                    *v *= k;
+                }
+            }
             if axis.major_step.is_some()
                 || target <= 2
                 || !self.labels_collide(&set, scale, s, horizontal)
@@ -1029,19 +1201,64 @@ impl Ctx<'_> {
     }
 }
 
-/// The bottom axis (horizontal) or the left axis, both starting at the bottom left corner.
+/// One side of the frame an axis is drawn on. Bottom and left are the near sides, top and right
+/// the far ones; every axis runs from the frame's left or bottom edge.
 struct Side {
     horizontal: bool,
+    far: bool,
     origin: Point,
 }
 
 impl Side {
-    /// `along` points from the axis start; `off` points outward (down or left).
+    fn bottom(f: &Frame) -> Side {
+        Side {
+            horizontal: true,
+            far: false,
+            origin: pt(f.x, f.y + f.h),
+        }
+    }
+
+    fn top(f: &Frame) -> Side {
+        Side {
+            horizontal: true,
+            far: true,
+            origin: pt(f.x, f.y),
+        }
+    }
+
+    fn left(f: &Frame) -> Side {
+        Side {
+            horizontal: false,
+            far: false,
+            origin: pt(f.x, f.y + f.h),
+        }
+    }
+
+    fn right(f: &Frame) -> Side {
+        Side {
+            horizontal: false,
+            far: true,
+            origin: pt(f.x + f.w, f.y + f.h),
+        }
+    }
+
+    /// `along` points from the axis start; `off` points outward, away from the frame.
     fn at(&self, along: f64, off: f64) -> Point {
+        let out = if self.far { -off } else { off };
         if self.horizontal {
-            pt(self.origin.x + along, self.origin.y + off)
+            pt(self.origin.x + along, self.origin.y + out)
         } else {
-            pt(self.origin.x - off, self.origin.y - along)
+            pt(self.origin.x - out, self.origin.y - along)
+        }
+    }
+
+    /// Alignment of tick labels, which sit outside the frame.
+    fn label_align(&self) -> (HAlign, VAlign) {
+        match (self.horizontal, self.far) {
+            (true, false) => (HAlign::Center, VAlign::Top),
+            (true, true) => (HAlign::Center, VAlign::Bottom),
+            (false, false) => (HAlign::Right, VAlign::Middle),
+            (false, true) => (HAlign::Left, VAlign::Middle),
         }
     }
 }
