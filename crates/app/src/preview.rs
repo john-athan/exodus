@@ -844,6 +844,27 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
     }
     eprintln!("scrolled over a tab bar to {:.0}", v.ws.scroll);
     save(&mut v, dir, &format!("a15-top-{tone}"))?;
+    // Other window sizes: a folder still in its first arrangement takes the new shape.
+    for (w, h) in [(2560.0, 1440.0), (1100.0, 800.0)] {
+        v.handle(Event::Resize(Size {
+            width: w,
+            height: h,
+        }));
+        for (j, (_, rects)) in sets.iter().enumerate() {
+            if ![7, 15].contains(&rects.len()) {
+                continue;
+            }
+            v.switch_folder(vec![first_new + j]);
+            let c = v.chrome().center;
+            eprintln!(
+                "{w}x{h}: {} windows, rows {:?}, focus {:?}",
+                rects.len(),
+                crate::folders::grid_rows(rects.len(), c.width, c.height),
+                v.ws.focused().current().map(|t| v.rows[t].text.clone())
+            );
+            save(&mut v, dir, &format!("a{}-{w}x{h}-{tone}", rects.len()))?;
+        }
+    }
     Ok(())
 }
 

@@ -279,6 +279,33 @@ pub fn arrange(members: &[Member], width: f64, height: f64) -> Workspace {
     ws
 }
 
+/// A first arrangement made again for another area size (`fresh`), keeping what the user saw
+/// in `old`: the focused window keeps the focus, and every pane shows the tab it showed before
+/// where that tab is still in it. The scroll follows the focused pane.
+pub fn refit(old: &Workspace, mut fresh: Workspace, width: f64, height: f64) -> Workspace {
+    let shown: Vec<usize> = old.panes.values().filter_map(|p| p.current()).collect();
+    for p in fresh.panes.values_mut() {
+        if let Some(i) = p.tabs.iter().position(|t| shown.contains(t)) {
+            p.active = i;
+        }
+    }
+    if let Some((id, _)) = old.focused().current().and_then(|t| fresh.find(t)) {
+        fresh.focus = id;
+        if fresh.maximized.is_some() {
+            fresh.maximized = Some(id);
+        }
+    }
+    let area = ordinate_scene::Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    };
+    fresh.scroll = 0.0;
+    fresh.reveal(area, fresh.focus);
+    fresh
+}
+
 /// Origin's stored placements as `arrange` takes them, by window name. Origin keeps no
 /// stacking order, so the window modified last counts as the front (z 0), then the next, ties in
 /// file order; one without a date counts as furthest back. A hidden window is hidden whatever
@@ -673,6 +700,50 @@ mod tests {
             .collect();
         assert_eq!(arr(&m), arr(&twips));
         assert!(!arr(&m).rearranged, "a first arrangement is not the user's");
+    }
+
+    #[test]
+    fn a_first_arrangement_refits_to_a_new_size_keeping_focus_and_tabs() {
+        // Seven windows and a minimized one, arranged first for the default size.
+        let mut m = cascade(7);
+        m.push(shown(at(20, 0.0, 0.0, 100.0, 30.0, 9), Shown::Minimized));
+        let old = arrange(&m, 898.0, 834.0);
+        assert_eq!(grid_rows(7, 898.0, 834.0), vec![3, 3, 1]);
+        // The user looked: focus on the first pane, the minimized tab shown in the last.
+        let mut old = old;
+        old.focus = old.find(0).unwrap().0;
+        let last = *old.leaves().last().unwrap();
+        old.panes.get_mut(&last).unwrap().active = 1;
+        assert!(!old.rearranged);
+        // A wide window: one row more columns, the same windows and what was shown.
+        let (w, h) = (2019.0, 1374.0);
+        let new = refit(&old, arrange(&m, w, h), w, h);
+        assert_ne!(new.root, old.root);
+        assert_eq!(new.leaves().len(), 7);
+        assert_eq!(new.focused().current(), Some(0));
+        let shown_now: Vec<usize> = new.panes.values().filter_map(|p| p.current()).collect();
+        assert!(shown_now.contains(&20), "{shown_now:?}");
+        assert!(!new.rearranged);
+        // Fifteen windows: the focused pane stays in view after the refit.
+        let m = cascade(15);
+        let mut old = arrange(&m, 898.0, 834.0);
+        old.focus = old.find(1).unwrap().0;
+        let new = refit(&old, arrange(&m, 600.0, 500.0), 600.0, 500.0);
+        assert_eq!(new.focused().current(), Some(1));
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 600.0,
+            height: 500.0,
+        };
+        let f = new
+            .layout(area)
+            .0
+            .into_iter()
+            .find(|p| p.0 == new.focus)
+            .unwrap()
+            .1;
+        assert!(f.y >= 0.0 && f.y + f.height <= 500.5, "{f:?}");
     }
 
     #[test]

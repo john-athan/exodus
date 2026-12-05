@@ -76,6 +76,24 @@ impl Viewer {
         folders::arrange(&members, area.width, area.height)
     }
 
+    /// The shown folder arranged again for the work area as it is now, if it is still in its
+    /// automatic arrangement: the window opens at its real size after `build` arranged the
+    /// opening folder for a default one, and a resized window should get the grid of its new
+    /// shape. Focus and the tabs shown stay. A folder the user rearranged is left alone.
+    pub fn refit_folder(&mut self) {
+        if self.ws.rearranged {
+            return;
+        }
+        let area = self.chrome().center;
+        let fresh = self.arrange_folder(&self.folder);
+        let ws = folders::refit(&self.ws, fresh, area.width, area.height);
+        if ws.root != self.ws.root {
+            // Pane ids follow the reading order, the same before and after, so zooms and
+            // scrolling kept per pane still belong to the same window.
+            self.ws = ws;
+        }
+    }
+
     /// The names of the folders leading to `f`, for the layout file.
     pub fn folder_names(&self, f: &[usize]) -> Option<Vec<String>> {
         let mut out = Vec::new();
@@ -122,6 +140,8 @@ impl Viewer {
             }
             None => self.ws = self.arrange_folder(&f),
         }
+        // The window may have changed size while the folder was shelved.
+        self.refit_folder();
         // Windows that went away while the folder was shelved (a fit undone).
         let n = self.rows.len();
         let gone: Vec<usize> = self

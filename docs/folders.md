@@ -45,6 +45,11 @@ overlap heavily; they still think of them as many windows side by side. So:
   empty pane): a folder of ninety windows as ninety panes would help nobody, and the tree lists
   them all.
 
+While the user has not rearranged a folder (see `layout-file.md` for what counts), it follows
+the work area: when the window opens at its real size, is resized, or the inspector is
+toggled, the shown folder is arranged again for the new shape, and a shelved one when it is
+shown next. The focused window and the tab each pane shows stay.
+
 The arrangement is an ordinary split tree, so panes resize, tabs drag between them and panes
 close as anywhere else.
 

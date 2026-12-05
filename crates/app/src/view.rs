@@ -1291,7 +1291,12 @@ impl Viewer {
     pub fn handle(&mut self, event: Event) -> Redraw {
         match event {
             Event::Resize(s) => {
+                let before = self.chrome().center;
                 self.size = s;
+                let after = self.chrome().center;
+                if (before.width, before.height) != (after.width, after.height) {
+                    self.refit_folder();
+                }
                 Redraw::Yes
             }
             Event::AppearanceChanged(a) => {
