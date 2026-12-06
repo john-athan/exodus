@@ -66,10 +66,10 @@ impl<'a> ProjectData<'a> {
     }
 
     fn find(&self, r: &ColumnRef) -> Option<&'a ordinate_model::Column> {
-        // Book names are unique within a folder only: look in every book of that name.
+        // By the book id; a reference without one looks in every book of its name.
         self.books
             .iter()
-            .filter(|b| b.name == r.book)
+            .filter(|b| r.points_into(b.id, &b.name))
             .flat_map(|b| b.sheets.iter())
             .filter(|s| s.name == r.sheet)
             .find_map(|s| s.columns.iter().find(|c| c.name == r.column))
@@ -156,7 +156,7 @@ impl DataSource for ProjectData<'_> {
     fn matrix(&self, sheet: &ColumnRef) -> Option<&MatrixSheet> {
         self.matrices
             .iter()
-            .filter(|b| b.name == sheet.book)
+            .filter(|b| sheet.points_into(b.id, &b.name))
             .flat_map(|b| b.sheets.iter())
             .find(|s| s.name == sheet.sheet)
     }

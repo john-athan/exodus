@@ -18,7 +18,7 @@
 use ordinate_model::{
     Axis, AxisLine, AxisSide, Categories, Column, ColumnData, ColumnRef, Designation, Folder,
     Graph, Layer, Plot, PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel,
-    TickDir, Window, is_missing,
+    TickDir, Window, WindowId, is_missing,
 };
 use std::ops::Range;
 
@@ -351,6 +351,7 @@ pub fn auto_range(lo: f64, hi: f64, zero: bool) -> (f64, f64) {
 /// The data a graph is made from: a sheet and the names its columns are found by.
 pub struct Source<'a> {
     pub book: &'a str,
+    pub book_id: WindowId,
     pub sheet: &'a str,
     pub columns: &'a [Column],
 }
@@ -359,6 +360,7 @@ impl Source<'_> {
     fn colref(&self, c: usize) -> ColumnRef {
         ColumnRef {
             book: self.book.to_string(),
+            book_id: self.book_id,
             sheet: self.sheet.to_string(),
             column: self.columns[c].name.clone(),
         }
@@ -556,6 +558,8 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
         sample_width: 0.0,
     });
     Graph {
+        // The id is given when the graph joins the project.
+        id: WindowId::NONE,
         name: name.to_string(),
         label: String::new(),
         width: PAGE.0,
@@ -606,7 +610,7 @@ impl GraphChange {
             return Ok(());
         }
         match f.windows.get(self.index) {
-            Some(Window::Graph(g)) if g.name == *name => {
+            Some(Window::Graph(g)) if g.name == *name && g.id == self.graph.id => {
                 f.windows.remove(self.index);
                 Ok(())
             }
@@ -865,6 +869,7 @@ mod tests {
     fn src(cols: &[Column]) -> Source<'_> {
         Source {
             book: "Book1",
+            book_id: WindowId::NONE,
             sheet: "Sheet1",
             columns: cols,
         }
@@ -978,6 +983,7 @@ mod tests {
     fn the_graph_lays_out() {
         let cols = sheet();
         let book = Workbook {
+            id: Default::default(),
             name: "Book1".into(),
             label: String::new(),
             sheets: vec![Worksheet {
@@ -998,6 +1004,7 @@ mod tests {
     fn tree() -> Project {
         let note = |n: &str| {
             Window::Note(ordinate_model::Note {
+                id: Default::default(),
                 name: n.into(),
                 text: String::new(),
             })

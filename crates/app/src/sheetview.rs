@@ -324,7 +324,7 @@ impl Viewer {
         };
         self.sel = Selection::Cells {
             book_row,
-            book: b.name.clone(),
+            book: b.id,
             sheet: sheet_name,
             grid,
         };
@@ -621,7 +621,7 @@ impl Viewer {
                     return false;
                 }
                 if !self.sel.has_row(
-                    &self.book_name(key.book),
+                    self.window_id(key.book),
                     &self.sheet_name(key.book, sheet),
                     row,
                 ) {
@@ -730,7 +730,7 @@ impl Viewer {
         }
     }
 
-    fn sheet_name(&self, book_row: usize, sheet: usize) -> String {
+    pub(crate) fn sheet_name(&self, book_row: usize, sheet: usize) -> String {
         self.worksheet(book_row, sheet)
             .map(|s| s.name.clone())
             .unwrap_or_default()
@@ -1092,7 +1092,7 @@ impl Viewer {
             (Some(Window::Workbook(b)), Some(ws)) => Some((b.name.clone(), ws.name.clone())),
             _ => None,
         };
-        names.is_none_or(|(b, s)| self.save.new_column_numeric(&b, &s))
+        names.is_none_or(|(_, s)| self.save.new_column_numeric(self.window_id(book_row), &s))
     }
 
     pub fn run_sheet(&mut self, book_row: usize, sheet: usize, ops: Vec<Op>, label: &str) -> bool {
@@ -1115,6 +1115,7 @@ impl Viewer {
         let change = SheetChange {
             book_row,
             sheet,
+            book_id: self.window_id(book_row),
             book,
             sheet_name,
             ops,
@@ -1143,15 +1144,16 @@ impl Viewer {
     pub fn sheet_changed(&mut self, book_row: usize) {
         self.data_rev += 1;
         self.stats_cache = None;
-        let book = self.book_name(book_row);
+        let (id, book) = (self.window_id(book_row), self.book_name(book_row));
+        let ours = |c: &ordinate_model::ColumnRef| c.points_into(id, &book);
         let graphs: Vec<usize> = (0..self.rows.len())
             .filter(|&r| self.rows[r].kind == Kind::Graph)
             .filter(|&r| match self.window(r) {
                 Some(Window::Graph(g)) => g.layers.iter().flat_map(|l| &l.plots).any(|p| {
-                    p.y.book == book
-                        || p.x.as_ref().is_some_and(|x| x.book == book)
-                        || p.y_error.as_ref().is_some_and(|x| x.book == book)
-                        || p.x_error.as_ref().is_some_and(|x| x.book == book)
+                    ours(&p.y)
+                        || p.x.as_ref().is_some_and(ours)
+                        || p.y_error.as_ref().is_some_and(ours)
+                        || p.x_error.as_ref().is_some_and(ours)
                 }),
                 _ => false,
             })
@@ -1164,6 +1166,7 @@ impl Viewer {
     fn data_note(&self, book_row: usize, sheet: usize, ops: &[Op]) -> Option<String> {
         let ws = self.worksheet(book_row, sheet)?;
         let (book, sheet_name) = (self.book_name(book_row), ws.name.clone());
+        let id = self.window_id(book_row);
         let mut gone: BTreeSet<String> = BTreeSet::new();
         let mut changed: BTreeSet<String> = BTreeSet::new();
         for op in ops {
@@ -1195,7 +1198,8 @@ impl Viewer {
                 .into_iter()
                 .flatten()
                 {
-                    if c.book == book && c.sheet == sheet_name && gone.contains(&c.column) {
+                    if c.points_into(id, &book) && c.sheet == sheet_name && gone.contains(&c.column)
+                    {
                         cols.insert(c.column.clone());
                     }
                 }
@@ -1212,7 +1216,14 @@ impl Viewer {
             .fits
             .records
             .iter()
-            .filter(|f| f.source.book == book && f.source.sheet == sheet_name)
+            .filter(|f| {
+                let s = &f.source;
+                (if s.book_id.is_none() {
+                    s.book == book
+                } else {
+                    s.book_id == id
+                }) && s.sheet == sheet_name
+            })
             .filter(|f| {
                 let used = [
                     Some(&f.source.x_name),
@@ -1248,7 +1259,7 @@ impl Viewer {
         let Some(ws) = self.worksheet(book_row, sheet) else {
             return BTreeSet::new();
         };
-        let book = self.book_name(book_row);
+        let (id, book) = (self.window_id(book_row), self.book_name(book_row));
         let mut taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
         for r in 0..self.rows.len() {
             if let Some(Window::Graph(g)) = self.window(r) {
@@ -1262,7 +1273,7 @@ impl Viewer {
                     .into_iter()
                     .flatten()
                     {
-                        if c.book == book && c.sheet == ws.name {
+                        if c.points_into(id, &book) && c.sheet == ws.name {
                             taken.insert(c.column.clone());
                         }
                     }
@@ -1289,7 +1300,7 @@ impl Viewer {
                 })
             }
             Selection::Rows { book, sheet, rows } => {
-                let b = crate::rows::find_book(&self.project, &self.rows, book)?;
+                let b = self.row_of(*book)?;
                 let s = table::sheet_index(self.window(b)?, sheet);
                 let ws = self.worksheet(b, s)?;
                 let first = *rows.iter().next()?;

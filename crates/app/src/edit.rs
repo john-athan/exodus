@@ -150,14 +150,14 @@ pub struct History {
     redo: Vec<Entry>,
     next: u64,
     saved: Saved,
-    /// The sheets (book, sheet name) the file holds; `None`: every sheet counts as the file's.
-    file_sheets: Option<BTreeSet<(String, String)>>,
+    /// The sheets (book id, sheet name) the file holds; `None`: every sheet counts as the file's.
+    file_sheets: Option<BTreeSet<(ordinate_model::WindowId, String)>>,
 }
 
 impl History {
     /// Names the sheets the file holds: changes to any other (a fit's curve book) are not
     /// written by Save and do not make the window edited.
-    pub fn set_file_sheets(&mut self, sheets: BTreeSet<(String, String)>) {
+    pub fn set_file_sheets(&mut self, sheets: BTreeSet<(ordinate_model::WindowId, String)>) {
         self.file_sheets = Some(sheets);
     }
 
@@ -169,7 +169,7 @@ impl History {
                 && self
                     .file_sheets
                     .as_ref()
-                    .is_none_or(|f| f.contains(&(s.book.clone(), s.sheet_name.clone())))
+                    .is_none_or(|f| f.contains(&(s.book_id, s.sheet_name.clone())))
         })
     }
 
@@ -728,6 +728,7 @@ mod tests {
             sheet: Some(Box::new(SheetChange {
                 book_row: 0,
                 sheet: 0,
+                book_id: ordinate_model::WindowId(1),
                 book: "Book1".into(),
                 sheet_name: "Sheet1".into(),
                 ops: vec![Op::Meta {
@@ -807,13 +808,14 @@ mod tests {
         let mut s = store();
         let mut h = History::default();
         h.set_file_sheets(BTreeSet::from([(
-            "Book1".to_string(),
+            ordinate_model::WindowId(1),
             "Sheet1".to_string(),
         )]));
         // A cell of a fit's curve book: Save does not write it, so it never counts as saved.
         let mut fit = sheet_step("curve");
         if let Some(c) = fit.sheet.as_mut() {
             c.book = "FitCurve1".into();
+            c.book_id = ordinate_model::WindowId(9);
         }
         h.record(fit);
         assert!(!h.dirty());

@@ -33,7 +33,8 @@ use crate::opju::Opju;
 use crate::opju_tree::{self, FolderNode, Frame, Rec, Tree};
 use crate::records::{CurveRec, DatasetRec, Record, RecordFile};
 use ordinate_model::{
-    Cell, Column, ColumnData, ColumnRef, Designation, Folder, MISSING, Project, Window, Worksheet,
+    Cell, Column, ColumnData, ColumnRef, Designation, Folder, MISSING, Project, Window, WindowId,
+    Workbook, Worksheet,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -468,40 +469,19 @@ pub struct ProjectEdit {
     layers: HashMap<(usize, usize), LayerEdit>,
     /// Datasets in the file as read.
     n_datasets: usize,
-    edited_books: HashSet<String>,
+    edited_books: HashSet<WindowId>,
 }
 
 fn find_column<'a>(f: &'a Folder, c: &ColumnRef) -> Option<&'a Column> {
-    for w in &f.windows {
-        if let Window::Workbook(b) = w
-            && b.name == c.book
-            && let Some(col) = b
-                .sheets
-                .iter()
-                .filter(|s| s.name == c.sheet)
-                .find_map(|s| s.columns.iter().find(|x| x.name == c.column))
-        {
-            return Some(col);
-        }
-    }
-    f.folders.iter().find_map(|s| find_column(s, c))
+    f.find_column(c)
 }
 
-/// The sheet `c` names that holds column `c.column`: a book may hold two sheets of one name
-/// (`10715905__Fig2b.opju`: a sheet of loose datasets and the worksheet, both `Sheet1`).
+/// The sheet `c` names that holds column `c.column`, in the book of `c`'s id.
 fn find_sheet_mut<'a>(f: &'a mut Folder, c: &ColumnRef) -> Option<&'a mut Worksheet> {
-    for w in &mut f.windows {
-        if let Window::Workbook(b) = w
-            && b.name == c.book
-            && let Some(s) = b
-                .sheets
-                .iter_mut()
-                .find(|s| s.name == c.sheet && s.columns.iter().any(|x| x.name == c.column))
-        {
-            return Some(s);
-        }
-    }
-    f.folders.iter_mut().find_map(|s| find_sheet_mut(s, c))
+    f.find_workbook_mut(c)?
+        .sheets
+        .iter_mut()
+        .find(|s| s.name == c.sheet && s.columns.iter().any(|x| x.name == c.column))
 }
 
 fn column_mut<'a>(p: &'a mut Project, c: &ColumnRef) -> Result<&'a mut Column> {
@@ -510,28 +490,15 @@ fn column_mut<'a>(p: &'a mut Project, c: &ColumnRef) -> Result<&'a mut Column> {
         .ok_or_else(|| refuse(format!("no column {c:?} in the project")))
 }
 
-/// How many sheets of `f` are named `sheet` in a workbook named `book` (in any case, as the
-/// file's windows are matched by name) and hold column `column` when one is given.
-fn sheets_named(f: &Folder, book: &str, sheet: &str, column: Option<&str>) -> usize {
-    let mut n = 0;
-    for w in &f.windows {
-        if let Window::Workbook(b) = w
-            && b.name.to_lowercase() == book.to_lowercase()
-        {
-            n += b
-                .sheets
-                .iter()
-                .filter(|s| {
-                    s.name == sheet && column.is_none_or(|c| s.columns.iter().any(|x| x.name == c))
-                })
-                .count();
-        }
-    }
-    n + f
-        .folders
-        .iter()
-        .map(|s| sheets_named(s, book, sheet, column))
-        .sum::<usize>()
+/// The workbooks of `f` named `book`, in any case (as the file's windows are matched by name).
+fn books_named<'a>(f: &'a Folder, book: &str) -> Vec<&'a Workbook> {
+    f.all_windows()
+        .into_iter()
+        .filter_map(|w| match w {
+            Window::Workbook(b) if b.name.to_lowercase() == book.to_lowercase() => Some(b),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether bytes are `.opju` (see `lib.rs`).
@@ -709,26 +676,62 @@ impl ProjectEdit {
         &self.before
     }
 
-    /// Refuses an edit addressed by names that more than one place of the file answers to: a
-    /// project may hold two workbooks of one name (13 corpus files, `10715905__Fig2b.opju` has
-    /// two `Book1`), and until the model tells windows apart by more than their names the
-    /// writer cannot know which one is meant.
-    fn unambiguous(&self, book: &str, sheet: &str, column: Option<&str>) -> Result<()> {
-        let n = sheets_named(&self.before.project.root, book, sheet, column);
-        if n < 2 {
-            return Ok(());
+    /// The id of the one workbook named `book` (in any case). A project may hold two workbooks
+    /// of one name (12 corpus files, `10715905__Fig2b.opju` has two `Book1`): a name they share
+    /// cannot tell which is meant, and is refused. Edits name books by id
+    /// ([`ordinate_model::WindowId`]); this is for callers that only know a name.
+    pub fn book_named(&self, book: &str) -> Result<WindowId> {
+        match books_named(&self.before.project.root, book)[..] {
+            [b] => Ok(b.id),
+            [] => Err(refuse(format!("no workbook {book:?}"))),
+            ref all => Err(refuse(format!(
+                "the file has {} workbooks named {book:?}; which one is meant cannot be told from the name, so the edit is not written",
+                all.len()
+            ))),
         }
-        let what = match column {
-            Some(c) => format!("column {c:?} of sheet {sheet:?}"),
-            None => format!("sheet {sheet:?}"),
+    }
+
+    /// `c` with its book's id: as given, or the one book of its name when it has none.
+    fn with_id(&self, c: &ColumnRef) -> Result<ColumnRef> {
+        if !c.book_id.is_none() {
+            return Ok(c.clone());
+        }
+        Ok(ColumnRef {
+            book_id: self.book_named(&c.book)?,
+            ..c.clone()
+        })
+    }
+
+    /// The book of id `book` as read, and that the sheet (and column, when given) it names is
+    /// one place in it: a book holding two sheets of one name is refused, as the edit could
+    /// reach the other.
+    fn sheet_of(&self, book: WindowId, sheet: &str, column: Option<&str>) -> Result<String> {
+        let b = match self.before.project.root.window(book) {
+            Some(Window::Workbook(b)) => b,
+            _ => return Err(refuse(format!("no workbook with id {}", book.0))),
         };
-        Err(refuse(format!(
-            "the file has {n} workbooks named {book:?} with a {what}; which one is meant cannot be told from the names, so the edit is not written"
-        )))
+        let n = b
+            .sheets
+            .iter()
+            .filter(|s| {
+                s.name == sheet && column.is_none_or(|c| s.columns.iter().any(|x| x.name == c))
+            })
+            .count();
+        if n > 1 {
+            return Err(refuse(format!(
+                "workbook {:?} has {n} sheets named {sheet:?}; which one is meant cannot be told from the names, so the edit is not written",
+                b.name
+            )));
+        }
+        Ok(b.name.clone())
     }
 
     fn col(&self, c: &ColumnRef) -> Result<usize> {
-        self.unambiguous(&c.book, &c.sheet, Some(&c.column))?;
+        let c = &self.with_id(c)?;
+        // A column the edit added is not in the project as read.
+        if !self.by_ref.get(c).is_some_and(|&i| self.cols[i].new) {
+            self.sheet_of(c.book_id, &c.sheet, Some(&c.column))?;
+        }
         let i = *self.by_ref.get(c).ok_or_else(|| {
             refuse(format!(
                 "no worksheet column {:?} in sheet {:?} of workbook {:?}",
@@ -742,12 +745,14 @@ impl ProjectEdit {
     }
 
     /// Whether `c` is a worksheet column with its own record: every edit applies to it. A
-    /// column of a book without a window has only its values; a sheet name it shares with a
-    /// worksheet names the worksheet in the row edits.
+    /// column of a book without a window has only its values (and is a book of its own, apart
+    /// from a worksheet of the same name).
     pub fn has_column_record(&self, c: &ColumnRef) -> bool {
-        self.by_ref
-            .get(c)
-            .is_some_and(|&i| !self.cols[i].loose && !self.cols[i].deleted)
+        self.with_id(c).is_ok_and(|c| {
+            self.by_ref
+                .get(&c)
+                .is_some_and(|&i| !self.cols[i].loose && !self.cols[i].deleted)
+        })
     }
 
     /// [`ProjectEdit::col`] for edits that need the worksheet column record.
@@ -878,6 +883,7 @@ impl ProjectEdit {
     /// layout holds numbers only (or a number in one of texts), more rows than the reader
     /// reads ([`blob::MAX_ROWS`]), a text the file's code page cannot write.
     pub fn set_values(&mut self, c: &ColumnRef, data: &ColumnData) -> Result<()> {
+        let c = &self.with_id(c)?;
         let i = self.col(c)?;
         self.load(i)?;
         let n = data_len(data);
@@ -960,7 +966,7 @@ impl ProjectEdit {
         let col = &mut self.cols[i];
         col.cells = Some(out);
         col.values_dirty = true;
-        self.edited_books.insert(c.book.clone());
+        self.edited_books.insert(c.book_id);
         // The model: kept cells keep the value they had, set cells the value given.
         let mut cells: Vec<Cell> = Vec::with_capacity(n);
         for k in 0..n {
@@ -1041,13 +1047,14 @@ impl ProjectEdit {
 
     /// The column's designation (X, Y, error, label, ...).
     pub fn set_designation(&mut self, c: &ColumnRef, d: Designation) -> Result<()> {
+        let c = &self.with_id(c)?;
         let i = self.placed(c)?;
         let col = &mut self.cols[i];
         *col.curve_header
             .get_mut(CURVE_DESIGNATION)
             .ok_or_else(|| refuse("column header too short"))? = designation_code(d);
         col.curve_dirty = true;
-        self.edited_books.insert(c.book.clone());
+        self.edited_books.insert(c.book_id);
         column_mut(&mut self.after, c)?.designation = d;
         Ok(())
     }
@@ -1061,6 +1068,7 @@ impl ProjectEdit {
         comments: Option<&str>,
     ) -> Result<()> {
         self.check_text_allowed("a label")?;
+        let c = &self.with_id(c)?;
         let i = self.placed(c)?;
         let m = find_column(&self.after.root, c)
             .ok_or_else(|| refuse(format!("no column {c:?} in the project")))?;
@@ -1104,7 +1112,7 @@ impl ProjectEdit {
         let col = &mut self.cols[i];
         col.label = bytes;
         col.label_dirty = true;
-        self.edited_books.insert(c.book.clone());
+        self.edited_books.insert(c.book_id);
         let m = column_mut(&mut self.after, c)?;
         m.long_name = long;
         m.units = units;
@@ -1112,12 +1120,14 @@ impl ProjectEdit {
         Ok(())
     }
 
-    fn sheet_cols(&self, book: &str, sheet: &str) -> Vec<usize> {
+    fn sheet_cols(&self, book: WindowId, sheet: &str) -> Vec<usize> {
         let mut v: Vec<usize> = self
             .cols
             .iter()
             .enumerate()
-            .filter(|(_, c)| !c.deleted && !c.loose && c.cref.book == book && c.cref.sheet == sheet)
+            .filter(|(_, c)| {
+                !c.deleted && !c.loose && c.cref.book_id == book && c.cref.sheet == sheet
+            })
             .map(|(i, _)| i)
             .collect();
         v.sort_by_key(|&i| self.cols[i].curve);
@@ -1128,14 +1138,14 @@ impl ProjectEdit {
     /// puts `insert` empty rows in their place. Every other cell keeps its stored form.
     fn reshape(
         &mut self,
-        book: &str,
+        book_id: WindowId,
         sheet: &str,
         at: usize,
         remove: usize,
         insert: usize,
     ) -> Result<()> {
-        self.unambiguous(book, sheet, None)?;
-        let idx = self.sheet_cols(book, sheet);
+        let book = &self.sheet_of(book_id, sheet, None)?;
+        let idx = self.sheet_cols(book_id, sheet);
         if idx.is_empty() {
             return Err(refuse(format!(
                 "no sheet {sheet:?} with columns in workbook {book:?}"
@@ -1189,16 +1199,16 @@ impl ProjectEdit {
             slots.splice(at..at + cut, std::iter::repeat_n(Slot::New(empty), insert));
             col.values_dirty = true;
         }
-        self.edited_books.insert(book.into());
+        self.edited_books.insert(book_id);
         Ok(())
     }
 
     /// Sets the sheet's own row count (layer header `0x52`).
-    fn set_sheet_rows(&mut self, book: &str, sheet: &str, rows: usize) -> Result<()> {
+    fn set_sheet_rows(&mut self, book: WindowId, sheet: &str, rows: usize) -> Result<()> {
         let idx = self.sheet_cols(book, sheet);
         let &first = idx
             .first()
-            .ok_or_else(|| refuse(format!("no sheet {sheet:?} in {book:?}")))?;
+            .ok_or_else(|| refuse(format!("no sheet {sheet:?} in workbook {}", book.0)))?;
         let (win, layer) = (self.cols[first].win, self.cols[first].layer);
         let mut h = self.layer_header(win, layer);
         put_u32(
@@ -1210,7 +1220,7 @@ impl ProjectEdit {
         Ok(())
     }
 
-    fn sheet_rows(&self, book: &str, sheet: &str) -> usize {
+    fn sheet_rows(&self, book: WindowId, sheet: &str) -> usize {
         let idx = self.sheet_cols(book, sheet);
         idx.first().map_or(0, |&i| {
             let c = &self.cols[i];
@@ -1220,8 +1230,8 @@ impl ProjectEdit {
 
     /// Sets the number of rows of every column of a sheet: longer columns are cut, shorter
     /// ones get empty cells. The sheet's row count becomes `rows`.
-    pub fn set_rows(&mut self, book: &str, sheet: &str, rows: usize) -> Result<()> {
-        self.unambiguous(book, sheet, None)?;
+    pub fn set_rows(&mut self, book: WindowId, sheet: &str, rows: usize) -> Result<()> {
+        self.sheet_of(book, sheet, None)?;
         let idx = self.sheet_cols(book, sheet);
         for i in idx {
             let cref = self.cols[i].cref.clone();
@@ -1238,16 +1248,13 @@ impl ProjectEdit {
     fn reshape_one(&mut self, i: usize, at: usize, remove: usize, insert: usize) -> Result<()> {
         // reshape works on a whole sheet; for one column, run it on a sheet of that column
         let keep: Vec<bool> = self.cols.iter().map(|c| c.deleted).collect();
-        let (book, sheet) = (
-            self.cols[i].cref.book.clone(),
-            self.cols[i].cref.sheet.clone(),
-        );
+        let (book, sheet) = (self.cols[i].cref.book_id, self.cols[i].cref.sheet.clone());
         for (k, c) in self.cols.iter_mut().enumerate() {
-            if k != i && c.cref.book == book && c.cref.sheet == sheet {
+            if k != i && c.cref.book_id == book && c.cref.sheet == sheet {
                 c.deleted = true;
             }
         }
-        let r = self.reshape(&book, &sheet, at, remove, insert);
+        let r = self.reshape(book, &sheet, at, remove, insert);
         for (c, d) in self.cols.iter_mut().zip(keep) {
             c.deleted = d;
         }
@@ -1256,7 +1263,13 @@ impl ProjectEdit {
 
     /// Inserts `count` empty rows before row `at` (from 0) in every column of a sheet that
     /// reaches that row. The sheet's row count grows with them.
-    pub fn insert_rows(&mut self, book: &str, sheet: &str, at: usize, count: usize) -> Result<()> {
+    pub fn insert_rows(
+        &mut self,
+        book: WindowId,
+        sheet: &str,
+        at: usize,
+        count: usize,
+    ) -> Result<()> {
         self.reshape(book, sheet, at, 0, count)?;
         let cur = self.sheet_rows(book, sheet);
         if cur >= at {
@@ -1267,7 +1280,13 @@ impl ProjectEdit {
 
     /// Deletes rows `at..at + count` (from 0) in every column of a sheet; the rows below move
     /// up. The sheet's row count shrinks with them.
-    pub fn delete_rows(&mut self, book: &str, sheet: &str, at: usize, count: usize) -> Result<()> {
+    pub fn delete_rows(
+        &mut self,
+        book: WindowId,
+        sheet: &str,
+        at: usize,
+        count: usize,
+    ) -> Result<()> {
         self.reshape(book, sheet, at, count, 0)?;
         let cur = self.sheet_rows(book, sheet);
         if cur > at {
@@ -1303,7 +1322,7 @@ impl ProjectEdit {
     /// Whether a new column of numbers on `book`/`sheet` is stored as a numeric column: the file
     /// has a numeric worksheet column to copy its records from. When not (most files), `add_column`
     /// stores it as Text & Numeric, Origin's own default, and a window should make it Mixed.
-    pub fn new_column_stores_numbers(&self, book: &str, sheet: &str) -> bool {
+    pub fn new_column_stores_numbers(&self, book: WindowId, sheet: &str) -> bool {
         let idx = self.sheet_cols(book, sheet);
         let Some(&last) = idx.last() else {
             return false;
@@ -1320,14 +1339,14 @@ impl ProjectEdit {
     /// follows the file's last dataset, so no other record's dataset number changes.
     pub fn add_column(
         &mut self,
-        book: &str,
+        book_id: WindowId,
         sheet: &str,
         name: &str,
         designation: Designation,
         data: &ColumnData,
     ) -> Result<ColumnRef> {
         self.check_text_allowed("a new column")?;
-        self.unambiguous(book, sheet, None)?;
+        let book = &self.sheet_of(book_id, sheet, None)?;
         if name.is_empty()
             || name.len() > CURVE_NAME_LEN - 1
             || !name.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -1342,14 +1361,15 @@ impl ProjectEdit {
                 "a column was deleted in this edit; save first, then add the new one",
             ));
         }
-        let idx = self.sheet_cols(book, sheet);
+        let idx = self.sheet_cols(book_id, sheet);
         let &last = idx.last().ok_or_else(|| {
             refuse(format!(
                 "sheet {sheet:?} of {book:?} has no column to model a new one on"
             ))
         })?;
         let cref = ColumnRef {
-            book: book.into(),
+            book: book.clone(),
+            book_id,
             sheet: sheet.into(),
             column: name.into(),
         };
@@ -1463,7 +1483,7 @@ impl ProjectEdit {
             data: ColumnData::Numeric(Vec::new()),
             ..Column::default()
         });
-        self.edited_books.insert(book.into());
+        self.edited_books.insert(book_id);
         self.set_values(&cref, data)?;
         Ok(cref)
     }
@@ -1472,6 +1492,7 @@ impl ProjectEdit {
     /// another would renumber every dataset after it in every plot and column record, and
     /// not every field that holds such a number is known), and only when no graph plots it.
     pub fn delete_column(&mut self, c: &ColumnRef) -> Result<()> {
+        let c = &self.with_id(c)?;
         let i = self.placed(c)?;
         let live = self.n_datasets + self.cols.iter().filter(|x| x.new).count();
         let last_ds = (0..live)
@@ -1533,7 +1554,7 @@ impl ProjectEdit {
             )));
         }
         let (win, layer) = (self.cols[i].win, self.cols[i].layer);
-        let idx = self.sheet_cols(&c.book, &c.sheet);
+        let idx = self.sheet_cols(c.book_id, &c.sheet);
         let mut h = self.layer_header(win, layer);
         let n = idx.len();
         for at in SHEET_COLS {
@@ -1560,7 +1581,7 @@ impl ProjectEdit {
         let s = find_sheet_mut(&mut self.after.root, c)
             .ok_or_else(|| refuse(format!("no sheet {:?}", c.sheet)))?;
         s.columns.retain(|x| x.name != c.column);
-        self.edited_books.insert(c.book.clone());
+        self.edited_books.insert(c.book_id);
         Ok(())
     }
 
@@ -1981,13 +2002,25 @@ impl ProjectEdit {
         Ok(())
     }
 
+    /// Whether an edited book has this name. Warnings name their window by name only, so the
+    /// warnings of a book that shares its name with an edited one are not compared either.
+    fn edited_book_named(&self, name: &str) -> bool {
+        self.edited_books.iter().any(|&id| {
+            self.before
+                .project
+                .root
+                .window(id)
+                .is_some_and(|w| w.name() == name)
+        })
+    }
+
     /// Whether a warning's subject is an edited book or one of its datasets (`Book1_G`): its
     /// warnings may change with the edit (a deleted column's go with it).
     fn of_edited_book(&self, subject: &str) -> bool {
-        self.edited_books.contains(subject)
+        self.edited_book_named(subject)
             || subject
                 .rsplit_once('_')
-                .is_some_and(|(b, _)| self.edited_books.contains(b))
+                .is_some_and(|(b, _)| self.edited_book_named(b))
     }
 
     fn verify_model(&self, out: &[u8]) -> Result<()> {
@@ -2002,7 +2035,7 @@ impl ProjectEdit {
         // A cell formula of an edited book follows the cells it refers to: a difference there
         // is the formula's new result, and only there.
         problems.retain(|(cref, rows)| {
-            if !self.edited_books.contains(&cref.book) {
+            if !self.edited_books.contains(&cref.book_id) {
                 return true;
             }
             let stored = match self.by_ref.get(cref).map(|&i| &self.cols[i]) {
@@ -2228,6 +2261,7 @@ fn compare_columns(want: &Folder, have: &Folder, out: &mut Vec<(ColumnRef, Vec<u
                 out.push((
                     ColumnRef {
                         book: a.name.clone(),
+                        book_id: a.id,
                         sheet: sa.name.clone(),
                         column: ca.name.clone(),
                     },

@@ -11,7 +11,7 @@ use crate::fields::Fields;
 use crate::records::{AnnotationRec, DatasetRec, NoteRec, RecordFile, WindowRec};
 use ordinate_model::{
     Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, MatrixBook, MatrixSheet,
-    Note, Project, Window, Workbook, Worksheet,
+    Note, Project, Window, WindowId, Workbook, Worksheet,
 };
 use std::collections::HashMap;
 
@@ -446,22 +446,32 @@ impl<'a> Decoder<'a> {
                 Ok((n, k))
             })
             .collect::<Result<_>>()?;
+        // Window ids (see `WindowId`): the file's windows in their order from 1, then its notes
+        // in theirs, then the books of loose datasets. Every reference to a column carries the
+        // id of the window whose column record names the dataset, so two windows of one name
+        // stay apart.
+        let n_windows = self.rf.windows.len();
+        let n_notes = self.rf.notes.as_ref().map_or(0, Vec::len);
+        let window_id = |i: usize| WindowId(u32::try_from(i + 1).unwrap_or(u32::MAX));
         // Workbooks and matrices first: graphs refer to their columns.
-        for (w, (name, kind)) in self.rf.windows.iter().zip(&kinds) {
+        for (i, (w, (name, kind))) in self.rf.windows.iter().zip(&kinds).enumerate() {
             windows.push(match kind {
-                WinKind::Book => Some(Window::Workbook(self.workbook(w, name)?)),
-                WinKind::Matrix => Some(Window::Matrix(self.matrix(w, name)?)),
+                WinKind::Book => Some(Window::Workbook(self.workbook(w, name, window_id(i))?)),
+                WinKind::Matrix => Some(Window::Matrix(self.matrix(w, name, window_id(i))?)),
                 WinKind::Other => None,
             });
         }
         // Loose datasets before graphs: a graph may plot a column of a book with no window.
-        let loose = self.loose_workbooks()?;
+        let loose = self.loose_workbooks(n_windows + n_notes)?;
         for (i, (w, (name, kind))) in self.rf.windows.iter().zip(&kinds).enumerate() {
             if *kind == WinKind::Other {
-                windows[i] = self.graph(w, name)?.map(Window::Graph);
+                windows[i] = self.graph(w, name)?.map(|mut g| {
+                    g.id = window_id(i);
+                    Window::Graph(g)
+                });
             }
         }
-        let notes = self.notes()?;
+        let notes = self.notes(n_windows)?;
         let mut root = self.folders(windows, notes)?;
         root.windows.extend(loose.into_iter().map(Window::Workbook));
         Ok(Project {
@@ -476,7 +486,8 @@ impl<'a> Decoder<'a> {
     /// stores no designation for them: it is `Y`, and a warning says so. Their long name,
     /// units and comments come from the attribute record in `.opju` (`loose_labels`) and are
     /// empty otherwise.
-    fn loose_workbooks(&mut self) -> Result<Vec<Workbook>> {
+    /// The books are numbered after `ids_before` window ids, in the order of their first dataset.
+    fn loose_workbooks(&mut self, ids_before: usize) -> Result<Vec<Workbook>> {
         let mut out: Vec<Workbook> = Vec::new();
         let mut first_offset: Option<usize> = None;
         for di in 0..self.ds.len() {
@@ -506,6 +517,7 @@ impl<'a> Decoder<'a> {
                 Some(i) => i,
                 None => {
                     out.push(Workbook {
+                        id: WindowId(u32::try_from(ids_before + out.len() + 1).unwrap_or(u32::MAX)),
                         name: book.clone(),
                         label: String::new(),
                         sheets: Vec::new(),
@@ -525,6 +537,7 @@ impl<'a> Decoder<'a> {
             }
             let cref = ColumnRef {
                 book: out[wb].name.clone(),
+                book_id: out[wb].id,
                 sheet: out[wb].sheets[sheet_no].name.clone(),
                 column: col.clone(),
             };
@@ -555,7 +568,7 @@ impl<'a> Decoder<'a> {
         Ok(out)
     }
 
-    fn workbook(&mut self, w: &WindowRec, name: &str) -> Result<Workbook> {
+    fn workbook(&mut self, w: &WindowRec, name: &str, book_id: WindowId) -> Result<Workbook> {
         // Sheets are ordered by the index in the layer header (0x12D), which is also the `@N`
         // number in the dataset names; the order the layers are stored in is a different one
         // (last used first). Layers of old files have no such byte and keep their file order.
@@ -620,6 +633,7 @@ impl<'a> Decoder<'a> {
                 let (long_name, units, comments) = column_label(&curve.data.payload, self.cp);
                 let cref = ColumnRef {
                     book: name.to_string(),
+                    book_id,
                     sheet: sheet_name.clone(),
                     column: col_name.clone(),
                 };
@@ -650,6 +664,7 @@ impl<'a> Decoder<'a> {
         sheets.sort_by_key(|(i, _)| *i);
         let sheets = sheets.into_iter().map(|(_, s)| s).collect();
         Ok(Workbook {
+            id: book_id,
             name: name.to_string(),
             label: self.window_label(w),
             sheets,
@@ -674,7 +689,7 @@ impl<'a> Decoder<'a> {
         })
     }
 
-    fn matrix(&mut self, w: &WindowRec, name: &str) -> Result<MatrixBook> {
+    fn matrix(&mut self, w: &WindowRec, name: &str, id: WindowId) -> Result<MatrixBook> {
         let key = lower(name);
         // Sheets are stored as datasets `Name`, `Name@2`, ... in order.
         let sheet_ds: Vec<usize> = self
@@ -688,6 +703,27 @@ impl<'a> Decoder<'a> {
             })
             .map(|(i, _)| i)
             .collect();
+        let same_name = self
+            .rf
+            .windows
+            .iter()
+            .filter(|x| self.window_name(x).is_ok_and(|n| lower(&n) == key))
+            .count();
+        if same_name > 1 {
+            // The file ties a matrix's data to it by name only: with two windows of the name,
+            // which datasets are this one's cannot be told, so it is left empty, not guessed.
+            self.warn(
+                w.header.offset,
+                name,
+                "another window has this name: the file names a matrix's data only by its name, so which data are this one's cannot be told; the matrix is left empty",
+            );
+            return Ok(MatrixBook {
+                id,
+                name: name.to_string(),
+                label: self.window_label(w),
+                sheets: Vec::new(),
+            });
+        }
         if sheet_ds.len() != w.layers.len() {
             return Err(Error::structure(
                 w.header.offset,
@@ -730,6 +766,7 @@ impl<'a> Decoder<'a> {
                 di,
                 ColumnRef {
                     book: name.to_string(),
+                    book_id: id,
                     sheet: sheet_name.clone(),
                     column: String::new(),
                 },
@@ -773,19 +810,23 @@ impl<'a> Decoder<'a> {
             });
         }
         Ok(MatrixBook {
+            id,
             name: name.to_string(),
             label: self.window_label(w),
             sheets,
         })
     }
 
-    fn notes(&mut self) -> Result<Vec<Note>> {
+    /// The notes, numbered after `ids_before` window ids in file order (the Results Log, which is
+    /// not a window, keeps its number).
+    fn notes(&mut self, ids_before: usize) -> Result<Vec<Note>> {
         let mut out = Vec::new();
         let Some(list) = &self.rf.notes else {
             return Ok(out);
         };
-        for n in list {
-            if let Some(note) = self.note(n)? {
+        for (j, n) in list.iter().enumerate() {
+            if let Some(mut note) = self.note(n)? {
+                note.id = WindowId(u32::try_from(ids_before + j + 1).unwrap_or(u32::MAX));
                 out.push(note);
             }
         }
@@ -820,6 +861,7 @@ impl<'a> Decoder<'a> {
             c
         };
         Ok(Some(Note {
+            id: WindowId::NONE,
             name,
             text: decode_text_cstr(self.cp, body),
         }))

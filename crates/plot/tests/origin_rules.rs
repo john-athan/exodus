@@ -11,6 +11,7 @@ use ordinate_scene::{ApproxMetrics, Item, PathCommand, Scene};
 
 fn graph(layers: Vec<Layer>) -> Graph {
     Graph {
+        id: Default::default(),
         name: "G".into(),
         label: String::new(),
         width: 300.0,

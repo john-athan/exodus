@@ -208,6 +208,7 @@ fn matrix_dimensions_from_the_header_are_checked_against_the_data() {
     let mut o = Opj::parse(&minimal()).unwrap();
     let r = ColumnRef {
         book: "Book1".into(),
+        book_id: Default::default(),
         sheet: String::new(),
         column: "A".into(),
     };

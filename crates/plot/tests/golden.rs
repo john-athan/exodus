@@ -26,6 +26,7 @@ fn check(name: &str, g: &Graph, books: &[Workbook]) -> Vec<Warning> {
 
 fn page(w: f64, h: f64, layers: Vec<Layer>) -> Graph {
     Graph {
+        id: Default::default(),
         name: "G".into(),
         label: String::new(),
         width: w,

@@ -14,6 +14,7 @@ pub fn col(name: &str, designation: Designation, data: Vec<f64>) -> Column {
 
 pub fn book(columns: Vec<Column>) -> Vec<Workbook> {
     vec![Workbook {
+        id: Default::default(),
         name: "Book1".into(),
         label: String::new(),
         sheets: vec![Worksheet {
@@ -25,6 +26,7 @@ pub fn book(columns: Vec<Column>) -> Vec<Workbook> {
 
 pub fn cref(column: &str) -> ColumnRef {
     ColumnRef {
+        book_id: Default::default(),
         book: "Book1".into(),
         sheet: "Sheet1".into(),
         column: column.into(),

@@ -79,6 +79,7 @@ fn editing_a_column_touches_only_its_dataset() {
                                     *out = Some((
                                         ColumnRef {
                                             book: wb.name.clone(),
+                                            book_id: wb.id,
                                             sheet: s.name.clone(),
                                             column: c.name.clone(),
                                         },

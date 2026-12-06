@@ -56,6 +56,7 @@ fn columns(f: &Folder, out: &mut Vec<(ColumnRef, Column)>) {
                     out.push((
                         ColumnRef {
                             book: b.name.clone(),
+                            book_id: b.id,
                             sheet: s.name.clone(),
                             column: c.name.clone(),
                         },
@@ -273,7 +274,7 @@ fn sheet_expect(p: &Project, r: &ColumnRef, f: impl Fn(Vec<Cell>) -> Vec<Cell>) 
     fn sheet<'a>(f: &'a Folder, r: &ColumnRef) -> Option<&'a [Column]> {
         for w in &f.windows {
             if let Window::Workbook(b) = w
-                && b.name == r.book
+                && r.points_into(b.id, &b.name)
                 && let Some(s) = b
                     .sheets
                     .iter()
@@ -424,7 +425,7 @@ fn edits() -> Vec<(&'static str, EditFn)> {
                     ordinate_opj::ErrorKind::Edit("no column record".into()),
                 ));
             }
-            e.insert_rows(&r.book, &r.sheet, 1, 2)?;
+            e.insert_rows(r.book_id, &r.sheet, 1, 2)?;
             Ok(sheet_expect(p, r, |mut v| {
                 if !v.is_empty() {
                     v.splice(1..1, [Cell::Empty, Cell::Empty]);
@@ -439,7 +440,7 @@ fn edits() -> Vec<(&'static str, EditFn)> {
                     ordinate_opj::ErrorKind::Edit("no column record".into()),
                 ));
             }
-            e.delete_rows(&r.book, &r.sheet, 0, 1)?;
+            e.delete_rows(r.book_id, &r.sheet, 0, 1)?;
             Ok(sheet_expect(p, r, |mut v| {
                 if !v.is_empty() {
                     v.remove(0);
@@ -449,7 +450,7 @@ fn edits() -> Vec<(&'static str, EditFn)> {
         }),
         ("add a column", |e, _, r, _| {
             let d = ColumnData::Numeric(vec![1.0, 2.0, MISSING, 4.5]);
-            let nr = e.add_column(&r.book, &r.sheet, "ZZ", Designation::Y, &d)?;
+            let nr = e.add_column(r.book_id, &r.sheet, "ZZ", Designation::Y, &d)?;
             Ok(vec![Expect::Column(
                 nr,
                 Column {
@@ -817,7 +818,7 @@ fn more_rows_than_the_reader_reads_are_refused() {
             .set_values(&r, &ColumnData::Numeric(vec![1.0; n]))
             .unwrap_err();
         assert!(err.to_string().contains("rows"), "{err}");
-        let err = e.insert_rows(&r.book, &r.sheet, 0, n).unwrap_err();
+        let err = e.insert_rows(r.book_id, &r.sheet, 0, n).unwrap_err();
         assert!(err.to_string().contains("rows"), "{err}");
     }
 }
@@ -875,7 +876,7 @@ fn a_column_added_at_the_end_of_a_sheet_and_deleted_again_gives_the_original_byt
         let d = ColumnData::Mixed(vec![Cell::Number(3.0), Cell::Empty, Cell::Number(MISSING)]);
         let out = edit_and_check(&b, |e| {
             let nr = e
-                .add_column(&r.book, &r.sheet, "New1", Designation::YError, &d)
+                .add_column(r.book_id, &r.sheet, "New1", Designation::YError, &d)
                 .unwrap();
             vec![Expect::Column(
                 nr,
@@ -962,7 +963,7 @@ fn rows_inserted_and_deleted_keep_every_other_cell() {
         let (r, _) = placed(&b)[0].clone();
         let before = ProjectEdit::open(b.clone()).unwrap().project().clone();
         let out = edit_and_check(&b, |e| {
-            e.insert_rows(&r.book, &r.sheet, 0, 3).unwrap();
+            e.insert_rows(r.book_id, &r.sheet, 0, 3).unwrap();
             sheet_expect(&before, &r, |mut v| {
                 v.splice(0..0, [Cell::Empty, Cell::Empty, Cell::Empty]);
                 v
@@ -970,7 +971,7 @@ fn rows_inserted_and_deleted_keep_every_other_cell() {
         });
         // deleting the same rows again gives the original bytes
         let mut e = ProjectEdit::open(out).unwrap();
-        e.delete_rows(&r.book, &r.sheet, 0, 3).unwrap();
+        e.delete_rows(r.book_id, &r.sheet, 0, 3).unwrap();
         let back = e.to_bytes().unwrap();
         let p = read_project(&back).unwrap().project;
         for ((x, a), (_, c)) in all_columns(&before).iter().zip(all_columns(&p).iter()) {
@@ -1038,7 +1039,7 @@ fn formula_cells_are_not_overwritten() {
                 && err.to_string().contains("cell formula")
             {
                 let mut t = ProjectEdit::open(b.clone()).unwrap();
-                assert!(t.insert_rows(&r.book, &r.sheet, 0, 1).is_err());
+                assert!(t.insert_rows(r.book_id, &r.sheet, 0, 1).is_err());
                 return;
             }
         }
@@ -1181,7 +1182,7 @@ fn inserted_rows_are_empty_cells() {
         ]);
         let mut e = ProjectEdit::open(b.clone()).unwrap();
         e.set_values(&r, &d).unwrap();
-        e.insert_rows(&r.book, &r.sheet, 1, 2).unwrap();
+        e.insert_rows(r.book_id, &r.sheet, 1, 2).unwrap();
         let out = e.to_bytes().unwrap();
         let back = read_cells(&out, &r);
         let got: Vec<C<'_>> = (0..5).map(|i| cell(&back, i)).collect();
@@ -1231,7 +1232,7 @@ fn empty_cells_read_back_as_empty_cells() {
         );
         // and once more through an insert: the moved and the new cells keep their kind
         let mut e = ProjectEdit::open(out).unwrap();
-        e.insert_rows(&r.book, &r.sheet, 1, 1).unwrap();
+        e.insert_rows(r.book_id, &r.sheet, 1, 1).unwrap();
         let ColumnData::Mixed(back) = read_cells(&e.to_bytes().unwrap(), &r) else {
             panic!("{name}: not a mixed column")
         };
@@ -1290,7 +1291,7 @@ fn a_new_column_is_stored_as_its_kind() {
         let mut added = Vec::new();
         for (col, d) in [("TN", &mixed), ("NUM", &nums), ("TN2", &mixed)] {
             let nr = e
-                .add_column(&r.book, &r.sheet, col, Designation::Y, d)
+                .add_column(r.book_id, &r.sheet, col, Designation::Y, d)
                 .unwrap();
             added.push((nr, d));
         }
@@ -1313,36 +1314,17 @@ fn a_new_column_is_stored_as_its_kind() {
     }
 }
 
-/// Two workbooks of one name: an edit whose names match more than one sheet or column is
-/// refused with the duplicate named; a column only one of them holds still edits.
+/// Two workbooks of one name: a reference by name alone cannot tell them apart and is refused
+/// with the duplicate named; the same edit by book id is written (see
+/// `edits_by_id_reach_only_their_book`). A name only one book has still edits by name.
 #[test]
 fn edits_that_names_cannot_place_are_refused() {
     let Some(b) = base("10715905__Fig2b.opju") else {
         return;
     };
-    let mut e = ProjectEdit::open(b.clone()).unwrap();
-    let err = e
-        .insert_rows("Book1", "Sheet1", 0, 1)
-        .unwrap_err()
-        .to_string();
+    let e = ProjectEdit::open(b.clone()).unwrap();
+    let err = e.book_named("Book1").unwrap_err().to_string();
     assert!(err.contains("2 workbooks named \"Book1\""), "{err}");
-    assert!(e.set_rows("Book1", "Sheet1", 3).is_err());
-    let r = ColumnRef {
-        book: "Book1".into(),
-        sheet: "Sheet1".into(),
-        column: "ZZ".into(),
-    };
-    let err = e
-        .add_column(
-            &r.book,
-            &r.sheet,
-            "ZZ",
-            Designation::Y,
-            &ColumnData::Numeric(vec![1.0]),
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("workbooks named"), "{err}");
 
     let Some(b) = base("23555251__LACOSAMIDE_new_2026.opj") else {
         return;
@@ -1352,39 +1334,194 @@ fn edits_that_names_cannot_place_are_refused() {
         book: "Book1".into(),
         sheet: "Sheet1".into(),
         column: "A".into(),
+        ..ColumnRef::default()
     };
     let err = e
         .set_values(&a, &ColumnData::Numeric(vec![1.0]))
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("2 workbooks named \"Book1\" with a column \"A\""),
-        "{err}"
-    );
+    assert!(err.contains("3 workbooks named \"Book1\""), "{err}");
     assert!(e.set_designation(&a, Designation::X).is_err());
     assert!(e.set_label(&a, Some("x"), None, None).is_err());
     assert!(e.delete_column(&a).is_err());
-    // `D` is only in the worksheet: it edits and reads back.
-    let d = ColumnRef {
-        column: "D".into(),
-        ..a.clone()
-    };
-    let col = all_columns(e.project())
+    // A name only one book has: found by name, written to that book.
+    let (r, col) = all_columns(e.project())
         .into_iter()
-        .find(|(x, _)| *x == d)
-        .unwrap()
-        .1;
+        .find(|(x, _)| x.book == "LALLSALL" || x.book == "Book2")
+        .unwrap();
+    let by_name = ColumnRef {
+        book_id: Default::default(),
+        ..r.clone()
+    };
+    let unique = all_columns(e.project())
+        .iter()
+        .filter(|(x, _)| x.book == r.book)
+        .map(|(x, _)| x.book_id)
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        == 1;
     let data = ColumnData::Numeric(vec![1.0, 2.0, 3.5]);
-    edit_and_check(&b, |e| {
-        e.set_values(&d, &data).unwrap();
-        vec![Expect::Column(
-            d.clone(),
-            Column {
-                data: data.clone(),
-                ..col.clone()
-            },
-        )]
-    });
+    if unique {
+        edit_and_check(&b, |e| {
+            e.set_values(&by_name, &data).unwrap();
+            vec![Expect::Column(
+                r.clone(),
+                Column {
+                    data: data.clone(),
+                    ..col.clone()
+                },
+            )]
+        });
+    } else {
+        assert!(e.set_values(&by_name, &data).is_err());
+    }
+}
+
+/// The corpus files with two workbooks of one name (in any case), each with those books' ids.
+fn duplicate_books() -> Vec<(PathBuf, Vec<Vec<ordinate_model::WindowId>>)> {
+    let Some(files) = corpus_files() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for p in files {
+        let Ok(d) = read_project(&std::fs::read(&p).unwrap()) else {
+            continue;
+        };
+        let mut by_name: BTreeMap<String, Vec<ordinate_model::WindowId>> = BTreeMap::new();
+        for w in d.project.root.all_windows() {
+            if let Window::Workbook(b) = w {
+                by_name.entry(b.name.to_lowercase()).or_default().push(b.id);
+            }
+        }
+        let groups: Vec<_> = by_name.into_values().filter(|v| v.len() > 1).collect();
+        if !groups.is_empty() {
+            out.push((p, groups));
+        }
+    }
+    out
+}
+
+/// Two workbooks of one name, edited by id: in every corpus file with such books, every book of
+/// such a name with a worksheet column gets a cell changed, two rows inserted and a column
+/// added, one edit at a time; each is written and read back, and only that book changed (the
+/// check compares every column of the project by book id, sheet and column). Nothing is
+/// refused for the name.
+#[test]
+fn edits_by_id_reach_only_their_book() {
+    let files = duplicate_books();
+    let (mut written, mut refused) = (0, Vec::new());
+    for (p, groups) in &files {
+        let b = std::fs::read(p).unwrap();
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        let placed = placed(&b);
+        for id in groups.iter().flatten() {
+            let Some((r, c)) = placed.iter().find(|(r, _)| r.book_id == *id).cloned() else {
+                continue;
+            };
+            let mut e = ProjectEdit::open(b.clone()).unwrap();
+            let before = e.project().clone();
+            type Edit = Box<dyn Fn(&mut ProjectEdit) -> Result<Vec<Expect>, ordinate_opj::Error>>;
+            let edits: Vec<(&str, Edit)> = vec![
+                ("cell", {
+                    let (r, c) = (r.clone(), c.clone());
+                    Box::new(move |e: &mut ProjectEdit| {
+                        let data = match &c.data {
+                            ColumnData::Numeric(v) => {
+                                let mut v = v.clone();
+                                v.resize(v.len().max(1), MISSING);
+                                v[0] = 4242.5;
+                                ColumnData::Numeric(v)
+                            }
+                            ColumnData::Text(v) => {
+                                let mut v = v.clone();
+                                v.resize(v.len().max(1), String::new());
+                                v[0] = "dup".into();
+                                ColumnData::Text(v)
+                            }
+                            ColumnData::Mixed(v) => {
+                                let mut v = v.clone();
+                                v.resize(v.len().max(1), Cell::Empty);
+                                v[0] = Cell::Number(4242.5);
+                                ColumnData::Mixed(v)
+                            }
+                        };
+                        e.set_values(&r, &data)?;
+                        Ok(vec![Expect::Column(
+                            r.clone(),
+                            Column {
+                                data: data.clone(),
+                                ..c.clone()
+                            },
+                        )])
+                    })
+                }),
+                ("insert rows", {
+                    let (r, before) = (r.clone(), before.clone());
+                    Box::new(move |e: &mut ProjectEdit| {
+                        e.insert_rows(r.book_id, &r.sheet, 1, 2)?;
+                        Ok(sheet_expect(&before, &r, |mut v| {
+                            if !v.is_empty() {
+                                v.splice(1..1, [Cell::Empty, Cell::Empty]);
+                            }
+                            v
+                        }))
+                    })
+                }),
+                ("add column", {
+                    let r = r.clone();
+                    Box::new(move |e: &mut ProjectEdit| {
+                        let d = ColumnData::Numeric(vec![1.5, 2.5]);
+                        let nr = e.add_column(r.book_id, &r.sheet, "DUPZ", Designation::Y, &d)?;
+                        assert_eq!((nr.book_id, nr.column.as_str()), (r.book_id, "DUPZ"));
+                        let got = e
+                            .project()
+                            .root
+                            .find_column(&nr)
+                            .expect("new column")
+                            .clone();
+                        assert_eq!(len(&got.data), 2);
+                        Ok(vec![Expect::Column(nr, got)])
+                    })
+                }),
+            ];
+            let warnings: Vec<(String, String)> = e
+                .original()
+                .warnings
+                .iter()
+                .map(|w| (w.subject.clone(), w.message.clone()))
+                .collect();
+            for (what, f) in &edits {
+                e = ProjectEdit::open(b.clone()).unwrap();
+                match f(&mut e).and_then(|x| e.to_bytes().map(|out| (x, out))) {
+                    Ok((expect, out)) => {
+                        check(&before, &out, &expect, &warnings)
+                            .unwrap_or_else(|m| panic!("{name} book {} {what}: {m}", id.0));
+                        written += 1;
+                    }
+                    Err(err) => {
+                        let m = err.to_string();
+                        assert!(
+                            !m.contains("named"),
+                            "{name} book {} {what}: refused for the name: {m}",
+                            id.0
+                        );
+                        refused.push(format!("{name} #{} {what}: {m}", id.0));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{} files with two books of one name: {written} edits by id written and read back, {} refused for other reasons",
+        files.len(),
+        refused.len()
+    );
+    for r in &refused {
+        eprintln!("  {r}");
+    }
+    if !files.is_empty() {
+        assert!(written > 0);
+    }
 }
 
 /// `.opju` files whose `PrvwOPJU` field is 0 (no thumbnail table; five corpus files of build
@@ -1424,7 +1561,7 @@ fn files_without_a_thumbnail_table() {
 fn a_new_column_stores_numbers_only_where_a_numeric_column_is_there() {
     let sheet = |b: &[u8]| {
         let (r, _) = placed(b).into_iter().next().unwrap();
-        (r.book, r.sheet)
+        (r.book_id, r.sheet)
     };
     for (name, expect) in [
         (NUMERIC_AND_MIXED[0], true),
@@ -1434,10 +1571,10 @@ fn a_new_column_stores_numbers_only_where_a_numeric_column_is_there() {
         let Some(b) = base(name) else { return };
         let (book, sh) = sheet(&b);
         let mut e = ProjectEdit::open(b.clone()).unwrap();
-        assert_eq!(e.new_column_stores_numbers(&book, &sh), expect, "{name}");
+        assert_eq!(e.new_column_stores_numbers(book, &sh), expect, "{name}");
         let nums = ColumnData::Numeric(vec![5.0]);
         let r = e
-            .add_column(&book, &sh, "NUMX", Designation::Y, &nums)
+            .add_column(book, &sh, "NUMX", Designation::Y, &nums)
             .unwrap();
         let out = e.to_bytes().unwrap();
         let stored = layouts(&out).last().cloned().unwrap();

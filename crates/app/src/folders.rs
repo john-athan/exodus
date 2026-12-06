@@ -306,11 +306,12 @@ pub fn refit(old: &Workspace, mut fresh: Workspace, width: f64, height: f64) -> 
     fresh
 }
 
-/// Origin's stored placements as `arrange` takes them, by window name. Origin keeps no
+/// Origin's stored placements as `arrange` takes them, by window id (two windows of one name
+/// each keep their own). Origin keeps no
 /// stacking order, so the window modified last counts as the front (z 0), then the next, ties in
 /// file order; one without a date counts as furthest back. A hidden window is hidden whatever
 /// its state. A maximized window's rectangle is the one it returns to, as `Placement` wants.
-pub fn from_origin(ps: &[WindowPlacement]) -> HashMap<String, Placement> {
+pub fn from_origin(ps: &[WindowPlacement]) -> HashMap<ordinate_model::WindowId, Placement> {
     let mut order: Vec<usize> = (0..ps.len()).collect();
     order.sort_by(|&a, &b| {
         let m = |i: usize| ps[i].modified.unwrap_or(f64::NEG_INFINITY);
@@ -336,8 +337,7 @@ pub fn from_origin(ps: &[WindowPlacement]) -> HashMap<String, Placement> {
             state,
             z: z as u32,
         };
-        // The first of two windows of one name wins.
-        out.entry(p.name.clone()).or_insert(placement);
+        out.entry(p.id).or_insert(placement);
     }
     out
 }
@@ -749,7 +749,16 @@ mod tests {
     #[test]
     fn origin_placements_are_read_with_the_latest_window_in_front() {
         use ordinate_opj::opju_placement::{PixelRect, PlacedKind};
+        let id = |name: &str| {
+            ordinate_model::WindowId(match name {
+                "Book1" => 1,
+                "Graph1" => 2,
+                "Graph2" => 3,
+                _ => 4,
+            })
+        };
         let wp = |name: &str, state, hidden, modified| WindowPlacement {
+            id: id(name),
             name: name.into(),
             kind: PlacedKind::Window,
             folder: Vec::new(),
@@ -771,16 +780,17 @@ mod tests {
             wp("Graph2", WindowState::Maximized, true, Some(5.0)),
             wp("Note", WindowState::Maximized, false, None),
         ]);
-        assert_eq!(m["Book1"].rect, (10.0, 20.0, 100.0, 50.0));
-        assert_eq!(m["Book1"].state, Shown::Normal);
-        assert_eq!(m["Graph1"].state, Shown::Minimized);
+        let m = |n: &str| m[&id(n)];
+        assert_eq!(m("Book1").rect, (10.0, 20.0, 100.0, 50.0));
+        assert_eq!(m("Book1").state, Shown::Normal);
+        assert_eq!(m("Graph1").state, Shown::Minimized);
         assert_eq!(
-            m["Graph2"].state,
+            m("Graph2").state,
             Shown::Hidden,
             "hidden wins over maximized"
         );
-        assert_eq!(m["Note"].state, Shown::Maximized);
-        let z = |n: &str| m[n].z;
+        assert_eq!(m("Note").state, Shown::Maximized);
+        let z = |n: &str| m(n).z;
         assert_eq!(
             (z("Graph2"), z("Graph1"), z("Book1"), z("Note")),
             (0, 1, 2, 3)

@@ -33,6 +33,7 @@ const PARK: usize = usize::MAX / 2;
 pub struct Strip {
     pub book_row: usize,
     pub book: String,
+    pub book_id: ordinate_model::WindowId,
     pub sheet_name: String,
     pub plan: Plan,
     pub kind: PlotKind,
@@ -235,13 +236,14 @@ impl Viewer {
         }
         let summary = summary(&ws.columns, &plan);
         let sheet_name = ws.name.clone();
-        let book = self.book_name(book_row);
+        let (book, book_id) = (self.book_name(book_row), self.window_id(book_row));
         self.strip_cache.clear();
         self.strip_shown = None;
         let kind = self.newgraph.last_kind.unwrap_or(PlotKind::Line);
         self.newgraph.strip = Some(Strip {
             book_row,
             book,
+            book_id,
             sheet_name,
             plan,
             kind,
@@ -292,11 +294,13 @@ impl Viewer {
         };
         let src = newgraph::Source {
             book: &s.book,
+            book_id: s.book_id,
             sheet: &s.sheet_name,
             columns: &ws.columns,
         };
         let name = newgraph::unique_name(&self.project);
-        let graph = newgraph::build(&src, &s.plan, s.kind, &name);
+        let mut graph = newgraph::build(&src, &s.plan, s.kind, &name);
+        graph.id = self.project.next_window_id();
         let data = ProjectData::from_project(&self.project);
         let scene = layout_with_warnings(&graph, &data, &self.metrics)
             .map(|l| l.scene)
@@ -664,6 +668,19 @@ impl Viewer {
         };
         for s in stored {
             let Stored { folder, mut graph } = s;
+            // A reference keeps its book id only while that window still has the name it
+            // was written with (the Origin file may have changed since); otherwise, and in a
+            // version 1 file, the book is found by name below.
+            let project = &self.project;
+            graph.refs_mut(&mut |r| {
+                let same = project.root.window(r.book_id).is_some_and(|w| {
+                    matches!(w, Window::Workbook(_) | Window::Matrix(_)) && w.name() == r.book
+                });
+                if !same {
+                    r.book_id = ordinate_model::WindowId::NONE;
+                }
+            });
+            graph.id = self.project.next_window_id();
             let path = match self.folder_by_names(&folder) {
                 Some(p) => p,
                 None => {
@@ -691,6 +708,12 @@ impl Viewer {
             }
             self.newgraph.created.push(graph.name.clone());
             f.windows.push(Window::Graph(graph));
+        }
+        for name in self.project.link_refs() {
+            self.reader_warnings.push(format!(
+                "a graph made in ordinate plots from {name}, a name several books have: \
+                 it shows the first of them"
+            ));
         }
         self.newgraph.saved = text;
         self.rows = rows::flatten(&self.project);

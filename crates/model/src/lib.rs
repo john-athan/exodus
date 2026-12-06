@@ -45,9 +45,235 @@ pub enum Window {
     Note(Note),
 }
 
+/// A window's identity in its project, apart from its name: a project may hold two windows of
+/// one name (12 corpus files; `10715905__Fig2b.opju` has two workbooks `Book1`, in different
+/// folders). The reader numbers the windows in file order from 1 (see `ordinate-opj`'s
+/// `decode`), so the same file gives the same ids on every read; a window made in the app takes
+/// the next free one ([`Project::next_window_id`]). [`WindowId::NONE`] is a window or reference
+/// without one: a reference without an id finds its book by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WindowId(pub u32);
+
+impl WindowId {
+    pub const NONE: WindowId = WindowId(0);
+
+    pub fn is_none(self) -> bool {
+        self == WindowId::NONE
+    }
+}
+
+impl Window {
+    pub fn id(&self) -> WindowId {
+        match self {
+            Window::Workbook(b) => b.id,
+            Window::Matrix(m) => m.id,
+            Window::Graph(g) => g.id,
+            Window::Note(n) => n.id,
+        }
+    }
+
+    pub fn set_id(&mut self, id: WindowId) {
+        match self {
+            Window::Workbook(b) => b.id = id,
+            Window::Matrix(m) => m.id = id,
+            Window::Graph(g) => g.id = id,
+            Window::Note(n) => n.id = id,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Window::Workbook(b) => &b.name,
+            Window::Matrix(m) => &m.name,
+            Window::Graph(g) => &g.name,
+            Window::Note(n) => &n.name,
+        }
+    }
+}
+
+impl Folder {
+    /// Every window of this folder and its subfolders, depth first, in order.
+    pub fn all_windows(&self) -> Vec<&Window> {
+        fn walk<'a>(f: &'a Folder, out: &mut Vec<&'a Window>) {
+            out.extend(f.windows.iter());
+            for s in &f.folders {
+                walk(s, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
+
+    /// The window with this id, in this folder or below.
+    pub fn window(&self, id: WindowId) -> Option<&Window> {
+        if id.is_none() {
+            return None;
+        }
+        self.windows
+            .iter()
+            .find(|w| w.id() == id)
+            .or_else(|| self.folders.iter().find_map(|f| f.window(id)))
+    }
+
+    pub fn window_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        if id.is_none() {
+            return None;
+        }
+        if let Some(i) = self.windows.iter().position(|w| w.id() == id) {
+            return Some(&mut self.windows[i]);
+        }
+        self.folders.iter_mut().find_map(|f| f.window_mut(id))
+    }
+
+    /// The workbook a reference points into: by its id, or by name (the first of that name,
+    /// depth first) when the reference has none.
+    pub fn find_workbook(&self, r: &ColumnRef) -> Option<&Workbook> {
+        self.all_windows().into_iter().find_map(|w| match w {
+            Window::Workbook(b) if r.points_into(b.id, &b.name) => Some(b),
+            _ => None,
+        })
+    }
+
+    pub fn find_workbook_mut(&mut self, r: &ColumnRef) -> Option<&mut Workbook> {
+        for w in &mut self.windows {
+            if let Window::Workbook(b) = w
+                && r.points_into(b.id, &b.name)
+            {
+                return Some(b);
+            }
+        }
+        self.folders.iter_mut().find_map(|f| f.find_workbook_mut(r))
+    }
+
+    /// The matrix book a reference names (a colour-mapped plot's `y`).
+    pub fn find_matrix(&self, r: &ColumnRef) -> Option<&MatrixBook> {
+        self.all_windows().into_iter().find_map(|w| match w {
+            Window::Matrix(m) if r.points_into(m.id, &m.name) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The column a reference points to: its book (see [`Folder::find_workbook`]), then the
+    /// first sheet of that name holding a column of that name.
+    pub fn find_column(&self, r: &ColumnRef) -> Option<&Column> {
+        self.find_workbook(r)?
+            .sheets
+            .iter()
+            .filter(|s| s.name == r.sheet)
+            .find_map(|s| s.columns.iter().find(|c| c.name == r.column))
+    }
+
+    /// The largest window id in this folder and below ([`WindowId::NONE`] when there is none).
+    pub fn max_window_id(&self) -> WindowId {
+        self.all_windows()
+            .into_iter()
+            .map(Window::id)
+            .max()
+            .unwrap_or_default()
+    }
+}
+
+impl Graph {
+    /// Calls `f` on every column reference of the graph: each plot's columns, and the axes'
+    /// category columns.
+    pub fn refs_mut(&mut self, f: &mut dyn FnMut(&mut ColumnRef)) {
+        for l in &mut self.layers {
+            for p in &mut l.plots {
+                f(&mut p.y);
+                for r in [&mut p.x, &mut p.x_error, &mut p.y_error]
+                    .into_iter()
+                    .flatten()
+                {
+                    f(r);
+                }
+            }
+            for a in [&mut l.x, &mut l.y] {
+                match &mut a.categories {
+                    Some(Categories::Column(r)) => f(r),
+                    Some(Categories::AtValues { at, labels }) => {
+                        f(at);
+                        f(labels);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+impl Project {
+    /// An id no window of the project has: one past the largest.
+    pub fn next_window_id(&self) -> WindowId {
+        WindowId(self.root.max_window_id().0 + 1)
+    }
+
+    /// Gives every window without an id ([`WindowId::NONE`]) the next free one, depth first.
+    pub fn assign_window_ids(&mut self) {
+        fn walk(f: &mut Folder, next: &mut u32) {
+            for w in &mut f.windows {
+                if w.id().is_none() {
+                    w.set_id(WindowId(*next));
+                    *next += 1;
+                }
+            }
+            for s in &mut f.folders {
+                walk(s, next);
+            }
+        }
+        let mut next = self.next_window_id().0;
+        walk(&mut self.root, &mut next);
+    }
+
+    /// Gives each column reference of every graph without a book id ([`WindowId::NONE`]) the id
+    /// of the book its name finds: the first workbook (or, for a colour map, matrix) of that
+    /// name, as a reference by name always found. Returns the names that more than one book
+    /// has, for a warning: there the first was taken and may not be the one meant.
+    pub fn link_refs(&mut self) -> Vec<String> {
+        let mut by_name: std::collections::HashMap<&str, Vec<WindowId>> =
+            std::collections::HashMap::new();
+        for w in self.root.all_windows() {
+            if matches!(w, Window::Workbook(_) | Window::Matrix(_)) {
+                by_name.entry(w.name()).or_default().push(w.id());
+            }
+        }
+        let by_name: std::collections::HashMap<String, Vec<WindowId>> = by_name
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        let mut shared = Vec::new();
+        let mut link = |r: &mut ColumnRef| {
+            if !r.book_id.is_none() {
+                return;
+            }
+            if let Some(ids) = by_name.get(&r.book) {
+                r.book_id = ids[0];
+                if ids.len() > 1 && !shared.contains(&r.book) {
+                    shared.push(r.book.clone());
+                }
+            }
+        };
+        fn walk(f: &mut Folder, link: &mut dyn FnMut(&mut ColumnRef)) {
+            for w in &mut f.windows {
+                if let Window::Graph(g) = w {
+                    g.refs_mut(link);
+                }
+            }
+            for s in &mut f.folders {
+                walk(s, link);
+            }
+        }
+        walk(&mut self.root, &mut link);
+        shared
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Workbook {
-    /// Short name, unique in the project: `Book1`.
+    /// The window's identity; see [`WindowId`].
+    pub id: WindowId,
+    /// Short name: `Book1`. Origin keeps it unique in a project, but a file may still hold two
+    /// windows of one name (see [`WindowId`]).
     pub name: String,
     /// Long name shown in the title bar.
     pub label: String,
@@ -107,6 +333,7 @@ pub enum Cell {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatrixBook {
+    pub id: WindowId,
     pub name: String,
     pub label: String,
     pub sheets: Vec<MatrixSheet>,
@@ -126,20 +353,38 @@ pub struct MatrixSheet {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
+    pub id: WindowId,
     pub name: String,
     pub text: String,
 }
 
-/// Points to a column by names, the way Origin does: `[Book1]Sheet1!B`.
+/// Points to a column: its book by id and name, its sheet and column by name, the way Origin
+/// writes it: `[Book1]Sheet1!B`. The book is found by `book_id` when it has one, so a reference
+/// keeps pointing at its book when another book has the same name; `book` stays for display and
+/// for files, and finds the book only when `book_id` is [`WindowId::NONE`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ColumnRef {
     pub book: String,
+    pub book_id: WindowId,
     pub sheet: String,
     pub column: String,
 }
 
+impl ColumnRef {
+    /// Whether this reference points into the window with this id and name: by id when it has
+    /// one, else by name.
+    pub fn points_into(&self, id: WindowId, name: &str) -> bool {
+        if self.book_id.is_none() {
+            self.book == name
+        } else {
+            self.book_id == id
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
+    pub id: WindowId,
     pub name: String,
     pub label: String,
     /// Page size in points (1/72 inch).

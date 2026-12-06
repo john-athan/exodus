@@ -147,6 +147,10 @@ are made readable, each with a warning: a column whose dataset is named for anot
 (`data6pwaveBB_A` in book `data6pwaveA`, three times in `17713921__Master_Origin_data.opju`)
 reads under the book's name; a matrix whose values do not decode keeps its window with empty
 sheets (1 left: `MBook1` of `20995634__Fig2.opju`, value size 4, a layout not seen twice).
+Columns are filled by the window that holds the column record (dataset index to window), so
+two windows of one name each get their own values. A matrix finds its data by window name
+only; when another window has its name, the matrix is left empty with a warning rather than
+given the other window's data.
 A matrix whose data block holds fewer values than its layer's rows times columns is shown
 empty with a warning, in `.opj` too (`17879999__TiO2 DHQ 457nm_final.opj`: three matrices of
 643 x 642 whose block is one zero int32).

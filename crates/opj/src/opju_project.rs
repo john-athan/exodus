@@ -392,6 +392,7 @@ fn fill(f: &mut Folder, by_ref: &mut HashMap<ColumnRef, ColumnData>) {
             for c in &mut s.columns {
                 let key = ColumnRef {
                     book: b.name.clone(),
+                    book_id: b.id,
                     sheet: s.name.clone(),
                     column: c.name.clone(),
                 };

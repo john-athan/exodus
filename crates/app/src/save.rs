@@ -12,10 +12,10 @@
 //! other.
 
 use ordinate_model::{
-    Cell, Column, ColumnData, ColumnRef, Designation, Folder, Project, Window, is_missing,
+    Cell, Column, ColumnData, ColumnRef, Designation, Folder, Project, Window, WindowId, is_missing,
 };
 use ordinate_opj::{ErrorKind, ProjectEdit};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// One edit of the file.
@@ -23,12 +23,14 @@ use std::path::{Path, PathBuf};
 pub enum Step {
     InsertRows {
         book: String,
+        book_id: WindowId,
         sheet: String,
         at: usize,
         count: usize,
     },
     DeleteRows {
         book: String,
+        book_id: WindowId,
         sheet: String,
         at: usize,
         count: usize,
@@ -52,6 +54,7 @@ pub enum Step {
     /// A column added at the end of a sheet, with its cells, designation and labels.
     AddColumn {
         book: String,
+        book_id: WindowId,
         sheet: String,
         column: Column,
     },
@@ -61,7 +64,22 @@ pub enum Step {
 }
 
 impl Step {
-    /// The workbook and sheet the step is in.
+    /// The sheet the step is in: its book by id, with the names.
+    pub fn key(&self) -> SheetKey {
+        let id = match self {
+            Step::InsertRows { book_id, .. }
+            | Step::DeleteRows { book_id, .. }
+            | Step::AddColumn { book_id, .. } => *book_id,
+            Step::Values { col, .. }
+            | Step::Designation { col, .. }
+            | Step::Label { col, .. }
+            | Step::DeleteColumn { col } => col.book_id,
+        };
+        let (b, s) = self.sheet();
+        (id, b.to_string(), s.to_string())
+    }
+
+    /// The names of the workbook and sheet the step is in.
     pub fn sheet(&self) -> (&str, &str) {
         match self {
             Step::InsertRows { book, sheet, .. }
@@ -156,13 +174,14 @@ pub struct Refused {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub steps: Vec<Step>,
-    /// Changes the writer has no edit for, each with the workbook and sheet it is in.
-    pub unwritable: Vec<(String, String, Refused)>,
+    /// Changes the writer has no edit for, each with the sheet it is in.
+    pub unwritable: Vec<(SheetKey, Refused)>,
 }
 
 /// Every workbook, in tree order. A file can hold two of one name (a book of loose datasets
 /// and the worksheet, `18937854__Peak_fitting_all_data_-_OLK.opju`: two `Book2`), so books are
-/// matched by name and by which of that name they are.
+/// matched by their window id ([`WindowId`]); books without one (made in memory) by name and
+/// by which of that name they are.
 fn books<'a>(f: &'a Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
     for w in &f.windows {
         if let Window::Workbook(b) = w {
@@ -174,16 +193,16 @@ fn books<'a>(f: &'a Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
     }
 }
 
-/// The `k`-th workbook called `name` (from 0), in tree order.
-/// Every (book, sheet name) pair of the project's workbooks.
-pub fn sheet_names(p: &Project) -> BTreeSet<(String, String)> {
+/// Every (book id, sheet name) pair of the project's workbooks.
+pub fn sheet_names(p: &Project) -> BTreeSet<(WindowId, String)> {
     let mut all = Vec::new();
     books(&p.root, &mut all);
     all.iter()
-        .flat_map(|b| b.sheets.iter().map(|s| (b.name.clone(), s.name.clone())))
+        .flat_map(|b| b.sheets.iter().map(|s| (b.id, s.name.clone())))
         .collect()
 }
 
+/// The `k`-th workbook called `name` (from 0), in tree order.
 fn nth_book<'a>(f: &'a Folder, name: &str, k: usize) -> Option<&'a ordinate_model::Workbook> {
     let mut all = Vec::new();
     books(f, &mut all);
@@ -300,10 +319,10 @@ fn row_block(pairs: &[(&Column, &Column)]) -> Option<(bool, usize, usize)> {
     (!unexplained).then_some((grow, lo, count))
 }
 
-/// A sheet as the writer names it: book name, sheet name.
-type SheetKey = (String, String);
+/// A sheet as the writer names it: its book's id, then book and sheet name (for messages).
+pub type SheetKey = (WindowId, String, String);
 
-const SHARED: &str = "two sheets in the file share this book and sheet name, so the file cannot say which one the change belongs to";
+const SHARED: &str = "two sheets of this book share this name, so the file cannot say which one the change belongs to";
 
 /// The net change from `base` (the file as read) to `now` (the window's project), sheet by
 /// sheet. Workbooks only `now` has (fit curves made here) are not part of the file and are
@@ -312,30 +331,34 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
     let mut out = Plan::default();
     let mut all = Vec::new();
     books(&base.root, &mut all);
-    // The writer names a sheet by book and sheet name: a pair the file holds twice (a book of
-    // loose datasets beside a worksheet of that name, sheets of an old `.opj` named "") could
-    // reach the wrong sheet, so a change to either is refused.
-    let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-    for b in &all {
-        for s in &b.sheets {
-            *seen.entry((b.name.as_str(), s.name.as_str())).or_default() += 1;
-        }
-    }
     for (i, ob) in all.iter().enumerate() {
-        let k = all[..i].iter().filter(|b| b.name == ob.name).count();
-        let Some(nb) = nth_book(&now.root, &ob.name, k) else {
+        // The same book in the window: by id (a file's books have one from the reader, and
+        // two books of one name are two ids), else by name and rank.
+        let nb = if ob.id.is_none() {
+            let k = all[..i].iter().filter(|b| b.name == ob.name).count();
+            nth_book(&now.root, &ob.name, k)
+        } else {
+            match now.root.window(ob.id) {
+                Some(Window::Workbook(b)) => Some(b),
+                _ => None,
+            }
+        };
+        let Some(nb) = nb else {
             continue;
         };
         for (os, ns) in ob.sheets.iter().zip(&nb.sheets) {
+            let key: SheetKey = (ob.id, ob.name.clone(), os.name.clone());
             let (book, sheet) = (ob.name.clone(), os.name.clone());
-            let (steps, bad) = sheet_plan(&book, &sheet, &os.columns, &ns.columns);
+            let (steps, bad) = sheet_plan(&key, &os.columns, &ns.columns);
             if steps.is_empty() && bad.is_empty() {
                 continue;
             }
-            if seen[&(ob.name.as_str(), os.name.as_str())] > 1 {
+            // The writer names a sheet in its book by name: a name the book holds twice
+            // (sheets of an old `.opj` named "") could reach the other sheet, so a change to
+            // either is refused.
+            if ob.sheets.iter().filter(|s| s.name == os.name).count() > 1 {
                 out.unwritable.push((
-                    book.clone(),
-                    sheet.clone(),
+                    key,
                     Refused {
                         subject: format!("{book}, {sheet}"),
                         change: "sheet changes".into(),
@@ -346,7 +369,7 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
             }
             out.steps.extend(steps);
             out.unwritable
-                .extend(bad.into_iter().map(|r| (book.clone(), sheet.clone(), r)));
+                .extend(bad.into_iter().map(|r| (key.clone(), r)));
         }
     }
     out
@@ -354,14 +377,11 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
 
 /// The steps of one sheet, from its columns in the file (`old`) to those in the window
 /// (`new`), and the changes no step can make.
-fn sheet_plan(
-    book: &str,
-    sheet: &str,
-    old: &[Column],
-    new: &[Column],
-) -> (Vec<Step>, Vec<Refused>) {
+fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec<Refused>) {
+    let (book_id, book, sheet) = (key.0, key.1.as_str(), key.2.as_str());
     let cref = |c: &str| ColumnRef {
         book: book.to_string(),
+        book_id,
         sheet: sheet.to_string(),
         column: c.to_string(),
     };
@@ -404,12 +424,14 @@ fn sheet_plan(
     match row_block(&kept) {
         Some((true, at, count)) => steps.push(Step::InsertRows {
             book: book.to_string(),
+            book_id,
             sheet: sheet.to_string(),
             at,
             count,
         }),
         Some((false, at, count)) => steps.push(Step::DeleteRows {
             book: book.to_string(),
+            book_id,
             sheet: sheet.to_string(),
             at,
             count,
@@ -458,6 +480,7 @@ fn sheet_plan(
         }
         steps.push(Step::AddColumn {
             book: book.to_string(),
+            book_id,
             sheet: sheet.to_string(),
             column: n.clone(),
         });
@@ -465,16 +488,19 @@ fn sheet_plan(
     (steps, bad)
 }
 
-/// The column `c` names in `p`. `plan` only makes steps for a book and sheet name the file
-/// holds once, so the first match is the only one.
+/// The column `c` points to in `p` (by its book's id).
 fn column_now<'a>(p: &'a Project, c: &ColumnRef) -> Option<&'a Column> {
-    let mut all = Vec::new();
-    books(&p.root, &mut all);
-    all.into_iter()
-        .filter(|b| b.name == c.book)
-        .flat_map(|b| &b.sheets)
-        .filter(|s| s.name == c.sheet)
-        .find_map(|s| s.columns.iter().find(|x| x.name == c.column))
+    p.root.find_column(c)
+}
+
+/// The book a sheet step names: its id, or for a book without one (made in memory) the one
+/// book of its name the writer finds.
+fn book_for(pe: &ProjectEdit, id: WindowId, step: &Step) -> ordinate_opj::Result<WindowId> {
+    if id.is_none() {
+        pe.book_named(step.sheet().0)
+    } else {
+        Ok(id)
+    }
 }
 
 fn edit_message(e: &ordinate_opj::Error) -> String {
@@ -488,17 +514,19 @@ fn edit_message(e: &ordinate_opj::Error) -> String {
 fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
     let r = match step {
         Step::InsertRows {
-            book,
+            book_id,
             sheet,
             at,
             count,
-        } => pe.insert_rows(book, sheet, *at, *count),
+            ..
+        } => book_for(pe, *book_id, step).and_then(|b| pe.insert_rows(b, sheet, *at, *count)),
         Step::DeleteRows {
-            book,
+            book_id,
             sheet,
             at,
             count,
-        } => pe.delete_rows(book, sheet, *at, *count),
+            ..
+        } => book_for(pe, *book_id, step).and_then(|b| pe.delete_rows(b, sheet, *at, *count)),
         Step::Values { col, data } => {
             // A block of rows already moved the cells: write only what still differs.
             if column_now(pe.project(), col).is_some_and(|c| same_data(&c.data, data)) {
@@ -519,11 +547,12 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
             comments.as_deref(),
         ),
         Step::AddColumn {
-            book,
+            book_id,
             sheet,
             column,
-        } => pe
-            .add_column(book, sheet, &column.name, column.designation, &column.data)
+            ..
+        } => book_for(pe, *book_id, step)
+            .and_then(|b| pe.add_column(b, sheet, &column.name, column.designation, &column.data))
             .and_then(|c| {
                 fn set(s: &str) -> Option<&str> {
                     (!s.is_empty()).then_some(s)
@@ -666,25 +695,18 @@ fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
 fn finish(
     pe: &ProjectEdit,
     now: &Project,
-    skip: &BTreeSet<(String, String)>,
+    skip: &BTreeSet<SheetKey>,
 ) -> Result<Result<Vec<u8>, Vec<SheetKey>>, String> {
     let out = pe.to_bytes().map_err(|e| plain(&edit_message(&e)))?;
     let back = ordinate_opj::read_project(&out)
         .map_err(|e| format!("the written file does not read back ({e})"))?
         .project;
     let rest = plan(&back, now);
-    let wrong: BTreeSet<(String, String)> = rest
+    let wrong: BTreeSet<SheetKey> = rest
         .steps
         .iter()
-        .map(|s| {
-            let (b, s) = s.sheet();
-            (b.to_string(), s.to_string())
-        })
-        .chain(
-            rest.unwritable
-                .iter()
-                .map(|(b, s, _)| (b.clone(), s.clone())),
-        )
+        .map(Step::key)
+        .chain(rest.unwritable.iter().map(|(k, _)| k.clone()))
         .filter(|k| !skip.contains(k))
         .collect();
     if wrong.is_empty() {
@@ -693,7 +715,7 @@ fn finish(
     Ok(Err(wrong.into_iter().collect()))
 }
 
-fn misread((book, sheet): &SheetKey) -> Refused {
+fn misread((_, book, sheet): &SheetKey) -> Refused {
     Refused {
         subject: format!("{book}, {sheet}"),
         change: "sheet changes".into(),
@@ -707,7 +729,7 @@ pub fn build(bytes: Vec<u8>, now: &Project) -> Result<Built, String> {
     let mut pe = open(bytes.clone())?;
     let plan = plan(&pe.original().project, now);
     let refused = apply(&mut pe, &plan, &BTreeSet::new());
-    let mut out: Vec<Refused> = plan.unwritable.iter().map(|u| u.2.clone()).collect();
+    let mut out: Vec<Refused> = plan.unwritable.iter().map(|u| u.1.clone()).collect();
     out.extend(
         refused
             .into_iter()
@@ -753,18 +775,11 @@ fn refusal(step: &Step, why: &str) -> Refused {
 /// with one is left out whole (its other changes listed too, as left out with it).
 pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
     let plan = plan(&open(bytes.to_vec())?.original().project, now);
-    let mut bad: BTreeSet<(String, String)> = plan
-        .unwritable
-        .iter()
-        .map(|(b, s, _)| (b.clone(), s.clone()))
-        .collect();
-    let mut reasons: Vec<Refused> = plan.unwritable.iter().map(|u| u.2.clone()).collect();
+    let mut bad: BTreeSet<SheetKey> = plan.unwritable.iter().map(|(k, _)| k.clone()).collect();
+    let mut reasons: Vec<Refused> = plan.unwritable.iter().map(|u| u.1.clone()).collect();
     loop {
         let skip: BTreeSet<usize> = (0..plan.steps.len())
-            .filter(|&i| {
-                let (b, s) = plan.steps[i].sheet();
-                bad.contains(&(b.to_string(), s.to_string()))
-            })
+            .filter(|&i| bad.contains(&plan.steps[i].key()))
             .collect();
         let mut pe = open(bytes.to_vec())?;
         let refused = apply(&mut pe, &plan, &skip);
@@ -809,8 +824,7 @@ pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
             });
         }
         for (i, why) in refused {
-            let (b, s) = plan.steps[i].sheet();
-            bad.insert((b.to_string(), s.to_string()));
+            bad.insert(plan.steps[i].key());
             reasons.push(refusal(&plan.steps[i], &why));
         }
     }
@@ -931,6 +945,7 @@ mod tests {
         Project {
             root: Folder {
                 windows: vec![Window::Workbook(Workbook {
+                    id: WindowId(1),
                     name: "Book1".into(),
                     label: String::new(),
                     sheets: vec![Worksheet {
@@ -960,6 +975,7 @@ mod tests {
 
     fn cref(c: &str) -> ColumnRef {
         ColumnRef {
+            book_id: WindowId(1),
             book: "Book1".into(),
             sheet: "Sheet1".into(),
             column: c.into(),
@@ -1029,6 +1045,7 @@ mod tests {
         assert_eq!(
             p.steps[0],
             Step::InsertRows {
+                book_id: WindowId(1),
                 book: "Book1".into(),
                 sheet: "Sheet1".into(),
                 at: 1,
@@ -1053,6 +1070,7 @@ mod tests {
         assert_eq!(
             p.steps[0],
             Step::DeleteRows {
+                book_id: WindowId(1),
                 book: "Book1".into(),
                 sheet: "Sheet1".into(),
                 at: 1,
@@ -1114,7 +1132,7 @@ mod tests {
         let p = plan(&base(), &mid);
         assert!(p.steps.is_empty());
         assert_eq!(p.unwritable.len(), 1);
-        assert!(p.unwritable[0].2.why.contains("end of a sheet"));
+        assert!(p.unwritable[0].1.why.contains("end of a sheet"));
     }
 
     #[test]
@@ -1129,13 +1147,14 @@ mod tests {
         cols(&mut moved).swap(0, 1);
         let p = plan(&base(), &moved);
         assert!(p.steps.is_empty());
-        assert!(p.unwritable[0].2.why.contains("moved"));
+        assert!(p.unwritable[0].1.why.contains("moved"));
     }
 
     #[test]
     fn books_made_here_are_not_part_of_the_file() {
         let mut now = base();
         now.root.windows.push(Window::Workbook(Workbook {
+            id: Default::default(),
             name: "FitCurve1".into(),
             label: String::new(),
             sheets: vec![Worksheet {
@@ -1185,28 +1204,39 @@ mod tests {
     }
 
     #[test]
-    fn a_book_and_sheet_name_the_file_holds_twice_is_not_written() {
+    fn two_books_of_one_name_are_told_apart_by_id() {
         // As in 10715905__Fig2b.opju: a book of loose datasets and a worksheet, both Book1,
-        // Sheet1. A row deleted in either must not reach the other.
-        let twice = |p: &mut Project| {
-            let first = p.root.windows[0].clone();
-            p.root.windows.push(first);
-        };
+        // Sheet1. A row deleted in the second reaches the second only.
         let mut b = base();
-        twice(&mut b);
+        let mut second = b.root.windows[0].clone();
+        if let Window::Workbook(w) = &mut second {
+            w.id = WindowId(2);
+        }
+        b.root.windows.push(second);
         let mut now = b.clone();
-        for c in cols(&mut now) {
-            if let ColumnData::Numeric(v) = &mut c.data {
-                v.remove(1);
+        if let Window::Workbook(w) = &mut now.root.windows[1] {
+            for c in &mut w.sheets[0].columns {
+                if let ColumnData::Numeric(v) = &mut c.data {
+                    v.remove(1);
+                }
             }
         }
         let p = plan(&b, &now);
-        assert!(p.steps.is_empty(), "{:?}", p.steps);
-        assert_eq!(p.unwritable.len(), 1);
-        assert_eq!(p.unwritable[0].2.why, SHARED);
+        assert!(p.unwritable.is_empty(), "{:?}", p.unwritable);
+        assert!(!p.steps.is_empty());
+        assert!(
+            p.steps.iter().all(|s| s.key().0 == WindowId(2)),
+            "{:?}",
+            p.steps
+        );
         // Unchanged, the pair is no reason to refuse.
         assert!(plan(&b, &b).unwritable.is_empty());
-        // Two sheets of one book both named "" (old .opj): the same.
+    }
+
+    #[test]
+    fn two_sheets_of_one_name_in_one_book_are_not_written() {
+        // Two sheets of one book both named "" (old .opj): a step names a sheet by its name
+        // in the file, which cannot say which of the two is meant.
         let mut b = base();
         if let Window::Workbook(w) = &mut b.root.windows[0] {
             w.sheets[0].name.clear();
@@ -1215,7 +1245,9 @@ mod tests {
         }
         let mut now = b.clone();
         cols(&mut now)[0].long_name = "x".into();
-        assert_eq!(plan(&b, &now).unwritable[0].2.why, SHARED);
+        let p = plan(&b, &now);
+        assert!(p.steps.is_empty(), "{:?}", p.steps);
+        assert_eq!(p.unwritable[0].1.why, SHARED);
     }
 
     #[test]

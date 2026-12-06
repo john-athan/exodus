@@ -1,10 +1,13 @@
 //! Read-only grid of a worksheet or matrix: headers and cell text.
 
-use ordinate_model::{Cell, Column, ColumnData, Designation, MatrixSheet, Window, is_missing};
+use ordinate_model::{
+    Cell, Column, ColumnData, Designation, MatrixSheet, Window, WindowId, is_missing,
+};
 
 pub struct Table {
-    /// Book and sheet names, for matching a selection.
+    /// Book name and sheet name, for display; the book's window id, for matching a selection.
     pub book: String,
+    pub book_id: WindowId,
     pub sheet: String,
     /// Up to three header lines per column: short name, long name, units.
     pub heads: Vec<[String; 3]>,
@@ -74,9 +77,10 @@ fn tag(d: Designation) -> &'static str {
     }
 }
 
-fn matrix_table(book: &str, m: &MatrixSheet) -> Table {
+fn matrix_table(book: &str, book_id: WindowId, m: &MatrixSheet) -> Table {
     Table {
         book: book.to_string(),
+        book_id,
         sheet: m.name.clone(),
         heads: (0..m.columns)
             .map(|c| [(c + 1).to_string(), String::new(), String::new()])
@@ -86,9 +90,10 @@ fn matrix_table(book: &str, m: &MatrixSheet) -> Table {
     }
 }
 
-fn empty(book: &str) -> Table {
+fn empty(book: &str, book_id: WindowId) -> Table {
     Table {
         book: book.to_string(),
+        book_id,
         sheet: String::new(),
         heads: Vec::new(),
         rows: 0,
@@ -102,11 +107,12 @@ pub fn of_window(w: &Window, sheet: usize) -> Option<Table> {
     match w {
         Window::Workbook(b) => {
             let Some(s) = b.sheets.get(sheet).or(b.sheets.first()) else {
-                return Some(empty(&b.name));
+                return Some(empty(&b.name, b.id));
             };
             let rows = s.columns.iter().map(column_len).max().unwrap_or(0);
             Some(Table {
                 book: b.name.clone(),
+                book_id: b.id,
                 sheet: s.name.clone(),
                 heads: s
                     .columns
@@ -124,8 +130,8 @@ pub fn of_window(w: &Window, sheet: usize) -> Option<Table> {
             })
         }
         Window::Matrix(m) => Some(match m.sheets.get(sheet).or(m.sheets.first()) {
-            Some(s) => matrix_table(&m.name, s),
-            None => empty(&m.name),
+            Some(s) => matrix_table(&m.name, m.id, s),
+            None => empty(&m.name, m.id),
         }),
         _ => None,
     }

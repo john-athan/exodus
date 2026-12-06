@@ -947,7 +947,17 @@ impl Viewer {
                 missing.push(format!("folder {}", path.join("/")));
                 continue;
             };
-            match layoutfile::restore(fl, &row_of) {
+            // A name two windows share (in two folders) is the one in this folder first.
+            let here = |name: &str| {
+                (0..self.rows.len())
+                    .find(|&r| {
+                        self.rows[r].is_window
+                            && self.folder_of(r).as_ref() == Some(&folder)
+                            && self.window_name(r).as_deref() == Some(name)
+                    })
+                    .or_else(|| row_of(name))
+            };
+            match layoutfile::restore(fl, &here) {
                 None => {
                     self.layout_warning("its panes do not form one layout".into());
                     return;

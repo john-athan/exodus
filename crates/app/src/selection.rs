@@ -6,7 +6,7 @@
 
 use crate::figure::{AxisKind, FigureGeom};
 use crate::gridsel::GridSel;
-use ordinate_model::Graph;
+use ordinate_model::{Graph, WindowId};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,9 +26,10 @@ pub enum Selection {
         layer: usize,
         plot: usize,
     },
-    /// Rows of one worksheet, and so the points plotted from them.
+    /// Rows of one worksheet, and so the points plotted from them. The book by its window id:
+    /// two books of one name are two books.
     Rows {
-        book: String,
+        book: WindowId,
         sheet: String,
         rows: BTreeSet<usize>,
     },
@@ -36,7 +37,7 @@ pub enum Selection {
     /// `book_row` (`gridsel.rs`). The rows of cells and of whole rows mark their points too.
     Cells {
         book_row: usize,
-        book: String,
+        book: WindowId,
         sheet: String,
         grid: GridSel,
     },
@@ -53,32 +54,32 @@ pub enum Click {
 
 impl Selection {
     /// Rows selected in `book`/`sheet`, if the selection is about that sheet.
-    pub fn rows_of(&self, book: &str, sheet: &str) -> Option<&BTreeSet<usize>> {
+    pub fn rows_of(&self, book: WindowId, sheet: &str) -> Option<&BTreeSet<usize>> {
         match self {
             Selection::Rows {
                 book: b,
                 sheet: s,
                 rows,
-            } if b == book && s == sheet => Some(rows),
+            } if *b == book && s == sheet => Some(rows),
             _ => None,
         }
     }
 
     /// Whether row `row` of `book`/`sheet` is marked: a selected row, or a row of selected
     /// cells (not of whole columns).
-    pub fn has_row(&self, book: &str, sheet: &str, row: usize) -> bool {
+    pub fn has_row(&self, book: WindowId, sheet: &str, row: usize) -> bool {
         match self {
             Selection::Rows {
                 book: b,
                 sheet: s,
                 rows,
-            } => b == book && s == sheet && rows.contains(&row),
+            } => *b == book && s == sheet && rows.contains(&row),
             Selection::Cells {
                 book: b,
                 sheet: s,
                 grid,
                 ..
-            } => b == book && s == sheet && grid.marked_rows().is_some_and(|r| r.contains(&row)),
+            } => *b == book && s == sheet && grid.marked_rows().is_some_and(|r| r.contains(&row)),
             _ => false,
         }
     }
@@ -88,14 +89,14 @@ impl Selection {
         let Some(p) = graph.layers.get(layer).and_then(|l| l.plots.get(plot)) else {
             return false;
         };
-        self.has_row(&p.y.book, &p.y.sheet, row)
+        self.has_row(p.y.book_id, &p.y.sheet, row)
     }
 
     /// Applies a click on `row` of `book`/`sheet`. `anchor` is the row clicked before, for
     /// Shift.
     pub fn click_row(
         &mut self,
-        book: &str,
+        book: WindowId,
         sheet: &str,
         row: usize,
         how: Click,
@@ -123,7 +124,7 @@ impl Selection {
             Selection::None
         } else {
             Selection::Rows {
-                book: book.to_string(),
+                book,
                 sheet: sheet.to_string(),
                 rows,
             }
@@ -134,7 +135,7 @@ impl Selection {
     /// one sheet: points plotted from another sheet than the first hit's are left out. With
     /// `add` the rows join what that sheet already has.
     pub fn select_points(&mut self, graph: &Graph, geom: &FigureGeom, hits: &[usize], add: bool) {
-        let mut sheet: Option<(String, String)> = None;
+        let mut sheet: Option<(WindowId, String)> = None;
         let mut rows = BTreeSet::new();
         for &i in hits {
             let Some(p) = geom.points.get(i) else {
@@ -143,7 +144,7 @@ impl Selection {
             let Some(plot) = graph.layers.get(p.layer).and_then(|l| l.plots.get(p.plot)) else {
                 continue;
             };
-            let key = (plot.y.book.clone(), plot.y.sheet.clone());
+            let key = (plot.y.book_id, plot.y.sheet.clone());
             match &sheet {
                 None => sheet = Some(key),
                 Some(k) if *k != key => continue,
@@ -157,7 +158,7 @@ impl Selection {
             }
             return;
         };
-        if add && let Some(old) = self.rows_of(&book, &sheet) {
+        if add && let Some(old) = self.rows_of(book, &sheet) {
             rows.extend(old.iter().copied());
         }
         *self = Selection::Rows { book, sheet, rows };
@@ -184,18 +185,15 @@ mod tests {
         let geom = geometry(&graph, &ProjectData::from_project(&project));
         let mut sel = Selection::None;
         sel.select_points(&graph, &geom, &[4, 5, 6], false);
-        let rows: Vec<usize> = sel
-            .rows_of("Book1", "Sheet1")
-            .unwrap()
-            .iter()
-            .copied()
-            .collect();
+        let b1 = graph.layers[0].plots[0].y.book_id;
+        let rows: Vec<usize> = sel.rows_of(b1, "Sheet1").unwrap().iter().copied().collect();
         assert_eq!(rows, vec![4, 5, 6]);
         assert!(sel.has_point(&graph, 0, 0, 5));
         assert!(!sel.has_point(&graph, 0, 0, 7));
-        assert!(sel.rows_of("Book1", "Sheet2").is_none());
+        assert!(sel.rows_of(b1, "Sheet2").is_none());
+        assert!(sel.rows_of(WindowId(99), "Sheet1").is_none());
         // The other way: a row clicked in the grid marks its point.
-        sel.click_row("Book1", "Sheet1", 9, Click::Replace, None);
+        sel.click_row(b1, "Sheet1", 9, Click::Replace, None);
         assert!(sel.has_point(&graph, 0, 0, 9));
         assert_eq!(sel.count_points(&graph, &geom), 1);
     }
@@ -203,19 +201,22 @@ mod tests {
     #[test]
     fn row_clicks_replace_toggle_and_extend() {
         let mut sel = Selection::None;
-        sel.click_row("B", "S", 3, Click::Replace, None);
-        sel.click_row("B", "S", 6, Click::Extend, Some(3));
+        let b = WindowId(1);
+        sel.click_row(b, "S", 3, Click::Replace, None);
+        sel.click_row(b, "S", 6, Click::Extend, Some(3));
+        // A book of the same name is another book.
+        assert!(!sel.has_row(WindowId(2), "S", 3));
         let rows = |s: &Selection| -> Vec<usize> {
-            s.rows_of("B", "S")
+            s.rows_of(b, "S")
                 .map(|r| r.iter().copied().collect())
                 .unwrap_or_default()
         };
         assert_eq!(rows(&sel), vec![3, 4, 5, 6]);
-        sel.click_row("B", "S", 4, Click::Toggle, None);
+        sel.click_row(b, "S", 4, Click::Toggle, None);
         assert_eq!(rows(&sel), vec![3, 5, 6]);
-        sel.click_row("B", "S", 8, Click::Replace, None);
+        sel.click_row(b, "S", 8, Click::Replace, None);
         assert_eq!(rows(&sel), vec![8]);
-        sel.click_row("B", "S", 8, Click::Toggle, None);
+        sel.click_row(b, "S", 8, Click::Toggle, None);
         assert_eq!(sel, Selection::None);
     }
 

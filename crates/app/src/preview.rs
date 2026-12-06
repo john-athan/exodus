@@ -799,6 +799,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
     let mut project = base.project.clone();
     let mut placements = base.placements.clone();
     let first_new = project.root.folders.len();
+    let mut next_id = project.next_window_id().0;
     let mut k = 0usize;
     for (name, rects) in &sets {
         let mut folder = Folder {
@@ -809,8 +810,10 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
             let mut g = graphs[k % graphs.len()].clone();
             k += 1;
             g.name = format!("{name}{}", i + 1);
+            g.id = ordinate_model::WindowId(next_id);
+            next_id += 1;
             placements.insert(
-                g.name.clone(),
+                g.id,
                 crate::folders::Placement {
                     rect,
                     state: crate::folders::Shown::Normal,
@@ -1331,7 +1334,7 @@ fn plotted_column(v: &Viewer) -> Option<(usize, usize, usize)> {
         let Some(p) = gr.layers.iter().find_map(|l| l.plots.first()) else {
             continue;
         };
-        let b = crate::rows::find_book(&v.project, &v.rows, &p.y.book)?;
+        let b = v.ref_row(&p.y)?;
         let Some(ordinate_model::Window::Workbook(wb)) = v.window(b) else {
             continue;
         };
@@ -1716,6 +1719,7 @@ fn long_project(rows: usize, cols: usize) -> ordinate_model::Project {
     Project {
         root: Folder {
             windows: vec![Window::Workbook(Workbook {
+                id: Default::default(),
                 name: "Long".into(),
                 label: String::new(),
                 sheets: vec![Worksheet {

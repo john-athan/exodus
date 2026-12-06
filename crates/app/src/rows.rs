@@ -1,6 +1,6 @@
 //! The project as a flat list for the sidebar.
 
-use ordinate_model::{Folder, Project, Window};
+use ordinate_model::{Folder, Project, Window, WindowId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -154,12 +154,13 @@ pub fn counts(rows: &[Row]) -> (usize, usize, usize) {
     )
 }
 
-/// The tree row of the workbook named `book`.
-pub fn find_book(project: &Project, rows: &[Row], book: &str) -> Option<usize> {
-    rows.iter().position(|r| {
-        r.kind == Kind::Workbook
-            && matches!(window(project, r), Some(Window::Workbook(b)) if b.name == book)
-    })
+/// The tree row of the window with id `id` (two windows of one name are two ids).
+pub fn find_window(project: &Project, rows: &[Row], id: WindowId) -> Option<usize> {
+    if id.is_none() {
+        return None;
+    }
+    rows.iter()
+        .position(|r| r.is_window && window(project, r).is_some_and(|w| w.id() == id))
 }
 
 #[cfg(test)]
@@ -170,6 +171,7 @@ mod tests {
     fn project() -> Project {
         let note = |n: &str| {
             Window::Note(ordinate_model::Note {
+                id: Default::default(),
                 name: n.into(),
                 text: String::new(),
             })

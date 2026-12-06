@@ -57,7 +57,7 @@ Text, UTF-8, one statement per line, two spaces of indent per level. The first l
 `ordinate-graphs <version>`; lines starting with `#` and blank lines are comments. A graph:
 
 ```
-ordinate-graphs 1
+ordinate-graphs 2
 graph
   folder "Data" "Run 2"
   name "Graph1"
@@ -79,9 +79,9 @@ graph
     plot
       name "NdR3C_F"
       kind line-symbol
-      x "NdR3C" "Sheet1" "A"
-      y "NdR3C" "Sheet1" "F"
-      y-error "NdR3C" "Sheet1" "G"
+      x "NdR3C" 3 "Sheet1" "A"
+      y "NdR3C" 3 "Sheet1" "F"
+      y-error "NdR3C" 3 "Sheet1" "G"
       ...
     end
     legend
@@ -102,14 +102,21 @@ expects exactly that order, so a file says everything or is refused.
 | Numbers | Rust's shortest round-trip form (`0.5`, `1e-300`, `inf`, `NaN`) |
 | Optional numbers | the number or `none` |
 | Strings | in double quotes; `\"`, `\\`, `\n`, `\r`, `\t`, `\u{hex}` |
-| Column references | three strings: book, sheet, column short name |
+| Column references | book name, the book's window id (a whole number, `0` for none), sheet, column short name |
 | Colours | four integers, red green blue alpha |
 | Choices | lower-case names (`line-symbol`, `triangle-up`, `bottom`, `log10`) |
 
 ## Versions and damaged files
 
+Version 2 (2026-12-06) writes each column reference's book with its window id, so a graph
+plotting from one of two books of one name keeps plotting from that one. The id is the one the
+reader gives the window (windows numbered in file order); on load it is kept only while the
+window of that id still has the name written, otherwise the book is found by name. A version 1
+file, which names books by name only, is still read: each reference finds the first book of its
+name, and when several books have that name the status bar says so. The next write is version 2.
+
 The version is checked before anything else. A file of a newer version is refused whole, with
-"written by a newer ordinate (version 2)", never half read. A damaged file is refused with the
+"written by a newer ordinate (version 3)", never half read. A damaged file is refused with the
 line at fault. Either way ordinate opens the project without those graphs, says why on the
 status line, and does not write the file again in that session, so nothing in it is lost.
 

@@ -333,6 +333,8 @@ pub enum Op {
 pub struct SheetChange {
     pub book_row: usize,
     pub sheet: usize,
+    /// The workbook's window id: what Save and undo find it by when names repeat.
+    pub book_id: ordinate_model::WindowId,
     pub book: String,
     pub sheet_name: String,
     pub ops: Vec<Op>,

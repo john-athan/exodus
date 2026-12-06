@@ -539,6 +539,7 @@ pub(crate) mod tests {
 
     pub fn cref(c: &str) -> ColumnRef {
         ColumnRef {
+            book_id: ordinate_model::WindowId(1),
             book: "Book1".into(),
             sheet: "Sheet1".into(),
             column: c.into(),
@@ -548,6 +549,7 @@ pub(crate) mod tests {
     /// One layer, frame (100, 50) 400 x 300, x 0..10, y 0..100, points (i, 10 i) for i 0..=10.
     pub fn sample() -> (Project, Graph) {
         let book = Workbook {
+            id: ordinate_model::WindowId(1),
             name: "Book1".into(),
             label: String::new(),
             sheets: vec![Worksheet {
@@ -559,6 +561,7 @@ pub(crate) mod tests {
             }],
         };
         let graph = Graph {
+            id: ordinate_model::WindowId(2),
             name: "Graph1".into(),
             label: String::new(),
             width: 600.0,

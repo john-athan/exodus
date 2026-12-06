@@ -8,6 +8,7 @@ use ordinate_scene::{ApproxMetrics, Item, LineCap, PathCommand, Point, Scene};
 
 fn graph(layers: Vec<Layer>) -> Graph {
     Graph {
+        id: Default::default(),
         name: "G".into(),
         label: String::new(),
         width: 300.0,

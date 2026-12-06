@@ -35,3 +35,4 @@ script reproduces one QA finding and proves its fix:
 | `q9-copy-without-count` | Save a Copy Without counts what the refusal sheet counted |
 | `q12-backup-note` | the backup note goes with the next action |
 | `q14-new-column-mixed-opj` | in a file without a numeric column a new column is mixed in the window and in the file |
+| `d1-books-named-alike` | of two workbooks named Book1, a typed cell, an inserted row, undo and redo and Save reach the one edited only |

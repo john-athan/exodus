@@ -10,6 +10,7 @@
 use crate::codepage::CodePage;
 use crate::opju_tree::{FolderNode, Tree};
 use crate::records::{FolderRec, RecordFile};
+use ordinate_model::WindowId;
 
 /// The window rectangle in pixels of Origin's MDI client area, as stored: for a minimized or
 /// maximized window this is the rectangle it returns to (Windows keeps the restore
@@ -48,6 +49,9 @@ pub enum PlacedKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowPlacement {
+    /// The window's id, as the reader gives it to the model's window ([`WindowId`]): two
+    /// windows of one name are told apart by it.
+    pub id: WindowId,
     /// The short name, as in the model (`Book1`, `Graph2`), or the note's name.
     pub name: String,
     pub kind: PlacedKind,
@@ -81,6 +85,7 @@ fn f64_at(h: &[u8], at: usize) -> Option<f64> {
 /// 0x28; its state, hidden flag and title mode are not located (left at their defaults).
 fn place_note(header: &[u8], name: String, folder: Vec<String>) -> WindowPlacement {
     WindowPlacement {
+        id: WindowId::NONE,
         name,
         kind: PlacedKind::Note,
         folder,
@@ -122,6 +127,7 @@ fn place(header: &[u8], name: String, kind: PlacedKind, folder: Vec<String>) -> 
         TitleMode::Both
     };
     WindowPlacement {
+        id: WindowId::NONE,
         name,
         kind,
         folder,
@@ -225,6 +231,10 @@ fn assemble<F: TreeFolder>(
             .zip(nf)
             .map(|((h, name), f)| place_note(h, name, f)),
     );
+    // The reader numbers the windows from 1 in this order, windows first, then notes.
+    for (i, p) in out.iter_mut().enumerate() {
+        p.id = WindowId(u32::try_from(i + 1).unwrap_or(u32::MAX));
+    }
     out
 }
 

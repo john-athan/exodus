@@ -119,25 +119,13 @@ impl Viewer {
         Some((key.book, sheet))
     }
 
-    /// The tree row of the workbook or matrix called `name`.
-    fn book_row(&self, name: &str) -> Option<usize> {
-        (0..self.rows.len()).find(|&r| {
-            matches!(self.rows[r].kind, Kind::Workbook | Kind::Matrix)
-                && match self.window(r) {
-                    Some(Window::Workbook(b)) => b.name == name,
-                    Some(Window::Matrix(m)) => m.name == name,
-                    _ => false,
-                }
-        })
-    }
-
     /// Whether a paste would go into a worksheet: cells or rows of one are selected.
     fn sheet_paste_target(&self) -> bool {
         match &self.sel {
             Selection::Cells { .. } => true,
             Selection::Rows { book, .. } => {
                 matches!(
-                    self.book_row(book).and_then(|r| self.window(r)),
+                    self.row_of(*book).and_then(|r| self.window(r)),
                     Some(Window::Workbook(_))
                 )
             }
@@ -150,7 +138,7 @@ impl Viewer {
         let Selection::Rows { book, sheet, rows } = &self.sel else {
             return None;
         };
-        let w = self.window(self.book_row(book)?)?;
+        let w = self.window(self.row_of(*book)?)?;
         let s = table::sheet_index(w, sheet);
         Some((table::tsv(w, s, rows.iter().copied()), rows.len()))
     }
@@ -293,7 +281,7 @@ impl Viewer {
                             };
                             self.sel = Selection::Cells {
                                 book_row: book,
-                                book: t.book,
+                                book: t.book_id,
                                 sheet: t.sheet,
                                 grid: g,
                             };
@@ -304,7 +292,7 @@ impl Viewer {
                         Selection::None
                     } else {
                         Selection::Rows {
-                            book: t.book,
+                            book: t.book_id,
                             sheet: t.sheet,
                             rows: (0..t.rows).collect(),
                         }

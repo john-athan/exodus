@@ -16,15 +16,16 @@ use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
     ColorScale, ColumnRef, Connect, Graph, Layer, Notation, NumberFormat, Plot, PlotKind,
     PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel,
-    TickDir,
+    TickDir, WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The first word of the file.
 pub const MAGIC: &str = "ordinate-graphs";
-/// The version this ordinate writes and reads.
-pub const VERSION: u32 = 1;
+/// The version this ordinate writes. It reads this one and every older one: version 1 names
+/// a column's book by name only, version 2 also by its window id (`docs/companion-graphs.md`).
+pub const VERSION: u32 = 2;
 
 /// Ceilings of a file this reader takes. A list longer than these is refused, not truncated.
 const MAX_BYTES: usize = 64 << 20;
@@ -239,10 +240,17 @@ fn opt_num(v: Option<f64>) -> String {
 fn colref(r: &ColumnRef) -> String {
     let ColumnRef {
         book,
+        book_id,
         sheet,
         column,
     } = r;
-    format!("{} {} {}", quote(book), quote(sheet), quote(column))
+    format!(
+        "{} {} {} {}",
+        quote(book),
+        book_id.0,
+        quote(sheet),
+        quote(column)
+    )
 }
 
 fn rgba(c: Rgba) -> String {
@@ -296,7 +304,9 @@ pub fn print(graphs: &[Stored]) -> String {
 }
 
 fn write_graph(w: &mut W, g: &Graph) {
+    // The id is the window's in this session: a graph made here gets a fresh one on load.
     let Graph {
+        id: _,
         name,
         label,
         width,
@@ -737,6 +747,8 @@ struct Line {
 struct P {
     lines: Vec<Line>,
     i: usize,
+    /// The file's version: what a column reference holds.
+    version: u32,
 }
 
 type R<T> = Result<T, String>;
@@ -784,6 +796,7 @@ impl P {
             key: key.to_string(),
             toks: l.toks[words.len()..].to_vec(),
             i: 0,
+            version: self.version,
         };
         self.i += 1;
         Ok(args)
@@ -796,6 +809,7 @@ struct Args {
     key: String,
     toks: Vec<Tok>,
     i: usize,
+    version: u32,
 }
 
 impl Args {
@@ -859,9 +873,18 @@ impl Args {
         }
     }
 
+    /// Book, its window id (from version 2; `0` for none), sheet, column. A version 1 file
+    /// names the book by name only: its id is none and the window finds the book by name.
     fn colref(&mut self) -> R<ColumnRef> {
+        let book = self.string()?;
+        let book_id = if self.version >= 2 {
+            WindowId(self.int::<u32>()?)
+        } else {
+            WindowId::NONE
+        };
         Ok(ColumnRef {
-            book: self.string()?,
+            book,
+            book_id,
             sheet: self.string()?,
             column: self.string()?,
         })
@@ -933,7 +956,11 @@ pub fn parse(text: &str) -> Result<Vec<Stored>, Unusable> {
             lines.push(Line { no: k + 1, toks });
         }
     }
-    let mut p = P { lines, i: 1 };
+    let mut p = P {
+        lines,
+        i: 1,
+        version,
+    };
     let mut out = Vec::new();
     while p.i < p.lines.len() {
         if out.len() >= MAX_GRAPHS {
@@ -984,6 +1011,7 @@ fn read_graph(p: &mut P) -> R<Graph> {
         layers.push(read_layer(p)?);
     }
     Ok(Graph {
+        id: WindowId::NONE,
         name,
         label,
         width,
@@ -1524,6 +1552,7 @@ mod tests {
     fn sample() -> Graph {
         let r = |c: &str| ColumnRef {
             book: "Book1".into(),
+            book_id: WindowId(7),
             sheet: "Sheet \"1\"".into(),
             column: c.into(),
         };
@@ -1588,6 +1617,7 @@ mod tests {
             sample_width: 5.0,
         };
         Graph {
+            id: WindowId::NONE,
             name: "Graph7".into(),
             label: "Décroissance 光".into(),
             width: 771.84,
@@ -1716,11 +1746,29 @@ mod tests {
             folder: vec!["Figures".into()],
             graph: sample(),
         }]);
-        assert!(text.starts_with("ordinate-graphs 1\n"));
+        assert!(text.starts_with("ordinate-graphs 2\n"));
         assert!(text.contains("\n  folder \"Figures\"\n  name \"Graph7\"\n"));
         assert!(text.contains("\n      title \"\\\\g(m)m\\r\\nline \\u{7}two\"\n"));
         assert!(text.contains("\n      from -0.0\n"));
         assert!(text.contains("\n      from -1.23456789e-300\n"));
+    }
+
+    #[test]
+    fn a_version_1_file_names_books_by_name_only() {
+        let g = sample();
+        let text = print(&[Stored {
+            folder: Vec::new(),
+            graph: g.clone(),
+        }]);
+        assert!(text.contains(r#""Book1" 7 "Sheet \"1\"""#), "{text}");
+        // The same file as version 1 wrote it: no id after the book's name.
+        let v1 = text
+            .replacen("ordinate-graphs 2", "ordinate-graphs 1", 1)
+            .replace(r#""Book1" 7 "#, r#""Book1" "#);
+        let back = parse(&v1).unwrap();
+        let mut want = g;
+        want.refs_mut(&mut |r| r.book_id = WindowId::NONE);
+        assert_eq!(back[0].graph, want);
     }
 
     #[test]
@@ -1729,8 +1777,8 @@ mod tests {
             folder: Vec::new(),
             graph: sample(),
         }])
-        .replacen("ordinate-graphs 1", "ordinate-graphs 2", 1);
-        assert_eq!(parse(&text), Err(Unusable::Newer(2)));
+        .replacen("ordinate-graphs 2", "ordinate-graphs 3", 1);
+        assert_eq!(parse(&text), Err(Unusable::Newer(3)));
         // Even when the rest would not parse at all.
         assert_eq!(
             parse("ordinate-graphs 9\nwhatever \"\n"),
@@ -1904,9 +1952,13 @@ mod tests {
             n_files += 1;
             let stored: Vec<Stored> = gs
                 .into_iter()
-                .map(|graph| Stored {
-                    folder: vec!["corpus".into()],
-                    graph,
+                .map(|mut graph| {
+                    // The window id is the session's, not stored: a loaded graph gets a new one.
+                    graph.id = WindowId::NONE;
+                    Stored {
+                        folder: vec!["corpus".into()],
+                        graph,
+                    }
                 })
                 .collect();
             n_graphs += stored.len();

@@ -6,6 +6,7 @@ use ordinate_scene::{ApproxMetrics, Item, PathCommand, Scene, Shift};
 
 fn graph(l: Layer) -> Graph {
     Graph {
+        id: Default::default(),
         name: "G".into(),
         label: String::new(),
         width: 300.0,
@@ -561,6 +562,7 @@ fn plot_ranges_and_point_colours() {
 #[test]
 fn colour_maps_fill_cells_by_level() {
     let m = MatrixBook {
+        id: Default::default(),
         name: "MBook1".into(),
         label: String::new(),
         sheets: vec![MatrixSheet {
@@ -575,6 +577,7 @@ fn colour_maps_fill_cells_by_level() {
     let p = Plot {
         kind: PlotKind::ColorMap,
         y: ColumnRef {
+            book_id: Default::default(),
             book: "MBook1".into(),
             sheet: "MSheet1".into(),
             column: String::new(),

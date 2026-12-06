@@ -21,7 +21,7 @@ use ordinate_fit::{
 };
 use ordinate_model::{
     Axis, Column, ColumnData, ColumnRef, Designation, Folder, Graph, Layer, MISSING, Note, Plot,
-    PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel, Window, Workbook,
+    PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel, Window, WindowId, Workbook,
     Worksheet, is_missing,
 };
 use ordinate_plot::{DataSource, ProjectData};
@@ -76,11 +76,13 @@ impl Spec {
     }
 }
 
-/// The plot a fit belongs to: graph by name (names are unique in a project), layer and plot
-/// by index.
+/// The plot a fit belongs to: the graph by its window id (a file may hold two graphs of one
+/// name, `22852285__Static_mechanical_tests.opju`), with its name for messages; layer and plot
+/// by index. A target without an id (`WindowId::NONE`) finds its graph by name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub graph: String,
+    pub graph_id: WindowId,
     pub layer: usize,
     pub plot: usize,
 }
@@ -743,6 +745,8 @@ fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Source {
     pub book: String,
+    /// The book's window id: two books of one name are told apart by it.
+    pub book_id: ordinate_model::WindowId,
     pub sheet: String,
     pub x_name: String,
     pub y_name: String,
@@ -819,6 +823,7 @@ impl FitBook {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerState {
     pub graph: String,
+    pub graph_id: WindowId,
     pub layer: usize,
     pub plots: Vec<Plot>,
     pub legend: Option<TextLabel>,
@@ -839,45 +844,67 @@ pub struct Swap {
     pub after: State,
 }
 
-fn graph_mut<'a>(f: &'a mut Folder, name: &str) -> Option<&'a mut Graph> {
+/// Whether graph `g` is the one named by `id` (or, without an id, by `name`).
+fn is_graph(g: &Graph, id: WindowId, name: &str) -> bool {
+    if id.is_none() {
+        g.name == name
+    } else {
+        g.id == id
+    }
+}
+
+fn graph_mut<'a>(f: &'a mut Folder, id: WindowId, name: &str) -> Option<&'a mut Graph> {
     for w in &mut f.windows {
         if let Window::Graph(g) = w
-            && g.name == name
+            && is_graph(g, id, name)
         {
             return Some(g);
         }
     }
-    f.folders.iter_mut().find_map(|s| graph_mut(s, name))
+    f.folders.iter_mut().find_map(|s| graph_mut(s, id, name))
 }
 
-fn graph_ref<'a>(f: &'a Folder, name: &str) -> Option<&'a Graph> {
+fn graph_ref<'a>(f: &'a Folder, id: WindowId, name: &str) -> Option<&'a Graph> {
     for w in &f.windows {
         if let Window::Graph(g) = w
-            && g.name == name
+            && is_graph(g, id, name)
         {
             return Some(g);
         }
     }
-    f.folders.iter().find_map(|s| graph_ref(s, name))
+    f.folders.iter().find_map(|s| graph_ref(s, id, name))
 }
 
+/// The first graph named `name`.
+#[cfg(test)]
 pub fn find_graph<'a>(project: &'a Project, name: &str) -> Option<&'a Graph> {
-    graph_ref(&project.root, name)
+    graph_ref(&project.root, WindowId::NONE, name)
+}
+
+/// The graph a fit target names.
+pub fn target_graph<'a>(project: &'a Project, t: &Target) -> Option<&'a Graph> {
+    graph_ref(&project.root, t.graph_id, &t.graph)
 }
 
 impl State {
-    /// The snapshot of `book`, its folder and the layers `layers` (graph name, layer index).
-    pub fn capture(project: &Project, book: &FitBook, layers: &[(String, usize)]) -> State {
+    /// The snapshot of `book`, its folder and the layers `layers` (graph id and name, layer
+    /// index).
+    pub fn capture(
+        project: &Project,
+        book: &FitBook,
+        layers: &[(WindowId, String, usize)],
+    ) -> State {
         let folder = book
             .folder
             .and_then(|i| project.root.folders.get(i))
             .cloned();
         let layers = layers
             .iter()
-            .filter_map(|(g, li)| {
-                let l = find_graph(project, g)?.layers.get(*li)?;
+            .filter_map(|(id, g, li)| {
+                let l = graph_ref(&project.root, *id, g)?.layers.get(*li)?;
                 Some(LayerState {
                     graph: g.clone(),
+                    graph_id: *id,
                     layer: *li,
                     plots: l.plots.clone(),
                     legend: l.legend.clone(),
@@ -912,8 +939,8 @@ impl State {
             }
         }
         for ls in &self.layers {
-            if let Some(l) =
-                graph_mut(&mut project.root, &ls.graph).and_then(|g| g.layers.get_mut(ls.layer))
+            if let Some(l) = graph_mut(&mut project.root, ls.graph_id, &ls.graph)
+                .and_then(|g| g.layers.get_mut(ls.layer))
             {
                 l.plots = ls.plots.clone();
                 l.legend = ls.legend.clone();
@@ -963,6 +990,7 @@ fn column(name: &str, long: &str, units: &str, d: Designation, v: Vec<f64>) -> C
 fn source_of(project: &Project, plot: &Plot) -> Source {
     let mut s = Source {
         book: plot.y.book.clone(),
+        book_id: plot.y.book_id,
         sheet: plot.y.sheet.clone(),
         y_name: plot.y.column.clone(),
         x_name: plot.x.as_ref().map_or("row".into(), |r| r.column.clone()),
@@ -1023,9 +1051,9 @@ pub fn apply(
     target: &Target,
     spec: Spec,
 ) -> Result<Swap, String> {
-    let layers = [(target.graph.clone(), target.layer)];
+    let layers = [(target.graph_id, target.graph.clone(), target.layer)];
     let before = State::capture(project, book, &layers);
-    let graph = find_graph(project, &target.graph).ok_or("The graph is no longer there")?;
+    let graph = target_graph(project, target).ok_or("The graph is no longer there")?;
     let layer = graph
         .layers
         .get(target.layer)
@@ -1121,7 +1149,32 @@ pub fn apply(
     };
     let fit_name = format!("{} fit", rec.spec.model.name());
     let (span_lo, span_hi) = wide(&layer.x);
+    // The fit's windows keep their ids on a refit; the first fit gives them new ones.
+    let ids = {
+        let kept = |f: &dyn Fn(&Window) -> bool| {
+            project.root.folders[fi]
+                .windows
+                .iter()
+                .find(|w| f(w))
+                .map(Window::id)
+        };
+        let next = project.next_window_id().0;
+        let mut fresh = (next..).map(WindowId);
+        let mut id = |k: Option<WindowId>| k.unwrap_or_else(|| fresh.next().expect("ids"));
+        [
+            id(kept(
+                &|w| matches!(w, Window::Workbook(b) if b.name == rec.curve_book),
+            )),
+            id(kept(
+                &|w| matches!(w, Window::Graph(g) if g.name == rec.residual_graph),
+            )),
+            id(kept(
+                &|w| matches!(w, Window::Note(n) if n.name == rec.report),
+            )),
+        ]
+    };
     let curve = Workbook {
+        id: ids[0],
         name: rec.curve_book.clone(),
         label: format!("{fit_name} of {}", rec.source.y_name),
         sheets: vec![
@@ -1163,6 +1216,7 @@ pub fn apply(
     };
     let rref = |sheet: &str, col: &str| ColumnRef {
         book: rec.curve_book.clone(),
+        book_id: ids[0],
         sheet: sheet.into(),
         column: col.into(),
     };
@@ -1189,6 +1243,7 @@ pub fn apply(
         s => s,
     };
     let residual_graph = Graph {
+        id: ids[1],
         name: rec.residual_graph.clone(),
         label: format!("Residuals of {}", rec.source.y_name),
         width: page_w,
@@ -1257,13 +1312,14 @@ pub fn apply(
     folder.windows.push(Window::Workbook(curve));
     folder.windows.push(Window::Graph(residual_graph));
     folder.windows.push(Window::Note(Note {
+        id: ids[2],
         name: rec.report.clone(),
         text: report_text(&rec),
     }));
 
     // The fitted curve in the source layer, only while the fit is a result.
-    if let Some(l) =
-        graph_mut(&mut project.root, &target.graph).and_then(|g| g.layers.get_mut(target.layer))
+    if let Some(l) = graph_mut(&mut project.root, target.graph_id, &target.graph)
+        .and_then(|g| g.layers.get_mut(target.layer))
     {
         let have = fit_plot_index(l, &rec.curve_book);
         match (have, usable.is_some()) {
@@ -1305,11 +1361,11 @@ pub fn apply(
 /// Removes fit `target`: its curve, its windows, its record. One undoable step.
 pub fn remove(project: &mut Project, book: &mut FitBook, target: &Target) -> Option<Swap> {
     let idx = book.find(target)?;
-    let layers = [(target.graph.clone(), target.layer)];
+    let layers = [(target.graph_id, target.graph.clone(), target.layer)];
     let before = State::capture(project, book, &layers);
     let rec = book.records.remove(idx);
-    if let Some(l) =
-        graph_mut(&mut project.root, &target.graph).and_then(|g| g.layers.get_mut(target.layer))
+    if let Some(l) = graph_mut(&mut project.root, target.graph_id, &target.graph)
+        .and_then(|g| g.layers.get_mut(target.layer))
         && let Some(i) = fit_plot_index(l, &rec.curve_book)
     {
         l.plots.remove(i);
@@ -1475,6 +1531,7 @@ pub(crate) mod tests {
             cols.push(c);
         }
         let book = Workbook {
+            id: ordinate_model::WindowId(1),
             name: "Book1".into(),
             label: String::new(),
             sheets: vec![Worksheet {
@@ -1485,6 +1542,7 @@ pub(crate) mod tests {
         let lo = x.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let graph = Graph {
+            id: ordinate_model::WindowId(2),
             name: "Graph1".into(),
             label: String::new(),
             width: 600.0,
@@ -1536,6 +1594,7 @@ pub(crate) mod tests {
     pub fn target() -> Target {
         Target {
             graph: "Graph1".into(),
+            graph_id: WindowId::NONE,
             layer: 0,
             plot: 0,
         }

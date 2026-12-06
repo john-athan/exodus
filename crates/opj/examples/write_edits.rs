@@ -20,6 +20,7 @@ fn columns(f: &Folder, out: &mut Vec<(ColumnRef, ColumnData)>) {
                     out.push((
                         ColumnRef {
                             book: b.name.clone(),
+                            book_id: b.id,
                             sheet: s.name.clone(),
                             column: c.name.clone(),
                         },
@@ -59,7 +60,7 @@ fn edit(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             e.set_values(&r, &ColumnData::Mixed(c))?;
             e.set_label(&r, Some("Zeit"), Some("s"), None)?;
             e.add_column(
-                &r.book,
+                r.book_id,
                 &r.sheet,
                 "ZZ",
                 Designation::Y,

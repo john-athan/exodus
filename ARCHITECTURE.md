@@ -31,6 +31,9 @@ knows which OS it runs on, so adding one touches no other crate.
   records it touches. Values are kept as stored: Origin's missing value is the double
   `-1.23456789e-300`, and the model keeps that exact double (`model::MISSING`) instead of
   turning it into NaN or `None`.
+- **Windows by id, not name.** Origin lets two windows share a name, so every window has a
+  `WindowId` (the reader numbers them in file order) and every `ColumnRef` carries its book's.
+  The app, the plots and the writer resolve by id; names are for display and for files.
 - **Fail loudly.** A fit that did not converge, a record the codec cannot place, a value it
   cannot decode: each is an error or a flagged result, never a plausible default.
 - **No locale.** Numbers are parsed and printed in one fixed format. Text from a file is

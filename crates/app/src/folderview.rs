@@ -32,7 +32,7 @@ impl Viewer {
     /// normal, minimized, maximized or hidden, stacking order), from the placements read with
     /// the project (`folders::from_origin`). `None` gives `folders::arrange`'s fallback.
     pub fn placement_of(&self, row: usize) -> Option<Placement> {
-        self.placements.get(&self.window_name(row)?).copied()
+        self.placements.get(&self.window_id(row)).copied()
     }
 
     /// The folder a tree row belongs to: a window's folder, or a folder itself.

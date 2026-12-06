@@ -1,0 +1,49 @@
+# file: corpus:10715905__Fig2b.opju
+# D1: two workbooks named Book1 (a book of loose datasets at the top, window id 4, and a
+# worksheet in Folder1, id 1) are two books. A cell typed, a row inserted, undo and redo in the
+# second reach the second only, and Save writes them there.
+open corpus:10715905__Fig2b.opju
+click treerow:1
+click cell:0,0
+expect book: Book1 id 4
+click treerow:3
+click cell:0,0
+expect book: Book1 id 1
+type 777\r
+col 3 0 0 1
+expect A [X] row 0: Number(7.77e2
+col 1 0 0 1
+expect B.Y2 [Y] row 0: Number(0e0
+rclick rownum:2
+click "menu:Insert Row Above"
+expect undo: Some(Insert row 3)
+menu Undo
+menu Undo
+col 3 0 0 1
+expect A [X] row 0: Number(1.749e-2
+cell 2 0
+expect A [X] row 2: Number(5e-1
+menu Redo
+menu Redo
+col 3 0 0 1
+expect A [X] row 0: Number(7.77e2
+cell 2 0
+expect A [X] row 2: Number(-1.23456789e-300
+col 1 0 0 1
+expect B.Y2 [Y] row 0: Number(0e0
+col 1 0 0 3
+expect B.Y2 [Y] row 2: Number(-8.337187491147756e-4
+filesave
+verify
+expect 0 differences
+reopen
+col 3 0 0 1
+expect A [X] row 0: Number(7.77e2
+col 3 0 0 3
+expect A [X] row 2: Number(-1.23456789e-300
+col 1 0 0 1
+expect B.Y2 [Y] row 0: Number(0e0
+col 1 0 0 2
+expect B.Y2 [Y] row 1: Number(1.7306595251974122e-5
+col 1 0 0 3
+expect B.Y2 [Y] row 2: Number(-8.337187491147756e-4

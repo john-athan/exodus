@@ -256,6 +256,7 @@ fn synth(spec: &str) -> Option<Project> {
     Some(Project {
         root: Folder {
             windows: vec![Window::Workbook(Workbook {
+                id: Default::default(),
                 name: "Synth".into(),
                 label: String::new(),
                 sheets: vec![Worksheet {
@@ -655,6 +656,14 @@ impl Run {
         let sel = format!("{:?}", self.v.sel);
         let sel: String = sel.chars().take(300).collect();
         let mut s = format!("  sel: {sel}\n");
+        // The selected book by name and id: scripts expect `book: Book1 id 2`.
+        if let crate::selection::Selection::Rows { book, .. }
+        | crate::selection::Selection::Cells { book, .. } = &self.v.sel
+            && let Some(r) = self.v.row_of(*book)
+        {
+            let name = self.v.window_name(r).unwrap_or_default();
+            let _ = writeln!(s, "  book: {name} id {}", book.0);
+        }
         let _ = writeln!(
             s,
             "  undo: {:?} redo: {:?}",
@@ -1369,6 +1378,7 @@ impl Run {
                 for oc in &osh.columns {
                     if !sh.columns.iter().any(|c| c.name == oc.name) {
                         let r = ColumnRef {
+                            book_id: wb.id,
                             book: wb.name.clone(),
                             sheet: sh.name.clone(),
                             column: oc.name.clone(),
@@ -1381,12 +1391,13 @@ impl Run {
                 }
                 for c in &sh.columns {
                     let r = ColumnRef {
+                        book_id: wb.id,
                         book: wb.name.clone(),
                         sheet: sh.name.clone(),
                         column: c.name.clone(),
                     };
                     let Some(oc) = osh.columns.iter().find(|o| o.name == c.name) else {
-                        match edit.add_column(&wb.name, &sh.name, &c.name, c.designation, &c.data) {
+                        match edit.add_column(wb.id, &sh.name, &c.name, c.designation, &c.data) {
                             Ok(_) => log.push(format!("added {}", c.name)),
                             Err(e) => refused.push(format!("add {}: {e}", c.name)),
                         }

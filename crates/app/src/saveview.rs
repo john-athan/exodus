@@ -109,13 +109,13 @@ pub struct SaveState {
     /// Per (book, sheet): whether the document's file stores a new column of numbers as numeric
     /// (`ProjectEdit::new_column_stores_numbers`). Filled on the first ask from the file's
     /// bytes, dropped when a save changes them.
-    pub new_numeric: Option<std::collections::BTreeMap<(String, String), bool>>,
+    pub new_numeric: Option<std::collections::BTreeMap<(ordinate_model::WindowId, String), bool>>,
 }
 
 impl SaveState {
     /// Whether a new column of numbers on `book`/`sheet` is stored numeric in this document's
     /// file; `true` where there is no file to ask (a project made in memory, an unreadable one).
-    pub fn new_column_numeric(&mut self, book: &str, sheet: &str) -> bool {
+    pub fn new_column_numeric(&mut self, book: ordinate_model::WindowId, sheet: &str) -> bool {
         let Some(doc) = &self.doc else { return true };
         let map = self.new_numeric.get_or_insert_with(|| {
             let Ok(pe) = ordinate_opj::ProjectEdit::open(doc.bytes.clone()) else {
@@ -124,14 +124,12 @@ impl SaveState {
             save::sheet_names(&pe.original().project)
                 .into_iter()
                 .map(|(b, s)| {
-                    let numeric = pe.new_column_stores_numbers(&b, &s);
+                    let numeric = pe.new_column_stores_numbers(b, &s);
                     ((b, s), numeric)
                 })
                 .collect()
         });
-        map.get(&(book.to_string(), sheet.to_string()))
-            .copied()
-            .unwrap_or(true)
+        map.get(&(book, sheet.to_string())).copied().unwrap_or(true)
     }
 }
 
@@ -540,7 +538,7 @@ impl Viewer {
         self.save.left_out = built
             .left_out
             .iter()
-            .map(|(b, s)| format!("{b}, {s}"))
+            .map(|(_, b, s)| format!("{b}, {s}"))
             .collect();
         let steps = built.steps;
         // The document's file (or, after Save As, its new one) now holds exactly these bytes;
@@ -1351,9 +1349,9 @@ mod tests {
     }
 
     #[test]
-    fn a_sheet_name_the_file_holds_twice_is_refused_and_nothing_written() {
+    fn of_two_books_named_alike_only_the_edited_one_changes() {
         // 10715905__Fig2b.opju: a book of loose datasets /Book1 [Sheet1] and a worksheet
-        // /Folder1/Book1 [Sheet1]. A row deleted in the loose one must not reach the other.
+        // /Folder1/Book1 [Sheet1]. A row deleted in the second is written to the second only.
         let Some(files) = corpus() else {
             eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
             return;
@@ -1369,7 +1367,6 @@ mod tests {
         let path = copy_in(file, &dir);
         let original = std::fs::read(&path).unwrap();
         let mut v = Viewer::open_with_layout(&path.to_string_lossy()).unwrap();
-        // The loose book: the first Book1 whose sheet has fewer than four columns.
         let mut now = v.project.clone();
         let mut all = Vec::new();
         fn books_mut<'a>(
@@ -1388,38 +1385,36 @@ mod tests {
         books_mut(&mut now.root, &mut all);
         let named: Vec<usize> = (0..all.len()).filter(|&i| all[i].name == "Book1").collect();
         assert!(named.len() >= 2, "the file holds Book1 twice");
-        let mut changed = false;
-        for &i in &named {
+        let mut changed = None;
+        for &i in named.iter().skip(1) {
+            let book_id = all[i].id;
             for c in &mut all[i].sheets[0].columns {
                 if let ordinate_model::ColumnData::Numeric(d) = &mut c.data
                     && d.len() > 6
                 {
                     d.remove(6);
-                    changed = true;
+                    changed = Some(book_id);
                 }
             }
-            if changed {
+            if changed.is_some() {
                 break;
             }
         }
-        assert!(changed);
+        let id = changed.expect("a later Book1 with seven rows or more");
         v.project = now;
         let built = save::build(v.save.doc.clone().unwrap().bytes, &v.project).unwrap();
-        assert!(!built.refused.is_empty());
-        assert!(
-            built.refused[0].why.contains("share"),
-            "{:?}",
-            built.refused
-        );
+        assert!(built.refused.is_empty(), "{:?}", built.refused);
+        let row = v.row_of(id).unwrap();
         v.history.record(crate::edit::Command {
             label: "Delete Row".into(),
             changes: Vec::new(),
             fit: None,
             sheet: Some(Box::new(crate::sheetedit::SheetChange {
-                book_row: 0,
+                book_row: row,
                 sheet: 0,
+                book_id: id,
                 book: "Book1".into(),
-                sheet_name: "Sheet1".into(),
+                sheet_name: v.sheet_name(row, 0),
                 ops: vec![crate::sheetedit::Op::Meta {
                     col: 0,
                     old: Meta::default(),
@@ -1429,13 +1424,21 @@ mod tests {
             graph: None,
         });
         v.save_document(false);
+        assert!(v.save.sheet.is_none(), "{:?}", v.save.sheet);
+        // Read back: the edited book lost its row, every other book (the other Book1 too) is
+        // as the file held it.
+        let before = ordinate_opj::read_project(&original).unwrap().project;
+        let back = ordinate_opj::read_project(&std::fs::read(&path).unwrap())
+            .unwrap()
+            .project;
+        sheets_match(&back, &v.project).unwrap();
+        let p = save::plan(&before, &back);
+        assert!(!p.steps.is_empty());
         assert!(
-            matches!(v.save.sheet, Some(SaveSheet::Refused { .. })),
+            p.steps.iter().all(|s| s.key().0 == id),
             "{:?}",
-            v.save.sheet
+            p.steps.iter().map(Step::describe).collect::<Vec<_>>()
         );
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert!(!save::backup_path(&path).exists());
         if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
         }

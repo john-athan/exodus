@@ -688,7 +688,7 @@ impl Viewer {
                 let t = self
                     .window(key.book)
                     .and_then(|w| table::of_window(w, *sheet))?;
-                let n = self.sel.rows_of(&t.book, &t.sheet)?.len();
+                let n = self.sel.rows_of(t.book_id, &t.sheet)?.len();
                 Some(plural(n, "row selected", "rows selected"))
             }),
             _ => None,
@@ -1108,7 +1108,7 @@ impl Viewer {
         };
         p.fill(area, th.panel);
         // Rows selected (in the grid or as points of a graph), counted without copying them.
-        let picked_rows = self.sel.rows_of(&t.book, &t.sheet);
+        let picked_rows = self.sel.rows_of(t.book_id, &t.sheet);
         let n_picked = picked_rows.map_or(0, BTreeSet::len);
         let first_picked = picked_rows.and_then(|r| r.iter().next().copied());
         // Cells selected in this grid: their block, and the cell typed into.
@@ -1391,7 +1391,7 @@ impl Viewer {
             }
             _ if card => self.draw_card_header(p, a),
             Selection::Rows { book, sheet, rows } => {
-                self.inspect_rows(p, x, &mut y, w, &book, &sheet, &rows)
+                self.inspect_rows(p, x, &mut y, w, book, &sheet, &rows)
             }
             Selection::Cells { .. } => self.inspect_cells(p, a),
             // A plot without a fit target cannot happen: the card always takes a plot.
@@ -1597,12 +1597,16 @@ impl Viewer {
         x: f64,
         y: &mut f64,
         w: f64,
-        book: &str,
+        book: ordinate_model::WindowId,
         sheet: &str,
         rows: &BTreeSet<usize>,
     ) {
         let th = p.th;
-        heading(p, x, y, "POINTS", &format!("{book} \u{b7} {sheet}"));
+        let name = self
+            .row_of(book)
+            .and_then(|r| self.window(r))
+            .map_or("", |w| w.name());
+        heading(p, x, y, "POINTS", &format!("{name} \u{b7} {sheet}"));
         p.text(
             x,
             *y + 2.0,
@@ -1613,7 +1617,7 @@ impl Viewer {
             HAlign::Left,
         );
         *y += 20.0;
-        let Some(brow) = rows::find_book(&self.project, &self.rows, book) else {
+        let Some(brow) = self.row_of(book) else {
             return;
         };
         let Some(win) = self.window(brow) else { return };
@@ -2139,7 +2143,7 @@ mod ring_tests {
 
     fn rows(rows: impl Iterator<Item = usize>) -> Selection {
         Selection::Rows {
-            book: "Book1".into(),
+            book: ordinate_model::WindowId(1),
             sheet: "Sheet1".into(),
             rows: rows.collect(),
         }

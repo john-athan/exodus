@@ -1458,6 +1458,7 @@ impl Decoder<'_> {
             let same_book = l.book == book || self.ds.iter().any(|d| d.name == name);
             same_book.then(|| ColumnRef {
                 book: l.book.clone(),
+                book_id: l.book_id,
                 sheet: l.sheet.clone(),
                 column: column.to_string(),
             })
@@ -1610,6 +1611,7 @@ impl Decoder<'_> {
             }
         }
         Ok(Some(Graph {
+            id: Default::default(),
             name: name.to_string(),
             label,
             width: to_pt(wpx),

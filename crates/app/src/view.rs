@@ -245,7 +245,7 @@ pub struct Viewer {
     /// The folder whose workspace is shown (`folderview.rs`).
     pub folder: crate::folderview::FolderId,
     /// Where Origin left each window, by window name, for a folder's first arrangement.
-    pub placements: HashMap<String, crate::folders::Placement>,
+    pub placements: HashMap<ordinate_model::WindowId, crate::folders::Placement>,
     /// The other folders' workspaces, as they were left.
     pub shelved: std::collections::BTreeMap<crate::folderview::FolderId, crate::folderview::Shelf>,
     /// Every axis range as the file has it, for a double click that resets a zoom.
@@ -326,8 +326,13 @@ impl Viewer {
         file: String,
         reader_warnings: Vec<String>,
         read_ms: f64,
-        placements: HashMap<String, crate::folders::Placement>,
+        placements: HashMap<ordinate_model::WindowId, crate::folders::Placement>,
     ) -> Viewer {
+        // Every window has an id (a file's from the reader; one made in memory gets the next
+        // free one), and every plot points at its book by id.
+        let mut project = project;
+        project.assign_window_ids();
+        project.link_refs();
         let rows = rows::flatten(&project);
         let mut v = Viewer {
             placements,
@@ -444,6 +449,28 @@ impl Viewer {
             .and_then(|r| rows::window(&self.project, r))
     }
 
+    /// The id of the window at tree row `row` ([`WindowId::NONE`] for a folder or no row).
+    pub fn window_id(&self, row: usize) -> ordinate_model::WindowId {
+        self.window(row).map(Window::id).unwrap_or_default()
+    }
+
+    /// The tree row of the window with id `id`.
+    pub fn row_of(&self, id: ordinate_model::WindowId) -> Option<usize> {
+        rows::find_window(&self.project, &self.rows, id)
+    }
+
+    /// The tree row of the window a column reference points into: by its book id, or for a
+    /// reference without one (made before ids, `docs/companion-graphs.md`) the first of its name.
+    pub fn ref_row(&self, r: &ordinate_model::ColumnRef) -> Option<usize> {
+        if !r.book_id.is_none() {
+            return self.row_of(r.book_id);
+        }
+        (0..self.rows.len()).find(|&i| {
+            self.rows[i].is_window
+                && matches!(self.window(i), Some(Window::Workbook(b)) if b.name == r.book)
+        })
+    }
+
     /// Lays out the graph of tree row `row` once.
     pub fn ensure_graph(&mut self, row: usize) {
         if self.graphs.contains_key(&row) {
@@ -465,7 +492,7 @@ impl Viewer {
                 .is_some_and(|p| curves.contains(&p.y.book))
         });
         let linked = g.layers.iter().find_map(|l| l.plots.first()).and_then(|p| {
-            let book = rows::find_book(&self.project, &self.rows, &p.y.book)?;
+            let book = self.ref_row(&p.y)?;
             let w = self.window(book)?;
             Some((book, table::sheet_index(w, &p.y.sheet)))
         });
@@ -530,7 +557,7 @@ impl Viewer {
         }
         match (&self.sel, self.window(book)) {
             (Selection::Rows { book: b, sheet, .. }, Some(w @ Window::Workbook(wb)))
-                if *b == wb.name =>
+                if *b == wb.id =>
             {
                 table::sheet_index(w, sheet)
             }
@@ -1043,8 +1070,8 @@ impl Viewer {
                 if add {
                     if let Some(Window::Graph(graph)) = self.window(tab) {
                         let y = &graph.layers[pt.layer].plots[pt.plot].y;
-                        let (b, s) = (y.book.clone(), y.sheet.clone());
-                        self.sel.click_row(&b, &s, pt.row, Click::Toggle, None);
+                        let (b, s) = (y.book_id, y.sheet.clone());
+                        self.sel.click_row(b, &s, pt.row, Click::Toggle, None);
                     }
                 } else if let Some(Window::Graph(graph)) = self.window(tab) {
                     let mut sel = self.sel.clone();
@@ -1092,7 +1119,8 @@ impl Viewer {
         } else {
             Click::Replace
         };
-        self.sel.click_row(&t.book, &t.sheet, row, how, self.anchor);
+        self.sel
+            .click_row(t.book_id, &t.sheet, row, how, self.anchor);
         if how != Click::Extend {
             self.anchor = Some(row);
         }

@@ -914,6 +914,7 @@ fn text_refs(f: &Folder, out: &mut HashSet<ColumnRef>) {
                 if matches!(c.data, ColumnData::Text(_)) {
                     out.insert(ColumnRef {
                         book: b.name.clone(),
+                        book_id: b.id,
                         sheet: s.name.clone(),
                         column: c.name.clone(),
                     });
@@ -1012,8 +1013,8 @@ mod tests {
         let mut p = Project::default();
         p.root.windows.push(Window::Workbook(Workbook {
             name: "Book1".into(),
-            label: String::new(),
             sheets,
+            ..Workbook::default()
         }));
         let mut w = Vec::new();
         evaluate(&mut p, &mut w);

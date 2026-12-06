@@ -16,7 +16,7 @@ use crate::selection::Selection;
 use crate::split::{Edge, PaneId};
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::{Hover, PaneView, Viewer};
-use ordinate_model::{Plot, Window};
+use ordinate_model::{Plot, Window, WindowId};
 use ordinate_platform_mac::Modifiers;
 use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect};
 use std::collections::BTreeSet;
@@ -119,10 +119,19 @@ impl Viewer {
         p.y.sheet == "Curve" && self.fits.records.iter().any(|r| r.curve_book == p.y.book)
     }
 
-    fn graph_name_of(&self, row: usize) -> Option<String> {
+    fn graph_name_of(&self, row: usize) -> Option<(WindowId, String)> {
         match self.window(row)? {
-            Window::Graph(g) => Some(g.name.clone()),
+            Window::Graph(g) => Some((g.id, g.name.clone())),
             _ => None,
+        }
+    }
+
+    /// The tree row of a fit target's graph: by its id, else by name.
+    fn target_row(&self, t: &Target) -> Option<usize> {
+        if t.graph_id.is_none() {
+            self.row_named(&t.graph)
+        } else {
+            self.row_of(t.graph_id)
         }
     }
 
@@ -157,7 +166,7 @@ impl Viewer {
         };
         if self.is_fit_curve(p) {
             if let Some(rec) = self.fits.records.iter().find(|r| r.curve_book == p.y.book)
-                && let Some(row) = self.row_named(&rec.target.graph)
+                && let Some(row) = self.target_row(&rec.target)
             {
                 self.sel = Selection::Plot {
                     graph: row,
@@ -182,8 +191,14 @@ impl Viewer {
             .current()
             .filter(|&t| self.rows.get(t).is_some_and(|r| r.kind == Kind::Graph));
         let of_graph = |row: usize| -> Option<UiTarget> {
-            let name = self.graph_name_of(row)?;
-            let rec = self.fits.records.iter().find(|r| r.target.graph == name)?;
+            let (id, name) = self.graph_name_of(row)?;
+            let rec = self.fits.records.iter().find(|r| {
+                if r.target.graph_id.is_none() {
+                    r.target.graph == name
+                } else {
+                    r.target.graph_id == id
+                }
+            })?;
             Some(UiTarget {
                 graph_row: row,
                 target: rec.target.clone(),
@@ -191,15 +206,19 @@ impl Viewer {
             })
         };
         match &self.sel {
-            Selection::Plot { graph, layer, plot } => Some(UiTarget {
-                graph_row: *graph,
-                target: Target {
-                    graph: self.graph_name_of(*graph)?,
-                    layer: *layer,
-                    plot: *plot,
-                },
-                rows: None,
-            }),
+            Selection::Plot { graph, layer, plot } => {
+                let (graph_id, name) = self.graph_name_of(*graph)?;
+                Some(UiTarget {
+                    graph_row: *graph,
+                    target: Target {
+                        graph: name,
+                        graph_id,
+                        layer: *layer,
+                        plot: *plot,
+                    },
+                    rows: None,
+                })
+            }
             Selection::Rows { book, sheet, rows } => {
                 let row = focused_graph?;
                 let Some(Window::Graph(g)) = self.window(row) else {
@@ -211,12 +230,13 @@ impl Viewer {
                         && g.layers[q.layer]
                             .plots
                             .get(q.plot)
-                            .is_some_and(|p| p.y.book == *book && p.y.sheet == *sheet)
+                            .is_some_and(|p| p.y.book_id == *book && p.y.sheet == *sheet)
                 })?;
                 Some(UiTarget {
                     graph_row: row,
                     target: Target {
                         graph: g.name.clone(),
+                        graph_id: g.id,
                         layer: q.layer,
                         plot: q.plot,
                     },
@@ -834,7 +854,7 @@ impl Viewer {
     /// The residual graph beside its source, X axes linked.
     fn open_residuals(&mut self, rec: &FitRecord) {
         let (Some(src), Some(res)) = (
-            self.row_named(&rec.target.graph),
+            self.target_row(&rec.target),
             self.row_named(&rec.residual_graph),
         ) else {
             return;
@@ -882,7 +902,7 @@ impl Viewer {
             return;
         }
         let res = self.row_named(&rec.residual_graph);
-        let src = self.row_named(&rec.target.graph);
+        let src = self.target_row(&rec.target);
         match (
             res.and_then(|r| self.ws.find(r)),
             src.and_then(|s| self.ws.find(s)),
@@ -948,7 +968,10 @@ impl Viewer {
                 y += 20.0;
             }
             Selection::None => {
-                let name = self.graph_name_of(t.graph_row).unwrap_or_default();
+                let name = self
+                    .graph_name_of(t.graph_row)
+                    .map(|(_, n)| n)
+                    .unwrap_or_default();
                 heading(p, x, &mut y, "GRAPH", &name);
                 kv(p, x, &mut y, w, "Fitted", what.as_deref().unwrap_or(""));
             }

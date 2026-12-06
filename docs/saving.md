@@ -47,7 +47,8 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 | Text the `.opj` code page (Windows-1252) or cell size cannot hold | it would come back changed |
 | Labels, designation and row edits on a column without a worksheet window | there is no column record; only its values exist |
 | More than 2^22 rows | the reader reads no more |
-| An edit whose book, sheet and column names match more than one place in the file (two workbooks of one name: 13 corpus files, `10715905__Fig2b.opju` has two `Book1`); the reason names the duplicate | the model tells windows apart only by name, so the writer could change the other one |
+| An edit that names its book by name only (`ColumnRef` without a window id) when the file has several workbooks of that name; the reason counts them | the name cannot say which one is meant |
+| An edit in a book that holds two sheets of one name (old `.opj` files with unnamed sheets) | the writer finds a sheet by its name within the book |
 
 ## Empty cells and missing values
 
@@ -183,11 +184,13 @@ as the file holds it and turns the net difference into `ProjectEdit` calls:
 Cells compare bit for bit; in a Text & Numeric column an empty cell, an empty text and Origin's
 missing value are three different cells. Only where one side is a column of numbers only (or
 texts only), whose layout cannot tell them apart, do they compare equal (see "Empty cells and
-missing values"). Books are matched by name and by which of that name
-they are: a file can hold a book of loose datasets and a worksheet of one name. The writer names
-a sheet by book and sheet name only, so a change to a sheet whose pair the file holds twice is
-refused (10715905__Fig2b.opju: a row deleted in the loose /Book1 reached /Folder1/Book1). Books
-made in ordinate (fit curves) are not part of the file.
+missing values"). Books are matched by window id
+([`WindowId`](../crates/model/src/lib.rs)): the reader numbers the windows in file order, so a
+file read twice gives the same ids, and two books of one name (12 corpus files;
+`10715905__Fig2b.opju` has a book of loose datasets /Book1 and a worksheet /Folder1/Book1) are two
+books. Every step and every writer call carries the id, so a change reaches its own book only
+(`d1-books-named-alike`). A change to a sheet whose name its book holds twice is still refused.
+Books made in ordinate (fit curves) are not part of the file.
 
 Before anything is written, the edited bytes are read back by a fresh reader and compared with
 the window sheet by sheet; a sheet that differs is refused like any other change.
@@ -209,11 +212,15 @@ the window sheet by sheet; a sheet that differs is refused like any other change
 each corpus file as a person would (a cell, two rows inserted, long name and units, a new column
 with three cells), saves, reads the file back and compares it with the window; then undoes past
 the save, saves again and compares with the original. Release build, all 550 corpus files
-(2026-12-06): 377 saved and read back equal, then equal to the original after the undo; 147
-refused with nothing written and no backup; 26 without an editable sheet. Refusals: 58 labels in
-books without a worksheet window, 32 string-list columns, 29 labels in files with the search
-index, 9 new columns in old `.opj` sheets, 7 cell formulas, 6 sheets whose book and sheet name
-the file holds twice, 6 sheets the writer finds no columns for. On the 241 files of 2026-12-05,
+(2026-12-06, books by window id): 381 saved and read back equal, then equal to the original
+after the undo; 151 refused with nothing written and no backup; 18 without an editable sheet.
+Refusals: 62 labels in books without a worksheet window, 33 string-list columns, 29 labels in
+files with the search index, 13 new columns in old `.opj` sheets, 8 cell formulas, 5 sheets the
+writer finds no columns for. Before window ids, 6 sheets were refused because their book's name
+was held twice. The writer's own test `edits_by_id_reach_only_their_book` edits each of the
+books named alike in 11 corpus files (a cell, two rows, a new column): 57 edits written and
+read back with every other book unchanged, 3 refused for other reasons (a string set, the search
+index). On the 241 files of 2026-12-05,
 liborigin read all 81 saved `.opj` files, found the written long name in 81, and differs from our
 reader in exactly the columns it already differed in on the originals.
 
