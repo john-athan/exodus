@@ -196,7 +196,7 @@ ce fa                                    right after the last item, nothing betw
 
 | Item | Cells |
 |---|---|
-| `ff ff <varint count> <u8 kind> <runs>` | a segment of `count` cells; kind 0 numbers, kind 1 text, kind 3 dates (numbers as in kind 0: Origin's day numbers) |
+| `ff ff <varint count> <u8 kind> <runs>` | a segment of `count` cells; kind 0 numbers, kind 1 text, kind 3 dates (numbers as in kind 0: Origin's day numbers; the writer keeps kind 3 for a column read so, `encode::items_blob_as`) |
 | `00 00 <value code>` | one number |
 | `01 00 <varint len> <bytes>` | one text |
 
@@ -330,7 +330,10 @@ tree, not read).
 Since 2026-12-06 also: a cell of another sheet (`"Calibration"!col(B)[5]`, `Sheet1!B3`), a
 column indexed by a user parameter row (`B[D2]`, `col(B)[D2]$`), `numberValue(...)`, `list(v,
 Col)`, `max` and `min`, and links to a cell of another book (`cell://[Book]Sheet!Col[row]`,
-resolved to that cell's stored value first). A user parameter row is a string of the column's
+resolved to that cell's stored value first). A link names its book by name only: when several
+books share that name (case ignored; 12 corpus files hold two books of one name, none links to
+one), the link stays text with a warning, never the first book of the name. Parameter rows
+belong to their column by book id. A user parameter row is a string of the column's
 SYSTEM attribute node, tag `0x132` (type 6, a counted list of strings, D1 first; 1 302 such
 nodes in the corpus): `22828403__Solubility Data.opju` `Book1BAAHN` B has "PBI-G M1" in D1 and
 `=max(B300:B1400)` in D2. A row that names itself (`B[D1]` in D1) is refused by a depth bound.

@@ -149,6 +149,12 @@ fn text_of(c: &Stored) -> &[u8] {
 /// kind (numbers; texts and empty cells) either one segment (groups of [`MIN_SEGMENT`] or
 /// more) or one single item per cell, then `ce fa`.
 pub fn items_blob(cells: &[Stored]) -> Vec<u8> {
+    items_blob_as(cells, 0)
+}
+
+/// [`items_blob`] whose number segments are of `number_kind`: 0, or 3 for the dates of a date
+/// column (see `blob::NumberForms`).
+pub fn items_blob_as(cells: &[Stored], number_kind: u8) -> Vec<u8> {
     let mut out = vec![0x05];
     put_varint(cells.len() as u64, &mut out);
     let is_num = |c: &Stored| matches!(c, Stored::Num(_));
@@ -177,7 +183,7 @@ pub fn items_blob(cells: &[Stored]) -> Vec<u8> {
             out.extend([0xFF, 0xFF]);
             put_varint(group.len() as u64, &mut out);
             if num {
-                out.push(0);
+                out.push(number_kind);
                 let vals: Vec<f64> = group
                     .iter()
                     .map(|c| match c {

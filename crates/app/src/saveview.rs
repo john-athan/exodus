@@ -16,6 +16,7 @@ use crate::paint::{Painter, sans, with_alpha};
 use crate::save::{self, Refused};
 use crate::textedit::{KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
+use ordinate_model::{Project, Window};
 use ordinate_platform_mac::{Event, MouseButton, Redraw, Request};
 use ordinate_scene::{Color, HAlign, Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
@@ -546,9 +547,32 @@ impl Viewer {
         if !without && let Some(doc) = self.save.doc.as_mut() {
             doc.bytes = built.bytes;
             self.save.new_numeric = None;
+            if let Some(shown) = built.shown {
+                self.adopt_recomputed(&shown);
+            }
         }
         self.save.backup = backup_note;
         Ok((steps, left))
+    }
+
+    /// The cells the file stores as cell formulas or links, as Origin computes them from the
+    /// written file (`save::Built::shown`): an edit of the cells they read changes them, in
+    /// this book or another.
+    fn adopt_recomputed(&mut self, shown: &Project) {
+        for row in 0..self.rows.len() {
+            let id = self.window_id(row);
+            let Some(Window::Workbook(new)) = shown.root.window(id) else {
+                continue;
+            };
+            let Some(Window::Workbook(old)) = self.project.root.window_mut(id) else {
+                continue;
+            };
+            if old.sheets == new.sheets {
+                continue;
+            }
+            old.sheets.clone_from(&new.sheets);
+            self.sheet_changed(row);
+        }
     }
 
     // -- the sheets ----------------------------------------------------------------------

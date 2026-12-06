@@ -22,8 +22,9 @@
 use crate::decode::Warning;
 use ordinate_model::{
     Categories, Cell, ColumnData, ColumnRef, Folder, Graph, MISSING, PlotKind, Project, Window,
-    Workbook,
+    WindowId, Workbook,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// A formula longer than this is left as text; it bounds the parser's work and depth.
@@ -94,14 +95,28 @@ fn stored(d: &ColumnData, row: usize) -> Val {
     }
 }
 
-/// The user parameter rows (`D1`, `D2`, ...) of the columns that have them, by book, sheet
-/// and column name.
-pub(crate) type Params = HashMap<(String, String, String), Vec<String>>;
+/// The user parameter rows (`D1`, `D2`, ...) of the columns that have them, by book (its
+/// window id: two books may share a name), sheet and column name.
+pub(crate) type Params = HashMap<(WindowId, String, String), Vec<String>>;
+
+/// Book names (lower case: Origin's names ignore case) that several books of the project
+/// share, and how many share each. A link that names its book by such a name does not say
+/// which one it means.
+type Shared = HashMap<String, usize>;
+
+/// The sheets a cell formula or link reads by name (`Sheet!B3`, `cell://[Book]Sheet!B[3]`):
+/// by book id and the sheet's name in lower case. Such a reference names a row, so a writer
+/// that inserted or deleted rows there would change what the formula reads (see
+/// `docs/saving.md`).
+pub(crate) type Referenced = HashSet<(WindowId, String)>;
 
 struct Book<'a> {
     wb: &'a Workbook,
     params: &'a Params,
+    shared: &'a Shared,
     done: HashMap<At, Val>,
+    /// Sheets read by name, collected while evaluating.
+    read: RefCell<Referenced>,
 }
 
 impl Book<'_> {
@@ -115,6 +130,13 @@ impl Book<'_> {
             return Err(Stop::Wait);
         }
         Ok(stored(d, at.2))
+    }
+
+    /// Notes that a formula reads sheet `si` by name.
+    fn reads(&self, si: usize) {
+        self.read
+            .borrow_mut()
+            .insert((self.wb.id, self.wb.sheets[si].name.to_lowercase()));
     }
 
     fn column(&self, sheet: usize, name: &str) -> Result<usize, Stop> {
@@ -183,7 +205,16 @@ impl Book<'_> {
         } else {
             match link.split_once('!') {
                 Some((s, r)) if !s.starts_with('[') => (s, r),
-                _ => return never("link outside the book or to a report"),
+                _ => {
+                    if let Some((book, ..)) = other_book(link)
+                        && let Some(n) = self.shared.get(&book.to_lowercase())
+                    {
+                        return never(format!(
+                            "link to book {book:?}, a name {n} books share; the file does not say which"
+                        ));
+                    }
+                    return never("link outside the book or to a report");
+                }
             }
         };
         let Some((col, row)) = rest.strip_suffix(']').and_then(|r| r.split_once('[')) else {
@@ -192,6 +223,7 @@ impl Book<'_> {
         let Some(si) = self.wb.sheets.iter().position(|s| s.name == sheet) else {
             return never(format!("no sheet {sheet:?}"));
         };
+        self.reads(si);
         let ci = self.column(si, col)?;
         let row: usize = match row.parse() {
             Ok(r) if r >= 1 => r,
@@ -406,6 +438,7 @@ impl Parser<'_, '_> {
         let Some(si) = self.book.wb.sheets.iter().position(|s| s.name == sheet) else {
             return never(format!("no sheet {sheet:?}"));
         };
+        self.book.reads(si);
         let word_end = |p: &Self| {
             let mut j = p.i;
             while p.s.get(j).is_some_and(u8::is_ascii_alphabetic) {
@@ -491,7 +524,7 @@ impl Parser<'_, '_> {
     fn param(&self, si: usize, ci: usize, k: usize) -> Result<f64, Stop> {
         let wb = self.book.wb;
         let key = (
-            wb.name.clone(),
+            wb.id,
             wb.sheets[si].name.clone(),
             wb.sheets[si].columns[ci].name.clone(),
         );
@@ -650,11 +683,18 @@ type ColumnResult = (Vec<(usize, Val)>, usize, Option<String>);
 
 /// Evaluates the formulas and links of one book; returns per column the new cells and the
 /// first reason a cell was left.
-fn book(wb: &Workbook, params: &Params) -> HashMap<(usize, usize), ColumnResult> {
+fn book(
+    wb: &Workbook,
+    params: &Params,
+    shared: &Shared,
+    read: &mut Referenced,
+) -> HashMap<(usize, usize), ColumnResult> {
     let mut b = Book {
         wb,
         params,
+        shared,
         done: HashMap::new(),
+        read: RefCell::new(Referenced::new()),
     };
     let mut pending: Vec<(At, &str)> = Vec::new();
     for (si, s) in wb.sheets.iter().enumerate() {
@@ -698,6 +738,7 @@ fn book(wb: &Workbook, params: &Params) -> HashMap<(usize, usize), ColumnResult>
         e.1 += 1;
         e.2.get_or_insert_with(|| "refers to itself or to a chain too long".into());
     }
+    read.extend(b.read.take());
     for ((s, c, r), v) in b.done {
         out.entry((s, c)).or_default().0.push((r, v));
     }
@@ -752,10 +793,16 @@ fn rebuild(d: &ColumnData, vals: &[(usize, Val)]) -> ColumnData {
 
 /// One warning per book and reason: how many cells in how many columns were left as text,
 /// and the first column.
-fn books(f: &mut Folder, params: &Params, warnings: &mut Vec<Warning>) {
+fn books(
+    f: &mut Folder,
+    params: &Params,
+    shared: &Shared,
+    read: &mut Referenced,
+    warnings: &mut Vec<Warning>,
+) {
     for w in &mut f.windows {
         let Window::Workbook(wb) = w else { continue };
-        let results = book(wb, params);
+        let results = book(wb, params, shared, read);
         let mut keys: Vec<_> = results.keys().copied().collect();
         keys.sort_unstable();
         // reason -> (cells, columns, first column)
@@ -789,19 +836,32 @@ fn books(f: &mut Folder, params: &Params, warnings: &mut Vec<Warning>) {
         }
     }
     for sub in &mut f.folders {
-        books(sub, params, warnings);
+        books(sub, params, shared, read, warnings);
     }
 }
 
-fn workbooks<'a>(f: &'a Folder, out: &mut HashMap<&'a str, &'a Workbook>) {
+/// Every book of the project, in file order (folders after their windows).
+fn workbooks<'a>(f: &'a Folder, out: &mut Vec<&'a Workbook>) {
     for w in &f.windows {
         if let Window::Workbook(b) = w {
-            out.entry(b.name.as_str()).or_insert(b);
+            out.push(b);
         }
     }
     for sub in &f.folders {
         workbooks(sub, out);
     }
+}
+
+/// The names several books share (see [`Shared`]).
+fn shared_names(project: &Project) -> Shared {
+    let mut all = Vec::new();
+    workbooks(&project.root, &mut all);
+    let mut n: HashMap<String, usize> = HashMap::new();
+    for b in all {
+        *n.entry(b.name.to_lowercase()).or_default() += 1;
+    }
+    n.retain(|_, k| *k > 1);
+    n
 }
 
 /// `[Book]Sheet!Col[row]` (the sheet may be quoted): book, sheet, column, row from 1.
@@ -816,20 +876,26 @@ fn other_book(link: &str) -> Option<(&str, &str, &str, usize)> {
     Some((book, sheet, col, row))
 }
 
-/// The values found for links to other books: by book name, sheet and column index, the rows
-/// and their values.
-type Found = HashMap<(String, usize, usize), Vec<(usize, Val)>>;
+/// The values found for links to other books: by the linking book's place in
+/// [`workbooks`]' order, sheet and column index, the rows and their values.
+type Found = HashMap<(usize, usize, usize), Vec<(usize, Val)>>;
 
 /// Links to a cell of another book (`cell://[v5Disp7BEnv1]Sheet1!Y[4]`) take that cell's
 /// stored value; a link to a formula or to a book, sheet or column that is not there stays for
-/// [`books`] to report. Proof: `20426478__Fig12-16.opju` `ErrorsFIGURE`, whose columns B to D
-/// link 30 cells of three other books and are the bars of Fig16.
-fn other_book_links(project: &mut Project) {
+/// [`books`] to report. A link names its book by name only, so a name several books share
+/// (`10715905__Fig2b.opju` has two `Book1`) is not resolved: [`books`] reports it, nothing is
+/// guessed. Proof: `20426478__Fig12-16.opju` `ErrorsFIGURE`, whose columns B to D link 30
+/// cells of three other books and are the bars of Fig16.
+fn other_book_links(project: &mut Project, read: &mut Referenced) {
     let mut found: Found = HashMap::new();
     {
-        let mut by_name = HashMap::new();
-        workbooks(&project.root, &mut by_name);
-        for wb in by_name.values() {
+        let mut all = Vec::new();
+        workbooks(&project.root, &mut all);
+        let mut by_name: HashMap<String, Vec<&Workbook>> = HashMap::new();
+        for b in &all {
+            by_name.entry(b.name.to_lowercase()).or_default().push(b);
+        }
+        for (bi, wb) in all.iter().enumerate() {
             for (si, s) in wb.sheets.iter().enumerate() {
                 for (ci, c) in s.columns.iter().enumerate() {
                     let n = match &c.data {
@@ -846,7 +912,14 @@ fn other_book_links(project: &mut Project) {
                         let Some((book, sheet, col, row)) = other_book(link) else {
                             continue;
                         };
-                        let Some(target) = by_name.get(book) else {
+                        let targets = by_name
+                            .get(&book.to_lowercase())
+                            .map_or(&[][..], Vec::as_slice);
+                        // every book of the name: the link reads one of them
+                        for t in targets {
+                            read.insert((t.id, sheet.to_lowercase()));
+                        }
+                        let [target] = targets else {
                             continue;
                         };
                         let Some(ts) = target.sheets.iter().find(|t| t.name == sheet) else {
@@ -860,7 +933,7 @@ fn other_book_links(project: &mut Project) {
                             continue;
                         }
                         found
-                            .entry((wb.name.clone(), si, ci))
+                            .entry((bi, si, ci))
                             .or_default()
                             .push((r, stored(&tc.data, row - 1)));
                     }
@@ -871,39 +944,44 @@ fn other_book_links(project: &mut Project) {
     if found.is_empty() {
         return;
     }
-    // Only the first book of a name was read above (as `by_name` keeps it).
-    fn apply(f: &mut Folder, found: &Found, seen: &mut HashSet<String>) {
+    fn apply(f: &mut Folder, found: &Found, bi: &mut usize) {
         for w in &mut f.windows {
             let Window::Workbook(wb) = w else { continue };
-            if !seen.insert(wb.name.clone()) {
-                continue;
-            }
             for (si, s) in wb.sheets.iter_mut().enumerate() {
                 for (ci, c) in s.columns.iter_mut().enumerate() {
-                    if let Some(vals) = found.get(&(wb.name.clone(), si, ci)) {
+                    if let Some(vals) = found.get(&(*bi, si, ci)) {
                         c.data = rebuild(&c.data, vals);
                     }
                 }
             }
+            *bi += 1;
         }
         for sub in &mut f.folders {
-            apply(sub, found, seen);
+            apply(sub, found, bi);
         }
     }
-    apply(&mut project.root, &found, &mut HashSet::new());
+    apply(&mut project.root, &found, &mut 0);
 }
 
 /// Evaluates every cell formula and cell link of the project in place, then lets plots of a
-/// text column read it the way Origin does ([`text_columns_in_plots`]).
-pub(crate) fn evaluate(project: &mut Project, warnings: &mut Vec<Warning>) {
-    evaluate_with(project, &HashMap::new(), warnings);
+/// text column read it the way Origin does ([`text_columns_in_plots`]). Returns the sheets
+/// formulas read by name ([`Referenced`]).
+pub(crate) fn evaluate(project: &mut Project, warnings: &mut Vec<Warning>) -> Referenced {
+    evaluate_with(project, &HashMap::new(), warnings)
 }
 
 /// [`evaluate`] with the user parameter rows of the columns (`B[D2]`), as `.opju` stores them.
-pub(crate) fn evaluate_with(project: &mut Project, params: &Params, warnings: &mut Vec<Warning>) {
-    other_book_links(project);
-    books(&mut project.root, params, warnings);
+pub(crate) fn evaluate_with(
+    project: &mut Project,
+    params: &Params,
+    warnings: &mut Vec<Warning>,
+) -> Referenced {
+    let shared = shared_names(project);
+    let mut read = Referenced::new();
+    other_book_links(project, &mut read);
+    books(&mut project.root, params, &shared, &mut read, warnings);
     text_columns_in_plots(project, warnings);
+    read
 }
 
 fn text_refs(f: &Folder, out: &mut HashSet<ColumnRef>) {
@@ -1129,6 +1207,7 @@ mod tests {
             columns: cols,
         };
         p.root.windows.push(Window::Workbook(Workbook {
+            id: WindowId(1),
             name: "Book1".into(),
             label: String::new(),
             sheets: vec![
@@ -1169,7 +1248,7 @@ mod tests {
                 ),
             ],
         }));
-        let r = |sheet: &str, c: &str| ("Book1".to_string(), sheet.to_string(), c.to_string());
+        let r = |sheet: &str, c: &str| (WindowId(1), sheet.to_string(), c.to_string());
         let mut params = Params::new();
         params.insert(
             r("Spectra", "B"),
@@ -1206,6 +1285,7 @@ mod tests {
     fn parameter_rows_that_name_themselves_are_bounded() {
         let mut p = Project::default();
         p.root.windows.push(Window::Workbook(Workbook {
+            id: WindowId(1),
             name: "B".into(),
             label: String::new(),
             sheets: vec![Worksheet {
@@ -1215,7 +1295,7 @@ mod tests {
         }));
         let mut params = Params::new();
         params.insert(
-            ("B".into(), "S".into(), "A".into()),
+            (WindowId(1), "S".into(), "A".into()),
             vec!["=S!A[D1]+1".into()],
         );
         let mut w = Vec::new();
@@ -1258,6 +1338,7 @@ mod tests {
             columns: cols,
         };
         p.root.windows.push(Window::Workbook(Workbook {
+            id: WindowId(1),
             name: "Errors".into(),
             label: String::new(),
             sheets: vec![sheet(vec![col(
@@ -1271,6 +1352,7 @@ mod tests {
         }));
         p.root.folders.push(Folder {
             windows: vec![Window::Workbook(Workbook {
+                id: WindowId(2),
                 name: "Env1".into(),
                 label: String::new(),
                 sheets: vec![sheet(vec![
@@ -1293,6 +1375,90 @@ mod tests {
         );
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].message.starts_with("2 cell formula"), "{w:?}");
+    }
+
+    /// Two books of one name (12 corpus files have such; none of them links to one): a link
+    /// names its book by name only, so it is left as text with a warning, never bound to the
+    /// first book of the name; parameter rows belong to their book by id.
+    #[test]
+    fn books_of_one_name_are_not_guessed() {
+        let mut p = Project::default();
+        let book = |id, name: &str, cols| {
+            Window::Workbook(Workbook {
+                id: WindowId(id),
+                name: name.into(),
+                label: String::new(),
+                sheets: vec![Worksheet {
+                    name: "S".into(),
+                    columns: cols,
+                }],
+            })
+        };
+        p.root.windows.push(book(
+            1,
+            "Errors",
+            vec![col(
+                "B",
+                text(&[
+                    "cell://[Env1]S!Y[1]",
+                    "cell://[ENV1]S!Y[1]",
+                    "cell://[Solo]S!Y[1]",
+                ]),
+            )],
+        ));
+        p.root.windows.push(book(
+            2,
+            "Env1",
+            vec![col("Y", ColumnData::Numeric(vec![1.0]))],
+        ));
+        p.root.windows.push(book(
+            3,
+            "Solo",
+            vec![col("Y", ColumnData::Numeric(vec![9.0]))],
+        ));
+        p.root.folders.push(Folder {
+            windows: vec![book(
+                4,
+                "env1",
+                vec![col("Y", ColumnData::Numeric(vec![2.0]))],
+            )],
+            ..Folder::default()
+        });
+        for id in [5, 6] {
+            p.root.windows.push(book(
+                id,
+                "Book1",
+                vec![
+                    col("A", ColumnData::Numeric(vec![0.0])),
+                    col("B", text(&["=S!A[D1]"])),
+                ],
+            ));
+        }
+        let mut params = Params::new();
+        params.insert((WindowId(5), "S".into(), "A".into()), vec!["5".into()]);
+        params.insert((WindowId(6), "S".into(), "A".into()), vec!["7".into()]);
+        let mut w = Vec::new();
+        evaluate_with(&mut p, &params, &mut w);
+        let data = |i: usize| match &p.root.windows[i] {
+            Window::Workbook(b) => b.sheets[0].columns.last().unwrap().data.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            data(0),
+            ColumnData::Mixed(vec![
+                Cell::Text("cell://[Env1]S!Y[1]".into()),
+                Cell::Text("cell://[ENV1]S!Y[1]".into()),
+                Cell::Number(9.0),
+            ])
+        );
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].message.starts_with("2 cell formula")
+                && w[0].message.contains("a name 2 books share"),
+            "{w:?}"
+        );
+        assert_eq!(data(3), ColumnData::Numeric(vec![5.0]));
+        assert_eq!(data(4), ColumnData::Numeric(vec![7.0]));
     }
 
     #[test]

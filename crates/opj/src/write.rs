@@ -335,6 +335,8 @@ struct Col {
     kind: Kind,
     /// The cells as stored, read when the column is first edited.
     orig: Option<Vec<Stored>>,
+    /// The forms its numbers were stored in (`.opju`), read with [`Col::orig`].
+    forms: blob::NumberForms,
     /// The cells after the edits; `None` while the values are untouched.
     cells: Option<Vec<Slot>>,
     range: Option<Range>,
@@ -644,6 +646,7 @@ impl ProjectEdit {
                 label,
                 kind,
                 orig: None,
+                forms: blob::NumberForms::default(),
                 cells: None,
                 range: None,
                 values_dirty: false,
@@ -788,8 +791,9 @@ impl ProjectEdit {
         if self.cols[i].orig.is_some() {
             return Ok(());
         }
-        let cells = self.stored_cells(&self.cols[i])?;
+        let (cells, forms) = self.stored_cells_forms(&self.cols[i])?;
         let col = &mut self.cols[i];
+        col.forms = forms;
         col.range = Some(range_rule(&col.header, &cells));
         col.cells = Some((0..cells.len()).map(Slot::Orig).collect());
         col.orig = Some(cells);
@@ -798,7 +802,13 @@ impl ProjectEdit {
 
     /// The cells of a column as the file stores them.
     fn stored_cells(&self, col: &Col) -> Result<Vec<Stored>> {
+        self.stored_cells_forms(col).map(|(c, _)| c)
+    }
+
+    /// [`Self::stored_cells`], and the forms of its numbers.
+    fn stored_cells_forms(&self, col: &Col) -> Result<(Vec<Stored>, blob::NumberForms)> {
         let rows = u32_at(&col.header, ROWS).unwrap_or(0);
+        let mut forms = blob::NumberForms::default();
         let cells = match (&self.backend, col.kind) {
             (Backend::Opju(o, _), Kind::Blob(layout)) => {
                 let d = &o.tree().datasets[col.ds];
@@ -816,10 +826,11 @@ impl ProjectEdit {
                         col.cref
                     )));
                 }
-                let (cells, used) = blob::decode_stored(blob, rows, blob::MAX_FILE_BYTES, layout)
-                    .map_err(|s| {
-                    refuse(format!("column {:?}: values not decoded: {s}", col.cref))
-                })?;
+                let (cells, used, f) =
+                    blob::decode_stored_forms(blob, rows, blob::MAX_FILE_BYTES, layout).map_err(
+                        |s| refuse(format!("column {:?}: values not decoded: {s}", col.cref)),
+                    )?;
+                forms = f;
                 if used != len {
                     return Err(refuse(format!(
                         "column {:?}: blob of {len} bytes, layout ends at {used}",
@@ -871,7 +882,7 @@ impl ProjectEdit {
             }
             _ => return Err(refuse("column kind does not match the file")),
         };
-        Ok(cells)
+        Ok((cells, forms))
     }
 
     /// Replaces a worksheet column's values. Cells whose value stays the same keep their
@@ -1163,7 +1174,14 @@ impl ProjectEdit {
                 blob::MAX_ROWS
             )));
         }
-        // Formulas refer to rows: moving them is refused.
+        // Formulas refer to rows: moving them is refused, in the sheet that holds them and in a
+        // sheet they read by name.
+        let lower = sheet.to_lowercase();
+        if self.before.referenced.contains(&(book_id, lower)) {
+            return Err(refuse(format!(
+                "sheet {sheet:?} of workbook {book:?} is read by cell formulas or links of another sheet, which name its rows; rows are not inserted or deleted"
+            )));
+        }
         for &i in &idx {
             self.load(i)?;
             let col = &self.cols[i];
@@ -1451,6 +1469,7 @@ impl ProjectEdit {
             label: Vec::new(),
             kind: t.kind,
             orig: Some(Vec::new()),
+            forms: blob::NumberForms::default(),
             cells: Some(Vec::new()),
             range: Some(Range::Values),
             values_dirty: true,
@@ -1621,8 +1640,39 @@ impl ProjectEdit {
         Ok(h)
     }
 
-    fn blob_of(&self, col: &Col, cells: &[Stored]) -> Vec<u8> {
-        match col.kind {
+    fn blob_of(&self, col: &Col, cells: &[Stored]) -> Result<Vec<u8>> {
+        let f = col.forms;
+        if f.dates {
+            // A date column keeps its numbers in kind 3 segments; a number outside one (a kind
+            // 0 segment or a single item) would come back as a plain number in Origin, and how
+            // Origin stores a single date is not known.
+            if f.numbers || f.singles {
+                return Err(refuse(format!(
+                    "column {:?} stores its numbers both as dates and as plain numbers; which form a changed cell takes is not known",
+                    col.cref
+                )));
+            }
+            let mut i = 0;
+            while i < cells.len() {
+                let num = matches!(cells[i], Stored::Num(_));
+                let mut j = i + 1;
+                while j < cells.len() && matches!(cells[j], Stored::Num(_)) == num {
+                    j += 1;
+                }
+                if num && j - i < encode::MIN_SEGMENT {
+                    return Err(refuse(format!(
+                        "column {:?} is a date column: rows {}..{} would hold fewer than {} dates in a row, stored as single items, whose date form is not known",
+                        col.cref,
+                        i + 1,
+                        j,
+                        encode::MIN_SEGMENT
+                    )));
+                }
+                i = j;
+            }
+            return Ok(encode::items_blob_as(cells, 3));
+        }
+        Ok(match col.kind {
             Kind::Blob(Layout::Numbers) => {
                 let v: Vec<f64> = cells
                     .iter()
@@ -1644,7 +1694,7 @@ impl ProjectEdit {
                 encode::texts_blob(&v)
             }
             _ => encode::items_blob(cells),
-        }
+        })
     }
 
     /// The `.opj` data block of a column.
@@ -1772,7 +1822,7 @@ impl ProjectEdit {
             }
             if col.values_dirty {
                 let cells = self.final_cells(col);
-                let blob = self.blob_of(col, &cells);
+                let blob = self.blob_of(col, &cells)?;
                 let header = self.final_header(col, &cells)?;
                 let data = if col.trailer {
                     encode::trailer(&blob).to_vec()
@@ -1814,7 +1864,7 @@ impl ProjectEdit {
             .map_or(last.blob.0 + last.blob.1, |e| e.end);
         for col in new_cols {
             let cells = self.final_cells(col);
-            let blob = self.blob_of(col, &cells);
+            let blob = self.blob_of(col, &cells)?;
             let data = if col.trailer {
                 encode::trailer(&blob).to_vec()
             } else {
@@ -2029,33 +2079,69 @@ impl ProjectEdit {
         // it is read with the values it showed before, so the label is compared by what it
         // says and the values by the columns.
         let got = if is_opju(out) {
-            crate::opju_project::project_with(&Opju::parse(out)?, Some(&self.before.point_values))?
+            crate::opju_project::project_with(
+                &Opju::parse(out)?,
+                Some(&self.before.point_values),
+                true,
+            )?
         } else {
             crate::read_project(out)?
         };
         let mut want = self.after.clone();
         let mut have = got.project.clone();
         // Columns: those an edit touched must hold the edited cells; the others the cells
-        // they had, except formula columns of an edited book, whose values follow the cells
-        // they refer to.
+        // they had, except cells that store a formula or link. The file keeps a formula's text
+        // only, and Origin computes it on open from the cells it reads, in this book or another
+        // (`5004700__3._Figure_4BC.opj` MG16BOXPLOT links GROWMG1655SDS): a difference there is
+        // the formula's new result. Its text is what is stored, and it is compared: the
+        // records of a column no edit touched are compared byte for byte above, and an edited
+        // column's stored cells are the edit's.
         let mut problems = Vec::new();
         compare_columns(&want.root, &have.root, &mut problems);
-        // A cell formula of an edited book follows the cells it refers to: a difference there
-        // is the formula's new result, and only there.
-        problems.retain(|(cref, rows)| {
-            if !self.edited_books.contains(&cref.book_id) {
-                return true;
-            }
-            let stored = match self.by_ref.get(cref).map(|&i| &self.cols[i]) {
-                Some(col) if col.orig.is_some() => self.final_cells(col),
-                Some(col) => match self.stored_cells(col) {
-                    Ok(c) => c,
-                    Err(_) => return true,
-                },
-                None => return true,
+        // A column no edit touched whose blob the writer does not decode itself (texts in a
+        // string set, codec 04) is compared by the stored texts the reader gives, before and
+        // after; read once, when such a column differs.
+        let mut unevaluated: Option<(Project, Project)> = None;
+        let mut left = Vec::new();
+        for (cref, rows) in problems {
+            let col = self.by_ref.get(&cref).map(|&i| &self.cols[i]);
+            let stored = match col {
+                Some(col) if col.orig.is_some() => Some(self.final_cells(col)),
+                Some(col) => self.stored_cells(col).ok(),
+                None => None,
             };
-            !rows.iter().all(|&r| stored.get(r).is_some_and(is_formula))
-        });
+            let formulas = match stored {
+                Some(stored) => rows.iter().all(|&r| stored.get(r).is_some_and(is_formula)),
+                None => {
+                    if unevaluated.is_none() {
+                        unevaluated = Some((
+                            crate::read_project_stored(&self.bytes)?.project,
+                            crate::read_project_stored(out)?.project,
+                        ));
+                    }
+                    let (a, b) = unevaluated.as_ref().expect("read");
+                    let text = |p: &Project, r: usize| match p.root.find_column(&cref) {
+                        Some(c) => match &c.data {
+                            ColumnData::Text(v) => v.get(r).cloned(),
+                            ColumnData::Mixed(v) => match v.get(r) {
+                                Some(Cell::Text(t)) => Some(t.clone()),
+                                _ => None,
+                            },
+                            ColumnData::Numeric(_) => None,
+                        },
+                        None => None,
+                    };
+                    rows.iter().all(|&r| {
+                        let t = text(a, r);
+                        t.clone().is_some_and(|t| is_formula(&Stored::Text(t))) && t == text(b, r)
+                    })
+                }
+            };
+            if !formulas {
+                left.push((cref, rows));
+            }
+        }
+        let problems = left;
         if let Some((c, rows)) = problems.first() {
             return Err(refuse(format!(
                 "read back: column {}!{}!{} holds other cells than the edit set (rows {:?})",

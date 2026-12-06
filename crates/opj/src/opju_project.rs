@@ -417,12 +417,17 @@ pub fn record_file(o: &Opju) -> RecordFile {
 
 /// Decodes an `.opju` file into a project.
 pub fn project(o: &Opju) -> Result<Decoded> {
-    project_with(o, None)
+    project_with(o, None, true)
 }
 
 /// [`project`], with the point labels of graphs showing `point_values` where they name a
 /// dataset row (the writer's read-back, see [`Decoded`]).
-pub(crate) fn project_with(o: &Opju, point_values: Option<&PointValues>) -> Result<Decoded> {
+/// With `evaluate` false, cell formulas and links keep their text.
+pub(crate) fn project_with(
+    o: &Opju,
+    point_values: Option<&PointValues>,
+    evaluate: bool,
+) -> Result<Decoded> {
     let mut warnings = Vec::new();
     let t = o.tree();
     if let Some(e) = &t.stopped {
@@ -486,13 +491,14 @@ pub(crate) fn project_with(o: &Opju, point_values: Option<&PointValues>) -> Resu
     let mut params = HashMap::new();
     for (cref, di) in &d.ds_of_col {
         if let Some(p) = params_of_ds.remove(di) {
-            params.insert(
-                (cref.book.clone(), cref.sheet.clone(), cref.column.clone()),
-                p,
-            );
+            params.insert((cref.book_id, cref.sheet.clone(), cref.column.clone()), p);
         }
     }
-    crate::cellformula::evaluate_with(&mut project, &params, &mut warnings);
+    let referenced = if evaluate {
+        crate::cellformula::evaluate_with(&mut project, &params, &mut warnings)
+    } else {
+        Default::default()
+    };
     // graph.rs flags text with two bytes from 0xA1..=0xFE in a row as possibly East Asian;
     // in UTF-8 every non-ASCII character is such a pair, and the text decoded right.
     warnings.extend(d.warnings.into_iter().filter(|w| {
@@ -515,5 +521,6 @@ pub(crate) fn project_with(o: &Opju, point_values: Option<&PointValues>) -> Resu
         project,
         warnings,
         point_values: d.point_values,
+        referenced,
     })
 }

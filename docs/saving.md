@@ -31,6 +31,13 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
    every record equals the original or the edited one, the tables after the project tree point
    at the same thumbnails, the project the reader returns equals the edited project (cell for
    cell in the edited columns, unchanged everywhere else), and the warnings are the same.
+   A cell the file stores as a cell formula or link is compared by its stored text, not by its
+   value: the file holds no value for it, and Origin computes it on open from the cells it
+   reads, in its own book or another. After an edit of those cells the reader (like Origin)
+   gives the new result, so `5004700__3._Figure_4BC.opj` MG16BOXPLOT, which links cells of
+   GROWMG1655SDS, reads back with new values after a value edit there and is still the same
+   bytes. The app takes those recomputed cells into its window after the save (`save::finish`,
+   `Built::shown`); before the save it shows the values as read.
 5. **The original is never truncated.** `save` writes to a new file in the target's folder,
    flushes it to disk, reads it back, checks it again (4) and only then renames it over the
    target in one step. On any failure the temporary file is removed and the target is as it
@@ -41,6 +48,8 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 |---|---|
 | Columns whose texts are in a string set (codec 04), complex or integer layouts | the encoding is not known well enough |
 | Changing, moving or removing a cell formula or link; inserting or deleting rows in a sheet with one | Origin recomputes them from row references |
+| Inserting or deleting rows in a sheet that a cell formula or link of another sheet or book reads by name (`=Spectra!B[D2]`, `cell://[GROWMG1655SDS]Sheet1!A[3]`) | the reference names a row: the rows under it would move, and whether Origin rewrites such references when it moves rows is not known |
+| In a date column (blob segments of kind 3): a run of fewer than four dates (it would be single items), or any edit when the column also stores plain numbers | how Origin stores a single date is not known; a changed cell's form could not be told |
 | Text edits (labels, text cells, new columns) in a file with the search index | the index lists names and labels; how Origin rebuilds it is not known |
 | Deleting any dataset but the file's last, or one a graph plots | every dataset id after it would move |
 | Labels over 1 MiB, or with a NUL, `@${`, or a line break outside comments | they could not be stored or read back as given |

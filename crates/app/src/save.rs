@@ -682,6 +682,9 @@ pub struct Built {
     /// The sheets a copy without the refused changes leaves as the file has them.
     pub left_out: Vec<SheetKey>,
     pub steps: usize,
+    /// The project as Origin shows the written file, when every change went in: the window's,
+    /// with the cells the file stores as formulas or links recomputed (see [`finish`]).
+    pub shown: Option<Project>,
 }
 
 fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
@@ -692,16 +695,24 @@ fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
 /// by sheet: every sheet not in `skip` must hold exactly what the window has. A sheet that
 /// does not is refused, so a writer that touched the wrong sheet, or missed one, never
 /// reaches the disk.
+///
+/// A cell the file stores as a cell formula or link is compared by its stored text (the writer
+/// checks it), not by its value: Origin computes it on open from the cells it reads, so it
+/// shows the new result after an edit of those cells. The project as Origin shows the written
+/// file ([`recomputed`]) comes with the bytes.
 fn finish(
     pe: &ProjectEdit,
     now: &Project,
     skip: &BTreeSet<SheetKey>,
-) -> Result<Result<Vec<u8>, Vec<SheetKey>>, String> {
+) -> Result<Result<Written, Vec<SheetKey>>, String> {
     let out = pe.to_bytes().map_err(|e| plain(&edit_message(&e)))?;
-    let back = ordinate_opj::read_project(&out)
-        .map_err(|e| format!("the written file does not read back ({e})"))?
+    let unread = |e: ordinate_opj::Error| format!("the written file does not read back ({e})");
+    let back = ordinate_opj::read_project(&out).map_err(unread)?.project;
+    let stored = ordinate_opj::read_project_stored(&out)
+        .map_err(unread)?
         .project;
-    let rest = plan(&back, now);
+    let shown = recomputed(now, &back, &stored);
+    let rest = plan(&back, &shown);
     let wrong: BTreeSet<SheetKey> = rest
         .steps
         .iter()
@@ -710,9 +721,72 @@ fn finish(
         .filter(|k| !skip.contains(k))
         .collect();
     if wrong.is_empty() {
-        return Ok(Ok(out));
+        return Ok(Ok((out, shown)));
     }
     Ok(Err(wrong.into_iter().collect()))
+}
+
+/// The written bytes, and the project as Origin shows them ([`recomputed`]).
+type Written = (Vec<u8>, Project);
+
+/// Whether a stored cell is a cell formula or link (`=2*B1`, `cell://[Book1]Sheet1!B[3]`).
+fn is_computed(c: &Cell) -> bool {
+    matches!(c, Cell::Text(s) if s.starts_with('=') || s.starts_with("cell://"))
+}
+
+/// `now` with every cell that `stored` (the written file read without evaluating) holds as a
+/// cell formula or link taken from `back` (the same file read as Origin shows it); every other
+/// cell as `now` has it. Books are matched by id, sheets by place, columns by name.
+fn recomputed(now: &Project, back: &Project, stored: &Project) -> Project {
+    let mut shown = now.clone();
+    for w in stored.root.all_windows() {
+        let Window::Workbook(sb) = w else { continue };
+        for (si, ss) in sb.sheets.iter().enumerate() {
+            for sc in &ss.columns {
+                let rows: Vec<usize> = cells(&sc.data)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| is_computed(c))
+                    .map(|(r, _)| r)
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let Some(Window::Workbook(bb)) = back.root.window(sb.id) else {
+                    continue;
+                };
+                let Some(bc) = bb
+                    .sheets
+                    .get(si)
+                    .and_then(|s| s.columns.iter().find(|c| c.name == sc.name))
+                else {
+                    continue;
+                };
+                let Some(Window::Workbook(nb)) = shown.root.window_mut(sb.id) else {
+                    continue;
+                };
+                let Some(nc) = nb
+                    .sheets
+                    .get_mut(si)
+                    .and_then(|s| s.columns.iter_mut().find(|c| c.name == sc.name))
+                else {
+                    continue;
+                };
+                let (mut cs, bcs) = (cells(&nc.data), cells(&bc.data));
+                for r in rows {
+                    if let (Some(x), Some(y)) = (cs.get_mut(r), bcs.get(r)) {
+                        *x = y.clone();
+                    }
+                }
+                nc.data = if cs == bcs {
+                    bc.data.clone()
+                } else {
+                    ColumnData::Mixed(cs)
+                };
+            }
+        }
+    }
+    shown
 }
 
 fn misread((_, book, sheet): &SheetKey) -> Refused {
@@ -742,15 +816,17 @@ pub fn build(bytes: Vec<u8>, now: &Project) -> Result<Built, String> {
             left_with: 0,
             left_out: Vec::new(),
             steps: plan.steps.len(),
+            shown: None,
         });
     }
     match finish(&pe, now, &BTreeSet::new())? {
-        Ok(written) => Ok(Built {
+        Ok((written, shown)) => Ok(Built {
             bytes: written,
             refused: out,
             left_with: 0,
             left_out: Vec::new(),
             steps: plan.steps.len(),
+            shown: Some(shown),
         }),
         Err(wrong) => Ok(Built {
             bytes,
@@ -758,6 +834,7 @@ pub fn build(bytes: Vec<u8>, now: &Project) -> Result<Built, String> {
             left_with: 0,
             left_out: Vec::new(),
             steps: plan.steps.len(),
+            shown: None,
         }),
     }
 }
@@ -788,7 +865,7 @@ pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
                 bytes.to_vec()
             } else {
                 match finish(&pe, now, &bad)? {
-                    Ok(w) => w,
+                    Ok((w, _)) => w,
                     Err(wrong) => {
                         // Leave those sheets out too and build again.
                         for key in wrong {
@@ -821,6 +898,7 @@ pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
                 refused: reasons,
                 left_out: bad.into_iter().collect(),
                 steps: plan.steps.len() - skip.len(),
+                shown: None,
             });
         }
         for (i, why) in refused {
@@ -939,6 +1017,35 @@ mod tests {
             data: ColumnData::Numeric(v.to_vec()),
             ..Column::default()
         }
+    }
+
+    /// A cell the written file stores as a link is shown as the file reads back (Origin
+    /// computes it on open); every other cell as the window has it.
+    #[test]
+    fn formula_cells_take_the_recomputed_value() {
+        let text = |name: &str, v: &[&str]| Column {
+            name: name.into(),
+            data: ColumnData::Text(v.iter().map(|s| s.to_string()).collect()),
+            ..Column::default()
+        };
+        let now = project(vec![num("A", &[1.0, 2.0]), num("B", &[1.0, 7.0])]);
+        let back = project(vec![num("A", &[1.0, 2.0]), num("B", &[3.0, 7.0])]);
+        let stored = project(vec![
+            num("A", &[1.0, 2.0]),
+            Column {
+                data: ColumnData::Mixed(vec![
+                    Cell::Text("cell://[Book2]Sheet1!A[1]".into()),
+                    Cell::Number(7.0),
+                ]),
+                ..text("B", &[])
+            },
+        ]);
+        let shown = recomputed(&now, &back, &stored);
+        assert_eq!(shown, back);
+        assert!(plan(&back, &shown).steps.is_empty());
+        // a stored number is not a formula: the window's value stays
+        let stored = project(vec![num("A", &[1.0, 2.0]), num("B", &[1.0, 7.0])]);
+        assert_eq!(recomputed(&now, &back, &stored), now);
     }
 
     fn project(cols: Vec<Column>) -> Project {

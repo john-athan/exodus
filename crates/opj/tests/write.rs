@@ -175,15 +175,31 @@ enum Expect {
     Gone(ColumnRef),
 }
 
-/// Reads `out` back and checks it against the project before the edit and what the edit was
-/// meant to do. Returns a description of the first difference.
+/// Reads `out` back and checks it against the project before the edit (read from
+/// `before_bytes`) and what the edit was meant to do. Returns a description of the first
+/// difference. A cell the file stores as a cell formula or link is compared by its stored
+/// text, which must be as before: Origin computes its value on open, from cells the edit may
+/// have changed (`docs/saving.md`).
 fn check(
+    before_bytes: &[u8],
     before: &Project,
     out: &[u8],
     expect: &[Expect],
     warnings_before: &[(String, String)],
 ) -> Result<(), String> {
     let got = read_project(out).map_err(|e| format!("does not read back: {e}"))?;
+    // The stored texts, read only when a difference needs them.
+    // The stored texts, read once a difference needs them.
+    let mut stored: Option<(BTreeMap<String, Column>, BTreeMap<String, Column>)> = None;
+    let read_stored = |b: &[u8]| -> Result<BTreeMap<String, Column>, String> {
+        let p = ordinate_opj::read_project_stored(b)
+            .map_err(|e| format!("does not read back unevaluated: {e}"))?
+            .project;
+        Ok(all_columns(&p)
+            .into_iter()
+            .map(|(r, c)| (format!("{r:?}"), c))
+            .collect())
+    };
     let mut want: BTreeMap<String, Option<Column>> = all_columns(before)
         .into_iter()
         .map(|(r, c)| (format!("{r:?}"), Some(c)))
@@ -213,14 +229,37 @@ fn check(
             (Some(w), Some(h)) => {
                 if !same(&w.data, &h.data) {
                     let n = len(&w.data).max(len(&h.data));
-                    let i = (0..n).find(|&i| !same_at(&w.data, &h.data, i)).unwrap_or(n);
-                    return Err(format!(
-                        "{k}: row {i} is {:?}, want {:?} ({} rows, want {})",
-                        cell(&h.data, i),
-                        cell(&w.data, i),
-                        len(&h.data),
-                        len(&w.data)
-                    ));
+                    if stored.is_none() {
+                        stored = Some((read_stored(before_bytes)?, read_stored(out)?));
+                    }
+                    let (sa, sb) = stored.as_ref().expect("read");
+                    let formula = |i: usize| {
+                        let text = |m: &BTreeMap<String, Column>| match m.get(k).map(|c| &c.data) {
+                            Some(ColumnData::Text(v)) => v.get(i).cloned(),
+                            Some(ColumnData::Mixed(v)) => match v.get(i) {
+                                Some(Cell::Text(t)) => Some(t.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let a = text(sa);
+                        a.as_ref()
+                            .is_some_and(|t| t.starts_with('=') || t.starts_with("cell://"))
+                            && a == text(sb)
+                            && len(&w.data) == len(&h.data)
+                    };
+                    let i = (0..n)
+                        .find(|&i| !same_at(&w.data, &h.data, i) && !formula(i))
+                        .unwrap_or(n);
+                    if i < n {
+                        return Err(format!(
+                            "{k}: row {i} is {:?}, want {:?} ({} rows, want {})",
+                            cell(&h.data, i),
+                            cell(&w.data, i),
+                            len(&h.data),
+                            len(&w.data)
+                        ));
+                    }
                 }
                 if (&w.name, &w.long_name, &w.units, &w.comments, w.designation)
                     != (&h.name, &h.long_name, &h.units, &h.comments, h.designation)
@@ -554,7 +593,7 @@ fn corpus_edits_read_back_as_edited() {
                     }
                 };
                 match e.to_bytes() {
-                    Ok(out) => match check(&before, &out, &expect, &warnings) {
+                    Ok(out) => match check(&b, &before, &out, &expect, &warnings) {
                         Ok(()) => {
                             *counts
                                 .entry(format!("{name}: written and read back"))
@@ -653,7 +692,8 @@ fn encoders_reproduce_origin_bytes() {
                 *c.entry("blob layout not encoded").or_default() += 1;
                 continue;
             }
-            let Ok((cells, used)) = blob::decode_stored(blob, rows, blob::MAX_FILE_BYTES, layout)
+            let Ok((cells, used, forms)) =
+                blob::decode_stored_forms(blob, rows, blob::MAX_FILE_BYTES, layout)
             else {
                 *c.entry("blob not decoded").or_default() += 1;
                 continue;
@@ -678,6 +718,7 @@ fn encoders_reproduce_origin_bytes() {
                         })
                         .collect::<Vec<_>>(),
                 ),
+                _ if forms.dates => encode::items_blob_as(&cells, 3),
                 _ => encode::items_blob(&cells),
             };
             if ours == blob {
@@ -723,15 +764,14 @@ fn encoders_reproduce_origin_bytes() {
     // one FPC piece of 19 801 values. From value 967 on Origin takes DFCM where both
     // predictors give the same residue, and at 983, 984, 987 and 989 where FCM's is smaller;
     // no rule over the stream's own state gives that, and every other FPC piece of the corpus
-    // follows "DFCM only when smaller". Both streams decode to the same doubles. The other two
-    // are the date columns `24531040__09_doksuri.opju` and `24531040__10_haikui.opju`
-    // `Book1_A`, read since 2026-12-06: their segments are kind 3 (dates), which the encoder
-    // writes as kind 0 (numbers), the same values.
+    // follows "DFCM only when smaller". Both streams decode to the same doubles. The date
+    // columns `24531040__09_doksuri.opju` and `24531040__10_haikui.opju` `Book1_A` (kind 3
+    // segments) are reproduced: the encoder keeps the kind.
     assert_eq!(
         c.get("blob re-encoded to other bytes, same cells")
             .copied()
             .unwrap_or(0),
-        3
+        1
     );
     assert_eq!(
         c.get("data record: checksum differs").copied().unwrap_or(0),
@@ -779,7 +819,7 @@ fn edit_and_check(b: &[u8], f: impl FnOnce(&mut ProjectEdit) -> Vec<Expect>) -> 
         .collect();
     let expect = f(&mut e);
     let out = e.to_bytes().unwrap();
-    check(&before, &out, &expect, &warnings).unwrap();
+    check(b, &before, &out, &expect, &warnings).unwrap();
     out
 }
 
@@ -1528,7 +1568,7 @@ fn edits_by_id_reach_only_their_book() {
                 e = ProjectEdit::open(b.clone()).unwrap();
                 match f(&mut e).and_then(|x| e.to_bytes().map(|out| (x, out))) {
                     Ok((expect, out)) => {
-                        check(&before, &out, &expect, &warnings)
+                        check(&b, &before, &out, &expect, &warnings)
                             .unwrap_or_else(|m| panic!("{name} book {} {what}: {m}", id.0));
                         written += 1;
                     }
@@ -1708,4 +1748,136 @@ fn point_labels_follow_the_edited_cells() {
         vec![Expect::Column(r2, Column { data: d, ..c2 })]
     });
     assert_eq!(shown(&out)[1..3], ["$(x)", "$(x)"]);
+}
+
+/// The kind 3 (date) segments of each dataset blob of an `.opju`, in file order.
+fn date_blobs(b: &[u8]) -> Vec<bool> {
+    let o = Opju::parse(b).unwrap();
+    o.tree()
+        .datasets
+        .iter()
+        .map(|d| {
+            let (at, n) = d.blob;
+            let h = &d.header.payload;
+            let (Some(rows), Ok(layout)) = (
+                h.get(0x19..0x1D)
+                    .map(|r| u32::from_le_bytes(r.try_into().unwrap())),
+                Layout::of_header(h),
+            ) else {
+                return false;
+            };
+            blob::decode_stored_forms(&b[at..at + n], rows, blob::MAX_FILE_BYTES, layout)
+                .is_ok_and(|(_, _, f)| f.dates)
+        })
+        .collect()
+}
+
+/// A date column (`24531040__09_doksuri.opju` `Book1_A`, kind 3 segments) keeps its kind when
+/// its values change: the edited blob still holds dates. An edit that would leave fewer than
+/// four dates in a row (stored as single items, whose date form is not known) is refused.
+#[test]
+fn date_columns_stay_dates() {
+    let Some(b) = base("24531040__09_doksuri.opju") else {
+        return;
+    };
+    let before = date_blobs(&b);
+    assert_eq!(before.iter().filter(|&&d| d).count(), 1);
+    let e = ProjectEdit::open(b.clone()).unwrap();
+    let (r, col) = all_columns(e.project())
+        .into_iter()
+        .find(|(r, _)| r.book == "Book1" && r.column == "A")
+        .unwrap();
+    let ColumnData::Numeric(v) = &col.data else {
+        panic!("{:?}", col.data)
+    };
+    let mut v = v.clone();
+    v[0] += 1.0 / 1440.0;
+    let data = ColumnData::Numeric(v.clone());
+    let out = edit_and_check(&b, |e| {
+        e.set_values(&r, &data).unwrap();
+        vec![Expect::Column(
+            r.clone(),
+            Column {
+                data: data.clone(),
+                ..col.clone()
+            },
+        )]
+    });
+    assert_eq!(date_blobs(&out), before);
+
+    let mut e = ProjectEdit::open(b.clone()).unwrap();
+    let mut cells: Vec<Cell> = v.iter().map(|&x| Cell::Number(x)).collect();
+    cells[1] = Cell::Text("x".into());
+    e.set_values(&r, &ColumnData::Mixed(cells)).unwrap();
+    let err = e.to_bytes().unwrap_err().to_string();
+    assert!(err.contains("is a date column"), "{err}");
+}
+
+/// A cell link to another book (`20426478__Fig12-16.opju` ErrorsFIGURE C links cells of
+/// v5Disp7HEnvl AD) is stored as its text only; Origin computes it on open. An edit of the
+/// cells it reads is written, the link's text stays as it was, and read back the link gives
+/// the new cell. Rows are not inserted or deleted in a sheet such a link reads: the link names
+/// a row.
+#[test]
+fn links_to_edited_cells_follow_them() {
+    let Some(b) = base("20426478__Fig12-16.opju") else {
+        return;
+    };
+    let e = ProjectEdit::open(b.clone()).unwrap();
+    let cols = all_columns(e.project());
+    let (r, c) = cols
+        .iter()
+        .find(|(r, _)| r.book == "v5Disp7HEnvl" && r.column == "AD")
+        .cloned()
+        .unwrap();
+    let (link_ref, link_before) = cols
+        .iter()
+        .find(|(r, _)| r.book == "ErrorsFIGURE" && r.column == "C")
+        .cloned()
+        .unwrap();
+    let mut cells: Vec<Cell> = match &c.data {
+        ColumnData::Numeric(v) => v.iter().map(|&x| Cell::Number(x)).collect(),
+        ColumnData::Mixed(v) => v.clone(),
+        ColumnData::Text(v) => v.iter().map(|t| Cell::Text(t.clone())).collect(),
+    };
+    for x in &mut cells {
+        if let Cell::Number(v) = x {
+            *x = Cell::Number(*v + 1000.0);
+        }
+    }
+    let data = ColumnData::Mixed(cells);
+    let out = edit_and_check(&b, |e| {
+        e.set_values(&r, &data).unwrap();
+        vec![Expect::Column(
+            r.clone(),
+            Column {
+                data: data.clone(),
+                ..c.clone()
+            },
+        )]
+    });
+    let after = read_project(&out).unwrap().project;
+    let link_after = after.root.find_column(&link_ref).unwrap();
+    assert_ne!(
+        link_after.data, link_before.data,
+        "the link follows the edit"
+    );
+    let stored = |b: &[u8]| {
+        ordinate_opj::read_project_stored(b)
+            .unwrap()
+            .project
+            .root
+            .find_column(&link_ref)
+            .unwrap()
+            .data
+            .clone()
+    };
+    assert_eq!(stored(&out), stored(&b), "the link's text is kept");
+
+    let mut e = ProjectEdit::open(b.clone()).unwrap();
+    let err = e
+        .insert_rows(r.book_id, &r.sheet, 1, 2)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("read by cell formulas or links"), "{err}");
 }

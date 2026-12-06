@@ -34,6 +34,8 @@ pub struct Decoded {
     /// writer reads its output with these, so a label that follows an edited cell is compared
     /// by what it says, not by the value it shows.
     pub(crate) point_values: PointValues,
+    /// The sheets cell formulas and links read by name (see `cellformula::Referenced`).
+    pub(crate) referenced: crate::cellformula::Referenced,
 }
 
 /// A point label's value by its dataset index and row: `None` where the cell holds no number.

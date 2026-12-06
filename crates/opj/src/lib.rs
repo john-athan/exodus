@@ -81,13 +81,24 @@ impl Opj {
 
     /// Decodes the project into the model.
     pub fn project(&self) -> Result<Decoded> {
+        self.project_as(true)
+    }
+
+    /// [`Opj::project`]; with `evaluate` false, cell formulas and links keep their text (as
+    /// the file stores them).
+    fn project_as(&self, evaluate: bool) -> Result<Decoded> {
         let mut d = Decoder::new(&self.records)?;
         let mut project = d.project()?;
-        cellformula::evaluate(&mut project, &mut d.warnings);
+        let referenced = if evaluate {
+            cellformula::evaluate(&mut project, &mut d.warnings)
+        } else {
+            Default::default()
+        };
         Ok(Decoded {
             project,
             warnings: d.warnings,
             point_values: d.point_values,
+            referenced,
         })
     }
 
@@ -219,4 +230,14 @@ pub fn read_project_file(bytes: &[u8]) -> Result<ProjectFile> {
 /// was left out.
 pub fn read_project(bytes: &[u8]) -> Result<Decoded> {
     read_project_file(bytes).map(|f| f.decoded)
+}
+
+/// [`read_project`] with every cell as the file stores it: a cell formula or link is its text,
+/// not evaluated (`docs/format/opju.md`, "Cell formulas and links"). A check of a saved file
+/// compares formula cells this way: Origin recomputes them on open from the text.
+pub fn read_project_stored(bytes: &[u8]) -> Result<Decoded> {
+    if is_opju(bytes) {
+        return opju_project::project_with(&Opju::parse(bytes)?, None, false);
+    }
+    Opj::parse(bytes)?.project_as(false)
 }

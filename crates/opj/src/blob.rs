@@ -237,8 +237,22 @@ pub fn cost(data: &ColumnData) -> usize {
     }
 }
 
+/// The forms the numbers of a blob were stored in. A date column (`24531040__09_doksuri.opju`
+/// `Book1_A`) stores its numbers in kind 3 segments; a writer keeps that kind only where it
+/// knows every number's form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NumberForms {
+    /// A kind 0 segment, or the runs of a numbers layout.
+    pub numbers: bool,
+    /// A kind 3 segment (dates).
+    pub dates: bool,
+    /// A single number item, `00 00 <value code>`.
+    pub singles: bool,
+}
+
 /// The cells as they are read: numbers for every row, and the text runs on top.
 struct Cells {
+    forms: NumberForms,
     nums: Vec<f64>,
     /// `(first row, rows, text)`; an empty text is an empty cell.
     texts: Vec<(usize, usize, String)>,
@@ -463,13 +477,24 @@ pub fn decode_stored(
     budget: usize,
     layout: Layout,
 ) -> Result<(Vec<Stored>, usize), Skip> {
+    decode_stored_forms(blob, header_rows, budget, layout).map(|(c, n, _)| (c, n))
+}
+
+/// [`decode_stored`], and the forms its numbers were stored in.
+pub fn decode_stored_forms(
+    blob: &[u8],
+    header_rows: u32,
+    budget: usize,
+    layout: Layout,
+) -> Result<(Vec<Stored>, usize, NumberForms), Skip> {
     match blob.first() {
         Some(0x05) => {}
         Some(&c) => return Err(Skip::Codec(c)),
         None => return Err(Skip::Truncated),
     }
     let (cells, used) = decode_cells(blob, header_rows, budget, Strings::Inline, layout)?;
-    Ok((cells.stored()?, used))
+    let forms = cells.forms;
+    Ok((cells.stored()?, used, forms))
 }
 
 fn decode_strings(
@@ -505,6 +530,7 @@ fn decode_cells(
         return Err(Skip::MemoryLimit);
     }
     let mut cells = Cells {
+        forms: NumberForms::default(),
         nums: Vec::new(),
         texts: Vec::new(),
         text_bytes: 0,
@@ -516,12 +542,14 @@ fn decode_cells(
             return Ok((cells, pos));
         }
         Layout::Numbers => {
+            cells.forms.numbers = true;
             let end = runs(blob, pos, rows, 0, &mut cells, set, 1)?;
             return Ok((cells, end));
         }
         Layout::Complex => {
             // read to know where the blob ends; two doubles per cell are not a column
             let mut scratch = Cells {
+                forms: NumberForms::default(),
                 nums: Vec::new(),
                 texts: Vec::new(),
                 text_bytes: 0,
@@ -542,6 +570,7 @@ fn decode_cells(
     while cells.nums.len() < rows {
         match blob.get(pos..pos + 2) {
             Some([0x00, 0x00]) => {
+                cells.forms.singles = true;
                 let (v, p) = value(blob, pos + 2)?;
                 cells.number(v, 1);
                 pos = p;
@@ -580,6 +609,11 @@ fn segment(
     // Kind 3 holds numbers as kind 0 does: the dates of a date column (Origin's day numbers,
     // `24531040__09_doksuri.opju` `Book1_A`: 4 703 times from 2460152, 2023-07-27, in one
     // FPC piece; the x of Graph1 to Graph8).
+    match kind {
+        0 => cells.forms.numbers = true,
+        3 => cells.forms.dates = true,
+        _ => {}
+    }
     let kind = if kind == 3 { 0 } else { kind };
     runs(blob, p + 1, count as usize, kind, cells, set, 1)
 }
