@@ -550,6 +550,8 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
         rotation: 0.0,
         color: Rgba(0, 0, 0, 255),
         frame: None,
+        sample_length: 0.0,
+        sample_width: 0.0,
     });
     Graph {
         name: name.to_string(),

@@ -1,0 +1,21 @@
+# file: corpus:1482093__R0-2.opj
+# Q14: this file has no numeric worksheet column, so the writer stores a new column as Text &
+# Numeric (Origin's default). The window makes it Mixed too: Save and reopen shows 0 differences.
+size 2600 1400
+open corpus:1482093__R0-2.opj
+click tree:Book2
+rclick head:1
+click "menu:Insert Column Right"
+click cell:0,2
+type 5\r
+type 6\r
+filesave
+expect flash: Saved 1482093__R0-2.opj
+verify
+expect 0 differences
+reopen
+click tree:Book2
+col 2 0 2 2
+expect C [Y] row 1: Mixed Number(6e0
+verify
+expect 0 differences

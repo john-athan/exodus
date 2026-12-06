@@ -76,8 +76,17 @@ fn num(v: f64) -> String {
     number(v)
 }
 
+/// A path of more commands than this makes a figure heavy enough to keep its placed items.
+const HEAVY_COMMANDS: usize = 20_000;
+/// So does a figure of more items than this (the symbols of a scatter).
+const HEAVY_ITEMS: usize = 5_000;
+
 impl Viewer {
     pub fn paint(&mut self) -> Frame {
+        // Scenes kept for the plot strip go with it.
+        if self.newgraph.strip.is_none() && !self.strip_cache.is_empty() {
+            self.strip_cache.clear();
+        }
         let th = self.theme();
         let metrics = self.ui;
         let mut p = Painter::new(th, &metrics);
@@ -145,6 +154,7 @@ impl Viewer {
     pub fn paint_center(&mut self, p: &mut Painter<'_>, center: Rect) {
         let th = p.th;
         let views = self.pane_views_at(true);
+        self.placed.retain(|(_, t), _| self.graphs.contains_key(t));
         let several = views.len() > 1 || self.ws.panes.len() > 1;
         // A closing pane collapses into the pane that takes its place, blank.
         let leaving: Vec<(u32, Rect)> = self
@@ -226,7 +236,8 @@ impl Viewer {
                 p.circle(Point { x: 20.0, y: cy }, 2.5, Some(dot), None);
             }
         }
-        let n = self.ws.panes.len();
+        // The views on screen: a maximized pane hides the others.
+        let n = self.ws.shown().len();
         // The folder on show, unless it is the root (the project itself).
         let folder = self
             .folder_names(&self.folder)
@@ -591,7 +602,7 @@ impl Viewer {
                 p.text(
                     b.x + b.width / 2.0,
                     b.y + b.height / 2.0,
-                    "Drag a window from the project here",
+                    &self.empty_pane_note(),
                     13.0,
                     false,
                     th.muted,
@@ -654,7 +665,19 @@ impl Viewer {
                 let t = v.tab.expect("has a tab");
                 match (self.window(t), self.graphs.get(&t)) {
                     (Some(Window::Graph(g)), Some(gv)) => {
-                        let n = self.sel.count_points(g, &gv.geom);
+                        // Counted once per layout and selection: a million points are not
+                        // walked again for every frame.
+                        let mut cache = self.point_count.borrow_mut();
+                        let n = match &*cache {
+                            Some((serial, sel, n)) if *serial == gv.serial && *sel == self.sel => {
+                                *n
+                            }
+                            _ => {
+                                let n = self.sel.count_points(g, &gv.geom);
+                                *cache = Some((gv.serial, self.sel.clone(), n));
+                                n
+                            }
+                        };
                         (n > 0).then(|| plural(n, "point selected", "points selected"))
                     }
                     _ => None,
@@ -745,7 +768,72 @@ impl Viewer {
         p.shadow(page);
         p.fill(page, th.page);
         p.clip(page);
-        p.document(&scene.items, pl.scale, pl.x, pl.y);
+        // A selected plot: a wash along its line, or small rings on its points. Drawn under
+        // the document, so a legend or label over the line stays readable.
+        if let Selection::Plot {
+            graph: g,
+            layer,
+            plot,
+        } = self.sel
+            && g == t
+        {
+            match geom
+                .curves
+                .iter()
+                .find(|c| c.layer == layer && c.plot == plot)
+            {
+                Some(c) => p.path(
+                    polyline(c.at.iter().map(|q| pl.to_screen(*q))),
+                    None,
+                    Some(stroke(with_alpha(th.accent, 0.45 * appear), 4.0)),
+                ),
+                None => {
+                    let mut rings = Vec::new();
+                    for q in gv
+                        .geom
+                        .points
+                        .iter()
+                        .filter(|q| q.layer == layer && q.plot == plot)
+                    {
+                        rings.extend(paint::circle_path(pl.to_screen(q.at), 5.0));
+                    }
+                    p.path(
+                        rings,
+                        None,
+                        Some(stroke(with_alpha(th.accent, 0.8 * appear), 1.2)),
+                    );
+                }
+            }
+        }
+        // A graph of many points is placed once and reused while nothing moved.
+        let heavy = glide.is_none()
+            && (scene.items.len() > HEAVY_ITEMS
+                || scene.items.iter().any(|i| match i {
+                    ordinate_scene::Item::Path { commands, .. } => commands.len() > HEAVY_COMMANDS,
+                    _ => false,
+                }));
+        if heavy {
+            let key = (
+                gv.serial,
+                pl.scale.to_bits(),
+                pl.x.to_bits(),
+                pl.y.to_bits(),
+            );
+            let slot = (v.id, t);
+            let hit = self.placed.get(&slot).is_some_and(|c| c.key == key);
+            if !hit {
+                let mut items = Vec::new();
+                paint::place(&scene.items, pl.scale, pl.x, pl.y, &mut items);
+                self.placed
+                    .insert(slot, crate::view::PlacedFigure { key, items });
+            }
+            if let Some(c) = self.placed.get(&slot) {
+                p.document_placed(&c.items);
+            }
+        } else {
+            self.placed.remove(&(v.id, t));
+            p.document(&scene.items, pl.scale, pl.x, pl.y);
+        }
         p.unclip();
         p.path(
             paint::rect_path(inset(page, -0.5)),
@@ -795,45 +883,16 @@ impl Viewer {
                 );
             }
         }
-        // A selected plot: a wash along its line, or small rings on its points.
-        if let Selection::Plot {
-            graph: g,
-            layer,
-            plot,
-        } = self.sel
-            && g == t
-        {
-            match geom
-                .curves
-                .iter()
-                .find(|c| c.layer == layer && c.plot == plot)
-            {
-                Some(c) => p.path(
-                    polyline(c.at.iter().map(|q| pl.to_screen(*q))),
-                    None,
-                    Some(stroke(with_alpha(th.accent, 0.45 * appear), 4.0)),
-                ),
-                None => {
-                    let mut rings = Vec::new();
-                    for q in gv
-                        .geom
-                        .points
-                        .iter()
-                        .filter(|q| q.layer == layer && q.plot == plot)
-                    {
-                        rings.extend(paint::circle_path(pl.to_screen(q.at), 5.0));
-                    }
-                    p.path(
-                        rings,
-                        None,
-                        Some(stroke(with_alpha(th.accent, 0.8 * appear), 1.2)),
-                    );
-                }
-            }
-        }
         // Selected points: rings.
         p.path(
-            selected_rings(&self.sel, graph, geom, pl, body),
+            selected_rings(
+                &self.sel,
+                graph,
+                geom,
+                glide.is_none().then_some(gv.serial),
+                pl,
+                body,
+            ),
             None,
             Some(stroke(with_alpha(th.accent, appear), 1.5)),
         );
@@ -1101,7 +1160,6 @@ impl Viewer {
         let col_x = |c: usize| x0 + g.num_w + c as f64 * g.col_w - sx;
         let first_col = (sx / g.col_w).floor() as usize;
         let last_col = (((sx + g.body.width) / g.col_w).ceil() as usize + 1).min(g.cols);
-
         // Body: only the rows and columns on screen are drawn, however long the sheet.
         p.clip(g.body);
         let first = (sy / layout::GRID_ROW).floor() as usize;
@@ -1919,6 +1977,7 @@ fn selected_rings(
     sel: &Selection,
     graph: &ordinate_model::Graph,
     geom: &crate::figure::FigureGeom,
+    geom_serial: Option<u64>,
     pl: crate::figure::Placement,
     view: Rect,
 ) -> Vec<PathCommand> {
@@ -1930,10 +1989,17 @@ fn selected_rings(
         .iter()
         .flat_map(|l| l.plots.iter().map(|p| p.style.symbol_size.to_bits()))
         .collect();
+    // The points of a layout never change under their serial number, so a frame at rest does
+    // not hash a million of them; geometry made on the way (a glide) has none and is hashed.
     let mut h = std::hash::DefaultHasher::new();
-    for q in &geom.points {
-        use std::hash::Hash;
-        (q.layer, q.plot, q.row, q.at.x.to_bits(), q.at.y.to_bits()).hash(&mut h);
+    match geom_serial {
+        Some(n) => std::hash::Hash::hash(&n, &mut h),
+        None => {
+            for q in &geom.points {
+                use std::hash::Hash;
+                (q.layer, q.plot, q.row, q.at.x.to_bits(), q.at.y.to_bits()).hash(&mut h);
+            }
+        }
     }
     let placed = [
         pl.scale,
@@ -2099,7 +2165,7 @@ mod ring_tests {
             x: 0.0,
             y: 0.0,
         };
-        let cmds = selected_rings(sel, &graph, &geom, pl, r(0.0, 0.0, 600.0, 400.0));
+        let cmds = selected_rings(sel, &graph, &geom, None, pl, r(0.0, 0.0, 600.0, 400.0));
         cmds.iter()
             .filter(|c| matches!(c, PathCommand::MoveTo(_)))
             .count()

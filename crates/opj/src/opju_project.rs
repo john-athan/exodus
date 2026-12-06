@@ -428,12 +428,37 @@ pub fn project(o: &Opju) -> Result<Decoded> {
     let (rf, mut vals) = records(o, &mut warnings);
     let mut d = Decoder::new(&rf)?;
     d.cp = CodePage::Utf8;
+    for (i, ds) in t.datasets.iter().enumerate() {
+        let recs: Vec<&[u8]> = ds.extras.iter().map(|r| r.payload.as_slice()).collect();
+        if let Some(l) = crate::opju_attrs::labels(&recs) {
+            d.loose_labels.insert(i, l);
+        }
+    }
     d.ds = rf
         .datasets
         .iter()
         .map(|r| ds_info(r, CodePage::Utf8))
         .collect::<Result<Vec<_>>>()?;
-    let mut project = d.project()?;
+    for w in &t.windows {
+        let c = crate::graph_points::connectors(&w.storage.payload);
+        if !c.is_empty() {
+            d.connectors.insert(w.header.offset, c);
+        }
+        for a in w.layers.iter().flat_map(|l| &l.annotations) {
+            let s = a
+                .extras
+                .first()
+                .map_or((0.0, 0.0), |x| crate::graph::legend_sample(&x.payload));
+            if s != (0.0, 0.0) {
+                d.legend_samples.insert(a.header.offset, s);
+            }
+        }
+    }
+    // Lent to the decoder for the point labels of graphs, then taken back.
+    d.ds_values = std::mem::take(&mut vals);
+    let project = d.project();
+    vals = std::mem::take(&mut d.ds_values);
+    let mut project = project?;
     let mut by_ref = HashMap::new();
     for (cref, &di) in &d.ds_of_col {
         if d.ds[di].kind == DsKind::Column

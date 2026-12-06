@@ -371,15 +371,10 @@ impl Parser {
             } else if let Some(f) = family_of_font(&head[1..]) {
                 inner.family = f;
             }
-        } else if let Some(c) = head
-            .parse::<u8>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(ordinate_model::indexed_color)
-        {
+        } else if let Some(c) = head.parse::<i64>().ok().and_then(escape_color) {
             // The escape counts from 1: `19055200` SizeintPOPC draws `\c2(...)` red and
             // `\c4(...)` blue, Graph3 `\c12(...)` dark green. A negative, zero or unknown index
-            // keeps the colour (`\c-8(...)` in 18745859, `\c23833912(...)` in 19055200).
+            // keeps the colour (`\c-8(...)` in 18745859).
             inner.color = Color {
                 r: c.0,
                 g: c.1,
@@ -412,6 +407,51 @@ impl Parser {
             }
             None => false,
         }
+    }
+
+    /// `\=(sub, sup)`: a subscript and a superscript stacked on one place; drawn one after
+    /// the other. `18565723__Fig. 4d.opju` Graph1 titles its x axis
+    /// `C)\-(\b(2))\b(O)\=(\b(4),\b(2)\g(...))`, which the thumbnail shows as C₂O₄²⁻ (sub 4,
+    /// super 2-). Only a group with one top-level comma is read so; anything else stays an
+    /// unknown escape.
+    fn stack_group(&mut self, buf: &mut String, style: &Style) -> bool {
+        if self.chars.get(self.pos + 2) != Some(&'(') {
+            return false;
+        }
+        let start = self.pos + 3;
+        let (mut depth, mut comma, mut end) = (0usize, None, None);
+        for (i, &c) in self.chars.iter().enumerate().skip(start) {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    end = Some(i);
+                    break;
+                }
+                ')' => depth -= 1,
+                ',' if depth == 0 && comma.is_none() => comma = Some(i),
+                ',' if depth == 0 => return false,
+                _ => {}
+            }
+        }
+        let (Some(comma), Some(end)) = (comma, end) else {
+            return false;
+        };
+        self.flush(buf, style);
+        for (from, to, shift) in [(start, comma, Shift::Sub), (comma + 1, end, Shift::Super)] {
+            let mut inner = style.clone();
+            inner.shift = shift;
+            let mut sub = Parser {
+                chars: self.chars[from..to].to_vec(),
+                pos: 0,
+                runs: Vec::new(),
+                warnings: Vec::new(),
+            };
+            sub.sequence(&inner, false);
+            self.runs.append(&mut sub.runs);
+            self.warnings.append(&mut sub.warnings);
+        }
+        self.pos = end + 1;
+        true
     }
 
     /// `\q(formula)`: a LaTeX formula, up to the parenthesis that closes the group.
@@ -539,6 +579,7 @@ impl Parser {
                     Some('p') if self.size_group(&mut buf, style) => {}
                     Some('f' | 'c') if self.ignored_group(&mut buf, style) => {}
                     Some('s' | 'z') if self.layout_escape() => {}
+                    Some('=') if self.stack_group(&mut buf, style) => {}
                     Some('q')
                         if self.chars.get(self.pos + 2) == Some(&'(')
                             && self.latex_group(&mut buf, style) => {}
@@ -557,6 +598,16 @@ impl Parser {
                             _ => inner.underline = true,
                         }
                         self.sequence(&inner, true);
+                    }
+                    // An escape around nothing draws nothing, whatever it means: Origin draws
+                    // the 16 384 `\^()` of `19643025__Load Displacement.opju` Graph1's legend
+                    // as no text at all.
+                    Some(k)
+                        if k != '('
+                            && self.chars.get(self.pos + 2) == Some(&'(')
+                            && self.chars.get(self.pos + 3) == Some(&')') =>
+                    {
+                        self.pos += 4;
                     }
                     Some(k) => {
                         self.warnings
@@ -606,6 +657,30 @@ impl Parser {
 /// The family a font name stands for, when it is a common serif or monospace font or a sans
 /// one; `None` keeps the family. `22643708__AlGaAs_data.opju` sets its titles in
 /// `\f:Times New Roman(...)`, which Origin's thumbnails draw with serifs.
+/// The colour of a `\\c<n>(...)` escape: an indexed colour counted from 1, or from 2^24 to
+/// 2^25 an RGB colour, `n - 2^24` read as `0xBBGGRR`. Proof: `19055200__SEC_Data_Figure_6_.opju`
+/// Graph4 colours its legend lines `\\c20724987` red (251, 60, 60), `\\c16833537` green
+/// (1, 220, 0) and `\\c33529857` light blue (1, 160, 255), as the thumbnail shows them;
+/// `19055200__All_Other_Data_All_Other_Figures_.opju` Graph4 `\\c32989288` blue (104, 96,
+/// 247) and `\\c33514702` violet (206, 100, 255). 799 escapes of the corpus are in this range,
+/// none between 25 and 2^24.
+fn escape_color(n: i64) -> Option<ordinate_model::Rgba> {
+    const RGB: i64 = 1 << 24;
+    if (RGB..2 * RGB).contains(&n) {
+        let v = n - RGB;
+        return Some(ordinate_model::Rgba(
+            (v & 0xFF) as u8,
+            ((v >> 8) & 0xFF) as u8,
+            (v >> 16) as u8,
+            255,
+        ));
+    }
+    u8::try_from(n)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(ordinate_model::indexed_color)
+}
+
 fn family_of_font(name: &str) -> Option<FontFamily> {
     let n = name.trim().to_ascii_lowercase();
     const SERIF: [&str; 12] = [
@@ -802,6 +877,51 @@ mod tests {
     }
 
     #[test]
+    fn rgb_colour_escapes() {
+        assert_eq!(
+            escape_color(20724987),
+            Some(ordinate_model::Rgba(251, 60, 60, 255))
+        );
+        assert_eq!(
+            escape_color(33529857),
+            Some(ordinate_model::Rgba(1, 160, 255, 255))
+        );
+        assert_eq!(escape_color(2), ordinate_model::indexed_color(1));
+        for n in [0, -8, 300, 1 << 25, i64::MAX] {
+            assert_eq!(escape_color(n), None, "{n}");
+        }
+    }
+
+    #[test]
+    fn stacked_sub_and_superscript() {
+        let r = parse("O\\=(4,2\\+(-))x", &base());
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let got: Vec<(&str, Shift)> = r.runs.iter().map(|x| (x.text.as_str(), x.shift)).collect();
+        assert_eq!(
+            got,
+            [
+                ("O", Shift::None),
+                ("4", Shift::Sub),
+                ("2-", Shift::Super),
+                ("x", Shift::None)
+            ]
+        );
+        // No comma, or two: kept as an unknown escape.
+        assert_eq!(parse("\\=(4)", &base()).warnings.len(), 1);
+        assert_eq!(parse("\\=(4,2,1)", &base()).warnings.len(), 1);
+    }
+
+    #[test]
+    fn an_escape_around_nothing_draws_nothing() {
+        let r = parse("P\\^()\\^()a", &base());
+        assert!(r.warnings.is_empty());
+        assert_eq!(
+            r.runs.iter().map(|x| x.text.as_str()).collect::<String>(),
+            "Pa"
+        );
+    }
+
+    #[test]
     fn unterminated_group_warns_and_keeps_text() {
         let r = parse("x\\+(2", &base());
         assert_eq!(texts(&r), vec![("x", Shift::None), ("2", Shift::Super)]);
@@ -881,7 +1001,16 @@ mod tests {
             }
         );
         assert_eq!(r.runs[1].color, Color::BLACK);
-        assert_eq!(r.runs.len(), 2, "{:?}", r.runs);
+        // An RGB colour: `19055200__SEC_Data_Figure_6_.opju` Graph2's green "630 nm".
+        assert_eq!(
+            r.runs[2].color,
+            Color {
+                r: 56,
+                g: 173,
+                b: 107,
+                a: 255
+            }
+        );
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         let r = parse(
             "\\f:Times New Roman(T)\\f:Courier New(c)\\f:Arial(a)",

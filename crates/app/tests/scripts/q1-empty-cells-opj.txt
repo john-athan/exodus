@@ -1,0 +1,17 @@
+# file: corpus:1482093__R0-2.opj
+# Q1: a row inserted into a Text & Numeric column is an empty cell; after Save and reopen it is
+# still one, not an empty text (.opj stores Origin's empty cell as `01 00 00 ...`).
+open corpus:1482093__R0-2.opj
+click tree:Book1
+rclick rownum:4
+click "menu:Insert Row Above"
+cell 4 1
+expect B [Y] row 4: Mixed Empty
+filesave
+expect flash: Saved 1482093__R0-2.opj
+verify
+expect 0 differences
+reopen
+click tree:Book1
+cell 4 1
+expect B [Y] row 4: Mixed Empty

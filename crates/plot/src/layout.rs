@@ -158,6 +158,38 @@ fn runs_width(metrics: &dyn TextMetrics, runs: &[TextRun]) -> f64 {
     runs.iter().map(|r| metrics.width(r)).sum()
 }
 
+/// Cuts the end of `runs` and ends them with an ellipsis until they are at most `max` points
+/// wide (a title or legend text longer than the page).
+fn fit_runs(metrics: &dyn TextMetrics, runs: &mut Vec<TextRun>, max: f64) {
+    let width = runs_width(metrics, runs);
+    if width <= max || !max.is_finite() {
+        return;
+    }
+    // Start near the answer by proportion, then step back until it fits.
+    let total: usize = runs.iter().map(|r| r.text.chars().count()).sum();
+    let mut keep = (total as f64 * (max / width).clamp(0.0, 1.0)) as usize;
+    loop {
+        let mut left = keep;
+        let mut out: Vec<TextRun> = Vec::new();
+        for r in runs.iter() {
+            let n = r.text.chars().count();
+            let mut r = r.clone();
+            if n >= left {
+                r.text = r.text.chars().take(left).collect::<String>() + "\u{2026}";
+                out.push(r);
+                break;
+            }
+            left -= n;
+            out.push(r);
+        }
+        if keep == 0 || runs_width(metrics, &out) <= max {
+            *runs = out;
+            return;
+        }
+        keep -= 1;
+    }
+}
+
 /// Height of a label line including room for a superscript.
 fn runs_height(metrics: &dyn TextMetrics, runs: &[TextRun]) -> f64 {
     let base = runs
@@ -1702,11 +1734,43 @@ impl<'a> Ctx<'a> {
             return;
         }
         // Origin sizes the legend box by its font: one 22 pt line is about 25 pt high.
-        let (pad, sample_w, gap) = (0.25 * size, 2.0 * size, 0.3 * size);
+        // A stored sample length scales the usual 2 font sizes; a stored line width scales the
+        // plots' lines, drawn with square ends that Origin counts in the sample's length
+        // (`24688792__TGA_DTG_with_KOH.opju` Graph13: 0.2 and 5, `opju.md` "Legend samples").
+        let factor = |f: f64| if f > 0.0 { f } else { 1.0 };
+        let thick = factor(l.sample_width);
+        let ends = if l.sample_width > 0.0 {
+            layer
+                .plots
+                .iter()
+                .map(|p| effective_line_width(&p.style) * thick)
+                .fold(0.0, f64::max)
+        } else {
+            0.0
+        };
+        // The gap from sample to text is about half the font size in Origin's thumbnails, the
+        // space after `\l(n)` included (`22106814` Graph24: 3 to 4 px of 5.79 pt at 30 pt;
+        // `15300633` Graph10: 2 to 3 px of 3.86 pt at 20 pt). 0.3 let the line touch the
+        // first letter.
+        let (pad, sample_w, gap) = (
+            0.25 * size,
+            2.0 * size * factor(l.sample_length) + ends,
+            0.5 * size,
+        );
         let between = 0.6 * size;
         let row_h = size * 1.2;
         let any_sample = entries.iter().flatten().any(|(s, _)| s.is_some());
         let text_x = if any_sample { sample_w + gap } else { 0.0 };
+        // A single text longer than the room from the legend's left edge to the page's right
+        // edge is cut with an ellipsis, so the legend stays on the page.
+        if let Some(p) = frame_point(frame, l) {
+            let room = self.page.0 - p.x - 2.0 * pad - text_x - 2.0;
+            if room > 4.0 * size && p.x >= 0.0 {
+                for row in entries.iter_mut().filter(|r| r.len() == 1) {
+                    fit_runs(self.metrics, &mut row[0].1, room);
+                }
+            }
+        }
         let metrics = self.metrics;
         let seg_w = |s: &Option<Sample>, r: &[TextRun]| {
             runs_width(metrics, r) + if s.is_some() { text_x } else { 0.0 }
@@ -1790,9 +1854,18 @@ impl<'a> Ctx<'a> {
                 let fill = own.and_then(|s| s.fill).or(plot.style.fill);
                 match plot.kind {
                     m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area => {
+                        let mut stroke = line_stroke(&plot.style);
+                        let half = if ends > 0.0 {
+                            stroke.width *= thick;
+                            stroke.cap = LineCap::Square;
+                            stroke.width / 2.0
+                        } else {
+                            0.0
+                        };
                         self.items.push(Item::Path {
-                            commands: line(pt(sx, cy), pt(sx + sample_w, cy)).to_vec(),
-                            stroke: Some(line_stroke(&plot.style)),
+                            commands: line(pt(sx + half, cy), pt(sx + sample_w - half, cy))
+                                .to_vec(),
+                            stroke: Some(stroke),
                             fill: None,
                         });
                     }
@@ -2170,6 +2243,20 @@ impl<'a> Ctx<'a> {
                 None => beside_labels,
             };
             let off = distance - side.shift;
+            // A title wider than the page, centred where it is, is cut with an ellipsis.
+            let mut runs = runs;
+            {
+                let c = side.at(map.length / 2.0, off);
+                let (at, page) = if side.horizontal {
+                    (c.x, self.page.0)
+                } else {
+                    (c.y, self.page.1)
+                };
+                if at.is_finite() && page.is_finite() {
+                    let room = 2.0 * at.min(page - at) - 4.0;
+                    fit_runs(self.metrics, &mut runs, room.max(0.0));
+                }
+            }
             // Titles face away from the frame: below the bottom axis, above the top one, and
             // read upwards beside the left and right ones.
             let item = Item::Text {

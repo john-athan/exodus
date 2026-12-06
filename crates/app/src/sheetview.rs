@@ -1085,6 +1085,16 @@ impl Viewer {
 
     /// Runs `ops` on the sheet as one undoable command labelled `label`; the graphs that plot
     /// from it are laid out again, and the status bar says what else the change touched.
+    /// Whether a column of numbers added to this sheet is numeric, as the file stores it
+    /// (Text & Numeric, so Mixed here, when the file has no numeric column to copy from).
+    pub fn new_column_numeric(&mut self, book_row: usize, sheet: usize) -> bool {
+        let names = match (self.window(book_row), self.worksheet(book_row, sheet)) {
+            (Some(Window::Workbook(b)), Some(ws)) => Some((b.name.clone(), ws.name.clone())),
+            _ => None,
+        };
+        names.is_none_or(|(b, s)| self.save.new_column_numeric(&b, &s))
+    }
+
     pub fn run_sheet(&mut self, book_row: usize, sheet: usize, ops: Vec<Op>, label: &str) -> bool {
         if ops.is_empty() {
             return false;
@@ -1372,6 +1382,7 @@ impl Viewer {
         };
         let taken = self.taken_names(t.book_row, t.sheet);
         let opju = self.opju();
+        let numeric = self.new_column_numeric(t.book_row, t.sheet);
         let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
             return false;
         };
@@ -1382,6 +1393,7 @@ impl Viewer {
             &block,
             &taken,
             opju,
+            numeric,
         ) {
             Ok(ops) => ops,
             Err(e) => {
@@ -1432,7 +1444,13 @@ impl Viewer {
                 } else {
                     cols.end
                 };
-                let ops = sheetedit::insert_columns(at, n, &self.taken_names(t.book_row, t.sheet));
+                let numeric = self.new_column_numeric(t.book_row, t.sheet);
+                let ops = sheetedit::insert_columns_of(
+                    at,
+                    n,
+                    &self.taken_names(t.book_row, t.sheet),
+                    numeric,
+                );
                 let label = if n == 1 {
                     "Insert column".to_string()
                 } else {
@@ -1846,7 +1864,13 @@ impl Viewer {
         if st.is_empty() {
             return;
         }
-        let kw = 84.0;
+        // The label column is as wide as its longest label, so the columns of numbers get the
+        // rest (a fixed 84 pt cut "0.8078..." with room to spare).
+        let kw = ["Missing", "SE of mean", "Minimum", "Maximum"]
+            .iter()
+            .map(|k| p.text_width(k, 12.0, false))
+            .fold(0.0_f64, f64::max)
+            + 8.0;
         let cw = (w - kw) / st.len() as f64;
         if st.len() > 1 || all > 1 {
             for (i, (name, _)) in st.iter().enumerate() {
@@ -1889,7 +1913,14 @@ impl Viewer {
                 let right = x + kw + (i + 1) as f64 * cw;
                 match get(s) {
                     Some(v) => {
-                        let shown = numfmt::value(v);
+                        // Fewer significant digits rather than an ellipsis; the tooltip has all.
+                        let mut shown = numfmt::value(v);
+                        for digits in (3..=9).rev() {
+                            if p.width(&mono(&shown, 12.0, th.text)) <= cw - 6.0 {
+                                break;
+                            }
+                            shown = numfmt::sig(v, digits);
+                        }
                         let run = p.fit_run(mono(&shown, 12.0, th.text), cw - 6.0);
                         let tw = p.width(&run);
                         p.runs(right, *y, vec![run], HAlign::Right);

@@ -1,0 +1,23 @@
+# file: corpus:18349687__DSC.opj
+# Q5: a numeric column added after a Text & Numeric one is written as a numeric column (its
+# records copied from a numeric column of the file) and reads back numeric.
+size 2600 1400
+open corpus:18349687__DSC.opj
+click tree:ExpDatKoBo450
+click pane:3,0.5,0.9
+rclick head:2
+click "menu:Insert Column Right"
+click cell:0,3
+type 5\r
+type 6\r
+filesave
+expect flash: Saved 18349687__DSC.opj
+verify
+expect 0 differences
+reopen
+click tree:ExpDatKoBo450
+col 6 0 3 2
+expect D [Y] row 0: Number(5e0
+expectnot Mixed Number(5e0
+verify
+expect 0 differences

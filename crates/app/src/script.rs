@@ -6,7 +6,8 @@
 //! pasteboard or another application. Every line is timed into `<outdir>/log.txt`; a handler
 //! or frame over 16 ms is marked `SLOW`.
 //!
-//! The file may be `synth:ROWSxCOLS` for a generated sheet of that size.
+//! The file may be `synth:ROWSxCOLS` for a generated sheet of that size. `$DIR` in a line is the
+//! output folder.
 //!
 //! Lines (one command each, `#` starts a comment, tokens may be "quoted"):
 //!
@@ -29,6 +30,10 @@
 //! | `repeat N` ... `end` | the lines between, N times |
 //! | `paintbench N` | paints N frames and logs mean and max |
 //! | `save PATH` | writes the worksheet edits through `ordinate_opj::ProjectEdit` to PATH (never under `~/Downloads`, never the file opened), reads it back and compares |
+//! | `open PATH`, `open corpus:NAME`, `reopen` | opens a file in the window (a corpus file as a copy in the output folder), or reads the document again |
+//! | `filesave`, `filesaveas`, `panel PATH [OPEN...]`, `button NAME`, `close` | File > Save and Save As on the document (never one under `~/Downloads`), the save panel's answer (with the files open elsewhere), a sheet button, a window close |
+//! | `verify [PATH]` | reads the document (or PATH) back and compares every worksheet cell, name, designation and label with the window, column kinds included |
+//! | `disk append\|readonly\|writable\|remove [PATH]` | changes the document's file (or PATH) behind the window's back |
 //! | `expect TEXT` | fails the line unless TEXT is in what was logged since the last `expect` or in the window's state now (quotes ignored) |
 //! | `expectnot TEXT` | fails the line if TEXT is in the window's state now |
 //!
@@ -101,6 +106,8 @@ fn unescape(s: &str) -> String {
     s.replace("\\t", "\t")
         .replace("\\n", "\n")
         .replace("\\r", "\r")
+        // Tokens lose their quotes; `\q` types one.
+        .replace("\\q", "\"")
 }
 
 fn mods_of(toks: &[String]) -> Modifiers {
@@ -552,6 +559,26 @@ impl Run {
                 let k = ((pts.len() as f64 * f) as usize).min(pts.len() - 1);
                 Some(pl.to_screen(pts[k].at))
             }
+            "strip" => {
+                let rs = self.v.strip_rects()?;
+                match arg {
+                    "create" => Some(mid(rs.create)),
+                    "cancel" => Some(mid(rs.cancel)),
+                    "preview" => Some(mid(rs.preview)),
+                    "outside" => Some(Point {
+                        x: rs.panel.x - 8.0,
+                        y: rs.panel.y + 8.0,
+                    }),
+                    k => rs.chips.get(k.parse::<usize>().ok()?).copied().map(mid),
+                }
+            }
+            "sheetbtn" => {
+                let g = self.v.sheet_geom()?;
+                g.buttons
+                    .iter()
+                    .find(|(b, _)| format!("{b:?}") == arg)
+                    .map(|(_, r)| mid(*r))
+            }
             "badge" => {
                 let p: usize = arg.parse().ok()?;
                 let views = self.v.pane_views();
@@ -644,6 +671,51 @@ impl Run {
                 let _ = writeln!(s, "  {what}: {x}");
             }
         }
+        if let Some(g) = self.v.sheet_geom() {
+            let text: Vec<&str> = g.lines.iter().map(|l| l.0.as_str()).collect();
+            let b: Vec<String> = g.buttons.iter().map(|(b, _)| format!("{b:?}")).collect();
+            let _ = writeln!(s, "  save sheet: {} [{}]", text.join(" "), b.join(","));
+        }
+        if let Some(f) = &self.v.set_values {
+            let check = self
+                .v
+                .worksheet(f.book_row, f.sheet)
+                .map(|ws| crate::valuesview::Check::of(ws, &f.fields[0].text));
+            let _ = writeln!(
+                s,
+                "  set values: {:?} rows {:?}..{:?} check {:?} refusal {:?}",
+                f.fields[0].text.chars().take(80).collect::<String>(),
+                f.fields[1].text,
+                f.fields[2].text,
+                check,
+                f.refusal
+            );
+        }
+        if let Some(st) = &self.v.newgraph.strip {
+            let _ = writeln!(
+                s,
+                "  strip: {:?} {} name {} scene {}",
+                st.kind,
+                st.summary,
+                st.graph.name,
+                match &st.scene {
+                    Ok(_) => "ok".to_string(),
+                    Err(e) => format!("error {e}"),
+                }
+            );
+        }
+        if !self.v.newgraph.created.is_empty() {
+            let _ = writeln!(s, "  made here: {:?}", self.v.newgraph.created);
+        }
+        if self.v.save.doc.is_some() {
+            let _ = writeln!(
+                s,
+                "  document: {} edited {} asks {}",
+                self.v.file,
+                self.v.edited(),
+                self.v.needs_asking()
+            );
+        }
         if let Some(r) = &self.v.refusal {
             let _ = writeln!(s, "  refusal: {}", r.text);
         }
@@ -730,6 +802,10 @@ impl Run {
                 let on = rest.first().is_some_and(|s| s == "on");
                 self.v.motion.off = !on;
                 self.v.motion.fixed = on.then_some(self.clock_ms / 1000.0);
+            }
+            "reduce" => {
+                let on = rest.first().is_some_and(|s| s == "on");
+                self.handle(Event::ReduceMotionChanged(on));
             }
             "wait" => {
                 let ms: f64 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -840,9 +916,17 @@ impl Run {
             "type" => {
                 let s = unescape(&rest.join(" "));
                 for c in s.chars() {
-                    let k = key_code(&c.to_ascii_lowercase().to_string()).map_or(18, |x| x.0);
+                    // Return and Tab in typed text are their keys, not a digit's.
+                    let (k, text) = match c {
+                        '\r' | '\n' => (36, "\r".to_string()),
+                        '\t' => (48, "\t".to_string()),
+                        _ => (
+                            key_code(&c.to_ascii_lowercase().to_string()).map_or(18, |x| x.0),
+                            c.to_string(),
+                        ),
+                    };
                     self.handle(Event::KeyDown {
-                        text: c.to_string(),
+                        text,
                         key: k,
                         mods: Modifiers::default(),
                         repeat: false,
@@ -1014,9 +1098,233 @@ impl Run {
                     r.unwrap_or_else(|e| format!("ERROR {e}"))
                 ));
             }
+            "open" | "reopen" => {
+                let path = match (cmd, rest.first()) {
+                    // A corpus file is copied into the output folder and the copy opened: the
+                    // corpus is only read.
+                    ("open", Some(p)) if p.starts_with("corpus:") => {
+                        let name = &p["corpus:".len()..];
+                        let src = corpus_dir().ok_or("no corpus")?.join(name);
+                        let base = Path::new(name).file_name().ok_or("corpus:NAME")?;
+                        let dst = self.dir.join(base);
+                        std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+                        dst.to_string_lossy().into_owned()
+                    }
+                    ("open", Some(p)) => p.clone(),
+                    _ => self
+                        .v
+                        .save
+                        .doc
+                        .as_ref()
+                        .map(|d| d.path.to_string_lossy().into_owned())
+                        .ok_or("reopen: no document")?,
+                };
+                let path = writable(&path)?;
+                let t0 = Instant::now();
+                let mut v = Viewer::open_with_layout(&path.to_string_lossy())?;
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                v.preview = true;
+                v.motion.off = self.v.motion.off;
+                v.motion.fixed = self.v.motion.fixed;
+                v.mode = self.v.mode;
+                v.system_dark = self.v.system_dark;
+                let size = self.v.size;
+                self.v = v;
+                self.file = path.to_string_lossy().into_owned();
+                self.handle(Event::Resize(size));
+                self.note(&format!("  {cmd} {}: {ms:.0} ms", path.display()));
+            }
+            "filesave" | "filesaveas" => {
+                self.document_guard()?;
+                let a = if cmd == "filesave" {
+                    Action::Save
+                } else {
+                    Action::SaveAs
+                };
+                let st = self.v.menu_state(a);
+                let t0 = Instant::now();
+                self.v.perform(a, None);
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                self.note(&format!("  menu {a:?} ({st:?}) took {ms:.1} ms"));
+                self.requests();
+            }
+            "panel" => {
+                let chosen = match rest.first().map(String::as_str) {
+                    None | Some("cancel") => None,
+                    Some(p) => Some(writable(p)?),
+                };
+                let open: Vec<std::path::PathBuf> =
+                    rest.iter().skip(1).map(std::path::PathBuf::from).collect();
+                self.v.panel_done(chosen, &open);
+                self.requests();
+            }
+            "close" => {
+                let ok = self.v.request_close();
+                self.note(&format!("  close: {}", if ok { "closes" } else { "asks" }));
+                self.requests();
+            }
+            "button" => {
+                let name = rest.join(" ");
+                let g = self.v.sheet_geom().ok_or("no sheet open")?;
+                let (_, r) = g
+                    .buttons
+                    .iter()
+                    .find(|(b, _)| format!("{b:?}") == name)
+                    .copied()
+                    .ok_or_else(|| format!("no button {name}"))?;
+                self.mouse(mid(r), Modifiers::default(), 1, false);
+                self.requests();
+            }
+            "requests" => self.requests(),
+            "disk" => {
+                let what = rest
+                    .first()
+                    .ok_or("disk append|readonly|writable|remove [PATH]")?;
+                let p = match rest.get(1) {
+                    Some(other) => writable(other)?,
+                    None => {
+                        let d = self
+                            .v
+                            .save
+                            .doc
+                            .as_ref()
+                            .map(|d| d.path.clone())
+                            .ok_or("no document")?;
+                        writable(&d.to_string_lossy())?
+                    }
+                };
+                let r = match what.as_str() {
+                    "append" => std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&p)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, b"x")),
+                    "readonly" | "writable" => std::fs::metadata(&p).and_then(|m| {
+                        let mut perm = m.permissions();
+                        perm.set_readonly(what == "readonly");
+                        std::fs::set_permissions(&p, perm)
+                    }),
+                    "remove" => std::fs::remove_file(&p),
+                    _ => return Err(format!("disk {what}?")),
+                };
+                r.map_err(|e| format!("{}: {e}", p.display()))?;
+                self.note(&format!("  disk {what} {}", p.display()));
+            }
+            "verify" => {
+                let p = match rest.first() {
+                    Some(p) => std::path::PathBuf::from(p),
+                    None => self
+                        .v
+                        .save
+                        .doc
+                        .as_ref()
+                        .map(|d| d.path.clone())
+                        .ok_or("no document")?,
+                };
+                let r = self.verify(&p)?;
+                self.note(&r);
+            }
             _ => return Err(format!("unknown command {cmd}")),
         }
         Ok(())
+    }
+
+    /// Reads `p` with our reader and compares every worksheet cell, name, designation and
+    /// label with what the window holds.
+    fn verify(&self, p: &Path) -> Result<String, String> {
+        let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let dec = ordinate_opj::read_project(&bytes).map_err(|e| e.to_string())?;
+        let mut ours = Vec::new();
+        collect_books(&self.v.project.root, &mut ours);
+        let mut theirs = Vec::new();
+        collect_books(&dec.project.root, &mut theirs);
+        let mut diffs = Vec::new();
+        let mut cells = 0usize;
+        if ours.len() != theirs.len() {
+            diffs.push(format!("{} books, file {}", ours.len(), theirs.len()));
+        }
+        for (wb, fb) in ours.iter().zip(&theirs) {
+            if wb.sheets.len() != fb.sheets.len() {
+                diffs.push(format!(
+                    "{} has {} sheets, file {}",
+                    wb.name,
+                    wb.sheets.len(),
+                    fb.sheets.len()
+                ));
+            }
+            for (sh, fs) in wb.sheets.iter().zip(&fb.sheets) {
+                if sh.columns.len() != fs.columns.len() {
+                    diffs.push(format!(
+                        "{}!{} has {} columns, file {}",
+                        wb.name,
+                        sh.name,
+                        sh.columns.len(),
+                        fs.columns.len()
+                    ));
+                }
+                for (c, x) in sh.columns.iter().zip(&fs.columns) {
+                    cells += match &c.data {
+                        ColumnData::Numeric(v) => v.len(),
+                        ColumnData::Text(v) => v.len(),
+                        ColumnData::Mixed(v) => v.len(),
+                    };
+                    if c.name != x.name {
+                        diffs.push(format!("{}!{} named {} in file", wb.name, c.name, x.name));
+                    }
+                    if !same_data(&c.data, &x.data) {
+                        diffs.push(format!(
+                            "{}!{}: {}",
+                            wb.name,
+                            c.name,
+                            first_diff(&c.data, &x.data)
+                        ));
+                    }
+                    if (c.designation, &c.long_name, &c.units, &c.comments)
+                        != (x.designation, &x.long_name, &x.units, &x.comments)
+                    {
+                        diffs.push(format!(
+                            "{}!{} labels: window {:?} {:?} {:?} {:?}, file {:?} {:?} {:?} {:?}",
+                            wb.name,
+                            c.name,
+                            c.designation,
+                            c.long_name,
+                            c.units,
+                            c.comments,
+                            x.designation,
+                            x.long_name,
+                            x.units,
+                            x.comments
+                        ));
+                    }
+                }
+            }
+        }
+        let shown: Vec<String> = diffs.iter().take(12).cloned().collect();
+        Ok(format!(
+            "  verify {}: {} cells, {} differences [{}]",
+            p.display(),
+            cells,
+            diffs.len(),
+            shown.join("; ")
+        ))
+    }
+
+    /// Logs and drops what the window asked of the platform.
+    fn requests(&mut self) {
+        let r = std::mem::take(&mut self.v.save.requests);
+        if !r.is_empty() {
+            self.note(&format!("  requests: {r:?}"));
+        }
+    }
+
+    /// Save and Save As only write a document opened with `open` (a scratch copy).
+    fn document_guard(&self) -> Result<(), String> {
+        let p = self
+            .v
+            .save
+            .doc
+            .as_ref()
+            .ok_or("no document: use open PATH")?;
+        writable(&p.path.to_string_lossy()).map(|_| ())
     }
 
     /// Writes the worksheet edits of the window into a copy of the file at `path` through
@@ -1154,6 +1462,39 @@ impl Run {
     }
 }
 
+/// `path` made absolute (through its folder when it does not exist yet); refused under
+/// ~/Downloads and when it names the private project.
+fn writable(path: &str) -> Result<std::path::PathBuf, String> {
+    let p = Path::new(path);
+    let full = match p.canonicalize() {
+        Ok(c) => c,
+        Err(_) => {
+            let parent = p
+                .parent()
+                .filter(|x| !x.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            parent
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", parent.display()))?
+                .join(p.file_name().ok_or("no file name")?)
+        }
+    };
+    if let Some(home) = std::env::var_os("HOME") {
+        let dl = Path::new(&home).join("Downloads");
+        let dl = dl.canonicalize().unwrap_or(dl);
+        if full.starts_with(&dl) {
+            return Err("refusing a path under ~/Downloads".into());
+        }
+    }
+    if let Ok(private) = std::env::var("ORDINATE_PRIVATE_OPJU")
+        && !private.is_empty()
+        && full.file_name() == Path::new(&private).file_name()
+    {
+        return Err("refusing the private project".into());
+    }
+    Ok(full)
+}
+
 /// Bit-for-bit equality of column data (NaN and -0.0 included).
 fn same_data(a: &ColumnData, b: &ColumnData) -> bool {
     match (a, b) {
@@ -1207,6 +1548,17 @@ fn collect_books<'a>(f: &'a ordinate_model::Folder, out: &mut Vec<&'a ordinate_m
 }
 
 /// Runs `script` on `file` with output in `dir`; the number of lines that failed.
+/// The corpus of real Origin files: `ORDINATE_CORPUS`, else `~/Downloads/opju-corpus`. Only
+/// ever read.
+fn corpus_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("ORDINATE_CORPUS")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join("Downloads/opju-corpus"))
+        })
+}
+
 fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
     if let Ok(private) = std::env::var("ORDINATE_PRIVATE_OPJU")
         && !private.is_empty()
@@ -1248,6 +1600,8 @@ fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
     run.v.paint();
     let first = t1.elapsed().as_secs_f64() * 1e3;
     run.note(&format!("first frame built in {first:.1} ms"));
+    // `$DIR` is the output folder (for the files a script saves).
+    let text = text.replace("$DIR", &dir.to_string_lossy());
     let lines: Vec<Vec<String>> = text
         .lines()
         .map(|l| l.split_once('#').map_or(l, |(a, _)| a))
@@ -1343,12 +1697,7 @@ mod tests {
             return Some(spec.to_string());
         }
         let name = spec.strip_prefix("corpus:").expect("synth: or corpus:");
-        let dir = std::env::var_os("ORDINATE_CORPUS")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
-            })?;
-        let path = dir.join(name);
+        let path = corpus_dir()?.join(name);
         path.exists().then(|| path.to_string_lossy().into_owned())
     }
 

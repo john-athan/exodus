@@ -61,7 +61,11 @@ both formats:
 | numbers only (`.opj` doubles, `.opju` numbers blob) | none: the layout cannot hold one | the double |
 | texts only | an empty text | none: the layout cannot hold one |
 
-The model reads them as `Cell::Empty` (or an empty text) and `Cell::Number(MISSING)`. A column
+The model reads them as `Cell::Empty` and `Cell::Number(MISSING)`, in both formats: the `.opj`
+reader turns an empty text of a text and numeric cell into `Cell::Empty` as the `.opju` reader
+does with an empty item (until QA round two it gave `Cell::Text("")`, so a saved empty cell came
+back as an empty text). An empty text in a mixed column is not a cell Origin stores: the writer
+stores it as the empty cell, and the model after the edit holds the empty cell. A column
 of numbers only (`ColumnData::Numeric`) has no empty cell, so there the missing value stands for
 both; a column of texts only (`ColumnData::Text`) has no missing value, so there the empty text
 stands for both.
@@ -70,12 +74,35 @@ stands for both.
 |---|---|
 | A new cell is stored as what the edit set: an empty cell as Origin's empty cell, the missing value as the missing value; only a layout that cannot hold one stores the other | the file then says what the window said |
 | A kept cell keeps its stored form only if that form is the cell the edit sets; a missing value never stays an empty cell, nor the reverse | QA found both (`20181598__I-V.opju` Book2 B row 101, `7393845__Fig.4b.opj` pre1h row 2) after rows moved |
-| Verification compares them strictly: in a mixed column an empty cell and the missing value are different cells, and any mismatch refuses the save | the read back is the proof, so it must not be more forgiving than the window |
+| Verification compares them strictly: in a mixed column an empty cell, an empty text and the missing value are three different cells, and any mismatch refuses the save (the writer's `same_cell`, the app's `save::same_data`) | the read back is the proof, so it must not be more forgiving than the window |
 | Rows inserted into a text and numeric column are empty cells | that is what an inserted row is in Origin |
 
-Proof: `tests/write.rs` `empty_cells_and_missing_values_stay_apart` and
-`inserted_rows_are_empty_cells` on the two QA files (both fail on the writer before this rule),
-and proof b below, whose check compares cells by the same rule.
+Proof: `tests/write.rs` `empty_cells_and_missing_values_stay_apart`,
+`inserted_rows_are_empty_cells` and `empty_cells_read_back_as_empty_cells` on the two QA files
+(each fails on the `.opj` reader before this rule), the app scripts `q1-empty-cells-opj` and
+`q1-empty-cells-opju`, and proof b below, whose check compares cells by the same rule.
+
+## A new column's layout
+
+`add_column` places the new column after the sheet's last column and takes its records (dataset
+header, column header) from a column stored the way its data is: for numbers only, the sheet's
+last numeric column (`.opj` doubles, `.opju` numbers blob), else the file's first; for text and
+numeric cells, a text and numeric one the same way; otherwise the sheet's last column. The
+dataset name still comes from the sheet's last column. Origin's own default for a new column is
+Text & Numeric, and most corpus files hold no numeric worksheet column at all (`1482093__R0-2.opj`,
+`20181598__I-V.opju`): there a new numeric column is written as Text & Numeric, its cells the same,
+and the `.opj` reader gives it back as a mixed column of numbers. No numeric header is made up
+from a text and numeric one: which of the fields that differ (data type at `0x16`, `0x18..0x1A`,
+value size at `0x3D`; byte `0x1E` and the type copy at `0x24` of the column header) Origin checks
+is not known. Proof: `tests/write.rs` `a_new_column_is_stored_as_its_kind` (layouts read back in
+both formats, before QA round two the numeric column took the text and numeric layout) and the
+app scripts `q5-new-column-opj` and `q5-new-column-opju`.
+
+The app asks the writer first (`ProjectEdit::new_column_stores_numbers`, the same template
+choice): where the file will store a new column as Text & Numeric, Insert Column and a paste past
+the last column create it mixed in the window too, so window and file agree after Save. Proof:
+`a_new_column_stores_numbers_only_where_a_numeric_column_is_there` and the script
+`q14-new-column-mixed-opj`.
 
 ## The proofs
 
@@ -153,9 +180,10 @@ as the file holds it and turns the net difference into `ProjectEdit` calls:
 | A column gone | `delete_column`, last dataset first, retried while one more goes |
 | A column moved, or added before a kept one | refused: no edit for it |
 
-Cells compare bit for bit; an empty cell, an empty text and Origin's missing value all hold no
-value and compare equal (the writer itself keeps the empty cell and the missing value apart:
-see "Empty cells and missing values"). Books are matched by name and by which of that name
+Cells compare bit for bit; in a Text & Numeric column an empty cell, an empty text and Origin's
+missing value are three different cells. Only where one side is a column of numbers only (or
+texts only), whose layout cannot tell them apart, do they compare equal (see "Empty cells and
+missing values"). Books are matched by name and by which of that name
 they are: a file can hold a book of loose datasets and a worksheet of one name. The writer names
 a sheet by book and sheet name only, so a change to a sheet whose pair the file holds twice is
 refused (10715905__Fig2b.opju: a row deleted in the loose /Book1 reached /Folder1/Book1). Books
@@ -167,10 +195,10 @@ the window sheet by sheet; a sheet that differs is refused like any other change
 | Rule | Why |
 |---|---|
 | Any refused change: nothing is written, a sheet lists each change and its reason | a file half saved is a file silently changed |
-| A copy without the refused changes only on request, and it leaves out each sheet with a refusal whole | rows refused in one column but written in the next would shift against each other |
+| A copy without the refused changes only on request, and it leaves out each sheet with a refusal whole. Its message counts what the sheet counted, the changes that cannot be written, and names the sheets kept as the file has them (`q9-copy-without-count`) | rows refused in one column but written in the next would shift against each other; one count keeps one meaning |
 | The copy never replaces the document's file; the window keeps its file and its changes | the copy is the person's choice, not the document |
 | The file on disk must still be the bytes read; otherwise nothing is written | another program's version is never overwritten |
-| Before the file is first overwritten, and only when no backup exists: `<file>.ordinate-backup`, written after the new bytes are verified; never replaced. To keep a newer state, delete the backup and the next save makes a new one | the backup is the file as it came, not ordinate's own earlier output |
+| Before the file is first overwritten, and only when no backup exists: `<file>.ordinate-backup`, written after the new bytes are verified; never replaced. To keep a newer state, delete the backup and the next save makes a new one. The save's own message names it and goes with the next action (`q12-backup-note`) | the backup is the file as it came, not ordinate's own earlier output |
 | A read-only file is not replaced | renaming over it would bypass its permissions; a replaced file keeps its permissions |
 | No net change: nothing is written, no backup | opening and saving never rewrites a file |
 | Save As writes the document's own extension (`x.opj` chosen for an `.opju` becomes `x.opj.opju`) | no conversion between formats |

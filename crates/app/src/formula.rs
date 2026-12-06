@@ -17,9 +17,10 @@ use ordinate_expr::{ColumnFormula, ColumnRef, Columns, Error};
 use ordinate_model::{Cell, ColumnData, MISSING, Worksheet, is_missing};
 use std::ops::Range;
 
-/// Most rows a formula writes at once (a typo of an extra zero is caught here, not by the
-/// machine running out of memory).
-pub const MAX_ROWS: usize = 10_000_000;
+/// Most rows a formula writes at once: the one limit of the reader and writer
+/// ([`ordinate_opj::blob::MAX_ROWS`]), so a typo of an extra zero is caught here with the same
+/// number the editor names.
+pub const MAX_ROWS: usize = ordinate_opj::blob::MAX_ROWS as usize;
 
 /// What is wrong with a formula's text and which part of it to underline.
 #[derive(Clone, Debug, PartialEq, Eq)]

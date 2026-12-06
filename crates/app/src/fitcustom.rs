@@ -13,7 +13,6 @@ use crate::fitmodel::{ModelKind, Unit};
 use crate::fitting::{FitRecord, Spec, Target};
 use crate::fitview::{UiTarget, param_label};
 use crate::formula::Diag;
-use crate::interact::note_lines;
 use crate::layout::{self, FitCard, NOTE_LINE};
 use crate::numfmt;
 use crate::paint::{Painter, mono, sans};
@@ -165,7 +164,7 @@ impl Viewer {
     pub fn formula_note_lines(&self, t: &UiTarget, w: f64) -> usize {
         self.formula_note(t)
             .line()
-            .map_or(0, |(s, _)| note_lines(s, w).len())
+            .map_or(0, |(s, _)| self.note_lines(s, w).len())
     }
 
     /// The start value shown for parameter `k` before there is a result.
@@ -397,7 +396,7 @@ impl Viewer {
         }
         if let (Some(nr), Some((line, warn))) = (card.formula_note, note.line()) {
             let col = if warn { th.warn } else { th.muted };
-            for (i, l) in note_lines(line, f.width).iter().enumerate() {
+            for (i, l) in self.note_lines(line, f.width).iter().enumerate() {
                 p.text(
                     nr.x,
                     nr.y + 8.0 + i as f64 * NOTE_LINE,

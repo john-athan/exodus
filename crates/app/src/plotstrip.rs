@@ -65,12 +65,26 @@ pub struct NewGraphs {
     pub last_kind: Option<PlotKind>,
 }
 
-struct StripRects {
-    panel: Rect,
-    chips: Vec<Rect>,
-    preview: Rect,
-    create: Rect,
-    cancel: Rect,
+pub(crate) struct StripRects {
+    pub(crate) panel: Rect,
+    pub(crate) chips: Vec<Rect>,
+    pub(crate) preview: Rect,
+    pub(crate) create: Rect,
+    pub(crate) cancel: Rect,
+}
+
+/// Whether the first `rows` cells hold a number (stops at the first one).
+fn has_number(data: &ordinate_model::ColumnData, rows: usize) -> bool {
+    use ordinate_model::{Cell, ColumnData, is_missing};
+    let num = |x: f64| !(is_missing(x) || x.is_nan());
+    match data {
+        ColumnData::Numeric(v) => v.iter().take(rows).any(|&x| num(x)),
+        ColumnData::Mixed(v) => v
+            .iter()
+            .take(rows)
+            .any(|c| matches!(c, Cell::Number(x) if num(*x))),
+        ColumnData::Text(_) => false,
+    }
 }
 
 fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
@@ -200,16 +214,30 @@ impl Viewer {
         let Some(ws) = self.worksheet(book_row, sheet) else {
             return;
         };
-        let plan = match newgraph::plan(&ws.columns, cols) {
+        let mut plan = match newgraph::plan(&ws.columns, cols) {
             Ok(p) => p,
             Err(e) => {
                 self.sheet_warning = Some(format!("Plot: {e}"));
                 return;
             }
         };
+        // A Y column without one number plots nothing: say so rather than show an empty page.
+        for c in &plan.curves {
+            let Some(col) = ws.columns.get(c.y) else {
+                continue;
+            };
+            if !has_number(&col.data, ext.rows) {
+                plan.notes.push(format!(
+                    "{} has no numbers (all cells are empty), so its plot is empty",
+                    col.name
+                ));
+            }
+        }
         let summary = summary(&ws.columns, &plan);
         let sheet_name = ws.name.clone();
         let book = self.book_name(book_row);
+        self.strip_cache.clear();
+        self.strip_shown = None;
         let kind = self.newgraph.last_kind.unwrap_or(PlotKind::Line);
         self.newgraph.strip = Some(Strip {
             book_row,
@@ -226,6 +254,29 @@ impl Viewer {
 
     /// Builds the strip's graph for its type and lays it out with the real data.
     fn strip_relayout(&mut self) {
+        let Some(s) = self.newgraph.strip.as_ref() else {
+            return;
+        };
+        // A type laid out before in this session (the selection and the data cannot change
+        // under an open strip) comes back as it was, moved rather than copied: paging through
+        // the types costs a layout only the first time.
+        let kind = s.kind;
+        if let Some(old) = self.strip_shown.filter(|&o| o != kind)
+            && let Some(s) = self.newgraph.strip.as_mut()
+        {
+            let g = std::mem::take(&mut s.graph);
+            let sc = std::mem::replace(&mut s.scene, Err(String::new()));
+            self.strip_cache.push((old, g, sc));
+        }
+        self.strip_shown = Some(kind);
+        if let Some(i) = self.strip_cache.iter().position(|(k, _, _)| *k == kind) {
+            let (_, graph, scene) = self.strip_cache.swap_remove(i);
+            if let Some(s) = self.newgraph.strip.as_mut() {
+                s.graph = graph;
+                s.scene = scene;
+            }
+            return;
+        }
         let Some(s) = self.newgraph.strip.as_ref() else {
             return;
         };
@@ -307,7 +358,7 @@ impl Viewer {
         true
     }
 
-    fn strip_rects(&self) -> Option<StripRects> {
+    pub(crate) fn strip_rects(&self) -> Option<StripRects> {
         let s = self.newgraph.strip.as_ref()?;
         let c = self.chrome().center;
         let w = (c.width - 48.0).clamp(240.0, 760.0);
@@ -476,7 +527,14 @@ impl Viewer {
                 }
             }
             if change.folder == self.folder {
-                let f = self.ws.focus;
+                // The pane Create split, also on Redo: undoing closed the new pane and moved
+                // the focus, and splitting another pane would break a maximized layout.
+                let f = match self.new_graph_from.get(&change.graph.name) {
+                    Some(&p) if self.ws.panes.contains_key(&p) => p,
+                    _ => self.ws.focus,
+                };
+                self.new_graph_from.insert(change.graph.name.clone(), f);
+                self.ws.focus = f;
                 self.ws.split(f, Edge::Right, row);
                 let (center, f) = (self.chrome().center, self.ws.focus);
                 self.ws.reveal(center, f);
@@ -484,6 +542,12 @@ impl Viewer {
             }
         } else {
             self.newgraph.created.retain(|n| *n != name);
+            // The focus goes back to the pane the graph was split from.
+            if let Some(&p) = self.new_graph_from.get(&name)
+                && self.ws.panes.contains_key(&p)
+            {
+                self.ws.focus = p;
+            }
         }
     }
 

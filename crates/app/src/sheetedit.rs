@@ -532,18 +532,32 @@ pub fn next_name(taken: &BTreeSet<String>) -> String {
         .unwrap_or_default()
 }
 
-/// A new, empty numeric Y column.
-pub fn new_column(name: String) -> Column {
+/// A new, empty Y column: numeric, or Text & Numeric (Origin's default for a new column) when
+/// the file has no numeric worksheet column to copy a header from and the writer can only
+/// store the new one that way.
+pub fn new_column_of(name: String, numeric: bool) -> Column {
     Column {
         name,
         designation: Designation::Y,
-        data: ColumnData::Numeric(Vec::new()),
+        data: if numeric {
+            ColumnData::Numeric(Vec::new())
+        } else {
+            ColumnData::Mixed(Vec::new())
+        },
         ..Column::default()
     }
 }
 
-/// Inserts `n` new columns before column `at`, named from `taken` on.
+/// Inserts `n` new numeric columns before column `at`, named from `taken` on (the tests; the
+/// menu asks [`insert_columns_of`]).
+#[cfg(test)]
 pub fn insert_columns(at: usize, n: usize, taken: &BTreeSet<String>) -> Vec<Op> {
+    insert_columns_of(at, n, taken, true)
+}
+
+/// [`insert_columns`] with the kind of the new columns: `numeric` as
+/// `Viewer::new_column_numeric` answers.
+pub fn insert_columns_of(at: usize, n: usize, taken: &BTreeSet<String>, numeric: bool) -> Vec<Op> {
     let mut taken = taken.clone();
     (0..n)
         .map(|k| {
@@ -551,7 +565,7 @@ pub fn insert_columns(at: usize, n: usize, taken: &BTreeSet<String>) -> Vec<Op> 
             taken.insert(name.clone());
             Op::InsertColumn {
                 at: at + k,
-                column: new_column(name),
+                column: new_column_of(name, numeric),
             }
         })
         .collect()
@@ -862,6 +876,7 @@ pub fn paste(
     block: &Tsv<'_>,
     taken: &BTreeSet<String>,
     opju: bool,
+    numeric: bool,
 ) -> Result<Vec<Op>, String> {
     let (h, width) = (block.height(), block.width());
     if h == 0 || width == 0 {
@@ -920,16 +935,16 @@ pub fn paste(
             added.push(name.clone());
             ops.push(Op::InsertColumn {
                 at: cols,
-                column: new_column(name),
+                column: new_column_of(name, numeric),
             });
             cols += 1;
         }
         let name = next_name(&taken);
         taken.insert(name.clone());
         added.push(name.clone());
-        let mut column = new_column(name);
+        let mut column = new_column_of(name, numeric);
         column.data = match built {
-            Built::Numbers(v) => {
+            Built::Numbers(v) if numeric => {
                 let mut d = vec![MISSING; top];
                 d.extend(v);
                 ColumnData::Numeric(d)
@@ -1235,7 +1250,7 @@ mod tests {
         // What Copy puts on the pasteboard for columns A and B.
         let text = "1\t0.30000000000000004\n2\t0.3333333333333333\n\t\n4\t\n";
         let mut pasted = ws.clone();
-        let ops = paste(&ws, 0, 0, &Tsv::parse(text), &taken, true).unwrap();
+        let ops = paste(&ws, 0, 0, &Tsv::parse(text), &taken, true, true).unwrap();
         apply(&mut pasted, &ops, true).unwrap();
         assert_eq!(nums(&pasted, 0), nums(&ws, 0));
         // B grows by two missing values (the pasted empty cells), its numbers unchanged.
@@ -1264,7 +1279,7 @@ mod tests {
         assert_eq!(out_of_range("0e-999"), None);
         let ws = sheet();
         let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
-        let e = paste(&ws, 0, 3, &Tsv::parse("1\n1e309\n"), &taken, true).unwrap_err();
+        let e = paste(&ws, 0, 3, &Tsv::parse("1\n1e309\n"), &taken, true, true).unwrap_err();
         assert!(e.contains("D[2]") && e.contains("largest"), "{e}");
     }
 
@@ -1282,15 +1297,15 @@ mod tests {
         let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
         // Past the rows the reader reads: refused before a cell is read.
         let max = ordinate_opj::blob::MAX_ROWS as usize;
-        let e = paste(&ws, max, 0, &Tsv::parse("1\n"), &taken, true).unwrap_err();
+        let e = paste(&ws, max, 0, &Tsv::parse("1\n"), &taken, true, true).unwrap_err();
         assert!(e.contains(&max.to_string()), "{e}");
-        assert!(paste(&ws, max - 1, 0, &Tsv::parse("1\n"), &taken, true).is_ok());
+        assert!(paste(&ws, max - 1, 0, &Tsv::parse("1\n"), &taken, true, true).is_ok());
         // Text an .opj cannot hold; an .opju holds it.
-        let e = paste(&ws, 0, 2, &Tsv::parse("\u{9577}\n"), &taken, false).unwrap_err();
+        let e = paste(&ws, 0, 2, &Tsv::parse("\u{9577}\n"), &taken, false, true).unwrap_err();
         assert!(e.contains("code page"), "{e}");
-        assert!(paste(&ws, 0, 2, &Tsv::parse("\u{9577}\n"), &taken, true).is_ok());
+        assert!(paste(&ws, 0, 2, &Tsv::parse("\u{9577}\n"), &taken, true, true).is_ok());
         // What a set of operations leaves as the sheet's height.
-        let ops = paste(&ws, 9, 0, &Tsv::parse("1\n2\n"), &taken, true).unwrap();
+        let ops = paste(&ws, 9, 0, &Tsv::parse("1\n2\n"), &taken, true, true).unwrap();
         assert_eq!(rows_after(&ws, &ops), 11);
         assert_eq!(rows_refusal(max), None);
         assert!(rows_refusal(max + 1).is_some());
@@ -1309,7 +1324,7 @@ mod tests {
                 if i == 99_999 { "x" } else { "" }
             ));
         }
-        let ops = paste(&ws, 0, 3, &Tsv::parse(&text), &taken, true).unwrap();
+        let ops = paste(&ws, 0, 3, &Tsv::parse(&text), &taken, true, true).unwrap();
         let mut out = ws.clone();
         apply(&mut out, &ops, true).unwrap();
         let ColumnData::Numeric(d) = &out.columns[3].data else {
@@ -1327,8 +1342,24 @@ mod tests {
         text.replace_range(0..1, "1,5");
         let mut bad = text.clone();
         bad.push_str("2,5\t\n");
-        let e = paste(&ws, 0, 3, &Tsv::parse(&bad), &taken, true).unwrap_err();
+        let e = paste(&ws, 0, 3, &Tsv::parse(&bad), &taken, true, true).unwrap_err();
         assert!(e.contains("D[1]"), "{e}");
+    }
+
+    #[test]
+    fn paste_past_the_last_column_follows_the_files_new_column_kind() {
+        let ws = sheet();
+        let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
+        let at = ws.columns.len();
+        for numeric in [true, false] {
+            let mut out = ws.clone();
+            let ops = paste(&ws, 0, at, &Tsv::parse("5\n6\n"), &taken, true, numeric).unwrap();
+            apply(&mut out, &ops, true).unwrap();
+            assert_eq!(
+                matches!(out.columns[at].data, ColumnData::Numeric(_)),
+                numeric
+            );
+        }
     }
 
     #[test]
@@ -1337,7 +1368,7 @@ mod tests {
         let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
         // Two columns starting at C: C is text and keeps "5" as text, D is added as numeric.
         let mut out = ws.clone();
-        let ops = paste(&ws, 3, 2, &Tsv::parse("5\t6\n7\t8\n"), &taken, true).unwrap();
+        let ops = paste(&ws, 3, 2, &Tsv::parse("5\t6\n7\t8\n"), &taken, true, true).unwrap();
         apply(&mut out, &ops, true).unwrap();
         assert_eq!(out.columns.len(), 4);
         assert_eq!(out.columns[3].name, "D");
@@ -1361,13 +1392,13 @@ mod tests {
         apply(&mut back, &ops, false).unwrap();
         assert_eq!(back, ws);
         // A German decimal is refused, naming the cell.
-        let e = paste(&ws, 0, 0, &Tsv::parse("1\n1,5\n"), &taken, true).unwrap_err();
+        let e = paste(&ws, 0, 0, &Tsv::parse("1\n1,5\n"), &taken, true, true).unwrap_err();
         assert!(e.contains("A[2]") && e.contains("1,5"), "{e}");
         // Text into a numeric column is refused; nothing is half done.
-        let e = paste(&ws, 0, 1, &Tsv::parse("2\nx\n"), &taken, true).unwrap_err();
+        let e = paste(&ws, 0, 1, &Tsv::parse("2\nx\n"), &taken, true, true).unwrap_err();
         assert!(e.contains("B[2]") && e.contains("holds numbers"), "{e}");
         // A new column with text becomes Text & Numeric.
-        let ops = paste(&ws, 0, 3, &Tsv::parse("1\nx\n"), &taken, true).unwrap();
+        let ops = paste(&ws, 0, 3, &Tsv::parse("1\nx\n"), &taken, true, true).unwrap();
         let mut out = ws.clone();
         apply(&mut out, &ops, true).unwrap();
         assert!(matches!(out.columns[3].data, ColumnData::Mixed(_)));

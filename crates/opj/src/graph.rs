@@ -11,8 +11,8 @@ use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnRef, Connect, Graph, Layer, Notation, Plot, PlotKind, PlotStyle, PointStyle,
-    Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
+    ColorScale, ColumnData, ColumnRef, Connect, Graph, Layer, Notation, Plot, PlotKind, PlotStyle,
+    PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -91,6 +91,67 @@ struct RawText {
     /// scale factor does not apply to it.
     on_page: bool,
     frame: Option<TextFrame>,
+    /// The text's id (header u32 0x67), which point labels name (see [`crate::graph_points`]).
+    uid: Option<u32>,
+    /// A legend's sample length and line width, relative (see [`legend_sample`]).
+    sample: (f64, f64),
+}
+
+/// A legend's sample length and line width from the `SYSTEM` node of its first extra record
+/// (`01 0b "SYSTEM" 03 00`, then entries `<varint tag> <u8 type>`: type 1 opens a node, type 2
+/// is an f64, tag 0 closes a node). Node 0x74 entry 0x98 is the length and node 0x76 entry
+/// 0x98 the line width, each in percent stored negative; `0` (not stored) means the usual.
+/// Proof: `24688792__TGA_DTG_with_KOH.opju` Graph13 stores -20 and -500, and its thumbnail
+/// draws samples about 6 px long and 3 px thick on a 200 px page of 927 pt (36 pt font: 0.2 of
+/// 72 pt plus the 15 pt line's caps); `15300633__Carbon_Trends_Paper_Data.opju` Graph10 stores
+/// -60 and -150 (7 px of a 200 px page of 772 pt at 20 pt: 0.6 of 40 pt); the 2 110 legends
+/// without the node and the 69 with -100 draw the usual 2 font sizes (`22106814` Graph24).
+pub(crate) fn legend_sample(extra: &[u8]) -> (f64, f64) {
+    const HEAD: &[u8] = b"\x01\x0bSYSTEM\x03\x00";
+    const MAX_DEPTH: usize = 16;
+    let (mut length, mut width) = (0.0, 0.0);
+    let Some(mut i) = extra.strip_prefix(HEAD).map(|_| HEAD.len()) else {
+        return (0.0, 0.0);
+    };
+    let mut stack: Vec<u32> = Vec::new();
+    while i < extra.len() {
+        let mut tag = 0u32;
+        let mut shift = 0;
+        loop {
+            let Some(&b) = extra.get(i) else {
+                return (length, width);
+            };
+            i += 1;
+            tag |= u32::from(b & 0x7f) << shift;
+            shift += 7;
+            if b & 0x80 == 0 || shift > 28 {
+                break;
+            }
+        }
+        if tag == 0 {
+            stack.pop();
+            continue;
+        }
+        match extra.get(i) {
+            Some(1) if stack.len() < MAX_DEPTH => stack.push(tag),
+            Some(2) => {
+                let Some(v) = extra.get(i + 1..i + 9) else {
+                    break;
+                };
+                let v = f64::from_le_bytes(v.try_into().unwrap_or([0; 8])).abs() / 100.0;
+                let ok = v.is_finite() && v > 0.0 && v <= 50.0;
+                match (stack.last(), tag) {
+                    (Some(0x74), 0x98) if ok => length = v,
+                    (Some(0x76), 0x98) if ok => width = v,
+                    _ => {}
+                }
+                i += 8;
+            }
+            _ => break,
+        }
+        i += 1;
+    }
+    (length, width)
 }
 
 /// The box of a text from its block 1: u16 0x28 the outline width times 500 (0 for none),
@@ -446,6 +507,9 @@ fn label_notation(params: &[Record], side: AxisSide) -> std::result::Result<Nota
         1 => Ok(Notation::Scientific),
         2 => Ok(Notation::Engineering),
         3 => Ok(Notation::DecimalThousands),
+        // `24104431__Agg-SSDPRollout_Fig7.opju` Graph3: "1.14E+9" to "4.50E+9" on x and
+        // "2.66E+9" to "5.56E+9" on y, 0x25 = 0xC0 and two fixed decimals.
+        4 => Ok(Notation::ScientificE),
         other => Err(other),
     }
 }
@@ -601,9 +665,12 @@ fn substitute_values(text: &str, vlines: &[(String, f64)]) -> (String, Vec<Strin
             Some((e, f)) => (e.trim(), f.trim()),
             None => (body.trim(), ""),
         };
-        let value = expr
-            .strip_suffix(".x")
-            .or_else(|| expr.strip_suffix(".X"))
+        // `.x1` and `.x2` are the line's two ends, the same x for a vertical line:
+        // `21372558__电荷分布Z-q.opju` Graph2 labels `$(vline.x1, x)` "5.5" and
+        // `$(vline1.x1, x)` "18", the lines' x.
+        let value = [".x", ".X", ".x1", ".X1", ".x2", ".X2"]
+            .iter()
+            .find_map(|s| expr.strip_suffix(s))
             .and_then(|n| vlines.iter().find(|(v, _)| v.eq_ignore_ascii_case(n)))
             .map(|(_, x)| *x);
         match value.and_then(|v| format_value(v, fmt)) {
@@ -911,6 +978,12 @@ impl Decoder<'_> {
             color_auto,
             on_page: h.u8(0x28).is_ok_and(|v| v & 0x0F == 1),
             frame: text_frame(&a.block1.payload),
+            uid: h.u32(0x67).ok(),
+            sample: self
+                .legend_samples
+                .get(&a.header.offset)
+                .copied()
+                .unwrap_or_default(),
         }))
     }
 
@@ -1196,6 +1269,7 @@ impl Decoder<'_> {
                 }
             }
         }
+        self.point_labels(layer, &mut out);
         for t in out.legend.iter_mut().chain(out.texts.iter_mut()) {
             if !t.text.contains("$(") {
                 continue;
@@ -1213,6 +1287,66 @@ impl Decoder<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// Texts linked to a data point of this layer (see [`crate::graph_points`]): their `$(x)`
+    /// and `$(y)` become the point's values, and the leader line Origin drew is added. The
+    /// values come from the curve's datasets whatever the plot's own state (a hidden curve's
+    /// point keeps its label). A curve without an x dataset leaves `$(x)` as it is.
+    fn point_labels(&mut self, layer: &LayerRec, out: &mut LayerTexts) {
+        let Ok(uid) = Fields::new(&layer.header, "graph layer header").u32(0x101) else {
+            return;
+        };
+        let here: Vec<crate::graph_points::Connector> = self
+            .window_connectors
+            .iter()
+            .filter(|c| c.layer == uid)
+            .cloned()
+            .collect();
+        for c in here {
+            let Some(t) = out.texts.iter_mut().find(|t| t.uid == Some(c.text)) else {
+                continue;
+            };
+            let curve = usize::try_from(c.curve)
+                .ok()
+                .and_then(|i| layer.curves.get(i))
+                .map(|r| Fields::new(&r.header, "curve header"));
+            let value = |id: Option<u16>| {
+                let i = usize::from(id?).checked_sub(1)?;
+                match self.ds_values.get(i)?.as_ref()? {
+                    ColumnData::Numeric(v) => {
+                        v.get(c.row as usize).copied().filter(|v| v.is_finite())
+                    }
+                    ColumnData::Mixed(v) => match v.get(c.row as usize) {
+                        Some(ordinate_model::Cell::Number(n)) if n.is_finite() => Some(*n),
+                        _ => None,
+                    },
+                    ColumnData::Text(_) => None,
+                }
+            };
+            let (x, y) = match &curve {
+                Some(h) => (value(h.u16(0x23).ok()), value(h.u16(0x04).ok())),
+                None => (None, None),
+            };
+            if t.text.contains("$(") {
+                t.text = crate::graph_points::substitute_point(&t.text, x, y, &format_value);
+            }
+            if let Some((from, to)) = c.line {
+                out.shapes.push(RawShape {
+                    kind: ShapeKind::Line,
+                    ends: Some((Anchor::Frame, from, to)),
+                    rect: [0.0; 4],
+                    color: Some(Rgba::default()),
+                    width: 1.0,
+                    dash: Vec::new(),
+                    fill: None,
+                    begin: ArrowHead::None,
+                    end: ArrowHead::None,
+                    on_page: false,
+                    points: Vec::new(),
+                });
+            }
+        }
     }
 
     /// The factor for the axis on `side`, from its `O?` annotation. `0`, `1` and an empty text
@@ -1373,6 +1507,7 @@ impl Decoder<'_> {
         }
         let k = 72.0 / f64::from(dpi);
         let to_pt = |v: f64| v * k;
+        self.window_connectors = self.connectors.remove(&w.header.offset).unwrap_or_default();
         let mut layers = Vec::new();
         let mut maps = Vec::new();
         for layer in &w.layers {
@@ -1491,6 +1626,8 @@ impl Decoder<'_> {
         }
         (x.line, x.opposite) = axis_lines(&layer.axis_params[0], x.side);
         (y.line, y.opposite) = axis_lines(&layer.axis_params[1], y.side);
+        x.format.decimal_comma = self.decimal_comma;
+        y.format.decimal_comma = self.decimal_comma;
         x.format.decimals = label_decimals(&layer.axis_params[0], x.side);
         y.format.decimals = label_decimals(&layer.axis_params[1], y.side);
         for (k, (axis, which)) in [(&mut x, "x"), (&mut y, "y")].into_iter().enumerate() {
@@ -1832,6 +1969,8 @@ impl Decoder<'_> {
                 rotation: t.rotation,
                 color: t.color,
                 frame: t.frame,
+                sample_length: t.sample.0,
+                sample_width: t.sample.1,
             };
             (label, t.on_page)
         };
@@ -2329,10 +2468,52 @@ fn head_size(raw: u32) -> f64 {
 #[cfg(test)]
 mod break_tests {
     use super::{
-        break_fraction, dash_pattern, eval_factor, integration_area, looks_double_byte,
-        renumber_legend, symbol_of, text_anchor,
+        break_fraction, dash_pattern, eval_factor, integration_area, legend_sample,
+        looks_double_byte, renumber_legend, symbol_of, text_anchor,
     };
     use ordinate_model::{Rgba, Symbol};
+
+    /// The `SYSTEM` node of the TGA Graph13 legend as stored, and crafted damage.
+    #[test]
+    fn legend_samples() {
+        let f = |v: f64| v.to_le_bytes().to_vec();
+        let mut node = b"\x01\x0bSYSTEM\x03\x00".to_vec();
+        for part in [
+            &[0x74, 1, 0x98, 1, 2][..],
+            &f(-20.0),
+            &[0x8a, 1, 2],
+            &f(-100.0),
+            &[0, 0xac, 3, 1, 0x62, 2],
+            &f(30.0),
+            &[0, 0, 0x76, 1, 0x98, 1, 2],
+            &f(-500.0),
+            &[0, 0],
+        ] {
+            node.extend_from_slice(part);
+        }
+        assert_eq!(legend_sample(&node), (0.2, 5.0));
+        // Cut inside the second value: the first is kept.
+        assert_eq!(legend_sample(&node[..node.len() - 6]), (0.2, 0.0));
+        // Another record, or nothing.
+        assert_eq!(legend_sample(b"\x01\x0bOTHER"), (0.0, 0.0));
+        assert_eq!(legend_sample(&[]), (0.0, 0.0));
+        // Nodes nested past the bound are not followed (no growth from file values), and a
+        // value that is not finite or absurd is ignored.
+        let mut deep = b"\x01\x0bSYSTEM\x03\x00".to_vec();
+        for _ in 0..100_000 {
+            deep.extend_from_slice(&[0x74, 1]);
+        }
+        deep.extend_from_slice(&[0x98, 1, 2]);
+        deep.extend_from_slice(&f(-20.0));
+        assert_eq!(legend_sample(&deep), (0.0, 0.0));
+        let mut bad = b"\x01\x0bSYSTEM\x03\x00\x74\x01\x98\x01\x02".to_vec();
+        bad.extend_from_slice(&f(f64::NAN));
+        assert_eq!(legend_sample(&bad), (0.0, 0.0));
+        // An unending varint stops.
+        let mut v = b"\x01\x0bSYSTEM\x03\x00".to_vec();
+        v.extend_from_slice(&[0xff; 64]);
+        assert_eq!(legend_sample(&v), (0.0, 0.0));
+    }
 
     #[test]
     fn factors_as_the_corpus_writes_them() {
@@ -2383,6 +2564,8 @@ mod break_tests {
             ("vline4".to_string(), 309.0),
             ("vline5".to_string(), 313.801_358),
         ];
+        let (t, _) = substitute_values("$(vline5.x1, x)|$(VLINE5.X2, x)", &lines);
+        assert_eq!(t, "313.8|313.8");
         let (t, u) = substitute_values("$(vline5.x, x) eV", &lines);
         assert_eq!((t.as_str(), u.len()), ("313.8 eV", 0));
         let (t, _) = substitute_values("$(vline4.x, x).0 eV", &lines);

@@ -40,7 +40,7 @@ overlap heavily; they still think of them as many windows side by side. So:
   stay in the tree only.
 - **Focus.** The frontmost window's pane has the focus; a scrolling workspace starts scrolled
   so that pane is in view. A maximized window's pane fills the area alone (double-click its tab
-  or press Escape to see the others).
+  to see the others; Escape leaves the layout alone).
 - Without any placement the folder's first graph opens alone (else its first window, else an
   empty pane): a folder of ninety windows as ninety panes would help nobody, and the tree lists
   them all.

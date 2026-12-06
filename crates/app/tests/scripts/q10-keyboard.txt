@@ -1,0 +1,28 @@
+# file: corpus:1482093__R0-2.opj
+# QA2 Q10: Up and Down reach books, Ctrl-Tab moves between panes, Esc on a maximized pane keeps the layout.
+click tree:Book2
+key down
+expect Book3
+key down
+key down
+key down
+expect Book6
+click tree:Book1
+click head:1
+key p cmd
+key return
+expect pane 1 (focus)
+key tab ctrl
+expect pane 0 (focus)
+key tab ctrl shift
+expect pane 1 (focus)
+key tab ctrl
+expect pane 0 (focus)
+key esc
+key esc
+expect pane 0 (focus)
+expectnot pane 2
+click tree:Book2
+key esc
+expect pane 0 (focus) at 241,40 898x834
+expectnot pane 1

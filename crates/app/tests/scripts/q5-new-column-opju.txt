@@ -1,0 +1,19 @@
+# file: corpus:20425941__Fermilevel_set2.opju
+# Q5 in .opju: a numeric column added at the end of a sheet reads back as the numbers typed.
+open corpus:20425941__Fermilevel_set2.opju
+click tree:Book1
+rclick head:1
+click "menu:Insert Column Right"
+click cell:0,2
+type 5\r
+type 6\r
+filesave
+expect flash: Saved 20425941__Fermilevel_set2.opju
+verify
+expect 0 differences
+reopen
+click tree:Book1
+col 2 0 2 2
+expect C [Y] row 1: Number(6e0
+verify
+expect 0 differences

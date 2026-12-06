@@ -191,24 +191,27 @@ fn canon(d: &ColumnData, i: usize) -> Canon<'_> {
     match d {
         ColumnData::Numeric(v) => Canon::Value(v[i].to_bits()),
         ColumnData::Text(v) => canon_text(&v[i]),
+        // In a mixed column an empty text is not an empty cell: Origin stores only the
+        // empty cell, and the reader reads it back as one.
         ColumnData::Mixed(v) => match &v[i] {
             Cell::Number(x) => Canon::Value(x.to_bits()),
-            Cell::Text(s) => canon_text(s),
+            Cell::Text(s) => Canon::Text(s),
             Cell::Empty => Canon::Empty,
         },
     }
 }
 
-/// An empty cell or the missing value.
+/// An empty cell, an empty text or the missing value.
 fn blank(c: Canon<'_>) -> bool {
-    c == Canon::Empty || c == Canon::Value(MISSING.to_bits())
+    c == Canon::Empty || c == Canon::Text("") || c == Canon::Value(MISSING.to_bits())
 }
 
 /// Whether row `i` of `a` and of `b` is the same cell. Strict, with one exception: a column
 /// that holds only numbers ([`ColumnData::Numeric`]) has no empty cell, its missing value
 /// stands for both, and a column of only texts ([`ColumnData::Text`]) has no missing value, its
-/// empty text stands for both; there an empty cell and the missing value are the same. In a
-/// mixed column, and between two mixed columns, they never are (`docs/saving.md`).
+/// empty text stands for both; there an empty cell, an empty text and the missing value are
+/// the same. In a mixed column, and between two mixed columns, they never are
+/// (`docs/saving.md`).
 fn same_cell(a: &ColumnData, b: &ColumnData, i: usize) -> bool {
     let (x, y) = (canon(a, i), canon(b, i));
     let pure = |d: &ColumnData| !matches!(d, ColumnData::Mixed(_));
@@ -967,11 +970,15 @@ impl ProjectEdit {
             } else {
                 data
             };
+            // An empty text is stored as the empty cell, so the model holds that.
             cells.push(match src {
                 ColumnData::Numeric(v) => Cell::Number(v[k]),
                 ColumnData::Text(v) if v[k].is_empty() => Cell::Empty,
                 ColumnData::Text(v) => Cell::Text(v[k].clone()),
-                ColumnData::Mixed(v) => v[k].clone(),
+                ColumnData::Mixed(v) => match &v[k] {
+                    Cell::Text(s) if s.is_empty() => Cell::Empty,
+                    c => c.clone(),
+                },
             });
         }
         let data = normalize(cells);
@@ -1269,6 +1276,45 @@ impl ProjectEdit {
         Ok(())
     }
 
+    /// The column `add_column` copies its records from for `data`: the sheet's last column when
+    /// it is stored the way the data is, else the sheet's last such column, else the file's
+    /// first, else the last column. One rule for `add_column` and `new_column_stores_numbers`.
+    fn model_column(&self, idx: &[usize], last: usize, data: &ColumnData) -> usize {
+        let fits = |k: Kind| match data {
+            ColumnData::Numeric(_) => matches!(k, Kind::Doubles | Kind::Blob(Layout::Numbers)),
+            ColumnData::Mixed(_) => matches!(k, Kind::TextNumeric(_) | Kind::Blob(Layout::Items)),
+            ColumnData::Text(_) => false,
+        };
+        let model = |c: &Col| {
+            !c.new && !c.deleted && !c.loose && !c.curve_header.is_empty() && fits(c.kind)
+        };
+        if fits(self.cols[last].kind) {
+            last
+        } else {
+            idx.iter()
+                .rev()
+                .copied()
+                .find(|&i| model(&self.cols[i]))
+                .or_else(|| self.cols.iter().position(model))
+                .unwrap_or(last)
+        }
+    }
+
+    /// Whether a new column of numbers on `book`/`sheet` is stored as a numeric column: the file
+    /// has a numeric worksheet column to copy its records from. When not (most files), `add_column`
+    /// stores it as Text & Numeric, Origin's own default, and a window should make it Mixed.
+    pub fn new_column_stores_numbers(&self, book: &str, sheet: &str) -> bool {
+        let idx = self.sheet_cols(book, sheet);
+        let Some(&last) = idx.last() else {
+            return false;
+        };
+        let pick = self.model_column(&idx, last, &ColumnData::Numeric(Vec::new()));
+        matches!(
+            self.cols[pick].kind,
+            Kind::Doubles | Kind::Blob(Layout::Numbers)
+        )
+    }
+
     /// Adds a column at the end of a sheet, built like the sheet's last column (its dataset
     /// header, data record form and column record), with no attributes of its own. Its dataset
     /// follows the file's last dataset, so no other record's dataset number changes.
@@ -1315,15 +1361,22 @@ impl ProjectEdit {
                 "sheet {sheet:?} already has a column {name:?}"
             )));
         }
-        let t = self.cols[last].clone();
+        // The sheet's last column places the new one; its records are copied from a column
+        // stored the way the data is, as Origin makes a new numeric column numeric: the
+        // sheet's last such column, else the file's, else the last column (`docs/saving.md`).
+        let at_end = &self.cols[last];
+        let (win, layer) = (at_end.win, at_end.layer);
+        let (last_name, last_ref) = (at_end.header.clone(), at_end.cref.clone());
+        let pick = self.model_column(&idx, last, data);
+        let t = self.cols[pick].clone();
         if matches!(t.kind, Kind::Blob(Layout::Complex) | Kind::Texts(0)) {
             return Err(refuse(
                 "the sheet's last column has a layout the writer does not write",
             ));
         }
-        // Dataset name: the template's, with this column's name (`Book1_C@2`).
+        // Dataset name: the sheet's last column's, with this column's name (`Book1_C@2`).
         let tname = CodePage::Utf8.decode_cstr(
-            t.header
+            last_name
                 .get(DS_NAME_OFF..DS_NAME_OFF + DS_NAME_LEN)
                 .unwrap_or_default(),
         );
@@ -1360,7 +1413,7 @@ impl ProjectEdit {
         let curve = self
             .cols
             .iter()
-            .filter(|c| c.win == t.win && c.layer == t.layer)
+            .filter(|c| c.win == win && c.layer == layer)
             .map(|c| c.curve)
             .max()
             .unwrap_or(0)
@@ -1368,8 +1421,8 @@ impl ProjectEdit {
         let col = Col {
             cref: cref.clone(),
             ds: new_ds,
-            win: t.win,
-            layer: t.layer,
+            win,
+            layer,
             curve,
             new: true,
             deleted: false,
@@ -1390,7 +1443,6 @@ impl ProjectEdit {
         self.cols.push(col);
         self.by_ref.insert(cref.clone(), i);
         // The sheet's column count, when it counts the columns stored.
-        let (win, layer) = (t.win, t.layer);
         let mut h = self.layer_header(win, layer);
         let n = idx.len();
         for at in SHEET_COLS {
@@ -1403,7 +1455,7 @@ impl ProjectEdit {
             put_u16(&mut h, at, (n + 1) as u16)?;
         }
         self.layers.insert((win, layer), LayerEdit { header: h });
-        let sheet_m = find_sheet_mut(&mut self.after.root, &t.cref)
+        let sheet_m = find_sheet_mut(&mut self.after.root, &last_ref)
             .ok_or_else(|| refuse(format!("no sheet {sheet:?} in {book:?}")))?;
         sheet_m.columns.push(Column {
             name: name.into(),
@@ -2483,7 +2535,14 @@ mod tests {
         let (miss, empty) = (m(Cell::Number(MISSING)), m(Cell::Empty));
         assert!(!same_cell(&miss, &empty, 1));
         assert!(!same_cell(&empty, &miss, 1));
-        assert!(same_cell(&empty, &m(Cell::Text(String::new())), 1));
+        // an empty text is neither: Origin stores only the empty cell
+        let blank_text = m(Cell::Text(String::new()));
+        assert!(!same_cell(&empty, &blank_text, 1) && !same_cell(&miss, &blank_text, 1));
+        assert!(holds(
+            &Stored::Empty,
+            &ColumnData::Text(vec![String::new()]),
+            0
+        ));
         // a column of numbers only has no empty cell, one of texts only no missing value
         let num = ColumnData::Numeric(vec![0.0, MISSING]);
         let txt = ColumnData::Text(vec!["t".into(), String::new()]);

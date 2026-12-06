@@ -1,0 +1,19 @@
+# file: synth:200x2
+# QA2 Q4: a custom model whose left side is not y is refused with a reason, not fitted as y.
+click tree:Synth
+click head:1
+key p cmd
+key 2
+key return
+dclick pt:0.5
+click chip:8
+click fitformula
+key a cmd
+key backspace
+text z = a*x
+key return
+click fitbtn:0
+state
+expectnot Fit Custom model
+expect The left side is the fitted value
+shot q4

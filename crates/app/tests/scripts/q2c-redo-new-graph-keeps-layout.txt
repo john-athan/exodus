@@ -1,0 +1,12 @@
+# file: corpus:1482093__R0-2.opj
+# QA2 (c): Undo then Redo of a new graph brings back the 2-pane layout, not a grid of the folder.
+click tree:Book1
+click head:1
+key p cmd
+key return
+expect pane 1 (focus)
+menu Undo
+expectnot pane 1
+menu Redo
+expect pane 1 (focus)
+expectnot pane 2

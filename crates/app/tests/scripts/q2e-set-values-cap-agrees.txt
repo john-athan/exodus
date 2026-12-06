@@ -1,0 +1,11 @@
+# file: synth:10x2
+# QA2 (e): Set Column Values names one row limit, the one that holds.
+click head:1
+click setvalues
+click form:formula
+text col(A)*2
+click form:to
+key a cmd
+type 9000000
+click form:apply
+expectnot reader reads at most 4194304

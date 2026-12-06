@@ -34,7 +34,7 @@
 <text x="282" y="110" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">1</tspan></text>
 <text x="282" y="50" text-anchor="end"><tspan dy="2.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">2</tspan></text>
 <text x="271.5" y="95" text-anchor="middle" transform="rotate(-90 271.5 95)"><tspan dy="-3" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#000000">Rectified</tspan></text>
-<path d="M308 26L338.15 26L338.15 41.3L308 41.3Z" fill="#ffffff" stroke="#808080" stroke-width="0.5"/>
+<path d="M308 26L339.95 26L339.95 41.3L308 41.3Z" fill="#ffffff" stroke="#808080" stroke-width="0.5"/>
 <path d="M313.25 29.65L325.25 29.65L325.25 37.65L313.25 37.65Z" fill="#e68c14" stroke="#000000" stroke-width="0.5"/>
-<text x="330.95" y="33.65"><tspan dy="2.25" font-family="Helvetica, Arial, sans-serif" font-size="9" fill="#000000">C</tspan></text>
+<text x="332.75" y="33.65"><tspan dy="2.25" font-family="Helvetica, Arial, sans-serif" font-size="9" fill="#000000">C</tspan></text>
 </svg>

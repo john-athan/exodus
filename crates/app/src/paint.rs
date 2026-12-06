@@ -235,6 +235,13 @@ impl<'a> Painter<'a> {
         self.doc.push(start..self.items.len());
     }
 
+    /// Figure items already placed (by [`place`]), drawn in the document's own fonts.
+    pub fn document_placed(&mut self, placed: &[Item]) {
+        let start = self.items.len();
+        self.items.extend_from_slice(placed);
+        self.doc.push(start..self.items.len());
+    }
+
     pub fn clip(&mut self, r: Rect) {
         self.items.push(Item::PushClip(r));
     }
@@ -288,6 +295,42 @@ pub fn fit_text(m: &dyn TextMetrics, r: &TextRun, max: f64) -> String {
         return String::new();
     }
     chars[..lo].iter().collect::<String>() + "\u{2026}"
+}
+
+/// Joins each run of neighbouring path items that are drawn the same way (one symbol per
+/// point of a scatter) into one item, when there are enough items to matter. Only opaque
+/// colours are joined, so overlapping marks look as they did. A million symbols become a few
+/// items: copying them for every frame no longer costs a million allocations.
+pub fn merge_alike(items: &mut Vec<Item>) {
+    const MANY: usize = 20_000;
+    if items.len() < MANY {
+        return;
+    }
+    let opaque = |st: &Option<Stroke>, fill: &Option<Color>| {
+        st.as_ref().is_none_or(|s| s.color.a == 255) && fill.is_none_or(|c| c.a == 255)
+    };
+    let mut out: Vec<Item> = Vec::with_capacity(items.len() / 64 + 16);
+    for item in items.drain(..) {
+        if let Item::Path {
+            commands,
+            stroke,
+            fill,
+        } = &item
+            && opaque(stroke, fill)
+            && let Some(Item::Path {
+                commands: prev,
+                stroke: ps,
+                fill: pf,
+            }) = out.last_mut()
+            && ps == stroke
+            && pf == fill
+        {
+            prev.extend_from_slice(commands);
+            continue;
+        }
+        out.push(item);
+    }
+    *items = out;
 }
 
 /// Copies `items` scaled by `s` and moved by (`ox`, `oy`).

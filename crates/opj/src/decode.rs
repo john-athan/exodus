@@ -304,6 +304,22 @@ pub(crate) struct Decoder<'a> {
     pub ds_of_col: HashMap<ColumnRef, usize>,
     /// Which matrix sheet each dataset index became: its book and sheet, the column empty.
     pub matrix_of_ds: HashMap<usize, ColumnRef>,
+    /// Labels of datasets that no window shows, by dataset index, from their attribute
+    /// record (`.opju` only, see [`crate::opju_attrs`]).
+    pub loose_labels: HashMap<usize, crate::opju_attrs::Labels>,
+    /// Point labels of each graph window by its header offset (`.opju` only, see
+    /// [`crate::graph_points`]), and those of the graph being decoded.
+    pub connectors: HashMap<usize, Vec<crate::graph_points::Connector>>,
+    pub window_connectors: Vec<crate::graph_points::Connector>,
+    /// Legend sample length and line width by the annotation header's offset (`.opju` only,
+    /// see [`crate::graph::legend_sample`]); absent means the usual.
+    pub legend_samples: HashMap<usize, (f64, f64)>,
+    /// Values of each dataset decoded before the project (`.opju`: from the blobs), for the
+    /// point labels of graphs; empty for `.opj`.
+    pub ds_values: Vec<Option<ColumnData>>,
+    /// The version line writes its number with a comma (`CPYUA 4,3268`): the writer's locale
+    /// had a decimal comma, and its tick labels have one too.
+    pub decimal_comma: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -311,6 +327,17 @@ enum WinKind {
     Book,
     Matrix,
     Other,
+}
+
+/// Whether the version number of a version line (`CPYUA 4,3268 193`) has a decimal comma.
+/// Proof: `18746519__source data.opju` (4,3268) labels Graph29's time axis "0,2" to "0,8";
+/// `18565723__Fig. 4d.opju` (4,3268) "0,0" to "2,0". The converse does not hold:
+/// `18803775__QCM_Polymerization.opju` (4.3683) labels TestA "0,15", so a point in the
+/// version line leaves the labels with a point.
+pub(crate) fn version_has_comma(line: &[u8]) -> bool {
+    line.split(|&b| b == b' ')
+        .nth(1)
+        .is_some_and(|v| v.contains(&b',') && v.iter().all(|&b| b.is_ascii_digit() || b == b','))
 }
 
 impl<'a> Decoder<'a> {
@@ -346,6 +373,12 @@ impl<'a> Decoder<'a> {
             col_of_ds: HashMap::new(),
             ds_of_col: HashMap::new(),
             matrix_of_ds: HashMap::new(),
+            loose_labels: HashMap::new(),
+            connectors: HashMap::new(),
+            window_connectors: Vec::new(),
+            legend_samples: HashMap::new(),
+            ds_values: Vec::new(),
+            decimal_comma: version_has_comma(&rf.version_line),
         })
     }
 
@@ -440,8 +473,9 @@ impl<'a> Decoder<'a> {
 
     /// Worksheet datasets that no window shows (their book was closed or deleted, but the data
     /// stayed in the file). They become workbooks of their own in the root folder. The file
-    /// stores no designation, long name, units or comments for them: designation is `Y` and the
-    /// texts are empty, and a warning says so.
+    /// stores no designation for them: it is `Y`, and a warning says so. Their long name,
+    /// units and comments come from the attribute record in `.opju` (`loose_labels`) and are
+    /// empty otherwise.
     fn loose_workbooks(&mut self) -> Result<Vec<Workbook>> {
         let mut out: Vec<Workbook> = Vec::new();
         let mut first_offset: Option<usize> = None;
@@ -496,8 +530,12 @@ impl<'a> Decoder<'a> {
             };
             self.col_of_ds.insert(di, cref.clone());
             self.ds_of_col.insert(cref, di);
+            let labels = self.loose_labels.remove(&di).unwrap_or_default();
             out[wb].sheets[sheet_no].columns.push(Column {
                 name: col,
+                long_name: labels.long_name,
+                units: labels.units,
+                comments: labels.comments,
                 data,
                 ..Column::default()
             });
@@ -508,7 +546,7 @@ impl<'a> Decoder<'a> {
                 off,
                 "loose datasets",
                 format!(
-                    "{} workbook(s) have data but no window ({}); designation, long name, units and comments are not stored for them, designation is Y",
+                    "{} workbook(s) have data but no window ({}); their designation is not stored and is Y",
                     out.len(),
                     names.join(", ")
                 ),
@@ -986,6 +1024,15 @@ pub(crate) fn matrix_values(info: &DsInfo<'_>) -> Result<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comma_in_the_version_number() {
+        assert!(version_has_comma(b"CPYUA 4,3268 193"));
+        assert!(!version_has_comma(b"CPYUA 4.3683 132"));
+        assert!(!version_has_comma(b"CPYA 4.2673 188#\n"));
+        assert!(!version_has_comma(b"CPYUA"));
+        assert!(!version_has_comma(b"CPYUA x,y 1"));
+    }
 
     #[test]
     fn column_label_splits_name_units_comments() {

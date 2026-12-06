@@ -375,7 +375,7 @@ Rules proven that way, with the bytes:
 | Line connection | curve header 0x11: 0 none, 1 straight, 2 / 3 segments, 8 B-spline, 9 spline, 11 to 14 steps, 15 Bezier | `10715905` FigureS6 stores 8 and Origin's curves bend smoothly |
 | Box chart | curve type 206; colour at 0x132 (symbol colour), fill at 0xC2 | `11234499` Figure_3 Graph1: grey, red, red, black boxes at 1 .. 4 named after the columns |
 | Stacked column | curve type 213; fill RGB at 0xC2 (byte 3 = 1) | `19818494` Pd_Mo_160C_190C: navy, blue, olive stacks, totals 70, 61, 46 |
-| Tick label display | label record r2 or r4 byte 0x25 bits 4 to 6: 0 decimal, 1 scientific, 2 engineering, 3 decimal with thousands commas; 4 and 5 seen, not known (warned, drawn decimal). A log axis in decimal writes each decade with its own decimals | `19055200` Graph16 layer 1: 1, "10^0" to "10^4"; `21496582__Fig._3h` Graph14: "60.0k"; `20995634__Fig2` Graph2: "-250,000"; `18551232` Graph2: "5.0x10^-3" |
+| Tick label display | label record r2 or r4 byte 0x25 bits 4 to 6: 0 decimal, 1 scientific, 2 engineering, 3 decimal with thousands commas, 4 scientific with E (`1.14E+9`); 5 seen, not known (warned, drawn decimal: `21872405__Figure3abc` Graph1 writes "0 0.2 ... 1" with each label's own decimals, `20328786` Graph16 "0.0 5.0 ... 40.0", `18803775` TestA "0,15 0,00", all with 0x26 = 0x40). A log axis in decimal writes each decade with its own decimals | `19055200` Graph16 layer 1: 1, "10^0" to "10^4"; `21496582__Fig._3h` Graph14: "60.0k"; `20995634__Fig2` Graph2: "-250,000"; `18551232` Graph2: "5.0x10^-3"; `24104431__Agg-SSDPRollout_Fig7` Graph3: 0x25 = 0xC0, 0x26 = 0x42, "1.14E+9" to "4.50E+9" |
 | Symbol size | the size (curve header u16 0x19, /500) is the square's side and the circle's diameter; triangles, diamond, pentagon, hexagon and star are inscribed in the circle of radius size/sqrt(2) around that square | `21966320__ProteinDenat` Graph8 and Graph9 legends, measured at 0.518 px/pt |
 | Axis colours | axis record byte 0x0F: the line (r3 near, r5 far) and the tick labels (r2, r4); a palette index (24 indexed colours, no RGB in 10 814 axes), or `f7` with 0x10 `ff` or `7f` for automatic: the line takes the layer's first plot colour, labels and title take the line's. The title's own colour is header 0x33 of its `XB` / `YL` annotation, `f7` automatic | `22643708` figure4a and figures2a: blue and red y axes of a double-y graph, labels and titles in the axis colour; `21346161` Graph1 |
 | Plot row range | curve header u32 0x07 and 0x0B: rows `begin..end`, from 0, end exclusive; end 0 means every row | `22106814` Graph8: three curves on one pair of columns, rows 0..11, 11..22, 22..33, one group each in the thumbnail; `15300633` Graph8 rows 1..6, Graph9 8..13 |
@@ -392,7 +392,7 @@ Rules proven that way, with the bytes:
 | Rounding of fixed decimals | half away from zero | `15110945` Graph44 labels -1, 0, 1 for -0.5, 0, 0.5 with no decimals |
 | Integrated area | `RectIntegArea`, kind 0x33, block 2: record `12 11 11 11` at 0x34 whose data at 0x40 is the fill colour; record `14 11 11 11` at 0x90, u32 0xA0 the count n, then n `(x, y)` f64 pairs in axis values, the curve from the start of the range closed back to the baseline | `13959907` Graph21 to Graph61 (all 34 of the corpus): palette 18 light grey, 240 to 342 pairs, Graph33's first x 193.20383 as its Results box says, the last at y 0 |
 | Objects not decoded | kind 0x23 or 0x33 `EMF`, `TemplateEMF`, `BMP`, `CVIMG`, `DIB` (embedded pictures), `Table` (a worksheet table, 470 in the corpus), `LaTeX`, `Bracket`, `Polygon`, `Polyline`: warned, not drawn. The rest of kind 0x23 (`__BCO`, `3D`, `__FRAMESRCDATAINFOS`, `ZCOLORS`, ...) holds settings | `15110945` Graph4: the inset is an `EMF`, not a layer; `14016517` Graph3 `Table5`, a grid with its own token-coded cells |
-| Text escapes | `\c<n>(...)` indexed colour n - 1 (counted from 1: `19055200` SizeintPOPC `\c2` red, `\c4` blue; zero, negative or larger indices keep the colour); `\f:Name(...)` a font, its family (serif, sans, mono) kept; `\q(...)` LaTeX; `\sep:N` and `\z(N)` layout only, drawn as nothing | `22643708` figure4a serif titles; `22106814` Graph24 legend lines `\sep:-20`; `13959907` Graph21 `\z(0)\z(12)` buttons |
+| Text escapes | `\c<n>(...)` indexed colour n - 1 (counted from 1: `19055200` SizeintPOPC `\c2` red, `\c4` blue; zero, negative or unknown indices keep the colour); from 2^24 to 2^25 an RGB colour, `n - 2^24` as `0xBBGGRR` (`19055200__SEC_Data_Figure_6_` Graph4 legend `\c20724987` red 251, 60, 60, `\c16833537` green 1, 220, 0; 799 corpus escapes in this range, none between 25 and 2^24); `\=(a,b)` subscript a and superscript b on one place (`18565723__Fig. 4d` C₂O₄²⁻, drawn one after the other); an escape around nothing (`\^()`, 16 384 in the legend of `19643025__Load Displacement` Graph1) draws nothing; `\f:Name(...)` a font, its family (serif, sans, mono) kept; `\q(...)` LaTeX; `\sep:N` and `\z(N)` layout only, drawn as nothing | `22643708` figure4a serif titles; `22106814` Graph24 legend lines `\sep:-20`; `13959907` Graph21 `\z(0)\z(12)` buttons |
 
 Box whiskers are drawn at 1.5 IQR (the legend of `17853876` Graph1 says "Range within 1.5IQR");
 where a file stores another rule is not found. Box charts drawn as bars or points in Origin
@@ -411,8 +411,11 @@ mode; the curve header's 0xD2 is a second colour (equal to the fill in `17948755
 and byte 13 of the layer's `__BCO2` text (2, 6 or 0x0B) is 2 both in the bars of `22106814`
 Graph9 and in the data-only chart of `22937353` Graph28.
 
-Not found in the file: the decimal separator (neither the version line nor the global header
-holds it; an Origin machine setting, so labels use a point), per-text font families other than
+The decimal separator is found one way only: a version line written with a comma (`CPYUA
+4,3268`, 6 files of the corpus) comes with comma tick labels (`18746519__source data` Graph29
+"0,2" to "0,8", `18565723__Fig. 4d` "0,0" to "2,0"), but a point there says nothing
+(`18803775__QCM_Polymerization` writes `4.3683` and labels TestA "0,15"), so the other files
+keep the point. Not found in the file: per-text font families other than
 by `\f:Name(...)` (block 1 bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans
 texts and differ in some serif ones, but `22643708` figure4c1 draws a serif x title with zeros
 there), the colour map of contours from XYZ columns (type 243), the scale labels' own format
@@ -442,6 +445,65 @@ the graph; the 9 breaks of the public corpus are all inside their axes.
 A dataset without a window (a loose column) has no designation anywhere: the dataset header
 was checked over the 32 102 windowed columns of the corpus, and no byte or bit predicts the
 designation better than 76 % (bit 5 of `0x17`, which follows the number format). It stays Y.
+
+Its labels are kept, though: the first record after a dataset's blob is an attribute tree whose
+`SYSTEM` node (`0b "SYSTEM" 03 00 8e 02 01`, then `<varint tag> <u8 type> <value>` in rising
+tag order up to tag 0; type 3 a string `<varint n> <n bytes>`, type 6 a list of them) copies
+the column's labels: tag 0x126 long name, 0x128 units, 0x12A comments, 0x130 short name, 0x148
+and 0x14A the book's name and long name, 0x14C the sheet. Of the 2 432 windowed columns with
+labels in both places 2 423 agree; the 9 that differ are stale copies (`22937353` `Book15_A`
+"Wavelenght" against the column's "Wavelength"), so windowed columns keep their label record.
+2 727 loose datasets in 36 files have labels only here: `24688792__TGA_DTG_with_KOH` Graph13
+plots five of them, and the thumbnail titles it "DTG [µV/mg]" and "Temperature [°C]" with the
+legend "P0 P10 P20 P40 P100", the comments (55 corpus graphs in 15 files name such columns
+through `%(...)`). Parser: `crates/opj/src/opju_attrs.rs`.
+
+## Legend samples
+
+A legend's first extra record (after block 3) may hold a `SYSTEM` node (`01 0b "SYSTEM" 03
+00`, then `<varint tag> <u8 type>`: type 1 opens a node, type 2 an f64, tag 0 closes a node).
+Node 0x74 entry 0x98 is the line sample's length and node 0x76 entry 0x98 its line width, in
+percent of the usual and stored negative. 2 110 of 2 249 corpus legends have no node, 69 store
+-100. Measured on the thumbnails (pt per px = page width / 200):
+
+| Graph | Stored | Font | Sample in the thumbnail |
+| --- | --- | --- | --- |
+| `22106814__All_Data_and_Graphs` Graph24 | none | 30 pt | 9 px of 5.79 pt: about 2 font sizes |
+| `15300633__Carbon_Trends_Paper_Data` Graph10 | -60, -150 | 20 pt | 7 px of 3.86 pt: 0.6 of 40 pt plus the line's ends |
+| `24688792__TGA_DTG_with_KOH` Graph13 | -20, -500 | 36 pt | 6 to 7 px of 4.64 pt, 3 px thick: 0.2 of 72 pt plus 15 pt of square ends |
+
+The gap from sample to text is about half the font size, the space after `\l(n)` included
+(Graph24: 3 to 4 px; Graph10: 2 to 3 px). Entry 0x8a of node 0x74 (-100 everywhere), node
+0x1A8 entry 0x98 (-100, -90, -80, -70, -60, -50) and node 0x1AC entry 0x62 (30, 40, 50, 100)
+are not known. Parser: `legend_sample` in `crates/opj/src/graph.rs`.
+
+## Point labels
+
+A text made with Origin's annotation tool or the data reader shows `$(x)` and `$(y)` of the
+point it is attached to and has a leader line to it. The link sits in the graph window's
+storage record (the raw record after the window header): a `Connectors` node
+(`13 "Connectors" 04 01 <varint c> <u8> <u32 d>`, an LZ4 block of `c - 4` bytes expanding to
+`d`) of tagged records. A connector (`3a 11 11 11`) holds two ends (`39 11 11 11 02 00 01 00`,
+u32 object, u32 row, u32 curve): the point (the layer's id, layer header u32 0x101; the row
+from 0; the curve record's index in the layer from 0, hidden ones counted) and the text (its
+id, text header u32 0x67; row and curve `ff ff ff ff`); record `14 11 11 11` holds the line
+as drawn, u32 0x0C = 4 values from 0x14: both ends as frame fractions from the top-left.
+Values are written with 5 decimals, trailing zeros dropped. Proof: `17598552__Figure S3 +
+Figure 4` Graph41 rows 9083, 12804, 15929 of `PENTPLAOHL33A` J and K are "(3010, 527.24557)",
+"(4065.46, 68423.01474)", "(5074.77, 103645.49901)"; `15485514__Abs_Spectrum_...` Graph5
+labels 22 peaks over two layers, curve 0 hidden (row 25 of curve 1 is 215, "215");
+`20443906__Figure 6 _ DSC` Graph2 "180.5". A vertical line's `$(name.x1)` and `.x2` are its x
+(`21372558__电荷分布Z-q` Graph2 "5.5" and "18"). Parser: `crates/opj/src/graph_points.rs`.
+Label variables not decoded and warned: `$(@D,D0)` (a date), `$(%([Book]FitPeaks1,@WL,...))`
+(fit report cells), `%(n,@V"...")`.
+
+Negative result: `19055200__All_Other_Data_All_Other_Figures_` Graph4 panel B plots
+`DMPCMDSData` A against B to E. Origin's thumbnail shows them over 150 to 450 s and 0 to 1;
+the stored values are 0 to 12.06 (row 1 is 0.012687372216666883, 0.76124233300001298 / 60:
+minutes) and 0 to 42.6 and 0 to 100, while the layer's axes are 0 to 700 and 0 to 1. No record
+of the window (curve headers included) holds 60, 1/60, 100 or 0.01 as a double,
+and the sheet has no column formula. The thumbnail most likely predates a change of the
+columns' units; we draw the values as stored.
 
 ## Writing
 

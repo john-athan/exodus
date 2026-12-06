@@ -1,0 +1,16 @@
+# file: corpus:1482093__R0-2.opj
+# Q9: Save a Copy Without counts what the sheet counted: the changes that cannot be written;
+# the sheet they hold is named, not counted again.
+open corpus:1482093__R0-2.opj
+click tree:Book1
+rclick head:0
+click "menu:Delete Column"
+rclick head:0
+click "menu:Insert Column Right"
+click cell:0,1
+type 3\r
+filesave
+expect Nothing was saved: 1 change cannot be written
+button CopyWithout
+panel $DIR/copy.opj
+expect flash: Saved copy.opj without 1 change that cannot be written (Book1, Sheet1 as the file has it)

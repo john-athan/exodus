@@ -140,6 +140,7 @@ names!(Notation, notation_name, parse_notation {
     Scientific => "scientific",
     Engineering => "engineering",
     DecimalThousands => "decimal-thousands",
+    ScientificE => "scientific-e",
 });
 
 names!(PlotKind, kind_name, parse_kind {
@@ -610,6 +611,8 @@ fn write_label(w: &mut W, t: &TextLabel) {
         rotation,
         color,
         frame,
+        sample_length,
+        sample_width,
     } = t;
     w.line(&format!("text {}", quote(text)));
     w.line(&format!("x {}", num(*x)));
@@ -626,6 +629,13 @@ fn write_label(w: &mut W, t: &TextLabel) {
             fill,
         }) => format!("frame {} {} {}", opt(*border), num(*width), opt(*fill)),
     });
+    if (*sample_length, *sample_width) != (0.0, 0.0) {
+        w.line(&format!(
+            "sample {} {}",
+            num(*sample_length),
+            num(*sample_width)
+        ));
+    }
 }
 
 // -- reading ---------------------------------------------------------------------------------
@@ -1453,6 +1463,18 @@ fn read_label(p: &mut P) -> R<TextLabel> {
         } else {
             None
         },
+        sample_length: 0.0,
+        sample_width: 0.0,
+    })
+    .and_then(|mut t| {
+        // Legend samples came later still; absent is the usual.
+        if p.peek() == Some("sample") {
+            let mut a = p.take("sample")?;
+            t.sample_length = a.num()?;
+            t.sample_width = a.num()?;
+            a.done(())?;
+        }
+        Ok(t)
     })
 }
 
@@ -1548,6 +1570,8 @@ mod tests {
                 width: 0.5,
                 fill: None,
             }),
+            sample_length: 0.2,
+            sample_width: 5.0,
         };
         Graph {
             name: "Graph7".into(),

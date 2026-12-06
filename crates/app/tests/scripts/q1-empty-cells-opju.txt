@@ -1,0 +1,21 @@
+# file: corpus:20181598__I-V.opju
+# Q1 in .opju: a row inserted into a Text & Numeric column stays an empty cell (an empty item)
+# through Save and reopen.
+open corpus:20181598__I-V.opju
+click tree:Book2
+click cell:0,1
+type peak\r
+key return
+col 2 0 1 1
+expect B [Y] row 0: Mixed Text(peak)
+rclick rownum:4
+click "menu:Insert Row Above"
+filesave
+verify
+expect 0 differences
+reopen
+click tree:Book2
+cell 4 1
+expect B [Y] row 4: Mixed Empty
+cell 0 1
+expect B [Y] row 0: Mixed Text(peak)

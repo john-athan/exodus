@@ -79,10 +79,21 @@ impl CustomModel {
     }
 }
 
-/// The names of the parameters of `src`: every name that is not `x`, not the assigned name
-/// on the left of `=`, and not a function, in the order of first appearance.
+/// The names of the parameters of `src` (a left side other than `y` is refused): every name
+/// that is not `x`, not the assigned name on the left of `=`, and not a function, in the order of first appearance.
 pub fn discover(src: &str) -> Result<Vec<String>, Diag> {
     let f = parse_formula(src).map_err(|e| Diag::from_error(src, &e))?;
+    if let Some((lhs, span)) = &f.lhs
+        && lhs != "y"
+    {
+        let end = span.end.min(src.len());
+        return Err(Diag {
+            span: span.start.min(end)..end,
+            message: format!(
+                "The left side is the fitted value, so it must be y, not {lhs}: write y = ..., or only the right side."
+            ),
+        });
+    }
     let mut names = f.expr.variables();
     if !names.iter().any(|n| n == X) {
         return Err(Diag::whole(
@@ -164,15 +175,25 @@ mod tests {
     }
 
     #[test]
+    fn a_left_side_other_than_y_is_refused_and_underlined() {
+        let d = CustomModel::new("z = a*x").unwrap_err();
+        assert!(d.message.contains("must be y, not z"), "{}", d.message);
+        assert_eq!(d.span, 0..1);
+        assert!(CustomModel::new("y = a*x").is_ok());
+        assert!(CustomModel::new("a*x").is_ok());
+    }
+
+    #[test]
     fn parameters_are_every_name_but_x_in_order_of_appearance() {
         assert_eq!(names("y = y0 + A*exp(-x/t)"), ["y0", "A", "t"]);
         assert_eq!(
             names("y = y0 + A*exp(-(x-xc)^2/(2*w^2))"),
             ["y0", "A", "xc", "w"]
         );
-        // The left side is optional and never a parameter.
+        // The left side is optional, only `y` (the fitted value) is accepted, and it is never a
+        // parameter. Another name was fitted as y without saying so (`z = a*x`), so it is refused.
         assert_eq!(names("a*x + b"), ["a", "b"]);
-        assert_eq!(names("f = a*x + b"), ["a", "b"]);
+        assert_eq!(names("y = a*x + b"), ["a", "b"]);
         // A name once, however often it is used; names are case sensitive.
         assert_eq!(names("y = a*x + a*a + A"), ["a", "A"]);
         // Functions are not parameters, numbers with an exponent do not make an `e`.

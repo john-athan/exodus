@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use ordinate_model::*;
 use ordinate_plot::*;
-use ordinate_scene::{ApproxMetrics, Item, PathCommand, Point, Scene};
+use ordinate_scene::{ApproxMetrics, Item, LineCap, PathCommand, Point, Scene};
 
 fn graph(layers: Vec<Layer>) -> Graph {
     Graph {
@@ -615,4 +615,53 @@ fn line_symbol_plots_draw_symbols_in_their_own_colour() {
     }
     assert!(symbols >= 3, "{symbols}");
     assert!(lines >= 1);
+}
+
+/// A legend's stored sample length and line width: 0.2 of the usual 2 font sizes and 5 times
+/// the plot's line, with square ends inside the sample (`24688792` TGA Graph13).
+#[test]
+fn legend_sample_length_and_width() {
+    let mut p = plot(PlotKind::Line, "A", "B", (200, 0, 0), Symbol::None);
+    p.style.line_width = 3.0;
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![p],
+    );
+    let sample = |l: &ordinate_model::Layer| {
+        let out = lay(&graph(vec![l.clone()]), &books());
+        out.scene
+            .items
+            .iter()
+            .rev()
+            .find_map(|it| match it {
+                Item::Path {
+                    commands,
+                    stroke: Some(s),
+                    ..
+                } if s.color.r == 200 && commands.len() == 2 => Some((commands.clone(), s.clone())),
+                _ => None,
+            })
+            .expect("sample")
+    };
+    l.legend = Some(TextLabel {
+        text: "\\l(1) %(1)".into(),
+        x: 0.5,
+        y: 0.1,
+        size: 10.0,
+        ..TextLabel::default()
+    });
+    let (c, s) = sample(&l);
+    let len = |c: &[PathCommand]| match (c[0], c[1]) {
+        (PathCommand::MoveTo(a), PathCommand::LineTo(b)) => b.x - a.x,
+        _ => panic!("{c:?}"),
+    };
+    assert_eq!((len(&c), s.width, s.cap), (20.0, 3.0, LineCap::Butt));
+    let lg = l.legend.as_mut().unwrap();
+    lg.sample_length = 0.2;
+    lg.sample_width = 5.0;
+    let (c, s) = sample(&l);
+    // 4 pt of line plus 7.5 pt of square end at each side: 19 pt in all.
+    assert_eq!((len(&c), s.width, s.cap), (4.0, 15.0, LineCap::Square));
 }

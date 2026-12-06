@@ -1130,3 +1130,106 @@ fn symbol_colours_of_their_own() {
     assert_eq!(p.style.color, Rgba(0, 0, 0, 255));
     assert_eq!(p.style.symbol_color, Some(Rgba(0, 0, 255, 255)));
 }
+
+fn find_book<'a>(f: &'a Folder, name: &str) -> Option<&'a ordinate_model::Workbook> {
+    f.windows
+        .iter()
+        .find_map(|w| match w {
+            Window::Workbook(b) if b.name == name => Some(b),
+            _ => None,
+        })
+        .or_else(|| f.folders.iter().find_map(|s| find_book(s, name)))
+}
+
+/// Datasets without a window keep a copy of their labels in the `SYSTEM` node of their
+/// attribute record: Graph13 of the TGA project plots five such columns, and Origin titles it
+/// "DTG [µV/mg]" over "Temperature [°C]" with the legend "P0 P10 P20 P40 P100", the comments.
+#[test]
+fn loose_columns_keep_their_labels() {
+    let Some(d) = corpus_file("24688792__TGA_DTG_with_KOH.opju") else {
+        return;
+    };
+    let b = find_book(&d.project.root, "Book5A").expect("Book5A");
+    let c = &b.sheets[0].columns[1];
+    assert_eq!(
+        (
+            c.name.as_str(),
+            c.long_name.as_str(),
+            c.units.as_str(),
+            c.comments.as_str()
+        ),
+        ("C", "DTG", "[\\g(m)V/mg]", "P0")
+    );
+    let a = &b.sheets[0].columns[0];
+    assert_eq!(
+        (a.long_name.as_str(), a.units.as_str()),
+        ("Temperature", "[°C]")
+    );
+    let l = &graph(&d, "Graph13").layers[0];
+    let comments: Vec<String> = l
+        .plots
+        .iter()
+        .map(|p| {
+            let b = find_book(&d.project.root, &p.y.book).expect("book");
+            let c = b.sheets[0].columns.iter().find(|c| c.name == p.y.column);
+            c.expect("column").comments.clone()
+        })
+        .collect();
+    assert_eq!(comments, ["P0", "P10", "P20", "P40", "P100"]);
+}
+
+/// Texts linked to a data point (`Connectors` in the window storage): `$(x)` and `$(y)` are
+/// the point's values, and the leader line is drawn.
+#[test]
+fn point_labels_show_their_values() {
+    let Some(d) = corpus_file("17598552__Figure S3 + Figure 4.opju") else {
+        return;
+    };
+    let l = &graph(&d, "Graph41").layers[0];
+    let texts: Vec<&str> = l.texts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "(3010, 527.24557)",
+            "(4065.46, 68423.01474)",
+            "(5074.77, 103645.49901)"
+        ]
+    );
+    assert_eq!(l.shapes.len(), 3);
+    let Some(d) = corpus_file("20443906__Figure 6 _ DSC.opju") else {
+        return;
+    };
+    let l = &graph(&d, "Graph2").layers[0];
+    assert!(l.texts.iter().any(|t| t.text == "180.5"));
+    assert!(!d.warnings.iter().any(|w| w.message.contains("$(x)")));
+    // `.x1` of a vertical line is its x.
+    let Some(d) = corpus_file("21372558__电荷分布Z-q.opju") else {
+        return;
+    };
+    let l = &graph(&d, "Graph2").layers[0];
+    let mut texts: Vec<&str> = l.texts.iter().map(|t| t.text.as_str()).collect();
+    texts.sort();
+    assert!(texts.contains(&"5.5") && texts.contains(&"18"), "{texts:?}");
+}
+
+/// Tick label display 4 is `1.14E+9`; a version line with a decimal comma gives the labels
+/// one.
+#[test]
+fn tick_label_notations_and_separator() {
+    use ordinate_model::Notation;
+    let Some(d) = corpus_file("24104431__Agg-SSDPRollout_Fig7.opju") else {
+        return;
+    };
+    let l = &graph(&d, "Graph3").layers[0];
+    for a in [&l.x, &l.y] {
+        assert_eq!(
+            (a.format.notation, a.format.decimals),
+            (Notation::ScientificE, Some(2))
+        );
+        assert!(!a.format.decimal_comma);
+    }
+    let Some(d) = corpus_file("18746519__source data.opju") else {
+        return;
+    };
+    assert!(graph(&d, "Graph29").layers[0].x.format.decimal_comma);
+}

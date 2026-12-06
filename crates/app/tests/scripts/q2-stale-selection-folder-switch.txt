@@ -1,0 +1,7 @@
+# file: corpus:18757474__DSC Analysis.opj
+# QA2: a column selected in one folder does not stay in the inspector after switching folders.
+click tree:Book8
+click head:3
+expect book: Book8
+click tree:PS4
+expectnot book: Book8

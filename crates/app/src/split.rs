@@ -739,7 +739,8 @@ impl Workspace {
         self.rearranged = true;
     }
 
-    /// Shows every pane again, if one was maximized.
+    /// Shows every pane again, if one was maximized (the tests; no key does it).
+    #[cfg(test)]
     pub fn unmaximize(&mut self) {
         if self.maximized.take().is_some() {
             self.rearranged = true;

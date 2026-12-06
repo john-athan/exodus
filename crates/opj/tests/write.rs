@@ -98,9 +98,9 @@ fn cell(d: &ColumnData, i: usize) -> C<'_> {
         ColumnData::Numeric(v) => C::N(v[i].to_bits()),
         ColumnData::Text(v) if v[i].is_empty() => C::Empty,
         ColumnData::Text(v) => C::T(&v[i]),
+        // A mixed column keeps the empty cell, the empty text and the missing value apart.
         ColumnData::Mixed(v) => match &v[i] {
             Cell::Number(x) => C::N(x.to_bits()),
-            Cell::Text(s) if s.is_empty() => C::Empty,
             Cell::Text(s) => C::T(s),
             Cell::Empty => C::Empty,
         },
@@ -120,7 +120,7 @@ fn len(d: &ColumnData) -> usize {
 /// never do.
 fn same_at(a: &ColumnData, b: &ColumnData, i: usize) -> bool {
     let (x, y) = (cell(a, i), cell(b, i));
-    let blank = |c: &C<'_>| *c == C::Empty || *c == C::N(MISSING.to_bits());
+    let blank = |c: &C<'_>| *c == C::Empty || *c == C::T("") || *c == C::N(MISSING.to_bits());
     let pure = |d: &ColumnData| !matches!(d, ColumnData::Mixed(_));
     x == y || (pure(a) || pure(b)) && blank(&x) && blank(&y)
 }
@@ -1196,6 +1196,120 @@ fn inserted_rows_are_empty_cells() {
     }
 }
 
+/// An empty cell, an empty text and the missing value set in a text and numeric column: the
+/// empty text is stored as Origin's empty cell and reads back as one, the missing value as
+/// itself, in both formats (QA round two: an inserted `.opj` cell read back as `Text("")`).
+#[test]
+fn empty_cells_read_back_as_empty_cells() {
+    for name in MIXED_BASES {
+        let Some(b) = base(name) else { return };
+        let (r, _) = text_numeric_column(&b);
+        let d = ColumnData::Mixed(vec![
+            Cell::Text("a".into()),
+            Cell::Empty,
+            Cell::Text(String::new()),
+            Cell::Number(MISSING),
+        ]);
+        let mut e = ProjectEdit::open(b.clone()).unwrap();
+        e.set_values(&r, &d).unwrap();
+        let out = e.to_bytes().unwrap();
+        let ColumnData::Mixed(back) = read_cells(&out, &r) else {
+            panic!("{name}: not a mixed column")
+        };
+        assert_eq!(
+            back[..4],
+            [
+                Cell::Text("a".into()),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Number(MISSING)
+            ],
+            "{name}"
+        );
+        // and once more through an insert: the moved and the new cells keep their kind
+        let mut e = ProjectEdit::open(out).unwrap();
+        e.insert_rows(&r.book, &r.sheet, 1, 1).unwrap();
+        let ColumnData::Mixed(back) = read_cells(&e.to_bytes().unwrap(), &r) else {
+            panic!("{name}: not a mixed column")
+        };
+        assert_eq!(
+            back[..5],
+            [
+                Cell::Text("a".into()),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Number(MISSING)
+            ],
+            "{name}"
+        );
+    }
+}
+
+/// The value layout a dataset header names (both formats keep it at the same offsets).
+fn layouts(b: &[u8]) -> Vec<Result<Layout, ordinate_opj::Skip>> {
+    match Opju::parse(b) {
+        Ok(o) => o
+            .tree()
+            .datasets
+            .iter()
+            .map(|d| Layout::of_header(&d.header.payload))
+            .collect(),
+        Err(_) => ordinate_opj::RecordFile::parse(b)
+            .unwrap()
+            .datasets
+            .iter()
+            .map(|d| Layout::of_header(&d.header.payload))
+            .collect(),
+    }
+}
+
+/// Files with a text and numeric column and a numeric worksheet column (QA round two, Q5).
+const NUMERIC_AND_MIXED: [&str; 2] = ["18349687__DSC.opj", "20425941__Fermilevel_set2.opju"];
+
+/// A numeric column added after a text and numeric one is stored as a numeric column, its
+/// records copied from a numeric column of the file (as Origin stores a column set to
+/// Numeric); a text and numeric one added after it is stored as text and numeric again. In a
+/// file without any numeric column the new column is text and numeric, Origin's default for a
+/// new column (QA round two, Q5).
+#[test]
+fn a_new_column_is_stored_as_its_kind() {
+    let cases = NUMERIC_AND_MIXED
+        .iter()
+        .map(|n| (*n, Layout::Numbers))
+        .chain(MIXED_BASES.iter().map(|n| (*n, Layout::Items)));
+    for (name, numeric) in cases {
+        let Some(b) = base(name) else { return };
+        let (r, _) = text_numeric_column(&b);
+        let mixed = ColumnData::Mixed(vec![Cell::Text("t".into()), Cell::Number(1.0)]);
+        let nums = ColumnData::Numeric(vec![5.0, MISSING, 6.0]);
+        let mut e = ProjectEdit::open(b.clone()).unwrap();
+        let mut added = Vec::new();
+        for (col, d) in [("TN", &mixed), ("NUM", &nums), ("TN2", &mixed)] {
+            let nr = e
+                .add_column(&r.book, &r.sheet, col, Designation::Y, d)
+                .unwrap();
+            added.push((nr, d));
+        }
+        let out = e.to_bytes().unwrap();
+        let l = layouts(&out);
+        let n = l.len();
+        assert_eq!(
+            l[n - 3..],
+            [Ok(Layout::Items), Ok(numeric), Ok(Layout::Items)],
+            "{name}"
+        );
+        for (nr, d) in &added {
+            assert!(same(&read_cells(&out, nr), d), "{name} {nr:?}");
+        }
+        if name.ends_with(".opj") && numeric == Layout::Numbers {
+            // the `.opj` reader takes the kind from the layout: numbers only
+            let num = read_cells(&out, &added[1].0);
+            assert!(matches!(num, ColumnData::Numeric(_)), "{name}");
+        }
+    }
+}
+
 /// Two workbooks of one name: an edit whose names match more than one sheet or column is
 /// refused with the duplicate named; a column only one of them holds still edits.
 #[test]
@@ -1298,5 +1412,37 @@ fn files_without_a_thumbnail_table() {
         assert_ne!(out.len(), b.len(), "{name}: the edit changed the size");
         let tag = out.windows(8).position(|w| w == b"PrvwOPJU").unwrap();
         assert_eq!(out[tag + 8..tag + 16], [0; 8], "{name}: the field stays 0");
+    }
+}
+
+/// `new_column_stores_numbers` says what `add_column` does with numbers: true on a sheet of a
+/// file with a numeric worksheet column, false (Text & Numeric) on one without.
+#[test]
+fn a_new_column_stores_numbers_only_where_a_numeric_column_is_there() {
+    let sheet = |b: &[u8]| {
+        let (r, _) = placed(b).into_iter().next().unwrap();
+        (r.book, r.sheet)
+    };
+    for (name, expect) in [
+        (NUMERIC_AND_MIXED[0], true),
+        ("1482093__R0-2.opj", false),
+        ("20181598__I-V.opju", false),
+    ] {
+        let Some(b) = base(name) else { return };
+        let (book, sh) = sheet(&b);
+        let mut e = ProjectEdit::open(b.clone()).unwrap();
+        assert_eq!(e.new_column_stores_numbers(&book, &sh), expect, "{name}");
+        let nums = ColumnData::Numeric(vec![5.0]);
+        let r = e
+            .add_column(&book, &sh, "NUMX", Designation::Y, &nums)
+            .unwrap();
+        let out = e.to_bytes().unwrap();
+        let stored = layouts(&out).last().cloned().unwrap();
+        let want = if expect {
+            Layout::Numbers
+        } else {
+            Layout::Items
+        };
+        assert_eq!(stored, Ok(want), "{name} {r:?}");
     }
 }

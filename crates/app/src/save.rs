@@ -191,66 +191,74 @@ fn nth_book<'a>(f: &'a Folder, name: &str, k: usize) -> Option<&'a ordinate_mode
 }
 
 /// A column's cells as the file reads them back: numbers as numbers (compared bit for bit),
-/// an empty text as an empty cell (in a text column and in a Text & Numeric one alike).
+/// texts as texts, the empty cell as itself.
 fn cells(d: &ColumnData) -> Vec<Cell> {
-    let text = |s: &String| {
-        if s.is_empty() {
-            Cell::Empty
-        } else {
-            Cell::Text(s.clone())
-        }
-    };
     match d {
         ColumnData::Numeric(v) => v.iter().map(|&x| Cell::Number(x)).collect(),
-        ColumnData::Text(v) => v.iter().map(text).collect(),
-        ColumnData::Mixed(v) => v
-            .iter()
-            .map(|c| match c {
-                Cell::Text(s) => text(s),
-                other => other.clone(),
-            })
-            .collect(),
+        ColumnData::Text(v) => v.iter().map(|s| Cell::Text(s.clone())).collect(),
+        ColumnData::Mixed(v) => v.clone(),
     }
 }
 
-/// Two cells hold the same value. An empty cell and Origin's missing value both hold none:
-/// the writer stores a new empty cell of a Text & Numeric column as the missing value (it
-/// reads back as `--`), so they compare equal here.
-fn same_cell(a: &Cell, b: &Cell) -> bool {
-    match (a, b) {
-        (Cell::Number(x), Cell::Empty) | (Cell::Empty, Cell::Number(x)) => is_missing(*x),
+/// Whether a column's layout holds only one kind of "no value": a column of numbers only has
+/// no empty cell (the missing value stands for it), a column of texts only no missing value
+/// (the empty text stands for it). A Text & Numeric column keeps all three apart.
+fn pure(d: &ColumnData) -> bool {
+    !matches!(d, ColumnData::Mixed(_))
+}
+
+/// An empty cell, an empty text or Origin's missing value.
+fn blank(c: &Cell) -> bool {
+    match c {
+        Cell::Empty => true,
+        Cell::Text(s) => s.is_empty(),
+        Cell::Number(x) => is_missing(*x),
+    }
+}
+
+/// Two cells hold the same value: numbers bit for bit, texts as written, and an empty cell,
+/// an empty text and the missing value each only themselves. With `loose` (one of the two
+/// columns is [`pure`]) the three stand for each other, since that layout cannot tell them
+/// apart (`docs/saving.md`, "Empty cells and missing values").
+fn same_cell(a: &Cell, b: &Cell, loose: bool) -> bool {
+    let strict = match (a, b) {
         (Cell::Number(x), Cell::Number(y)) => x.to_bits() == y.to_bits(),
         (Cell::Text(x), Cell::Text(y)) => x == y,
         (Cell::Empty, Cell::Empty) => true,
         _ => false,
-    }
+    };
+    strict || loose && blank(a) && blank(b)
 }
 
 /// Whether two columns hold the same cells, bit for bit.
 pub fn same_data(a: &ColumnData, b: &ColumnData) -> bool {
+    let loose = pure(a) || pure(b);
     let (a, b) = (cells(a), cells(b));
-    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| same_cell(x, y))
+    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| same_cell(x, y, loose))
 }
 
-fn common_prefix(a: &[Cell], b: &[Cell]) -> usize {
-    a.iter().zip(b).take_while(|(x, y)| same_cell(x, y)).count()
+fn common_prefix(a: &[Cell], b: &[Cell], loose: bool) -> usize {
+    a.iter()
+        .zip(b)
+        .take_while(|(x, y)| same_cell(x, y, loose))
+        .count()
 }
 
-fn common_suffix(a: &[Cell], b: &[Cell]) -> usize {
+fn common_suffix(a: &[Cell], b: &[Cell], loose: bool) -> usize {
     a.iter()
         .rev()
         .zip(b.iter().rev())
-        .take_while(|(x, y)| same_cell(x, y))
+        .take_while(|(x, y)| same_cell(x, y, loose))
         .count()
 }
 
 /// Where one block of `count` rows could have been inserted (`grow`) into `old` or deleted
 /// from it to give `new`: the range of first rows that explain it, or `None`.
-fn block_range(old: &[Cell], new: &[Cell], grow: bool) -> Option<(usize, usize)> {
+fn block_range(old: &[Cell], new: &[Cell], grow: bool, loose: bool) -> Option<(usize, usize)> {
     let (long, short) = if grow { (new, old) } else { (old, new) };
     let count = long.len().checked_sub(short.len()).filter(|&k| k > 0)?;
-    let p = common_prefix(long, short).min(short.len());
-    let s = common_suffix(long, short).min(short.len());
+    let p = common_prefix(long, short, loose).min(short.len());
+    let s = common_suffix(long, short, loose).min(short.len());
     // Row `a` works when everything before it is a common prefix and everything after the
     // block a common suffix.
     let lo = short.len().saturating_sub(s);
@@ -260,20 +268,23 @@ fn block_range(old: &[Cell], new: &[Cell], grow: bool) -> Option<(usize, usize)>
 /// One block of rows inserted into or deleted from every column of a sheet that reaches it,
 /// if that explains how the sheet's lengths changed: `(grow, at, count)`.
 fn row_block(pairs: &[(&Column, &Column)]) -> Option<(bool, usize, usize)> {
-    let changed: Vec<(Vec<Cell>, Vec<Cell>)> = pairs
+    let changed: Vec<(Vec<Cell>, Vec<Cell>, bool)> = pairs
         .iter()
-        .map(|(o, n)| (cells(&o.data), cells(&n.data)))
-        .filter(|(o, n)| o.len() != n.len())
+        .map(|(o, n)| {
+            let loose = pure(&o.data) || pure(&n.data);
+            (cells(&o.data), cells(&n.data), loose)
+        })
+        .filter(|(o, n, _)| o.len() != n.len())
         .collect();
-    let (o0, n0) = changed.first()?;
+    let (o0, n0, _) = changed.first()?;
     let grow = n0.len() > o0.len();
     let count = o0.len().abs_diff(n0.len());
     let (mut lo, mut hi) = (0usize, usize::MAX);
-    for (o, n) in &changed {
+    for (o, n, loose) in &changed {
         if (n.len() > o.len()) != grow || o.len().abs_diff(n.len()) != count {
             return None;
         }
-        let (a, b) = block_range(o, n, grow)?;
+        let (a, b) = block_range(o, n, grow, *loose)?;
         lo = lo.max(a);
         hi = hi.min(b);
     }
@@ -635,7 +646,12 @@ pub fn plain(msg: &str) -> String {
 /// back), what it leaves out, and how many edits it holds (0: the file stays as it is).
 pub struct Built {
     pub bytes: Vec<u8>,
+    /// What is not written: the changes that cannot be, then (in a copy without them) the
+    /// last `left_with` entries, the other changes of their sheets left out with them.
     pub refused: Vec<Refused>,
+    pub left_with: usize,
+    /// The sheets a copy without the refused changes leaves as the file has them.
+    pub left_out: Vec<SheetKey>,
     pub steps: usize,
 }
 
@@ -701,6 +717,8 @@ pub fn build(bytes: Vec<u8>, now: &Project) -> Result<Built, String> {
         return Ok(Built {
             bytes,
             refused: out,
+            left_with: 0,
+            left_out: Vec::new(),
             steps: plan.steps.len(),
         });
     }
@@ -708,11 +726,15 @@ pub fn build(bytes: Vec<u8>, now: &Project) -> Result<Built, String> {
         Ok(written) => Ok(Built {
             bytes: written,
             refused: out,
+            left_with: 0,
+            left_out: Vec::new(),
             steps: plan.steps.len(),
         }),
         Err(wrong) => Ok(Built {
             bytes,
             refused: wrong.iter().map(misread).collect(),
+            left_with: 0,
+            left_out: Vec::new(),
             steps: plan.steps.len(),
         }),
     }
@@ -765,6 +787,7 @@ pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
                 }
             };
             // The steps left out with a refused one, named so the list is complete.
+            let cannot = reasons.len();
             for &i in &skip {
                 let r = refusal(&plan.steps[i], "");
                 if !reasons
@@ -779,7 +802,9 @@ pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
             }
             return Ok(Built {
                 bytes: written,
+                left_with: reasons.len() - cannot,
                 refused: reasons,
+                left_out: bad.into_iter().collect(),
                 steps: plan.steps.len() - skip.len(),
             });
         }
@@ -969,16 +994,29 @@ mod tests {
             ColumnData::Numeric(vec![-0.0]),
         );
         assert!(!same_data(&z, &nz));
-        // An empty cell and the missing value both hold no value.
+        // A column of numbers only has no empty cell, one of texts only no missing value:
+        // there the layout stands for both.
         assert!(same_data(
             &ColumnData::Numeric(vec![MISSING]),
             &ColumnData::Mixed(vec![Cell::Empty])
         ));
-        // An empty text and an empty cell read back alike.
         assert!(same_data(
             &ColumnData::Text(vec![String::new()]),
             &ColumnData::Mixed(vec![Cell::Empty])
         ));
+        // A Text & Numeric column keeps the empty cell, the empty text and the missing value
+        // apart: the read back must not forgive what the window would show differently.
+        let m = |c: Cell| ColumnData::Mixed(vec![Cell::Text("t".into()), c]);
+        let three = [
+            m(Cell::Empty),
+            m(Cell::Text(String::new())),
+            m(Cell::Number(MISSING)),
+        ];
+        for (i, a) in three.iter().enumerate() {
+            for (j, b) in three.iter().enumerate() {
+                assert_eq!(same_data(a, b), i == j, "{a:?} vs {b:?}");
+            }
+        }
     }
 
     #[test]

@@ -13,7 +13,6 @@
 use crate::fitcustom::underline;
 use crate::formula::{self, Diag};
 use crate::gridsel::Shape;
-use crate::interact::note_lines;
 use crate::layout::{self, FIELD_H, FIELD_LABEL, INSPECTOR_PAD, NOTE_LINE};
 use crate::paint::{Painter, sans};
 use crate::sheetedit;
@@ -211,8 +210,8 @@ impl Viewer {
         let top = panel.fields[0].y - FIELD_LABEL;
         let note = Check::of(ws, &f.fields[0].text)
             .line()
-            .map_or(0, |(s, _)| note_lines(s, w).len());
-        let rows = note_lines(&self.rows_line(f, ws), w).len();
+            .map_or(0, |(s, _)| self.note_lines(s, w).len());
+        let rows = self.note_lines(&self.rows_line(f, ws), w).len();
         Some(form_panel(ins, top, note, rows))
     }
 
@@ -450,7 +449,7 @@ impl Viewer {
         }
         if let Some((line, warn)) = check.line() {
             let col = if warn { th.warn } else { th.muted };
-            for (i, l) in note_lines(line, panel.note.width).iter().enumerate() {
+            for (i, l) in self.note_lines(line, panel.note.width).iter().enumerate() {
                 p.text(
                     panel.note.x,
                     panel.note.y + 8.0 + i as f64 * NOTE_LINE,
@@ -468,7 +467,11 @@ impl Viewer {
         } else {
             th.muted
         };
-        for (i, l) in note_lines(&rows, panel.rows_note.width).iter().enumerate() {
+        for (i, l) in self
+            .note_lines(&rows, panel.rows_note.width)
+            .iter()
+            .enumerate()
+        {
             p.text(
                 panel.rows_note.x,
                 panel.rows_note.y + 8.0 + i as f64 * NOTE_LINE,

@@ -207,7 +207,7 @@ impl Status {
                     "Not determined after {iterations} iterations: a parameter has no effect or depends on others. Lock one or choose a simpler model."
                 ),
                 Termination::NonFiniteValues => format!(
-                    "The model went to NaN or infinity after {iterations} iterations from these start values. Change a start value or fit a smaller range."
+                    "The model, its chi-square or a statistic went to NaN or infinity after {iterations} iterations (values near 1e300 overflow when squared). Change a start value, rescale the data or fit a smaller range."
                 ),
                 Termination::Stalled => format!(
                     "Stalled after {iterations} iterations away from a minimum. Try other start values."
@@ -586,7 +586,19 @@ pub fn fit_error_text(e: &ordinate_fit::FitError) -> String {
 
 /// A report of `ordinate_fit` as the card shows it.
 pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: bool) -> Outcome {
-    let status = if r.converged {
+    // A fit whose chi-square or statistics overflowed (a model near 1e300 squared) has no
+    // result: "Converged" with Inf beside it would be a lie.
+    let finite = r.chi2.is_finite()
+        && r.reduced_chi2.is_none_or(f64::is_finite)
+        && r.r_squared.is_none_or(f64::is_finite)
+        && r.adj_r_squared.is_none_or(f64::is_finite)
+        && r.params.iter().all(|p| p.is_finite());
+    let status = if r.converged && !finite {
+        Status::Failed {
+            termination: Termination::NonFiniteValues,
+            iterations: r.iterations,
+        }
+    } else if r.converged {
         Status::Converged {
             termination: r.termination,
             iterations: r.iterations,
@@ -2166,6 +2178,28 @@ pub(crate) mod tests {
         assert!(book.records.is_empty());
         swap.after.restore(&mut project, &mut book);
         assert_eq!(book.records[0].spec.model.name(), "Custom model");
+    }
+
+    #[test]
+    fn a_fit_whose_chi_square_overflows_is_failed_never_converged() {
+        // exp(a*x)*1e300 squared is infinite: the statistics have no value.
+        let x = grid(20, 0.0, 2.0);
+        let y: Vec<f64> = x.iter().map(|&v| v + 1.0).collect();
+        let pts = Points {
+            rows: (0..x.len()).collect(),
+            x,
+            y,
+            sigma: None,
+        };
+        let spec = Spec::new(custom("y = exp(a*x)*1e300"), Weights::None, None);
+        match run(&spec, &pts) {
+            Ok(o) => {
+                assert!(!o.status.usable(), "{:?}", o.status);
+                assert_eq!(o.badge(), "Not finite");
+                assert!(o.status.explain(50).contains("NaN or infinity"));
+            }
+            Err(e) => assert!(!e.is_empty()),
+        }
     }
 
     #[test]

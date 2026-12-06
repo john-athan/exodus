@@ -1,0 +1,12 @@
+# file: corpus:1482093__R0-2.opj
+# Q12: the backup kept on the first Save is said with the save's message, which the next action
+# clears; it is not a status note that stays.
+open corpus:1482093__R0-2.opj
+click tree:Book1
+click cell:2,1
+type 11\r
+filesave
+expect flash: Saved 1482093__R0-2.opj; the file as it was is kept as 1482093__R0-2.opj.ordinate-backup
+expectnot status_note
+click cell:3,1
+expectnot ordinate-backup

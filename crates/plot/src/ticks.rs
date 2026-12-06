@@ -448,6 +448,26 @@ pub fn format_labels(
                 };
             }
         }
+        Notation::ScientificE => {
+            let parts: Vec<(f64, i32)> = values.iter().map(|&v| split_exp(v, 1)).collect();
+            let d = fixed.unwrap_or_else(|| {
+                parts
+                    .iter()
+                    .map(|(m, _)| decimals(round_sig(*m)))
+                    .max()
+                    .unwrap_or(0)
+                    .min(15)
+            });
+            for ((t, v), (m, e)) in ticks.iter_mut().zip(&values).zip(parts) {
+                let text = if *v == 0.0 {
+                    decimal(0.0, d)
+                } else {
+                    let sign = if e < 0 { '-' } else { '+' };
+                    format!("{}E{sign}{}", decimal(m, d), e.unsigned_abs())
+                };
+                t.label = TickLabel::plain(fix_minus(&text));
+            }
+        }
         Notation::Engineering => {
             let parts: Vec<(f64, i32)> = values.iter().map(|&v| split_exp(v, 3)).collect();
             let d = fixed.unwrap_or_else(|| {
@@ -825,6 +845,28 @@ mod tests {
         assert_eq!(
             formatted(Scale::Linear, 0.0, 0.25, N::Decimal, Some(1))[1],
             "0.1"
+        );
+    }
+
+    #[test]
+    fn scientific_with_e_as_origin_writes_it() {
+        use ordinate_model::Notation as N;
+        // `24104431__Agg-SSDPRollout_Fig7.opju` Graph3, two fixed decimals.
+        assert_eq!(
+            formatted(Scale::Linear, 1.0e9, 4.0e9, N::ScientificE, Some(2)),
+            [
+                "1.00E+9", "1.50E+9", "2.00E+9", "2.50E+9", "3.00E+9", "3.50E+9", "4.00E+9"
+            ]
+        );
+        assert_eq!(
+            formatted(Scale::Linear, 0.0, 0.002, N::ScientificE, None),
+            [
+                "0.0",
+                "5.0E\u{2212}4",
+                "1.0E\u{2212}3",
+                "1.5E\u{2212}3",
+                "2.0E\u{2212}3"
+            ]
         );
     }
 

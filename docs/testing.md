@@ -7,9 +7,11 @@ real window uses: clicks, drags, keys, typed text, menu items, pastes. `shot NAM
 marked `SLOW`. Nothing touches the screen, the pasteboard or another application. The commands
 and targets are listed at the top of `crates/app/src/script.rs`.
 
-Menu Save and Save As are not script commands: they would write the file opened. `save PATH`
-writes the sheet edits to another path through `ProjectEdit` and reads them back; it refuses any
-path under `~/Downloads` and the file opened.
+`save PATH` writes the sheet edits to another path through `ProjectEdit` and reads them back.
+`open corpus:NAME` copies a corpus file into the output folder and opens the copy; `filesave`,
+`filesaveas`, `panel PATH`, `button NAME`, `verify` and `reopen` then drive File > Save on that
+copy and compare the file read back with the window. `$DIR` in a line is the output folder.
+Every command that writes refuses a path under `~/Downloads`; the corpus is only read.
 
 ## Regression scripts
 
@@ -28,3 +30,8 @@ script reproduces one QA finding and proves its fix:
 | `i2-i3-splits` | a split of a maximized pane, the least pane size |
 | `i4-fit-messages` | division by zero, more parameters than points |
 | `w1-w2-axis` | a log axis step, no stale status after menu Undo |
+| `q1-empty-cells-opj`, `q1-empty-cells-opju` | an inserted empty cell is still one after Save and reopen |
+| `q5-new-column-opj`, `q5-new-column-opju` | a new numeric column is written numeric and reads back so |
+| `q9-copy-without-count` | Save a Copy Without counts what the refusal sheet counted |
+| `q12-backup-note` | the backup note goes with the next action |
+| `q14-new-column-mixed-opj` | in a file without a numeric column a new column is mixed in the window and in the file |

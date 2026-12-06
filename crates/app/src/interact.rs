@@ -146,7 +146,36 @@ pub fn note_lines(text: &str, width: f64) -> Vec<String> {
     crate::paint::wrap(text, (width / 5.7).max(8.0) as usize)
 }
 
+/// Most lines a note under a field takes: a longer one ends in an ellipsis, so the controls
+/// below it stay on screen.
+pub const NOTE_MAX_LINES: usize = 4;
+
 impl Viewer {
+    /// `text` wrapped to lines no wider than `width` points as the interface font measures them
+    /// (11 pt), at most [`NOTE_MAX_LINES`] of them, the last cut with an ellipsis.
+    pub fn note_lines(&self, text: &str, width: f64) -> Vec<String> {
+        let ui = self.ui;
+        let w = |t: &str| {
+            ui.width(&crate::paint::sans(
+                t,
+                11.0,
+                false,
+                ordinate_scene::Color::BLACK,
+            ))
+        };
+        let max = width.max(40.0);
+        let mut lines = crate::paint::wrap_width(text, max, &w);
+        if lines.len() > NOTE_MAX_LINES {
+            lines.truncate(NOTE_MAX_LINES);
+            let mut last = lines.pop().unwrap_or_default();
+            while !last.is_empty() && w(&format!("{last}\u{2026}")) > max {
+                last.pop();
+            }
+            lines.push(format!("{last}\u{2026}"));
+        }
+        lines
+    }
+
     fn axes(&mut self) -> ProjectAxes<'_> {
         ProjectAxes {
             project: &mut self.project,
@@ -958,6 +987,7 @@ impl Viewer {
                     zooms: Default::default(),
                     scroll: Default::default(),
                     report_scroll: Default::default(),
+                    sel: Default::default(),
                 };
                 (f, shelf)
             })

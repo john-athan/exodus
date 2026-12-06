@@ -22,6 +22,9 @@ pub struct Shelf {
     pub zooms: HashMap<(PaneId, usize), Zoom>,
     pub scroll: HashMap<GridKey, (f64, f64)>,
     pub report_scroll: HashMap<PaneId, f64>,
+    /// What was selected when the folder was left: a selection belongs to the folder it was made
+    /// in, since an edit must never reach a book that is not on screen.
+    pub sel: Selection,
 }
 
 impl Viewer {
@@ -130,6 +133,7 @@ impl Viewer {
             zooms: std::mem::take(&mut self.zooms),
             scroll: std::mem::take(&mut self.scroll),
             report_scroll: std::mem::take(&mut self.report_scroll),
+            sel: std::mem::take(&mut self.sel),
         };
         let old = std::mem::replace(&mut self.folder, f.clone());
         self.shelved.insert(old, shelf);
@@ -139,6 +143,7 @@ impl Viewer {
                 self.zooms = s.zooms;
                 self.scroll = s.scroll;
                 self.report_scroll = s.report_scroll;
+                self.sel = s.sel;
             }
             None => self.ws = self.arrange_folder(&f),
         }
@@ -156,11 +161,16 @@ impl Viewer {
         for t in gone {
             self.ws.forget(t);
         }
-        // A selected axis or plot of a graph no longer on show is let go; selected rows stay,
-        // since data are shared across folders.
-        if let Selection::Axis { graph, .. } | Selection::Plot { graph, .. } = self.sel
-            && self.ws.find(graph).is_none()
-        {
+        // The selection restored (none for a folder shown the first time) is let go when what it
+        // names is no longer on show (a window that went away while the folder was shelved).
+        let off_screen = match &self.sel {
+            Selection::Axis { graph, .. } | Selection::Plot { graph, .. } => {
+                self.ws.find(*graph).is_none()
+            }
+            Selection::Cells { book_row, .. } => self.ws.find(*book_row).is_none(),
+            _ => false,
+        };
+        if off_screen {
             self.sel = Selection::None;
         }
         self.drag = Drag::None;
@@ -170,6 +180,38 @@ impl Viewer {
             let now = self.now();
             self.motion.cross_fade(snap, now);
         }
+    }
+
+    /// What an empty pane says: a folder that holds only folders names them (three at most),
+    /// else the pane invites a drag.
+    pub fn empty_pane_note(&self) -> String {
+        let mut cur = &self.project.root;
+        for &i in &self.folder {
+            match cur.folders.get(i) {
+                Some(f) => cur = f,
+                None => break,
+            }
+        }
+        if !cur.windows.is_empty() || cur.folders.is_empty() {
+            return "Drag a window from the project here".into();
+        }
+        let n = cur.folders.len();
+        let names: Vec<&str> = cur
+            .folders
+            .iter()
+            .take(3)
+            .map(|f| f.name.as_str())
+            .collect();
+        let more = if n > 3 {
+            format!(" and {} more", n - 3)
+        } else {
+            String::new()
+        };
+        format!(
+            "This folder holds only {}: {}{more}",
+            if n == 1 { "one folder" } else { "folders" },
+            names.join(", ")
+        )
     }
 
     /// Every folder with a workspace, the shown one included, in tree order.

@@ -27,13 +27,31 @@ const KEY_0: u16 = 29;
 const KEY_I: u16 = 34;
 const KEY_BACKSLASH: u16 = 42;
 const KEY_ESC: u16 = 53;
+const KEY_TAB: u16 = 48;
 const KEY_LEFT: u16 = 123;
 const KEY_RIGHT: u16 = 124;
 const KEY_DOWN: u16 = 125;
 const KEY_UP: u16 = 126;
 
+static GRAPH_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The next layout's serial number.
+fn next_serial() -> u64 {
+    GRAPH_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A figure's items as placed in a pane at one scale and position: kept while nothing about
+/// the layout or its place changed, so a still frame of a graph of a million points copies
+/// them (one memory move) instead of scaling every point again.
+pub struct PlacedFigure {
+    pub key: (u64, u64, u64, u64),
+    pub items: Vec<ordinate_scene::Item>,
+}
+
 /// A laid-out graph, kept while the project is open.
 pub struct GraphView {
+    /// Unique for each layout, so a cache keyed by it never serves an older scene.
+    pub serial: u64,
     pub scene: Option<Scene>,
     pub error: Option<String>,
     pub warnings: Vec<String>,
@@ -149,6 +167,21 @@ pub struct Viewer {
     pub collapsed: BTreeSet<usize>,
     pub ws: Workspace,
     pub sel: Selection,
+    /// The pane each new graph was split from (by graph name), so Undo and Redo of its
+    /// creation return to exactly that pane.
+    /// Placed items of the heavy figures on show (a graph with many points), by pane and graph.
+    pub placed: HashMap<(PaneId, usize), PlacedFigure>,
+    /// Points selected in the graph last drawn (layout serial, selection, count).
+    pub point_count: std::cell::RefCell<Option<(u64, Selection, usize)>>,
+    /// The plot strip's graphs and scenes by type, for the strip open now.
+    /// The type whose graph and scene the open strip holds now.
+    pub strip_shown: Option<ordinate_model::PlotKind>,
+    pub strip_cache: Vec<(
+        ordinate_model::PlotKind,
+        ordinate_model::Graph,
+        Result<Scene, String>,
+    )>,
+    pub new_graph_from: std::collections::HashMap<String, PaneId>,
     pub anchor: Option<usize>,
     pub size: Size,
     pub system_dark: bool,
@@ -306,6 +339,11 @@ impl Viewer {
             collapsed: BTreeSet::new(),
             ws: Workspace::new(None),
             sel: Selection::None,
+            placed: HashMap::new(),
+            strip_shown: None,
+            strip_cache: Vec::new(),
+            point_count: std::cell::RefCell::new(None),
+            new_graph_from: std::collections::HashMap::new(),
             anchor: None,
             size: Size {
                 width: 1440.0,
@@ -436,14 +474,16 @@ impl Viewer {
         // What one frame of an axis glide of this graph costs: a layout and its geometry.
         let cost = t0.elapsed().as_secs_f64() * 1000.0 + geometry_ms;
         let view = match laid {
-            Ok(l) => {
+            Ok(mut l) => {
                 geom.legend = figure::legend_entries(
                     g,
                     &l.scene.items,
                     &|p| data.label(&p.y).unwrap_or_else(|| p.y.column.clone()),
                     &self.metrics,
                 );
+                crate::paint::merge_alike(&mut l.scene.items);
                 GraphView {
+                    serial: next_serial(),
                     warnings: l
                         .warnings
                         .iter()
@@ -458,6 +498,7 @@ impl Viewer {
                 }
             }
             Err(e) => GraphView {
+                serial: next_serial(),
                 scene: None,
                 error: Some(e.to_string()),
                 warnings: Vec::new(),
@@ -718,19 +759,30 @@ impl Viewer {
         self.ensure_graph(row);
     }
 
-    /// Steps the focused pane through the graphs of the tree (or all windows if none).
+    /// Focus to the next pane in reading order (`back`: the previous one). A field or a
+    /// worksheet being edited took Tab before; Ctrl-Tab always comes here.
+    fn cycle_pane(&mut self, back: bool) -> Redraw {
+        let center = self.chrome().center;
+        let order: Vec<PaneId> = self.ws.layout(center).0.iter().map(|(id, _)| *id).collect();
+        let n = order.len();
+        if n < 2 {
+            return Redraw::No;
+        }
+        let k = order.iter().position(|&p| p == self.ws.focus).unwrap_or(0);
+        self.ws.focus = order[if back { (k + n - 1) % n } else { (k + 1) % n }];
+        self.show_warnings = false;
+        Redraw::Yes
+    }
+
+    /// Steps the focused pane through the windows of the tree, books and graphs alike, in the
+    /// order the tree lists them.
     fn step(&mut self, dir: i32) {
         let vis = self.visible_rows();
-        let graphs_only = vis.iter().any(|&i| self.rows[i].kind == Kind::Graph);
-        let ok = |i: &usize| {
-            let r = &self.rows[*i];
-            if graphs_only {
-                r.kind == Kind::Graph
-            } else {
-                r.is_window
-            }
-        };
-        let cands: Vec<usize> = vis.iter().copied().filter(ok).collect();
+        let cands: Vec<usize> = vis
+            .iter()
+            .copied()
+            .filter(|&i| self.rows[i].is_window)
+            .collect();
         let cur = self.ws.focused().current();
         let pos = cur.and_then(|c| cands.iter().position(|&i| i == c));
         let next = match (pos, dir > 0) {
@@ -1297,8 +1349,14 @@ impl Viewer {
             || self.formula_key(text, key, mods)
             || self.form_key(text, key, mods)
             || self.edit_key(text, key, mods)
-            || self.sheet_key(text, key, mods)
         {
+            return Redraw::Yes;
+        }
+        // Ctrl-Tab reaches the next pane even from a worksheet, where Tab moves the cell.
+        if key == KEY_TAB && mods.ctrl {
+            return self.cycle_pane(mods.shift);
+        }
+        if self.sheet_key(text, key, mods) {
             return Redraw::Yes;
         }
         let center = self.chrome().center;
@@ -1344,6 +1402,7 @@ impl Viewer {
                 self.show_warnings = false;
                 self.step(1);
             }
+            KEY_TAB => return self.cycle_pane(mods.shift),
             KEY_ESC => {
                 if matches!(self.drag, Drag::Handle { .. }) {
                     self.revert_live();
@@ -1358,7 +1417,9 @@ impl Viewer {
                 } else if self.sel != Selection::None {
                     self.sel = Selection::None;
                 } else {
-                    self.ws.unmaximize();
+                    // Nothing to let go: a maximized pane stays (a double click on its tab
+                    // shows the others), since Esc must not rearrange the window.
+                    return Redraw::No;
                 }
             }
             _ if text == "w" && !mods.cmd => {

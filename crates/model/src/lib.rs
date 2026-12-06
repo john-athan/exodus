@@ -404,6 +404,8 @@ pub enum Notation {
     Engineering,
     /// Decimals with a thousands separator: `-250,000`.
     DecimalThousands,
+    /// A mantissa and a power of ten after `E`: `1.14E+9`, `2.5E-3`.
+    ScientificE,
 }
 
 /// Where an axis line is drawn across the layer frame.
@@ -655,6 +657,11 @@ pub struct TextLabel {
     /// The box around the text as stored. `None` draws a legend in the usual box (a thin grey
     /// line, white fill) and any other text without one.
     pub frame: Option<TextFrame>,
+    /// For a legend: the length of its line samples relative to the usual one, and their line
+    /// width relative to the plot's (Origin's legend "Symbol" length and line width in percent,
+    /// divided by 100). `0` means `1`.
+    pub sample_length: f64,
+    pub sample_width: f64,
 }
 
 /// The outline and fill of a text's box (Origin's text "Border" and "Background").

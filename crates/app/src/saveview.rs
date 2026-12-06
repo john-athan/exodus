@@ -101,6 +101,38 @@ pub struct SaveState {
     /// The person chose: the window may close without asking again.
     pub close_ok: bool,
     pub panel: Option<Purpose>,
+    /// The sheets the last copy without refused changes left as the file has them.
+    pub left_out: Vec<String>,
+    /// The backup the last write kept, said with the save's own message (which the next
+    /// action clears), not as a lasting status note.
+    pub backup: Option<String>,
+    /// Per (book, sheet): whether the document's file stores a new column of numbers as numeric
+    /// (`ProjectEdit::new_column_stores_numbers`). Filled on the first ask from the file's
+    /// bytes, dropped when a save changes them.
+    pub new_numeric: Option<std::collections::BTreeMap<(String, String), bool>>,
+}
+
+impl SaveState {
+    /// Whether a new column of numbers on `book`/`sheet` is stored numeric in this document's
+    /// file; `true` where there is no file to ask (a project made in memory, an unreadable one).
+    pub fn new_column_numeric(&mut self, book: &str, sheet: &str) -> bool {
+        let Some(doc) = &self.doc else { return true };
+        let map = self.new_numeric.get_or_insert_with(|| {
+            let Ok(pe) = ordinate_opj::ProjectEdit::open(doc.bytes.clone()) else {
+                return Default::default();
+            };
+            save::sheet_names(&pe.original().project)
+                .into_iter()
+                .map(|(b, s)| {
+                    let numeric = pe.new_column_stores_numbers(&b, &s);
+                    ((b, s), numeric)
+                })
+                .collect()
+        });
+        map.get(&(book.to_string(), sheet.to_string()))
+            .copied()
+            .unwrap_or(true)
+    }
 }
 
 /// A sheet as laid out: its panel, its text lines (with their style), its buttons.
@@ -215,6 +247,9 @@ impl Viewer {
 
     fn say_saved(&mut self, what: &str) {
         let mut s = what.to_string();
+        if let Some(b) = self.save.backup.take() {
+            s.push_str(&format!("; the file as it was is kept as {b}"));
+        }
         if self.session_only() {
             s.push_str("; graph changes and fits stay in ordinate, not in the file");
         }
@@ -389,10 +424,15 @@ impl Viewer {
         match self.write(target, false, true) {
             Ok((_, left)) => {
                 let failed = self.companions_for_copy(&from, target);
+                // The count the sheet gave (changes that cannot be written); the sheets left
+                // out with them are named, not counted again.
+                let kept = std::mem::take(&mut self.save.left_out);
                 self.flash = Some(format!(
-                    "Saved a copy without {} as {}; this window still shows {} with every change, unsaved",
-                    crate::draw::plural(left, "change", "changes"),
+                    "Saved {} without {} that cannot be written ({} as the file has {}); this window still shows {} with every change, unsaved",
                     file_name(target),
+                    crate::draw::plural(left, "change", "changes"),
+                    kept.join("; "),
+                    if kept.len() == 1 { "it" } else { "them" },
                     self.doc_name()
                 ));
                 if !failed.is_empty() {
@@ -496,15 +536,20 @@ impl Viewer {
                 file_name(target)
             ))
         })?;
-        let (steps, left) = (built.steps, built.refused.len());
+        let left = built.refused.len() - built.left_with;
+        self.save.left_out = built
+            .left_out
+            .iter()
+            .map(|(b, s)| format!("{b}, {s}"))
+            .collect();
+        let steps = built.steps;
         // The document's file (or, after Save As, its new one) now holds exactly these bytes;
         // a copy without some changes is not the document.
         if !without && let Some(doc) = self.save.doc.as_mut() {
             doc.bytes = built.bytes;
+            self.save.new_numeric = None;
         }
-        if let Some(b) = backup_note {
-            self.status_note = Some(format!("{name} as it was before saving is kept as {b}"));
-        }
+        self.save.backup = backup_note;
         Ok((steps, left))
     }
 
@@ -998,7 +1043,9 @@ mod tests {
         let ws = v.worksheet(b, s).unwrap().clone();
         let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
         let n = ws.columns.len();
-        v.run_sheet(b, s, sheetedit::insert_columns(n, 1, &taken), "New Column");
+        let numeric = v.new_column_numeric(b, s);
+        let ops = sheetedit::insert_columns_of(n, 1, &taken, numeric);
+        v.run_sheet(b, s, ops, "New Column");
         let ws = v.worksheet(b, s).unwrap().clone();
         let vals = [Value::Number(1.0), Value::Missing, Value::Number(-3.25)];
         let ops = sheetedit::set_cells(&ws, n, 0, &vals, false).unwrap();
