@@ -217,6 +217,13 @@ pub(crate) fn column_values(
                     .collect(),
             ));
         }
+        // In a mixed column an empty text (`01 00 00 ...`) is Origin's empty cell, as the
+        // empty item is in `.opju` (`docs/saving.md`, "Empty cells and missing values").
+        for c in &mut cells {
+            if matches!(c, Cell::Text(s) if s.is_empty()) {
+                *c = Cell::Empty;
+            }
+        }
         return Ok(ColumnData::Mixed(cells));
     }
     let v = (0..rows)

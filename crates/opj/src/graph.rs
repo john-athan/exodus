@@ -12,7 +12,7 @@ use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
     ColorScale, ColumnRef, Connect, Graph, Layer, Notation, Plot, PlotKind, PlotStyle, PointStyle,
-    Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextLabel, TickDir,
+    Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -90,6 +90,85 @@ struct RawText {
     /// Attached to the page (low nibble 1 of byte 0x28), not to the layer: the layer's element
     /// scale factor does not apply to it.
     on_page: bool,
+    frame: Option<TextFrame>,
+}
+
+/// The box of a text from its block 1: u16 0x28 the outline width times 500 (0 for none),
+/// 0x2A the outline colour and 0x1A the fill, colour fields with `fc` for none. Proof against
+/// the thumbnails: `13959907__NF_GapRadDam_Data.opju` Graph33's "Results" (500, black, white:
+/// a framed white box over the data); `15300633__Carbon_Trends_Paper_Data.opju` Graph1 "1.0 V"
+/// (500, black, white) and Graph11 (100, no fill: the line only); `10715905__FigureS6.opju`
+/// Graph2's legend (0, none, none: no box). `None` when block 1 is too short to hold them.
+fn text_frame(b1: &[u8]) -> Option<TextFrame> {
+    let width = u16::from_le_bytes([*b1.get(0x28)?, *b1.get(0x29)?]);
+    let field = |o: usize| match b1.get(o..o + 4).map(colour) {
+        Some(Colour::Rgb(c)) => Some(c),
+        _ => None,
+    };
+    let border = if width > 0 { field(0x2A) } else { None };
+    Some(TextFrame {
+        border,
+        width: f64::from(width) / 500.0,
+        fill: field(0x1A),
+    })
+}
+
+/// An integrated area's fill and corners.
+type IntegratedArea = (Option<Rgba>, Vec<(f64, f64)>);
+
+/// The filled area of Origin's integration tool (`RectIntegArea`, annotation kind 0x33): block
+/// 2 holds a record tagged `12 11 11 11` whose data starts at 0x40 with the fill colour, and
+/// one tagged `14 11 11 11` at 0x90 whose u32 at 0xa0 counts the `(x, y)` f64 pairs that
+/// follow, in axis values: the curve from the integration's beginning to its end, closed back
+/// to the baseline. All 34 in the corpus are in `13959907__NF_GapRadDam_Data.opju` (Graph21
+/// to Graph61): palette 18 (light grey), 240 to 342 pairs from "Beginning X" (193.20383 in
+/// Graph33's Results), the last at y 0; the thumbnails fill that outline grey under the curve.
+/// The pairs are bounded by the block, so a count past it is an error.
+fn integration_area(b2: &[u8]) -> std::result::Result<IntegratedArea, String> {
+    const TAGS: [(usize, [u8; 4]); 2] = [
+        (0x34, [0x12, 0x11, 0x11, 0x11]),
+        (0x90, [0x14, 0x11, 0x11, 0x11]),
+    ];
+    for (at, tag) in TAGS {
+        if b2.get(at..at + 4) != Some(&tag[..]) {
+            return Err(format!("no record tagged {tag:02x?} at {at:#x}"));
+        }
+    }
+    let fill = match b2.get(0x40..0x44).map(colour) {
+        Some(Colour::Rgb(c)) => Some(c),
+        _ => None,
+    };
+    let n = b2
+        .get(0xA0..0xA4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        .ok_or("no point count")?;
+    let room = (b2.len() - 0xA4) / 16;
+    if n < 3 || n > room {
+        return Err(format!("{n} points, but the block holds 3 to {room}"));
+    }
+    let f = |o: usize| f64::from_le_bytes(b2[o..o + 8].try_into().unwrap_or([0; 8]));
+    let points: Vec<(f64, f64)> = (0..n)
+        .map(|i| (f(0xA4 + 16 * i), f(0xAC + 16 * i)))
+        .collect();
+    if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Err("a point is not a finite number".into());
+    }
+    Ok((fill, points))
+}
+
+/// What a visible object of annotation kind 0x23 is, from its name (Origin numbers them:
+/// `EMF1`, `Table5`). `None` for the rest of that kind, which hold settings (`__BCO`, `3D`,
+/// `__FRAMESRCDATAINFOS`, `ZCOLORS`, ...) rather than something drawn.
+fn embedded_kind(name: &str) -> Option<&'static str> {
+    Some(match name.trim_end_matches(|c: char| c.is_ascii_digit()) {
+        "EMF" | "TemplateEMF" | "BMP" | "CVIMG" => "embedded picture",
+        "Table" => "table",
+        "LaTeX" => "LaTeX image",
+        "Bracket" => "bracket",
+        "Polygon" | "Polyline" => "polygon",
+        "DIB" => "embedded picture",
+        _ => return None,
+    })
 }
 
 /// How a line is placed, and its begin and end.
@@ -110,6 +189,8 @@ struct RawShape {
     begin: ArrowHead,
     end: ArrowHead,
     on_page: bool,
+    /// A polygon's corners in axis values; empty for the other kinds.
+    points: Vec<(f64, f64)>,
 }
 
 /// A shown axis title: annotation name (`XB`, `XT`, `YL`, `YR`), text, font size, rectangle
@@ -137,8 +218,8 @@ struct LayerTexts {
     user_ticks: [Option<String>; 2],
     /// Colours of single points, with the index of their curve in the layer.
     points: Vec<(usize, PointStyle)>,
-    /// The colour scale's rectangle on the page (left, top, right, bottom).
-    color_scale: Option<[f64; 4]>,
+    /// The colour scale's rectangle on the page (left, top, right, bottom) and its title.
+    color_scale: Option<([f64; 4], String)>,
 }
 
 impl LayerTexts {
@@ -558,6 +639,62 @@ fn format_value(v: f64, fmt: &str) -> Option<String> {
     }
 }
 
+/// The multiple `m` of a tick label formula that is `m` times x (Origin's tick label display
+/// "Formula", the `FL`, `FB`, `FT`, `FR` annotation's block 1): the formula split at its
+/// top-level `*` and `/` has `x` as one factor, taken alone, and numbers or number expressions
+/// as the others: `1000*x` is 1000, `x/0.006` is 1/0.006, `x/60*7` is 7/60, `-x` is -1, `x` is 1.
+/// `None` for any other formula (`x-1.7`, `1239.8/x`, `exp(x)`). Proof:
+/// `17948755__Data_and_Graphs.opju` Figure7c stores `x/1000` beside data in mV and labels the
+/// axis 0.0 to 1.0; `22106814__All_Data_and_Graphs.opju` Graph7 `x/0.006` labels -2 to 2 where
+/// the data run from -0.012 to 0.012; `6623361__6623361_Dataset_2022.165847.opju` Graph6a
+/// `x/60*7` labels 0, 35, ... 210 at 0, 300, ... 1800 s; `24349047` Graph3 `3*x` 150 to 600
+/// at 50 to 200.
+fn label_formula_multiple(text: &str) -> Option<f64> {
+    let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r.to_string()),
+        None => (false, t),
+    };
+    let mut parts: Vec<(char, String)> = Vec::new();
+    let (mut depth, mut cur, mut op) = (0i32, String::new(), '*');
+    for c in t.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && (c == '*' || c == '/') {
+            parts.push((op, std::mem::take(&mut cur)));
+            op = c;
+        } else {
+            cur.push(c);
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    parts.push((op, cur));
+    let is_x = |p: &str| p.eq_ignore_ascii_case("x");
+    // x exactly once, as a factor, never divided by.
+    if parts.iter().filter(|(_, p)| is_x(p)).count() != 1
+        || parts.iter().any(|(o, p)| is_x(p) && *o == '/')
+    {
+        return None;
+    }
+    let mut m = if neg { -1.0 } else { 1.0 };
+    for (o, p) in &parts {
+        if is_x(p) {
+            continue;
+        }
+        if p.contains(['x', 'X']) {
+            return None;
+        }
+        let v = eval_factor(p)?;
+        m = if *o == '/' { m / v } else { m * v };
+    }
+    (m.is_finite() && m != 0.0).then_some(m)
+}
+
 /// Evaluates a divide-by factor as Origin stores it: a number or a small arithmetic expression
 /// (`1e-9`, `1/16`, `((0.1*2.067*10^-15)/(4*Pi*10^-7))^-1`). `None` when it is not one.
 pub(crate) fn eval_factor(text: &str) -> Option<f64> {
@@ -773,6 +910,7 @@ impl Decoder<'_> {
             color,
             color_auto,
             on_page: h.u8(0x28).is_ok_and(|v| v & 0x0F == 1),
+            frame: text_frame(&a.block1.payload),
         }))
     }
 
@@ -855,6 +993,7 @@ impl Decoder<'_> {
                 begin: ArrowHead::None,
                 end: ArrowHead::None,
                 on_page: attach == 1,
+                points: Vec::new(),
             }));
         }
         let ends = [0x20, 0x28, 0x40, 0x48].map(|o| f64_at(o).unwrap_or(f64::NAN));
@@ -909,6 +1048,7 @@ impl Decoder<'_> {
             begin,
             end,
             on_page: attach == 1,
+            points: Vec::new(),
         }))
     }
 
@@ -944,7 +1084,7 @@ impl Decoder<'_> {
                 n if n.starts_with("_Y") && n.ends_with("UserTicks") => {
                     out.user_ticks[1] = Some(self.cp.decode_cstr(&a.block1.payload));
                 }
-                "OB" | "OT" | "OL" | "OR" => {
+                "OB" | "OT" | "OL" | "OR" | "FB" | "FT" | "FL" | "FR" => {
                     let text = self.cp.decode_cstr(&a.block1.payload);
                     out.factors.push((name, text, a.block1.offset));
                 }
@@ -972,8 +1112,64 @@ impl Decoder<'_> {
                     let rect =
                         [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
                     if rect.iter().all(|v| v.is_finite()) && out.color_scale.is_none() {
-                        out.color_scale = Some(rect);
+                        let title = match &a.block2 {
+                            Block2::Data(r) => scale_title(&r.payload)
+                                .map(|b| decode_text(self.cp, b))
+                                .unwrap_or_default(),
+                            Block2::Group { .. } => String::new(),
+                        };
+                        // `%(?R,@LM)` names the plot's data, as no model field does.
+                        let title = if title.contains("%(") {
+                            self.warn(
+                                a.header.offset,
+                                gname,
+                                format!("colour scale title {title:?} names data; not drawn"),
+                            );
+                            String::new()
+                        } else {
+                            title
+                        };
+                        out.color_scale = Some((rect, title));
                     }
+                }
+                // Other objects of this kind hold an embedded picture (EMF, BMP, CVIMG: the inset
+                // of XRD Graph4 is an EMF), a worksheet table (14016517 Graph3 `Table5`), a LaTeX
+                // image, a bracket or a polygon; none is decoded.
+                n if kind == 0x33 && n.starts_with("RectIntegArea") && !hidden => {
+                    let got = match &a.block2 {
+                        Block2::Data(r) => integration_area(&r.payload),
+                        Block2::Group { .. } => Err("no data block".to_string()),
+                    };
+                    match got {
+                        Ok((fill, points)) => out.shapes.push(RawShape {
+                            kind: ShapeKind::Polygon,
+                            ends: Some((Anchor::Data, points[0], points[points.len() - 1])),
+                            rect: [0.0; 4],
+                            color: None,
+                            width: 0.0,
+                            dash: Vec::new(),
+                            fill,
+                            begin: ArrowHead::None,
+                            end: ArrowHead::None,
+                            on_page: false,
+                            points,
+                        }),
+                        Err(why) => self.warn(
+                            a.header.offset,
+                            gname,
+                            format!("integrated area {n:?} not drawn: {why}"),
+                        ),
+                    }
+                }
+                n if matches!(kind, 0x23 | 0x33) && !hidden => {
+                    let Some(what) = embedded_kind(n) else {
+                        continue;
+                    };
+                    self.warn(
+                        a.header.offset,
+                        gname,
+                        format!("{what} {n:?} not drawn: its contents are not decoded"),
+                    );
                 }
                 _ if kind == 0x47 => {
                     if let Some(p) = point_style(&a.block1.payload) {
@@ -1022,6 +1218,38 @@ impl Decoder<'_> {
     /// The factor for the axis on `side`, from its `O?` annotation. `0`, `1` and an empty text
     /// mean no factor; text that is not a number or expression is reported.
     fn factor(&mut self, texts: &LayerTexts, name: &str, gname: &str) -> Option<f64> {
+        let divide = self.divide_by(texts, name, gname);
+        // The tick label formula of the same side (`FL` beside `OL`): a multiple of x is a
+        // factor too.
+        let formula = name
+            .strip_prefix('O')
+            .map(|side| format!("F{side}"))
+            .and_then(|f| texts.factor(&f).map(|(t, o)| (f, t.trim().to_string(), o)));
+        let times = match formula {
+            None => None,
+            Some((_, text, _)) if text.is_empty() => None,
+            Some((f, text, off)) => match label_formula_multiple(&text) {
+                Some(1.0) => None,
+                Some(m) => Some(m),
+                None => {
+                    self.warn(
+                        off,
+                        gname,
+                        format!(
+                            "tick label formula {text:?} ({f}) is not a multiple of x; labels show the values"
+                        ),
+                    );
+                    None
+                }
+            },
+        };
+        match (divide, times) {
+            (d, None) => d,
+            (d, Some(m)) => Some(d.unwrap_or(1.0) / m).filter(|v| v.is_finite() && *v != 0.0),
+        }
+    }
+
+    fn divide_by(&mut self, texts: &LayerTexts, name: &str, gname: &str) -> Option<f64> {
         let (text, off) = texts.factor(name)?;
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -1312,12 +1540,44 @@ impl Decoder<'_> {
                     continue;
                 }
             };
+            let percent = bh.f64(0x23)?;
+            let (step_after, minor_after) = if percent == AUTO_BREAK_PERCENT {
+                (None, None)
+            } else {
+                let step = bh.f64(0x1B)?;
+                // Byte 0x2B is liborigin's "log10 after the break": 0 in every corpus break.
+                if bh.u8(0x2B).is_ok_and(|v| v != 0) {
+                    self.warn(
+                        b.offset,
+                        gname,
+                        "axis break with a log scale after it; drawn in the axis's scale",
+                    );
+                }
+                let minor = bh.u8(0x2C).ok();
+                let (step, minor, why) = after_break_ticks(step, minor);
+                if let Some(why) = why {
+                    self.warn(
+                        b.offset,
+                        gname,
+                        format!("axis break {why}; the axis's own kept"),
+                    );
+                }
+                (step, minor)
+            };
             target.breaks.push(AxisBreak {
                 from: bh.f64(0x0B)?,
                 to: bh.f64(0x13)?,
-                position: break_fraction(bh.f64(0x23)?),
+                position: if percent == AUTO_BREAK_PERCENT {
+                    f64::NAN
+                } else {
+                    break_fraction(percent)
+                },
+                step_after,
+                minor_after,
             });
         }
+        proportional_breaks(&mut x);
+        proportional_breaks(&mut y);
         for (axis, which) in [(&mut x, "x"), (&mut y, "y")] {
             for dropped in drop_unusable_breaks(axis) {
                 self.warn(
@@ -1571,6 +1831,7 @@ impl Decoder<'_> {
                 size: t.size,
                 rotation: t.rotation,
                 color: t.color,
+                frame: t.frame,
             };
             (label, t.on_page)
         };
@@ -1581,7 +1842,7 @@ impl Decoder<'_> {
             )
         };
         // The colour scale shows the first colour-mapped plot; its rectangle is in page units.
-        let color_scale = texts.color_scale.and_then(|[rl, rt, rr, rb]| {
+        let color_scale = texts.color_scale.and_then(|([rl, rt, rr, rb], title)| {
             let plot = plots.iter().position(|p| p.kind == PlotKind::ColorMap)?;
             let (x, y) = frac(rl, rt);
             let (x1, y1) = frac(rr, rb);
@@ -1591,6 +1852,7 @@ impl Decoder<'_> {
                 y,
                 width: x1 - x,
                 height: y1 - y,
+                title,
             })
         });
         let mut legend = texts.legend.map(label);
@@ -1614,6 +1876,7 @@ impl Decoder<'_> {
                     fill: s.fill,
                     begin: s.begin,
                     end: s.end,
+                    points: s.points,
                 };
                 (shape, s.on_page)
             })
@@ -1818,6 +2081,14 @@ impl Decoder<'_> {
                 Rgba::default()
             }
         };
+        // A line-and-symbol plot draws its symbols in the symbol colour when one is set: 192 of
+        // the corpus's 1 967 such curves store one that differs from the line's
+        // (`19160428__ErSbTe-graphs.opju` C_T_H0: blue (3) at 0x132, black at 0x16A, blue points
+        // in the thumbnail).
+        let symbol_color = match (kind, symbol_colour.map(colour)) {
+            (PlotKind::LineSymbol, Some(Colour::Rgb(c))) if c != color => Some(c),
+            _ => None,
+        };
         let code = ch.u8(0x11)?;
         let lined = matches!(kind, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area);
         let connect = if !lined {
@@ -1841,6 +2112,7 @@ impl Decoder<'_> {
             symbol_hollow,
             dash,
             connect,
+            symbol_color,
             points: Vec::new(),
             color_map: None,
         })
@@ -1934,6 +2206,120 @@ fn break_fraction(percent: f64) -> f64 {
     percent / 100.0
 }
 
+/// The title of a colour scale from its `SPECTRUM` block 2: after the tag `69 11 11 11` come
+/// u16, u16, u32 n, n bytes, u32 m and m token-coded bytes; their first record (a length byte,
+/// then that many bytes) holds the title as a length byte and the text, then the record's last
+/// byte `01` and `00 02`. Proof: `22643708__AlGaAs_data.opju` figure4c1 `14` and "\\b(Intensity (a.u.))"
+/// shown above its bar; `4012308__data.opju` Graph1 `09` "power (W)"; scales with no title
+/// (`19114867__PL.opju` Graph36C) hold no such run. `None` when the block has none.
+fn scale_title(b: &[u8]) -> Option<&[u8]> {
+    let tag = b.windows(4).position(|w| w == [0x69, 0x11, 0x11, 0x11])?;
+    let u32_at = |o: usize| -> Option<usize> {
+        let w = b.get(o..o.checked_add(4)?)?;
+        Some(u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize)
+    };
+    let n = u32_at(tag + 8)?;
+    let m_at = tag.checked_add(12)?.checked_add(n)?;
+    let m = u32_at(m_at)?;
+    let data = b.get(m_at + 4..(m_at + 4).checked_add(m)?)?;
+    let len = usize::from(*data.first()?);
+    // The record's last byte is the `01` after the text.
+    (1..len.min(data.len())).find_map(|p| {
+        let n = usize::from(data[p]);
+        if n == 0 || p + n > len {
+            return None;
+        }
+        let text = data.get(p + 1..p + 1 + n)?;
+        let after = data.get(p + 1 + n..p + 4 + n)?;
+        (after == [1, 0, 2] && text.iter().all(|&c| c >= 0x20 && c != 0x7F)).then_some(text)
+    })
+}
+
+/// A break stored at exactly 50 % (Origin's default) is drawn with one scale across the axis:
+/// each segment gets the share of the axis its range has, and the segment after the break
+/// keeps the axis's step. Measured on the thumbnails, all five such graphs: `19114867__PL`
+/// Graph187 (1.40 to 1.57, break 1.46 to 1.52: 14.4 and 14.5 px per 0.01 either side, the
+/// break at 54 % where 50 % is stored), `22304099` SULT4A1_PFF (57 %), `24349047` Graph1
+/// (top axis 210 to 700, break 370 to 580: 32 px per 50 either side, 57 %), `23487298`
+/// summerTSformal_260416cha and `19818494` Inductionperiod (step 5 after the break where 10 is
+/// stored). Breaks moved elsewhere keep their position and their own step: `6623361` Graph7b
+/// (30 %, 0 to 4 by 1, then 25 to 300 by 25 as stored), `22304099` Graph2 (75 %, not the
+/// 79 % of one scale), `22937353` Localdocking_v03-Graph (25 %).
+const AUTO_BREAK_PERCENT: f64 = 50.0;
+
+/// The step and minor count after a break (f64 at 0x1B, byte 0x2C; liborigin names both), or
+/// `None` and why for values no axis can draw: a step that is not a positive number, more than
+/// 100 minor ticks (the plot refuses those).
+fn after_break_ticks(step: f64, minor: Option<u8>) -> (Option<f64>, Option<u32>, Option<String>) {
+    let mut why = None;
+    let step = if step.is_finite() && step > 0.0 {
+        Some(step)
+    } else {
+        why = Some(format!("step {step} after the break is not usable"));
+        None
+    };
+    let minor = match minor {
+        Some(m) if m <= 100 => Some(u32::from(m)),
+        Some(m) => {
+            why = Some(format!("{m} minor ticks after the break are too many"));
+            None
+        }
+        None => None,
+    };
+    (step, minor, why)
+}
+
+/// Gives each break marked automatic (position NaN) the place one scale across the axis puts
+/// it: the share of the axis the kept ranges before it take, in the axis's scale. A break whose
+/// place cannot be worked out (a range outside the axis, a scale with no such share) keeps NaN
+/// and is dropped as unusable after this.
+fn proportional_breaks(axis: &mut ordinate_model::Axis) {
+    if !axis.breaks.iter().any(|b| b.position.is_nan()) {
+        return;
+    }
+    let t = |v: f64| match axis.scale {
+        Scale::Linear => Some(v),
+        Scale::Log10 | Scale::Ln | Scale::Log2 => (v > 0.0).then(|| v.ln()),
+        Scale::Reciprocal => (v != 0.0).then(|| 1.0 / v),
+        Scale::Probability => None,
+    };
+    let (Some(a), Some(z)) = (t(axis.from), t(axis.to)) else {
+        return;
+    };
+    let sign = if z >= a { 1.0 } else { -1.0 };
+    // Gaps in the scale's units, ordered along the axis.
+    let mut gaps: Vec<(usize, f64, f64)> = Vec::new();
+    for (i, b) in axis.breaks.iter().enumerate() {
+        let (Some(p), Some(q)) = (t(b.from), t(b.to)) else {
+            continue;
+        };
+        let (lo, hi) = if (q - p) * sign >= 0.0 {
+            (p, q)
+        } else {
+            (q, p)
+        };
+        // Only ranges inside the axis take a share; the others are dropped afterwards.
+        if (lo - a) * sign > 0.0 && (z - hi) * sign > 0.0 {
+            gaps.push((i, lo, hi));
+        }
+    }
+    gaps.sort_by(|x, y| (x.1 * sign).total_cmp(&(y.1 * sign)));
+    let total = (z - a).abs();
+    let cut: f64 = gaps.iter().map(|g| (g.2 - g.1).abs()).sum();
+    let kept = total - cut;
+    if !(kept > 0.0 && kept.is_finite()) {
+        return;
+    }
+    let mut removed = 0.0;
+    for &(i, lo, hi) in &gaps {
+        let before = (lo - a) * sign - removed;
+        if axis.breaks[i].position.is_nan() {
+            axis.breaks[i].position = before / kept;
+        }
+        removed += (hi - lo).abs();
+    }
+}
+
 /// An arrow head's width or length in points from the stored u32 (points times 500). A
 /// crafted file can store up to 4e9; a head is at most 100 pt, which no corpus file nears.
 fn head_size(raw: u32) -> f64 {
@@ -1943,10 +2329,10 @@ fn head_size(raw: u32) -> f64 {
 #[cfg(test)]
 mod break_tests {
     use super::{
-        break_fraction, dash_pattern, eval_factor, looks_double_byte, renumber_legend, symbol_of,
-        text_anchor,
+        break_fraction, dash_pattern, eval_factor, integration_area, looks_double_byte,
+        renumber_legend, symbol_of, text_anchor,
     };
-    use ordinate_model::Symbol;
+    use ordinate_model::{Rgba, Symbol};
 
     #[test]
     fn factors_as_the_corpus_writes_them() {
@@ -2056,7 +2442,12 @@ mod break_tests {
     #[test]
     fn breaks_the_axis_cannot_show_are_dropped_not_fatal() {
         use ordinate_model::{Axis, AxisBreak};
-        let br = |from, to, position| AxisBreak { from, to, position };
+        let br = |from, to, position| AxisBreak {
+            from,
+            to,
+            position,
+            ..AxisBreak::default()
+        };
         let mut a = Axis {
             from: 0.0,
             to: 52.0,
@@ -2079,6 +2470,174 @@ mod break_tests {
         };
         assert_eq!(super::drop_unusable_breaks(&mut a).len(), 1);
         assert_eq!(a.breaks, vec![br(4.5, 5.0, 0.3)]);
+    }
+
+    #[test]
+    fn automatic_breaks_keep_one_scale() {
+        use ordinate_model::{Axis, AxisBreak, Scale};
+        let auto = |from, to| AxisBreak {
+            from,
+            to,
+            position: f64::NAN,
+            ..AxisBreak::default()
+        };
+        // 19114867__PL Graph187: 1.40 to 1.57, break 1.46 to 1.52: 0.06 of 0.11 kept.
+        let mut a = Axis {
+            from: 1.4,
+            to: 1.57,
+            breaks: vec![auto(1.46, 1.52)],
+            ..Axis::default()
+        };
+        super::proportional_breaks(&mut a);
+        assert!((a.breaks[0].position - 0.06 / 0.11).abs() < 1e-9);
+        // a reversed axis and two breaks, one stored where the user put it
+        let mut a = Axis {
+            from: 100.0,
+            to: 0.0,
+            breaks: vec![
+                auto(10.0, 20.0),
+                AxisBreak {
+                    from: 60.0,
+                    to: 70.0,
+                    position: 0.3,
+                    ..AxisBreak::default()
+                },
+            ],
+            ..Axis::default()
+        };
+        super::proportional_breaks(&mut a);
+        assert!((a.breaks[0].position - 70.0 / 80.0).abs() < 1e-9);
+        assert_eq!(a.breaks[1].position, 0.3);
+        // log axis: decades share alike
+        let mut a = Axis {
+            from: 1.0,
+            to: 1e4,
+            scale: Scale::Log10,
+            breaks: vec![auto(10.0, 100.0)],
+            ..Axis::default()
+        };
+        super::proportional_breaks(&mut a);
+        assert!((a.breaks[0].position - 1.0 / 3.0).abs() < 1e-9);
+        // a range outside the axis keeps NaN and is dropped, not fatal
+        let mut a = Axis {
+            from: 0.18,
+            to: 0.23,
+            breaks: vec![auto(1.46, 1.52)],
+            ..Axis::default()
+        };
+        super::proportional_breaks(&mut a);
+        assert!(a.breaks[0].position.is_nan());
+        assert_eq!(super::drop_unusable_breaks(&mut a).len(), 1);
+    }
+
+    #[test]
+    fn ticks_after_a_break_are_bounded() {
+        use super::after_break_ticks;
+        assert_eq!(
+            after_break_ticks(25.0, Some(1)),
+            (Some(25.0), Some(1), None)
+        );
+        assert_eq!(after_break_ticks(25.0, None), (Some(25.0), None, None));
+        let (s, m, why) = after_break_ticks(f64::NAN, Some(255));
+        assert_eq!((s, m), (None, None));
+        assert!(why.is_some());
+        let (s, _, why) = after_break_ticks(-1.0, Some(0));
+        assert_eq!(s, None);
+        assert!(why.is_some());
+        assert_eq!(after_break_ticks(1e300, Some(100)).1, Some(100));
+    }
+
+    #[test]
+    fn integration_areas_are_bounded_by_their_block() {
+        let mut b = vec![0u8; 0xA4];
+        b[0x34..0x38].copy_from_slice(&[0x12, 0x11, 0x11, 0x11]);
+        b[0x40] = 18;
+        b[0x90..0x94].copy_from_slice(&[0x14, 0x11, 0x11, 0x11]);
+        for (x, y) in [(1.0_f64, 0.0_f64), (2.0, 5.0), (3.0, 0.0)] {
+            b.extend_from_slice(&x.to_le_bytes());
+            b.extend_from_slice(&y.to_le_bytes());
+        }
+        b[0xA0..0xA4].copy_from_slice(&3u32.to_le_bytes());
+        let (fill, points) = integration_area(&b).unwrap();
+        assert_eq!(fill, Some(Rgba(192, 192, 192, 255)));
+        assert_eq!(points, vec![(1.0, 0.0), (2.0, 5.0), (3.0, 0.0)]);
+        // A count past the block, the largest count, too few points, every truncation.
+        for n in [4u32, u32::MAX, 2] {
+            let mut c = b.clone();
+            c[0xA0..0xA4].copy_from_slice(&n.to_le_bytes());
+            assert!(integration_area(&c).is_err(), "{n}");
+        }
+        for len in 0..b.len() {
+            assert!(integration_area(&b[..len]).is_err(), "{len}");
+        }
+        let mut c = b.clone();
+        c[0xAC..0xB4].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(integration_area(&c).is_err());
+        c[0x90] = 0;
+        assert!(integration_area(&c).is_err());
+    }
+
+    #[test]
+    fn colour_scale_titles_are_bounded() {
+        use super::scale_title;
+        let block = |title: &[u8]| {
+            let mut rec = vec![0x0d, 0x04, 0x09, 0x01, 0x08];
+            rec.push(title.len() as u8);
+            rec.extend_from_slice(title);
+            rec.push(1);
+            let mut data = vec![rec.len() as u8];
+            data.extend_from_slice(&rec);
+            data.extend_from_slice(&[0, 2, 0, 0]);
+            let mut b = vec![b'o', b'b', b'z', b'4', 0x69, 0x11, 0x11, 0x11, 6, 0, 1, 0];
+            b.extend_from_slice(&4u32.to_le_bytes());
+            b.extend_from_slice(&[0; 4]);
+            b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            b.extend_from_slice(&data);
+            b
+        };
+        let b = block(b"power (W)");
+        assert_eq!(scale_title(&b), Some(&b"power (W)"[..]));
+        // every truncation is None or the title, never a panic
+        for n in 0..b.len() {
+            let t = scale_title(&b[..n]);
+            assert!(t.is_none() || t == Some(&b"power (W)"[..]), "{n}");
+        }
+        // sizes past the block
+        let mut big = b.clone();
+        big[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(scale_title(&big), None);
+        let mut big = b.clone();
+        big[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(scale_title(&big), None);
+        // no title: a record without a text run
+        assert_eq!(scale_title(&block(b"")), None);
+        assert_eq!(scale_title(b"no tag"), None);
+    }
+
+    #[test]
+    fn tick_label_formulas_that_are_multiples() {
+        use super::label_formula_multiple as m;
+        assert_eq!(m("x/1000"), Some(0.001));
+        assert_eq!(m("1000*x"), Some(1000.0));
+        assert_eq!(m("x*10^20"), Some(1e20));
+        assert_eq!(m("10^(20)*x"), Some(1e20));
+        assert_eq!(m(" x / 60 * 7 "), Some(7.0 / 60.0));
+        assert_eq!(m("-x"), Some(-1.0));
+        assert_eq!(m("X"), Some(1.0));
+        assert_eq!(m("x/0.006"), Some(1.0 / 0.006));
+        for other in [
+            "x-1.70543479",
+            "(10^7)/x",
+            "1239.8/x",
+            "exp(x)",
+            "x*x",
+            "2",
+            "",
+            "x/0",
+            ")x(",
+        ] {
+            assert_eq!(m(other), None, "{other}");
+        }
     }
 
     #[test]

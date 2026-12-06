@@ -361,7 +361,17 @@ pub fn format_labels(
         .map(|t| round_sig(t.value / scale_by))
         .collect();
     let fixed = format.decimals.map(|d| usize::from(d.min(15)));
+    // Halves round away from zero, as Origin rounds them: 0.5 with no decimals is "1"
+    // (15110945__XRD Graph44: -0.5, 0, 0.5 at no decimals read -1, 0, 1); Rust's formatting
+    // rounds them to even.
     let decimal = |v: f64, d: usize| {
+        let k = pow10(i32::try_from(d).unwrap_or(15));
+        let r = (v * k).round() / k;
+        let v = if r.is_finite() && (v * k).abs() < 1e15 {
+            r
+        } else {
+            v
+        };
         let mut s = format!("{v:.d$}");
         if s.starts_with('-') && s.chars().all(|c| matches!(c, '-' | '0' | '.')) {
             s.remove(0);
@@ -798,6 +808,24 @@ mod tests {
                 None => t.label.text.clone(),
             })
             .collect()
+    }
+
+    #[test]
+    fn fixed_decimals_round_halves_away_from_zero() {
+        use ordinate_model::Notation as N;
+        let mut t = ticks(Scale::Linear, -0.5, 0.5, Some(0.5), 0, 3).unwrap();
+        let f = ordinate_model::NumberFormat {
+            decimals: Some(0),
+            decimal_comma: false,
+            notation: N::Decimal,
+        };
+        format_labels(&mut t.majors, 1.0, &f, false);
+        let labels: Vec<&str> = t.majors.iter().map(|t| t.label.text.as_str()).collect();
+        assert_eq!(labels, ["\u{2212}1", "0", "1"]);
+        assert_eq!(
+            formatted(Scale::Linear, 0.0, 0.25, N::Decimal, Some(1))[1],
+            "0.1"
+        );
     }
 
     #[test]

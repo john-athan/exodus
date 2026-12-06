@@ -145,6 +145,7 @@ fn axis_break() {
         from: 7.0,
         to: 58.0,
         position: 0.4,
+        ..AxisBreak::default()
     }];
     let l = layer(
         (60.0, 20.0, 300.0, 180.0),

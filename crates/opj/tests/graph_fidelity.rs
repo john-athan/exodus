@@ -944,3 +944,189 @@ fn hidden_curves_are_not_drawn() {
         assert_eq!(n.iter().sum::<usize>(), 2, "{n:?}");
     }
 }
+
+/// Breaks at Origin's default 50 % keep one scale across the axis; breaks moved elsewhere keep
+/// their place and the step stored for the segment after them. Each checked against the
+/// thumbnails (docs/format/opju.md, "Axis breaks and loose columns").
+#[test]
+fn axis_breaks_place_and_step() {
+    let Some(d) = corpus_file("19114867__PL.opju") else {
+        return;
+    };
+    let b = &graph(&d, "Graph187").layers[0].y.breaks;
+    assert_eq!(b.len(), 1);
+    assert!((b[0].position - 0.06 / 0.11).abs() < 1e-9, "{b:?}");
+    assert_eq!((b[0].step_after, b[0].minor_after), (None, None));
+    let Some(d) = corpus_file("24349047__SCBO_Figs_and_data.opju") else {
+        return;
+    };
+    let b = &graph(&d, "Graph1").layers[3].x.breaks;
+    assert!((b[0].position - 160.0 / 280.0).abs() < 1e-9, "{b:?}");
+    let Some(d) = corpus_file("6623361__6623361_Dataset_2022.165847.opju") else {
+        return;
+    };
+    let y = &graph(&d, "Graph7b").layers[0].y;
+    assert_eq!(y.major_step, Some(1.0));
+    assert_eq!(y.breaks[0].position, 0.3);
+    assert_eq!(y.breaks[0].step_after, Some(25.0));
+    assert_eq!(y.breaks[0].minor_after, Some(1));
+}
+
+/// The title of a colour scale, from its `SPECTRUM` block.
+#[test]
+fn colour_scale_titles() {
+    let Some(d) = corpus_file("22643708__AlGaAs_data.opju") else {
+        return;
+    };
+    for name in [
+        "figure4c1",
+        "figure4c2",
+        "figure4c3",
+        "figures2c1",
+        "figures2c2",
+        "figures2c3",
+    ] {
+        let cs = graph(&d, name).layers[0].color_scale.as_ref().expect(name);
+        assert_eq!(cs.title, "\\b(Intensity (a.u.))", "{name}");
+    }
+    let Some(d) = corpus_file("4012308__data.opju") else {
+        return;
+    };
+    let cs = graph(&d, "Graph1").layers[0].color_scale.as_ref().unwrap();
+    assert_eq!(cs.title, "power (W)");
+}
+
+/// A tick label formula that multiplies x is a factor (Origin's "Formula" display, the `F?`
+/// annotations).
+#[test]
+fn tick_label_formulas() {
+    let Some(d) = corpus_file("17948755__Data_and_Graphs.opju") else {
+        return;
+    };
+    for name in ["Figure7c", "Figure7d"] {
+        assert_eq!(graph(&d, name).layers[0].y.factor, Some(1000.0), "{name}");
+    }
+    let Some(d) = corpus_file("22106814__All_Data_and_Graphs.opju") else {
+        return;
+    };
+    let f = graph(&d, "Graph7").layers[0].y.factor.unwrap();
+    assert!((f - 0.006).abs() < 1e-12, "{f}");
+    let Some(d) = corpus_file("24349047__SCBO_Figs_and_data.opju") else {
+        return;
+    };
+    let f = graph(&d, "Graph3").layers[0].y.factor.unwrap();
+    assert!((f - 1.0 / 3.0).abs() < 1e-12, "{f}");
+}
+
+/// A text's stored box: outline width and colour and fill from its block 1.
+#[test]
+fn text_frames() {
+    use ordinate_model::{Rgba, TextFrame};
+    let Some(d) = corpus_file("13959907__NF_GapRadDam_Data.opju") else {
+        return;
+    };
+    let g = graph(&d, "Graph33");
+    let results = g.layers[0]
+        .texts
+        .iter()
+        .find(|t| t.text.starts_with("Results"))
+        .expect("the Results box");
+    assert!(results.text.contains("Max Height\t119.248"));
+    assert_eq!(
+        results.frame,
+        Some(TextFrame {
+            border: Some(Rgba(0, 0, 0, 255)),
+            width: 1.0,
+            fill: Some(Rgba(255, 255, 255, 255)),
+        })
+    );
+    let Some(d) = corpus_file("10715905__FigureS6.opju") else {
+        return;
+    };
+    let legend = graph(&d, "Graph2").layers[0]
+        .legend
+        .clone()
+        .expect("legend");
+    assert_eq!(
+        legend.frame,
+        Some(TextFrame {
+            border: None,
+            width: 0.0,
+            fill: None
+        })
+    );
+}
+
+/// Embedded pictures and tables are named in a warning, not dropped silently.
+#[test]
+fn undecoded_objects_are_named() {
+    for (file, subject, what) in [
+        ("15110945__XRD.opju", "Graph4", "embedded picture \"EMF\""),
+        (
+            "14016517__optical_cross_sections.opju",
+            "Graph3",
+            "table \"Table5\"",
+        ),
+    ] {
+        let Some(d) = corpus_file(file) else {
+            return;
+        };
+        assert!(
+            d.warnings
+                .iter()
+                .any(|w| w.subject.contains(subject) && w.message.starts_with(what)),
+            "{file}: {:?}",
+            d.warnings
+        );
+    }
+}
+
+/// The integration tool's area is a light grey polygon in axis values under the curve.
+#[test]
+fn integration_areas() {
+    use ordinate_model::{Anchor, ShapeKind};
+    let Some(d) = corpus_file("13959907__NF_GapRadDam_Data.opju") else {
+        return;
+    };
+    let mut n = 0;
+    for k in [21, 22, 23, 25]
+        .into_iter()
+        .chain(32..=61)
+        .filter(|k| *k != 24 && *k != 26)
+    {
+        let name = format!("Graph{k}");
+        let Some(g) = find(&d.project.root, &name) else {
+            continue;
+        };
+        let area: Vec<_> = g.layers[0]
+            .shapes
+            .iter()
+            .filter(|s| s.kind == ShapeKind::Polygon)
+            .collect();
+        assert_eq!(area.len(), 1, "{name}");
+        assert_eq!(area[0].anchor, Anchor::Data);
+        assert_eq!(area[0].fill, Some(Rgba(192, 192, 192, 255)), "{name}");
+        assert!((240..=342).contains(&area[0].points.len()), "{name}");
+        n += 1;
+    }
+    assert_eq!(n, 34);
+    let g = graph(&d, "Graph33");
+    let area = g.layers[0]
+        .shapes
+        .iter()
+        .find(|s| s.kind == ShapeKind::Polygon)
+        .unwrap();
+    assert_eq!(area.points.len(), 250);
+    assert!((area.points[0].0 - 193.20383).abs() < 1e-5);
+}
+
+/// A line-and-symbol plot keeps a symbol colour of its own.
+#[test]
+fn symbol_colours_of_their_own() {
+    let Some(d) = corpus_file("19160428__ErSbTe-graphs.opju") else {
+        return;
+    };
+    let p = &graph(&d, "C_T_H0").layers[0].plots[0];
+    assert_eq!(p.style.color, Rgba(0, 0, 0, 255));
+    assert_eq!(p.style.symbol_color, Some(Rgba(0, 0, 255, 255)));
+}

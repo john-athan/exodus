@@ -690,6 +690,7 @@ pub(crate) mod tests {
             from: 4.5,
             to: 5.5,
             position: 0.5,
+            ..AxisBreak::default()
         }];
         let g = geometry(&graph, &ProjectData::from_project(&project));
         assert!(g.points.iter().all(|p| p.row != 5));

@@ -15,7 +15,8 @@
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
     ColorScale, ColumnRef, Connect, Graph, Layer, Notation, NumberFormat, Plot, PlotKind,
-    PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextLabel, TickDir,
+    PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel,
+    TickDir,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,8 @@ const MAX_BREAKS: usize = 1_000;
 const MAX_POINT_STYLES: usize = 100_000;
 const MAX_LEVELS: usize = 4_096;
 const MAX_DASH: usize = 256;
+/// Corners of one polygon; the opj reader keeps at most as many.
+const MAX_POLYGON_POINTS: usize = 100_000;
 const MAX_NAMES: usize = 1_000_000;
 const MAX_FOLDER_DEPTH: usize = 256;
 const MAX_STRING: usize = 1 << 20;
@@ -174,6 +177,7 @@ names!(ShapeKind, shape_kind_name, parse_shape_kind {
     Line => "line",
     Rectangle => "rectangle",
     Ellipse => "ellipse",
+    Polygon => "polygon",
 });
 
 names!(Anchor, anchor_name, parse_anchor {
@@ -366,12 +370,14 @@ fn write_layer(w: &mut W, l: &Layer) {
             y,
             width,
             height,
+            title,
         }) => format!(
-            "color-scale {plot} {} {} {} {}",
+            "color-scale {plot} {} {} {} {} {}",
             num(*x),
             num(*y),
             num(*width),
-            num(*height)
+            num(*height),
+            quote(title)
         ),
     });
     w.close();
@@ -398,6 +404,7 @@ fn write_shape(w: &mut W, s: &Shape) {
         fill,
         begin,
         end,
+        points,
     } = s;
     let opt_rgba = |c: &Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
     w.line(&format!("kind {}", shape_kind_name(*kind)));
@@ -411,6 +418,13 @@ fn write_shape(w: &mut W, s: &Shape) {
     w.line(&format!("fill {}", opt_rgba(fill)));
     w.line(&format!("begin {}", arrow(*begin)));
     w.line(&format!("end-head {}", arrow(*end)));
+    if !points.is_empty() {
+        let p: Vec<String> = points
+            .iter()
+            .map(|(x, y)| format!("{} {}", num(*x), num(*y)))
+            .collect();
+        w.line(&format!("points {}", p.join(" ")));
+    }
 }
 
 fn axis_line(l: &AxisLine) -> String {
@@ -464,12 +478,20 @@ fn write_axis(w: &mut W, a: &Axis) {
     w.line(&format!("title-offset {}", opt_num(*title_offset)));
     w.line(&format!("label-size {}", num(*label_size)));
     for b in breaks {
-        let AxisBreak { from, to, position } = *b;
+        let AxisBreak {
+            from,
+            to,
+            position,
+            step_after,
+            minor_after,
+        } = *b;
         w.line(&format!(
-            "break {} {} {}",
+            "break {} {} {} {} {}",
             num(from),
             num(to),
-            num(position)
+            num(position),
+            opt_num(step_after),
+            minor_after.map_or_else(|| "none".to_string(), |m| m.to_string())
         ));
     }
     w.line(&format!("line {}", axis_line(line)));
@@ -537,6 +559,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         dash,
         connect,
         fill,
+        symbol_color,
         points,
         color_map,
     } = style;
@@ -553,6 +576,9 @@ fn write_plot(w: &mut W, p: &Plot) {
         fill.map_or_else(|| "none".to_string(), rgba)
     ));
     let opt = |c: Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
+    if symbol_color.is_some() {
+        w.line(&format!("symbol-color {}", opt(*symbol_color)));
+    }
     for PointStyle { row, color, fill } in points {
         w.line(&format!("point {row} {} {}", opt(*color), opt(*fill)));
     }
@@ -583,6 +609,7 @@ fn write_label(w: &mut W, t: &TextLabel) {
         size,
         rotation,
         color,
+        frame,
     } = t;
     w.line(&format!("text {}", quote(text)));
     w.line(&format!("x {}", num(*x)));
@@ -590,6 +617,15 @@ fn write_label(w: &mut W, t: &TextLabel) {
     w.line(&format!("size {}", num(*size)));
     w.line(&format!("rotation {}", num(*rotation)));
     w.line(&format!("color {}", rgba(*color)));
+    let opt = |c: Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
+    w.line(&match frame {
+        None => "frame none".to_string(),
+        Some(TextFrame {
+            border,
+            width,
+            fill,
+        }) => format!("frame {} {} {}", opt(*border), num(*width), opt(*fill)),
+    });
 }
 
 // -- reading ---------------------------------------------------------------------------------
@@ -1035,13 +1071,18 @@ fn read_layer(p: &mut P) -> R<Layer> {
             a.i = 1;
             a.done(None)?
         } else {
-            let c = ColorScale {
+            let mut c = ColorScale {
                 plot: a.int()?,
                 x: a.num()?,
                 y: a.num()?,
                 width: a.num()?,
                 height: a.num()?,
+                title: String::new(),
             };
+            // The title came later; a line without it has none.
+            if a.more() {
+                c.title = a.string()?;
+            }
             a.done(Some(c))?
         }
     };
@@ -1117,7 +1158,25 @@ fn read_shape(p: &mut P) -> R<Shape> {
         fill: one_opt_rgba(p, "fill")?,
         begin: read_arrow(p, "begin")?,
         end: read_arrow(p, "end-head")?,
+        points: if p.peek() == Some("points") {
+            read_points(p)?
+        } else {
+            Vec::new()
+        },
     })
+}
+
+/// A polygon's corners, `x y` pairs on one line.
+fn read_points(p: &mut P) -> R<Vec<(f64, f64)>> {
+    let mut a = p.take("points")?;
+    let mut v = Vec::new();
+    while a.more() {
+        if v.len() >= MAX_POLYGON_POINTS {
+            return a.err(&format!("more than {MAX_POLYGON_POINTS} polygon points"));
+        }
+        v.push((a.num()?, a.num()?));
+    }
+    Ok(v)
 }
 
 fn read_axis_line(p: &mut P, key: &str) -> R<AxisLine> {
@@ -1163,10 +1222,27 @@ fn read_axis(p: &mut P) -> R<Axis> {
             return p.err(&format!("more than {MAX_BREAKS} axis breaks"));
         }
         let mut a = p.take("break")?;
+        let (from, to, position) = (a.num()?, a.num()?, a.num()?);
+        // The segment's own step and minor count came later; a line without them keeps the
+        // axis's.
+        let (step_after, minor_after) = if a.more() {
+            let step = a.opt_num()?;
+            let minor = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+                a.i += 1;
+                None
+            } else {
+                Some(a.int::<u32>()?)
+            };
+            (step, minor)
+        } else {
+            (None, None)
+        };
         let b = AxisBreak {
-            from: a.num()?,
-            to: a.num()?,
-            position: a.num()?,
+            from,
+            to,
+            position,
+            step_after,
+            minor_after,
         };
         breaks.push(a.done(b)?);
     }
@@ -1274,6 +1350,12 @@ fn read_plot(p: &mut P) -> R<Plot> {
     let dash = read_dash(p)?;
     let connect = one_named(p, "connect", parse_connect)?;
     let fill = one_opt_rgba(p, "fill")?;
+    // Written only when the symbols have a colour of their own.
+    let symbol_color = if p.peek() == Some("symbol-color") {
+        one_opt_rgba(p, "symbol-color")?
+    } else {
+        None
+    };
     let mut points = Vec::new();
     while p.peek() == Some("point") {
         if points.len() >= MAX_POINT_STYLES {
@@ -1350,6 +1432,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             dash,
             connect,
             fill,
+            symbol_color,
             points,
             color_map,
         },
@@ -1364,7 +1447,37 @@ fn read_label(p: &mut P) -> R<TextLabel> {
         size: one_num(p, "size")?,
         rotation: one_num(p, "rotation")?,
         color: one_rgba(p, "color")?,
+        // The frame came later; a label without the line has none stored.
+        frame: if p.peek() == Some("frame") {
+            read_text_frame(p)?
+        } else {
+            None
+        },
     })
+}
+
+fn read_text_frame(p: &mut P) -> R<Option<TextFrame>> {
+    let mut a = p.take("frame")?;
+    let none = |a: &Args| matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none");
+    if none(&a) && a.toks.len() == 1 {
+        a.i = 1;
+        return a.done(None);
+    }
+    let opt_rgba = |a: &mut Args| -> R<Option<Rgba>> {
+        if none(a) {
+            a.i += 1;
+            return Ok(None);
+        }
+        a.rgba().map(Some)
+    };
+    let border = opt_rgba(&mut a)?;
+    let width = a.num()?;
+    let fill = opt_rgba(&mut a)?;
+    a.done(Some(TextFrame {
+        border,
+        width,
+        fill,
+    }))
 }
 
 #[cfg(test)]
@@ -1396,6 +1509,8 @@ mod tests {
                 from: 1.0,
                 to: 2.0,
                 position: 0.5,
+                step_after: Some(0.25),
+                minor_after: Some(3),
             }],
             line: AxisLine {
                 shown: false,
@@ -1428,6 +1543,11 @@ mod tests {
             size: 16.0,
             rotation: 90.0,
             color: Rgba(1, 2, 3, 4),
+            frame: Some(TextFrame {
+                border: Some(Rgba(5, 6, 7, 8)),
+                width: 0.5,
+                fill: None,
+            }),
         };
         Graph {
             name: "Graph7".into(),
@@ -1474,6 +1594,7 @@ mod tests {
                                     fill: Some(Rgba(4, 5, 6, 255)),
                                 },
                             ],
+                            symbol_color: Some(Rgba(0, 0, 255, 255)),
                             color_map: Some(ColorMap {
                                 levels: vec![0.0, 0.5, 1.0],
                                 fills: vec![Some(Rgba(0, 0, 255, 255)), None],
@@ -1499,6 +1620,14 @@ mod tests {
                                 length: 9.0,
                             },
                             end: ArrowHead::Bar { width: 4.0 },
+                            points: Vec::new(),
+                        },
+                        Shape {
+                            kind: ShapeKind::Polygon,
+                            anchor: Anchor::Data,
+                            fill: Some(Rgba(192, 192, 192, 255)),
+                            points: vec![(193.2, -0.5), (194.0, 12.25), (205.5, 0.0)],
+                            ..Shape::default()
                         },
                         Shape {
                             begin: ArrowHead::Open {
@@ -1514,6 +1643,7 @@ mod tests {
                         y: 0.1,
                         width: 0.2,
                         height: 0.8,
+                        title: "\\b(Intensity) \"a.u.\"".into(),
                     }),
                 },
                 Layer::default(),
@@ -1633,6 +1763,11 @@ mod tests {
         let at = good.find("level 0.0").expect("a level line");
         let many = format!("{}{levels}{}", &good[..at], &good[at..]);
         assert!(broken(&many).contains("colour levels"));
+        let corners = format!("points{}", " 1 2".repeat(MAX_POLYGON_POINTS + 1));
+        let at = good.find("points 193.2").expect("a points line");
+        let end = at + good[at..].find('\n').expect("its end");
+        let many = format!("{}{corners}{}", &good[..at], &good[end..]);
+        assert!(broken(&many).contains("polygon points"));
         let huge = "x".repeat(MAX_STRING + 2);
         assert!(
             broken(&format!("ordinate-graphs 1\ngraph\nfolder \"{huge}\"\n")).contains("longer")

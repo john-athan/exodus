@@ -575,6 +575,7 @@ fn colour_maps_fill_cells_by_level() {
         y: 0.0,
         width: 0.3,
         height: 1.0,
+        title: "Intensity (a.u.)".into(),
     });
     let project = Project {
         root: Folder {
@@ -600,4 +601,15 @@ fn colour_maps_fill_cells_by_level() {
         .find(|c| c.len() >= 10)
         .expect("a path with two cells");
     assert_eq!(count(red, |x| matches!(x, PathCommand::Close)), 2);
+    // The scale's title is drawn above the bar (22643708 figure4c1, "Intensity (a.u.)").
+    let title = out.scene.items.iter().find_map(|it| match it {
+        Item::Text { at, runs, .. }
+            if runs.iter().map(|r| r.text.as_str()).collect::<String>() == "Intensity (a.u.)" =>
+        {
+            Some(*at)
+        }
+        _ => None,
+    });
+    let frame_top = 20.0;
+    assert!(title.is_some_and(|p| p.y <= frame_top + 1e-9), "{title:?}");
 }

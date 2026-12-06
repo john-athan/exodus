@@ -163,8 +163,8 @@ pub struct Layer {
     pub color_scale: Option<ColorScale>,
 }
 
-/// A drawn object: a line or arrow from `from` to `to`, or a rectangle or ellipse in the box
-/// with the corners `from` and `to`.
+/// A drawn object: a line or arrow from `from` to `to`, a rectangle or ellipse in the box
+/// with the corners `from` and `to`, or a closed polygon through `points`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shape {
     pub kind: ShapeKind,
@@ -182,6 +182,9 @@ pub struct Shape {
     /// The ends of a line.
     pub begin: ArrowHead,
     pub end: ArrowHead,
+    /// The corners of a [`ShapeKind::Polygon`], as [`Shape::anchor`] says; empty for the
+    /// other kinds.
+    pub points: Vec<(f64, f64)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -190,6 +193,8 @@ pub enum ShapeKind {
     Line,
     Rectangle,
     Ellipse,
+    /// Closed through [`Shape::points`]: an integrated area between a curve and its baseline.
+    Polygon,
 }
 
 /// What a shape's coordinates mean.
@@ -420,6 +425,10 @@ pub struct AxisBreak {
     pub to: f64,
     /// Where the break sits along the axis, as a fraction of its length.
     pub position: f64,
+    /// Major tick spacing of the segment after the break; `None` keeps the axis's.
+    pub step_after: Option<f64>,
+    /// Minor ticks between majors of the segment after the break; `None` keeps the axis's.
+    pub minor_after: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -468,6 +477,9 @@ pub struct ColorScale {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// The title drawn above the bar, in the rich-text syntax of [`Axis::title`]; empty for
+    /// none.
+    pub title: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -574,6 +586,8 @@ pub struct PlotStyle {
     pub connect: Connect,
     /// Fill of columns, bars and boxes when it differs from `color`.
     pub fill: Option<Rgba>,
+    /// Colour of a line-and-symbol plot's symbols when it differs from `color`, the line's.
+    pub symbol_color: Option<Rgba>,
     /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
     pub points: Vec<PointStyle>,
     /// The levels of a [`PlotKind::ColorMap`] plot.
@@ -638,6 +652,20 @@ pub struct TextLabel {
     /// Counter-clockwise, in degrees, around the start point.
     pub rotation: f64,
     pub color: Rgba,
+    /// The box around the text as stored. `None` draws a legend in the usual box (a thin grey
+    /// line, white fill) and any other text without one.
+    pub frame: Option<TextFrame>,
+}
+
+/// The outline and fill of a text's box (Origin's text "Border" and "Background").
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextFrame {
+    /// Outline colour; `None` draws no outline.
+    pub border: Option<Rgba>,
+    /// Outline width in points.
+    pub width: f64,
+    /// Fill; `None` leaves the box clear.
+    pub fill: Option<Rgba>,
 }
 
 #[cfg(test)]

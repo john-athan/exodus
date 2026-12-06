@@ -26,10 +26,9 @@
 <path d="M315.75 43.336L310.8 48.286L315.75 53.235L320.7 48.286Z" fill="#6e32a0"/>
 </g>
 <path d="M60 20L177 20M183 20L360 20M360 200L360 20" fill="none" stroke="#000000" stroke-width="1"/>
-<path d="M60 200L177 200M175 203L179 197M181 203L185 197M60 200L60 205M143.571 200L143.571 205M183 200L360 200M183 200L183 205M227.25 200L227.25 205M271.5 200L271.5 205M315.75 200L315.75 205M360 200L360 205" fill="none" stroke="#000000" stroke-width="1"/>
+<path d="M60 200L177 200M175 203L179 197M181 203L185 197M60 200L60 205M143.571 200L143.571 205M183 200L360 200M227.25 200L227.25 205M271.5 200L271.5 205M315.75 200L315.75 205M360 200L360 205" fill="none" stroke="#000000" stroke-width="1"/>
 <text x="60" y="208" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">0</tspan></text>
 <text x="143.571" y="208" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">5</tspan></text>
-<text x="183" y="208" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">58</tspan></text>
 <text x="227.25" y="208" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">60</tspan></text>
 <text x="271.5" y="208" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">62</tspan></text>
 <text x="315.75" y="208" text-anchor="middle"><tspan dy="7.5" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#000000">64</tspan></text>

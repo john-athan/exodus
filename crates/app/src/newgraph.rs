@@ -425,6 +425,7 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
         dash: Vec::new(),
         connect: ordinate_model::Connect::Straight,
         fill: None,
+        symbol_color: None,
         points: Vec::new(),
         color_map: None,
     }
@@ -548,6 +549,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
         size: 16.0,
         rotation: 0.0,
         color: Rgba(0, 0, 0, 255),
+        frame: None,
     });
     Graph {
         name: name.to_string(),

@@ -207,6 +207,7 @@ mod tests {
                 from: 4.0,
                 to: 96.0,
                 position: 0.5,
+                ..AxisBreak::default()
             }],
             ..axis(0.0, 100.0)
         };
@@ -226,6 +227,7 @@ mod tests {
                 from: 0.0,
                 to: 25.0,
                 position: 0.3,
+                ..AxisBreak::default()
             }],
             ..axis(-30.0, 100.0)
         };
@@ -241,6 +243,7 @@ mod tests {
                 from: 40.0,
                 to: 200.0,
                 position: 0.5,
+                ..AxisBreak::default()
             }],
             ..axis(0.0, 100.0)
         };

@@ -123,6 +123,23 @@ fn pt(x: f64, y: f64) -> Point {
     Point { x, y }
 }
 
+/// A colour scale level in Origin's scientific form, four decimals and a two-digit exponent:
+/// `2.1406E-09`; zero is `0`.
+fn scale_scientific(v: f64) -> String {
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let s = format!("{v:.4e}");
+    let Some((mant, exp)) = s.split_once('e') else {
+        return s;
+    };
+    let (sign, digits) = match exp.strip_prefix('-') {
+        Some(d) => ('-', d),
+        None => ('+', exp),
+    };
+    format!("{mant}E{sign}{digits:0>2}")
+}
+
 fn rect_commands(x: f64, y: f64, w: f64, h: f64) -> Vec<PathCommand> {
     vec![
         PathCommand::MoveTo(pt(x, y)),
@@ -1294,16 +1311,12 @@ impl<'a> Ctx<'a> {
                                 point_style(plot, *r).is_some_and(|s| s.color.is_some())
                             });
                         let plain: Vec<Point> = plain.into_iter().map(|(_, c)| c).collect();
-                        push_symbols(
-                            &mut self.items,
-                            &plot.style,
-                            color(plot.style.color),
-                            &plain,
-                        );
+                        let own_colour = plot.style.symbol_color.unwrap_or(plot.style.color);
+                        push_symbols(&mut self.items, &plot.style, color(own_colour), &plain);
                         for (r, c) in own {
                             let col = point_style(plot, r)
                                 .and_then(|s| s.color)
-                                .unwrap_or(plot.style.color);
+                                .unwrap_or(own_colour);
                             push_symbols(&mut self.items, &plot.style, color(col), &[c]);
                         }
                     }
@@ -1341,6 +1354,34 @@ impl<'a> Ctx<'a> {
                 };
                 (p.x.is_finite() && p.y.is_finite()).then_some(p)
             };
+            if sh.kind == m::ShapeKind::Polygon {
+                let corners: Option<Vec<Point>> = sh.points.iter().map(|&p| place(p)).collect();
+                let Some(corners) = corners.filter(|c| c.len() >= 3) else {
+                    continue;
+                };
+                let mut commands = vec![PathCommand::MoveTo(corners[0])];
+                commands.extend(corners[1..].iter().map(|&c| PathCommand::LineTo(c)));
+                commands.push(PathCommand::Close);
+                if fills {
+                    if let Some(f) = sh.fill {
+                        self.items.push(Item::Path {
+                            commands,
+                            stroke: None,
+                            fill: Some(color(f)),
+                        });
+                    }
+                } else if let Some(c) = sh.color.filter(|_| sh.width > 0.0) {
+                    self.items.push(Item::Path {
+                        commands,
+                        stroke: Some(Stroke {
+                            dash: sh.dash.clone(),
+                            ..stroke(color(c), sh.width)
+                        }),
+                        fill: None,
+                    });
+                }
+                continue;
+            }
             let (Some(a), Some(b)) = (place(sh.from), place(sh.to)) else {
                 continue;
             };
@@ -1367,6 +1408,7 @@ impl<'a> Ctx<'a> {
                         arrow_head(&mut self.items, tip, from, head, color(c), w);
                     }
                 }
+                m::ShapeKind::Polygon => {}
                 m::ShapeKind::Rectangle | m::ShapeKind::Ellipse => {
                     let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
                     let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
@@ -1422,18 +1464,74 @@ impl<'a> Ctx<'a> {
         } else {
             0.0
         };
-        // Origin text may hold several lines (CR LF); each is drawn below the previous one.
-        for (i, line) in t.text.split('\n').filter(|l| !spacing_only(l)).enumerate() {
-            let runs = self.rich(line.trim_end_matches('\r'), &style, &context);
-            let down = 1.2 * size * i as f64;
-            let (s, c) = rotation.to_radians().sin_cos();
-            self.items.push(Item::Text {
-                at: pt(at.x + down * s, at.y + down * c),
-                runs,
-                h: HAlign::Left,
-                v: VAlign::Top,
-                rotation,
+        // Origin text may hold several lines (CR LF); each is drawn below the previous one. A
+        // tab starts a column: the cells after it line up across the lines, one gap past the
+        // widest cell before them (13959907 Graph33, the integration "Results").
+        let lines: Vec<Vec<Vec<TextRun>>> = t
+            .text
+            .split('\n')
+            .filter(|l| !spacing_only(l))
+            .map(|line| {
+                line.trim_end_matches('\r')
+                    .split('\t')
+                    .map(|cell| self.rich(cell, &style, &context))
+                    .collect()
+            })
+            .collect();
+        let gap = 0.6 * size;
+        let columns = lines.iter().map(Vec::len).max().unwrap_or(0);
+        let mut col_x = vec![0.0_f64; columns];
+        for c in 1..columns {
+            let widest = lines
+                .iter()
+                .filter_map(|l| l.get(c - 1))
+                .map(|r| runs_width(self.metrics, r))
+                .fold(0.0_f64, f64::max);
+            col_x[c] = col_x[c - 1] + widest + gap;
+        }
+        let row_h = 1.2 * size;
+        let framed = t
+            .frame
+            .filter(|f| f.border.is_some() || f.fill.is_some())
+            .filter(|_| rotation == 0.0);
+        // A framed text sits inside its box, a margin from the box's corner.
+        let pad = if framed.is_some() { 0.25 * size } else { 0.0 };
+        if let Some(f) = framed {
+            let w = lines
+                .iter()
+                .map(|l| {
+                    l.iter()
+                        .enumerate()
+                        .map(|(c, r)| col_x[c] + runs_width(self.metrics, r))
+                        .fold(0.0_f64, f64::max)
+                })
+                .fold(0.0_f64, f64::max);
+            let h = row_h * lines.len() as f64;
+            self.items.push(Item::Path {
+                commands: rect_commands(at.x, at.y, w + 2.0 * pad, h + 2.0 * pad),
+                stroke: f
+                    .border
+                    .filter(|_| f.width > 0.0)
+                    .map(|c| stroke(color(c), f.width)),
+                fill: f.fill.map(color),
             });
+        }
+        let (s, c) = rotation.to_radians().sin_cos();
+        for (i, cells) in lines.into_iter().enumerate() {
+            let down = row_h * i as f64 + pad;
+            for (ci, runs) in cells.into_iter().enumerate() {
+                if runs.is_empty() {
+                    continue;
+                }
+                let along = col_x[ci] + pad;
+                self.items.push(Item::Text {
+                    at: pt(at.x + along * c + down * s, at.y - along * s + down * c),
+                    runs,
+                    h: HAlign::Left,
+                    v: VAlign::Top,
+                    rotation,
+                });
+            }
         }
     }
 
@@ -1641,8 +1739,22 @@ impl<'a> Ctx<'a> {
             );
             return;
         }
-        if boxed {
-            self.items.push(Item::Path {
+        // The stored box when there is one, else a legend's usual box.
+        match l.frame {
+            Some(f) => {
+                let stroke = f
+                    .border
+                    .filter(|_| f.width > 0.0)
+                    .map(|c| stroke(color(c), f.width));
+                if stroke.is_some() || f.fill.is_some() {
+                    self.items.push(Item::Path {
+                        commands: rect_commands(x0, y0, w, h),
+                        stroke,
+                        fill: f.fill.map(color),
+                    });
+                }
+            }
+            None if boxed => self.items.push(Item::Path {
                 commands: rect_commands(x0, y0, w, h),
                 stroke: Some(stroke(
                     Color {
@@ -1654,7 +1766,8 @@ impl<'a> Ctx<'a> {
                     0.5,
                 )),
                 fill: Some(Color::WHITE),
-            });
+            }),
+            None => {}
         }
         for (i, row) in entries.into_iter().enumerate() {
             let cy = y0 + pad + row_h * (i as f64 + 0.5);
@@ -1694,6 +1807,10 @@ impl<'a> Ctx<'a> {
                     m::PlotKind::Scatter | m::PlotKind::ColorMap => {}
                 }
                 if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
+                    let col = match (own.and_then(|s| s.color), plot.style.symbol_color) {
+                        (None, Some(c)) => color(c),
+                        _ => col,
+                    };
                     push_symbols(
                         &mut self.items,
                         &plot.style,
@@ -1759,6 +1876,10 @@ impl<'a> Ctx<'a> {
             .enumerate()
             .filter(|(i, _)| i % every == 0 || *i == n)
             .collect();
+        // Levels too small or too large for a few decimals are written like Origin's scale
+        // ("2.1406E-09" in 4012308 Graph1, whose levels end at 2.14e-9).
+        let largest = picked.iter().map(|(_, v)| v.abs()).fold(0.0, f64::max);
+        let scientific = largest > 0.0 && !(1e-3..1e6).contains(&largest);
         let decimals = (0..=4)
             .find(|&d| {
                 let k = 10f64.powi(d);
@@ -1776,12 +1897,32 @@ impl<'a> Ctx<'a> {
                 stroke: Some(stroke(Color::BLACK, 0.5)),
                 fill: None,
             });
-            let text = format!("{v:.decimals$}");
+            let text = if scientific {
+                scale_scientific(v)
+            } else {
+                format!("{v:.decimals$}")
+            };
             self.items.push(Item::Text {
                 at,
                 runs: richtext::plain(&text, &Style::new(size, FontFamily::Sans, Color::BLACK)),
                 h: HAlign::Left,
                 v: VAlign::Middle,
+                rotation: 0.0,
+            });
+        }
+        // The title sits above the bar, starting at its left edge (22643708 figure4c1
+        // "Intensity (a.u.)", 4012308 Graph1 "power (W)").
+        if !cs.title.trim().is_empty() {
+            let runs = self.rich(
+                &cs.title,
+                &Style::new(size, FontFamily::Sans, Color::BLACK),
+                &format!("{context} title"),
+            );
+            self.items.push(Item::Text {
+                at: pt(x, y - LABEL_GAP),
+                runs,
+                h: HAlign::Left,
+                v: VAlign::Bottom,
                 rotation: 0.0,
             });
         }
@@ -1890,9 +2031,18 @@ impl<'a> Ctx<'a> {
         // Every segment ticks its own range; labels are kept or left out over the whole axis, so
         // that those either side of a break never run into each other.
         let mut sets = Vec::with_capacity(map.segs.len());
-        for s in &map.segs {
-            let (set, dropped) = self
-                .pick_ticks(axis, map.scale, s, side.horizontal)
+        // The segment after a break may keep its own step and minor count (sorted like the
+        // segments, by position).
+        let mut breaks = axis.breaks.clone();
+        breaks.sort_by(|a, b| a.position.total_cmp(&b.position));
+        for (si, s) in map.segs.iter().enumerate() {
+            let after = si.checked_sub(1).and_then(|i| breaks.get(i));
+            let step = after.and_then(|b| b.step_after).or(axis.major_step);
+            let minor = after
+                .and_then(|b| b.minor_after)
+                .unwrap_or(axis.minor_count);
+            let (mut set, dropped) = self
+                .pick_ticks(axis, step, minor, map.scale, s, side.horizontal)
                 .map_err(|e| PlotError::Axis {
                     layer: li,
                     axis: name,
@@ -1911,6 +2061,15 @@ impl<'a> Ctx<'a> {
                     self.warn(&context, message);
                 }
             }
+            // Origin draws no tick at the edges of a break, only the break marks
+            // (19114867 Graph187, 22304099 SULT4A1_PFF, 19818494 Inductionperiod).
+            let last = map.segs.len() - 1;
+            let tol = (s.d1 - s.d0).abs() * 1e-9;
+            let at_gap = |v: f64| {
+                (si > 0 && (v - s.d0).abs() <= tol) || (si < last && (v - s.d1).abs() <= tol)
+            };
+            set.majors.retain(|t| !at_gap(t.value));
+            set.minors.retain(|v| !at_gap(*v));
             sets.push(set);
         }
         let shown = if axis.tick_labels_hidden {
@@ -2055,6 +2214,8 @@ impl<'a> Ctx<'a> {
     fn pick_ticks(
         &self,
         axis: &m::Axis,
+        major_step: Option<f64>,
+        minor_count: u32,
         scale: m::Scale,
         s: &Seg,
         horizontal: bool,
@@ -2066,7 +2227,7 @@ impl<'a> Ctx<'a> {
         let k = f.unwrap_or(1.0);
         let len = (s.a1 - s.a0).abs();
         let mut target = ((len / 60.0).round() as usize).clamp(2, 10);
-        let mut step = axis.major_step;
+        let mut step = major_step;
         let mut dropped = None;
         loop {
             let tried = ticks::ticks(
@@ -2074,7 +2235,7 @@ impl<'a> Ctx<'a> {
                 s.d0 / k,
                 s.d1 / k,
                 step.map(|st| st / k.abs()),
-                axis.minor_count,
+                minor_count,
                 target,
             );
             let mut set = match (tried, step) {

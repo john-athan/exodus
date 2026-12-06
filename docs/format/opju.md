@@ -384,6 +384,14 @@ Rules proven that way, with the bytes:
 | Colour maps | curve types 220 (image) and 226 (contour fill) of a matrix; the curve's data record holds a tagged block `76 11 11 11` (u32 size before the tag, u32 0x60 at +0x0C): colour count n at +0x14, entries of 0x40 bytes from +0x146 (below colour, n bands, last level with the above colour), fill at +0x28, level f64 at +0x30. The layer's `_220` / `_226` annotation holds a token-coded block of the same shape whose levels are not the plot's. The colour scale is the `SPECTRUM1` annotation (kind 0x23), its header rectangle in page units | `22643708` figure4c1: 30 colours blue, white, red over 0..1; `4012308` Fig4b -0.059 to 0.194 and Graph1 0 to 2.14e-9, the ends of their scales |
 | Line and arrow objects | annotation kind 0x22 (kind 0x32 is a vertical or horizontal line); header 0x28 low nibble: 0 frame, 1 page, 2 axis scales; block 1 (120 bytes) f64 0x20 and 0x28 begin and end x, 0x40 and 0x48 begin and end y (axis values, or fractions of the frame or page from the top-left); byte 0x12 the dash style, u16 0x13 the width x 500; header 0x33 the colour; heads u32 0x60 (begin) and 0x6C (end): 0 none, 1 filled, 3 open, 7 bar, then width and length x 500 | `22937353` Graph33: `Line21` (frame) 0.4876 to 0.8616 of the frame lands on its header rectangle 415 to 596; `Line2` (page) 0.3724 to 0.8096 of the 709 unit page on 264 to 574; `22106814` Graph24 bars, `22643708` figure4a filled heads |
 | Rectangle and ellipse objects | annotation kind 0x21 (0x31 the integration range of the peak tools); block 1 (130 bytes) byte 0x00 the shape (0 rectangle, 2 ellipse), u16 0x05 the border width x 500, byte 0x08 the dash style, 0x42 the fill colour (`fc ff ff ff` none); header 0x33 the border colour (`fc` none); the place is the header rectangle | `13959907` Graph21: light yellow range behind the data; `19342723` Graph4: filled circles and squares as the legend's markers |
+| Symbol colour of a line and symbol plot | curve header 0x132 the symbol colour, 0x16A the line's; 192 of 1 967 corpus line and symbol curves store a symbol colour (not automatic) that differs from the line's | `19160428` C_T_H0: blue (3) symbols on a black line, blue points in the thumbnail; `10779480` Figure_5_stability Graph2 grey symbols |
+| Text box | text block 1: u16 0x28 the outline width x 500 (0 none), 0x2A the outline colour, 0x1A the fill (`fc ff ff ff` none). A tab in the text starts a column that lines up across the lines | `13959907` Graph33 "Results" (500, black, white over the data, label and value columns); `15300633` Graph1 "1.0 V" (500, framed) and Graph11 (100, no fill); `10715905` FigureS6 Graph2 legend (0, none: no box) |
+| Text anchor | text header 0x28 low nibble the attachment (0 frame, 1 page, 2 axis scales; 7316 scale, 7007 frame, 1105 page in the corpus); f64 0x13 and 0x1B the anchor in that system. The stored rectangle is where Origin last drew the text and is what we use | `13959907` Graph33 `%(?X)` at x 199.5, rect 3282 |
+| Colour scale title | `SPECTRUM` (kind 0x23) block 2: tag `69 11 11 11`, u16, u16, u32 n, n bytes, u32 m, m token-coded bytes; the first token record is a length byte, a title length byte, the text, `01`, then `00 02`. A title with `%(?R,@LM)` names the plot's data and is warned, not drawn | `22643708` figure4c1 to figures2c3 "\\b(Intensity (a.u.))"; `4012308` Graph1 "power (W)" |
+| Tick label formula | annotations `FB`, `FT`, `FL`, `FR` (kind 6), block 1 the formula as typed, `x` the tick value (233 in the corpus, all active in the thumbnails). A multiple of `x` (`x/1000`, `1000*x`, `-x*3`) is a label factor; any other formula is warned and the values are labelled | `17948755` Figure7c and 7d `x/1000` (1.0 where the data say 1000); `18667820` Fig5_Anth_HBC_IR `1000*x`; `24349047` Graph3; `22106814` Graph7 |
+| Rounding of fixed decimals | half away from zero | `15110945` Graph44 labels -1, 0, 1 for -0.5, 0, 0.5 with no decimals |
+| Integrated area | `RectIntegArea`, kind 0x33, block 2: record `12 11 11 11` at 0x34 whose data at 0x40 is the fill colour; record `14 11 11 11` at 0x90, u32 0xA0 the count n, then n `(x, y)` f64 pairs in axis values, the curve from the start of the range closed back to the baseline | `13959907` Graph21 to Graph61 (all 34 of the corpus): palette 18 light grey, 240 to 342 pairs, Graph33's first x 193.20383 as its Results box says, the last at y 0 |
+| Objects not decoded | kind 0x23 or 0x33 `EMF`, `TemplateEMF`, `BMP`, `CVIMG`, `DIB` (embedded pictures), `Table` (a worksheet table, 470 in the corpus), `LaTeX`, `Bracket`, `Polygon`, `Polyline`: warned, not drawn. The rest of kind 0x23 (`__BCO`, `3D`, `__FRAMESRCDATAINFOS`, `ZCOLORS`, ...) holds settings | `15110945` Graph4: the inset is an `EMF`, not a layer; `14016517` Graph3 `Table5`, a grid with its own token-coded cells |
 | Text escapes | `\c<n>(...)` indexed colour n - 1 (counted from 1: `19055200` SizeintPOPC `\c2` red, `\c4` blue; zero, negative or larger indices keep the colour); `\f:Name(...)` a font, its family (serif, sans, mono) kept; `\q(...)` LaTeX; `\sep:N` and `\z(N)` layout only, drawn as nothing | `22643708` figure4a serif titles; `22106814` Graph24 legend lines `\sep:-20`; `13959907` Graph21 `\z(0)\z(12)` buttons |
 
 Box whiskers are drawn at 1.5 IQR (the legend of `17853876` Graph1 says "Range within 1.5IQR");
@@ -408,15 +416,24 @@ holds it; an Origin machine setting, so labels use a point), per-text font famil
 by `\f:Name(...)` (block 1 bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans
 texts and differ in some serif ones, but `22643708` figure4c1 draws a serif x title with zeros
 there), the colour map of contours from XYZ columns (type 243), the scale labels' own format
-(ours label every few levels with the fewest decimals that show them), the fill of the peak
-integration tool (`13959907` Graph21 to Graph61: the area between the curve and zero inside the
-`Rect` range is grey and the curve black there; `RectIntegArea` is a kind 0x33 object with only
-a header rectangle, `RectIntegCurve` and `RectBaseline` kind 0x23 with 33-byte blocks, and no
-byte names the grey), and the dark page of three thumbnails (`14016517` Fig8a and
+(ours label every few levels with the fewest decimals that show them; levels below 1e-3 or
+from 1e6 are written as `2.1406E-09`, as `4012308` Graph1 shows), and the dark page of three thumbnails (`14016517` Fig8a and
 Fig8b, `14919799` Graph5), which Origin drew in its dark mode: the stored colours are black on
 white.
 
 ## Axis breaks and loose columns
+
+The break record (`layer.axis_breaks`, 0x2D bytes): byte 0x02 the axis (2 x, 4 y; bit 0x10
+hidden), f64 0x0B from, 0x13 to, 0x1B the major step after the break, 0x23 the position in
+percent of the axis length, byte 0x2B a log scale after the break (0 in every corpus break,
+warned otherwise), byte 0x2C the minor ticks after the break. A position of exactly 50 % is
+Origin's automatic one: the axis keeps one scale across the break (each segment's share is its
+span in axis units) and the segment after it keeps the axis's step and minor ticks
+(`19114867` Graph187, `22304099` SULT4A1_PFF, `24349047` Graph1 at 57.5 % of the length,
+`23487298` summerTS, `19818494` Inductionperiod with step 5 after the break though 10 is
+stored). Any other position is used as stored, with the stored step and minor count
+(`6623361` Graph7b at 30 % with step 25 after a step of 1, `22304099` Graph2 at 75 %,
+`22937353` Localdocking at 25 %). Origin draws no tick or label at the inner edges of a break.
 
 A break the axis cannot show (its range not strictly inside the axis range, overlapping the
 previous one, or a position outside 0 to 100 %) is dropped with a warning instead of failing

@@ -546,3 +546,73 @@ fn a_stored_step_with_too_many_ticks_falls_back_to_an_automatic_step() {
     assert_eq!(w[0].context, "layer 0 x axis");
     assert!(w[0].message.contains("14420 ticks"), "{}", w[0].message);
 }
+
+#[test]
+fn a_tabbed_text_lines_up_its_columns_inside_its_stored_box() {
+    // Origin's analysis "Results" box (13959907 Graph33): a tab starts a column, the cells line
+    // up across lines, and the stored outline and fill make a framed white box.
+    let books = books();
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 114.0),
+        axis(1.0, 3.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 0), Symbol::None)],
+    );
+    l.texts.push(TextLabel {
+        text: "Results\r\n  Area\t250.45\r\n  Max Height\t119.2\r\n".into(),
+        x: 0.1,
+        y: 0.1,
+        size: 10.0,
+        frame: Some(TextFrame {
+            border: Some(Rgba(0, 0, 0, 255)),
+            width: 1.0,
+            fill: Some(Rgba(255, 255, 255, 255)),
+        }),
+        ..TextLabel::default()
+    });
+    let out = lay(&graph(vec![l]), &books);
+    let t = texts(&out.scene);
+    let at = |s: &str| t.iter().find(|(x, _)| x == s).map(|(_, p)| *p).expect(s);
+    let (a, b) = (at("250.45"), at("119.2"));
+    assert!((a.x - b.x).abs() < 1e-9, "{a:?} {b:?}");
+    assert!(a.x > at("  Max Height").x + 40.0, "{a:?}");
+    assert!(b.y > a.y);
+    let boxed = out.scene.items.iter().any(|it| {
+        matches!(it, Item::Path { stroke: Some(s), fill: Some(f), .. }
+            if s.width == 1.0 && (f.r, f.g, f.b) == (255, 255, 255))
+    });
+    assert!(boxed, "no framed white box");
+}
+
+#[test]
+fn line_symbol_plots_draw_symbols_in_their_own_colour() {
+    // 19160428 C_T_H0: a black line through blue symbols.
+    let books = books();
+    let mut p = plot(PlotKind::LineSymbol, "A", "C", (0, 0, 0), Symbol::Square);
+    p.style.symbol_color = Some(Rgba(0, 0, 255, 255));
+    let l = layer(
+        (40.0, 20.0, 200.0, 114.0),
+        axis(1.0, 3.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![p],
+    );
+    let out = lay(&graph(vec![l]), &books);
+    let blue = |c: &ordinate_scene::Color| (c.r, c.g, c.b) == (0, 0, 255);
+    let (mut lines, mut symbols) = (0, 0);
+    for it in &out.scene.items {
+        if let Item::Path { stroke, fill, .. } = it {
+            if stroke
+                .as_ref()
+                .is_some_and(|s| s.width > 0.0 && !blue(&s.color))
+                && fill.is_none()
+            {
+                lines += 1;
+            }
+            if fill.as_ref().is_some_and(blue) || stroke.as_ref().is_some_and(|s| blue(&s.color)) {
+                symbols += 1;
+            }
+        }
+    }
+    assert!(symbols >= 3, "{symbols}");
+    assert!(lines >= 1);
+}
