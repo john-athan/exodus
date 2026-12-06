@@ -1,0 +1,35 @@
+# file: corpus:24531040__10_haikui.opju
+# QA3 R4 (A1): a typed value the cell refused ("not a number; Return again stores it as text")
+# is still open in the cell when File > Save runs. Save neither stores it nor drops it: it stops,
+# says why, and the field stays open. A click elsewhere drops it and says so. Only a second
+# Return stores it. (QA typed 2023/9/1; column A is a date column, which now takes that date,
+# so the refused text here is "peak".)
+size 1400 900
+open "corpus:24531040__10_haikui.opju"
+click treerow:3
+click cell:0,0
+type peak\r
+expect cell_edit refusal: "peak" is not a number
+filesave
+expect Not saved: A[1] holds typed text the cell has not taken
+expect cell_edit: "peak"
+expectnot (A now Text & Numeric)
+col 3 0 0 1
+expect A [X] row 0: Number(2.460187e6
+click cell:3,1
+expect A[1] not changed
+expectnot cell_edit:
+filesave
+expect has no changes to save
+reopen
+col 3 0 0 1
+expect A [X] row 0: Number(2.460187e6
+# Tab or an arrow never answers the question either; Return twice does.
+click treerow:3
+click cell:0,0
+type peak\t
+expect cell_edit refusal: "peak" is not a number
+key tab
+expect cell_edit refusal: "peak" is not a number
+key return
+expect undo: Some(Edit A[1] (A now Text & Numeric))

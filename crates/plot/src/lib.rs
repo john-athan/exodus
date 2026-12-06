@@ -30,4 +30,4 @@ pub use error::PlotError;
 pub use layout::{Layout, Warning, layout, layout_with_warnings};
 pub use richtext::{RichText, Style, greek, parse as parse_rich_text, plain as plain_text};
 pub use svg::{num as svg_number, to_svg};
-pub use ticks::{Tick, TickLabel, TickSet, auto_labels, ticks};
+pub use ticks::{Tick, TickLabel, TickSet, auto_labels, civil_date, ticks};

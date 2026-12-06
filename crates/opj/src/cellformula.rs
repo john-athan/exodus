@@ -1070,6 +1070,155 @@ fn text_columns_in_plots(project: &mut Project, warnings: &mut Vec<Warning>) {
     }
 }
 
+/// A cell Origin computes when it opens the project, as the file stores it: a cell formula
+/// (`=2*B1`) or a cell link (`cell://[Book1]Sheet1!Y[4]`). [`formula_cells`] finds them in a
+/// project read with its cells as stored ([`crate::read_project_stored`]); [`recompute`] gives
+/// their values again after an edit of the cells they read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaCell {
+    /// The workbook, by window id.
+    pub book: WindowId,
+    /// The sheet's place in the book, from 0.
+    pub sheet: usize,
+    /// The column's short name.
+    pub column: String,
+    /// The row, from 0.
+    pub row: usize,
+    /// The formula or link as stored.
+    pub text: String,
+}
+
+fn rows_of(d: &ColumnData) -> usize {
+    match d {
+        ColumnData::Text(v) => v.len(),
+        ColumnData::Mixed(v) => v.len(),
+        ColumnData::Numeric(v) => v.len(),
+    }
+}
+
+/// Every cell formula and link of `stored`, a project read with its cells as stored, in file
+/// order.
+pub fn formula_cells(stored: &Project) -> Vec<FormulaCell> {
+    let mut all = Vec::new();
+    workbooks(&stored.root, &mut all);
+    let mut out = Vec::new();
+    for wb in all {
+        for (si, s) in wb.sheets.iter().enumerate() {
+            for c in &s.columns {
+                for r in 0..rows_of(&c.data) {
+                    if let Some(t) = cell_text(&c.data, r).filter(|t| is_computed(t)) {
+                        out.push(FormulaCell {
+                            book: wb.id,
+                            sheet: si,
+                            column: c.name.clone(),
+                            row: r,
+                            text: t.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `d` with `text` in row `row` (grown with empty cells to reach it), as a text cell.
+fn put_text(d: &mut ColumnData, row: usize, text: &str) {
+    if let ColumnData::Text(v) = d {
+        if v.len() <= row {
+            v.resize(row + 1, String::new());
+        }
+        v[row] = text.to_string();
+        return;
+    }
+    let mut cells: Vec<Cell> = match std::mem::replace(d, ColumnData::Mixed(Vec::new())) {
+        ColumnData::Numeric(v) => v.into_iter().map(Cell::Number).collect(),
+        ColumnData::Mixed(v) => v,
+        ColumnData::Text(_) => unreachable!("handled above"),
+    };
+    if cells.len() <= row {
+        cells.resize(row + 1, Cell::Empty);
+    }
+    cells[row] = Cell::Text(text.to_string());
+    *d = ColumnData::Mixed(cells);
+}
+
+/// The values of `cells` (from [`formula_cells`]) computed from the cells `project` holds now,
+/// as the reader computes them when it opens a file: in the same order, `None` for a cell that
+/// cannot be evaluated (the reader keeps its text then) or whose book, sheet or column is gone.
+/// The user parameter rows of `.opju` columns (`B[D2]`) are not in the model, so a formula that
+/// reads one gives `None` here.
+pub fn recompute(project: &Project, cells: &[FormulaCell]) -> Vec<Option<Cell>> {
+    // Only the books that hold the cells, and those a link to another book names, take part.
+    let ids: HashSet<WindowId> = cells.iter().map(|c| c.book).collect();
+    let names: HashSet<String> = cells
+        .iter()
+        .filter_map(|c| other_book(c.text.strip_prefix("cell://")?))
+        .map(|(book, ..)| book.to_lowercase())
+        .collect();
+    let mut all = Vec::new();
+    workbooks(&project.root, &mut all);
+    let mut scratch = Project::default();
+    for wb in all {
+        if ids.contains(&wb.id) || names.contains(&wb.name.to_lowercase()) {
+            scratch.root.windows.push(Window::Workbook(wb.clone()));
+        }
+    }
+    for c in cells {
+        if let Some(col) = column_mut(&mut scratch, c) {
+            put_text(col, c.row, &c.text);
+        }
+    }
+    let shared = shared_names(&scratch);
+    let mut read = Referenced::new();
+    other_book_links(&mut scratch, &mut read);
+    books(
+        &mut scratch.root,
+        &Params::new(),
+        &shared,
+        &mut read,
+        &mut Vec::new(),
+    );
+    cells
+        .iter()
+        .map(|c| {
+            let d = &column_ref(&scratch, c)?.data;
+            if cell_text(d, c.row) == Some(c.text.as_str()) {
+                return None;
+            }
+            Some(match stored(d, c.row) {
+                Val::Num(x) => Cell::Number(x),
+                Val::Text(t) => Cell::Text(t),
+                Val::Empty => Cell::Empty,
+            })
+        })
+        .collect()
+}
+
+fn column_ref<'a>(p: &'a Project, c: &FormulaCell) -> Option<&'a ordinate_model::Column> {
+    let Some(Window::Workbook(wb)) = p.root.window(c.book) else {
+        return None;
+    };
+    wb.sheets
+        .get(c.sheet)?
+        .columns
+        .iter()
+        .find(|x| x.name == c.column)
+}
+
+fn column_mut<'a>(p: &'a mut Project, c: &FormulaCell) -> Option<&'a mut ColumnData> {
+    let Some(Window::Workbook(wb)) = p.root.window_mut(c.book) else {
+        return None;
+    };
+    let col = wb
+        .sheets
+        .get_mut(c.sheet)?
+        .columns
+        .iter_mut()
+        .find(|x| x.name == c.column)?;
+    Some(&mut col.data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1475,5 +1624,75 @@ mod tests {
         }]);
         assert!(matches!(&b.sheets[0].columns[1].data, ColumnData::Text(_)));
         assert!(w[0].message.starts_with("3 cell formula"), "{w:?}");
+    }
+
+    #[test]
+    fn recompute_follows_an_edit_of_the_cells_read() {
+        // Book1 holds a formula over its own cells and a link into Book2.
+        let stored_book = |id: u32, name: &str, sheets: Vec<Worksheet>| {
+            Window::Workbook(Workbook {
+                id: WindowId(id),
+                name: name.into(),
+                sheets,
+                ..Workbook::default()
+            })
+        };
+        let mut stored = Project::default();
+        stored.root.windows.push(stored_book(
+            1,
+            "Book1",
+            vec![Worksheet {
+                name: "Sheet1".into(),
+                columns: vec![
+                    col("A", ColumnData::Numeric(vec![2.0, 3.0])),
+                    col(
+                        "B",
+                        text(&["=A1*A2", "cell://[Book2]Sheet1!Y[2]", "=nosuch(1)"]),
+                    ),
+                ],
+            }],
+        ));
+        stored.root.windows.push(stored_book(
+            2,
+            "Book2",
+            vec![Worksheet {
+                name: "Sheet1".into(),
+                columns: vec![col("Y", ColumnData::Numeric(vec![1.0, 7.0]))],
+            }],
+        ));
+        let cells = formula_cells(&stored);
+        assert_eq!(cells.len(), 3);
+        assert_eq!(
+            cells[1],
+            FormulaCell {
+                book: WindowId(1),
+                sheet: 0,
+                column: "B".into(),
+                row: 1,
+                text: "cell://[Book2]Sheet1!Y[2]".into(),
+            }
+        );
+        // The project as the window holds it after edits of A2 and Book2's Y[2]: the computed
+        // cells still show what was read.
+        let mut now = stored.clone();
+        evaluate(&mut now, &mut Vec::new());
+        let Some(Window::Workbook(b1)) = now.root.window_mut(WindowId(1)) else {
+            unreachable!()
+        };
+        b1.sheets[0].columns[0].data = ColumnData::Numeric(vec![2.0, 10.0]);
+        let Some(Window::Workbook(b2)) = now.root.window_mut(WindowId(2)) else {
+            unreachable!()
+        };
+        b2.sheets[0].columns[0].data = ColumnData::Numeric(vec![1.0, 1000.0]);
+        assert_eq!(
+            recompute(&now, &cells),
+            vec![Some(Cell::Number(20.0)), Some(Cell::Number(1000.0)), None]
+        );
+        // A column that is gone gives none.
+        let Some(Window::Workbook(b1)) = now.root.window_mut(WindowId(1)) else {
+            unreachable!()
+        };
+        b1.sheets[0].columns.pop();
+        assert_eq!(recompute(&now, &cells), vec![None, None, None]);
     }
 }

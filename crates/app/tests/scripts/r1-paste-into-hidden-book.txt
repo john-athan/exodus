@@ -1,0 +1,16 @@
+# file: corpus:23554926__CEMS_CuFeO.opj
+# QA3 R1: a cell selected in Book1, then a graph opened from the tree in its place (same
+# folder, the book no longer on show). Cmd-V and Cmd-X must not change the hidden book.
+size 1400 900
+open "corpus:23554926__CEMS_CuFeO.opj"
+click treerow:2
+click cell:0,3
+expect book: Book1 id 4
+click treerow:5
+expect pane 0 (focus) at 241,40 858x834: [Graph1]
+paste 12345
+expectnot Paste into
+menu Cut
+expectnot Cut X10
+col 2 0 3 1
+expect X10 [Y] row 0: Mixed Number(9.99986810371127e1

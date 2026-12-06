@@ -1,0 +1,67 @@
+# file: corpus:20426478__Fig12-16.opju
+# QA3 A3/W4: ErrorsFIGURE B links cells of other books (cell://[v5Disp7BEnv1]Sheet1!Y[4]).
+# An edit of the cell it reads shows at once in the link, before any Save; undo and redo
+# recompute it; the saved file reads back the same. Typing into the link and inserting a row
+# in its sheet are refused while editing, naming the link.
+size 1400 900
+open "corpus:20426478__Fig12-16.opju"
+click treerow:4
+click cell:0,1
+col 4 0 1 1
+expect B [Y] row 0: Number(3.425470578260131e0
+click treerow:1
+click cell:3,0
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+type 1000\r
+col 1 0 24 4
+expect Y [Y] row 3: Number(1e3
+col 4 0 1 1
+expect B [Y] row 0: Number(1e3
+menu Undo
+col 4 0 1 1
+expect B [Y] row 0: Number(3.425470578260131e0
+menu Redo
+col 4 0 1 1
+expect B [Y] row 0: Number(1e3
+filesave
+expect Saved 20426478__Fig12-16.opju
+verify
+expect 0 differences
+reopen
+col 4 0 1 1
+expect B [Y] row 0: Number(1e3
+click treerow:4
+click cell:0,1
+type 55\r
+expect B[1] not changed: this cell is a link to [v5Disp7BEnv1]Sheet1!Y[4]; ordinate cannot write it
+expect edited false
+col 4 0 1 1
+expect B [Y] row 0: Number(1e3
+rclick rownum:2
+click "menu:Insert Row Above"
+expect Insert row 3: not done
+expect this cell is a link to
+expect edited false

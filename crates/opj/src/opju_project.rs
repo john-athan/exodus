@@ -181,6 +181,24 @@ fn records(o: &Opju, warnings: &mut Vec<Warning>) -> (RecordFile, Vec<Option<Col
                 header.payload[DS_VALUESIZE_OFF] = 8;
                 data.payload = v.iter().flat_map(|x| x.to_le_bytes()).collect();
             }
+            // A function's formula: its blob after `05 01`, as `.opj` stores it in the data
+            // record (see `crate::function`).
+            let dtype = d
+                .header
+                .payload
+                .get(0x16..0x18)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]));
+            if !name.contains('_')
+                && dtype.is_some_and(|t| t & 0x81 == 0x81)
+                && let Some(blob) = d
+                    .blob
+                    .0
+                    .checked_sub(o.block_offset())
+                    .and_then(|at| o.block().get(at..)?.get(..d.blob.1))
+                && let Some(text) = blob.strip_prefix(&[5, 1])
+            {
+                data.payload = text[..text.len().min(crate::function::MAX_FORMULA + 1)].to_vec();
+            }
             DatasetRec {
                 header,
                 data,

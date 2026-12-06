@@ -16,7 +16,7 @@ col 1 0 0 1
 expect B.Y2 [Y] row 0: Number(0e0
 rclick rownum:2
 click "menu:Insert Row Above"
-expect undo: Some(Insert row 3)
+expect undo: Some(Insert row 3 in Book1 #1)
 menu Undo
 menu Undo
 col 3 0 0 1

@@ -272,18 +272,54 @@ pub struct Viewer {
     pub newgraph: crate::plotstrip::NewGraphs,
     /// The file and what is unsaved in it (`saveview.rs`).
     pub save: crate::saveview::SaveState,
+    /// The cell formulas and links of the file, recomputed after every edit (`links.rs`).
+    pub computed: crate::links::Computed,
+    /// The worksheet columns that hold dates (book, sheet, column): shown and typed as dates
+    /// (`dates.rs`).
+    pub date_cols: std::collections::HashSet<(ordinate_model::WindowId, String, String)>,
+    /// Per date column (book, sheet, column): whether all its dates fall in one year, as of
+    /// [`Viewer::data_rev`]; the grid leaves the year out then (`dates::short`).
+    pub one_year: OneYear,
 }
 
+/// Per date column (book, sheet, column index): the data revision and whether its dates fall in
+/// one year.
+pub type OneYear =
+    std::cell::RefCell<HashMap<(ordinate_model::WindowId, usize, usize), (u64, bool)>>;
+
 pub fn tab_label(project: &Project, row: &Row) -> String {
-    match rows::window(project, row) {
-        Some(Window::Workbook(b)) => match b.sheets.first() {
-            Some(s) if b.sheets.len() == 1 => format!("{} \u{b7} {}", b.name, s.name),
-            _ => b.name.clone(),
+    let Some(w) = rows::window(project, row) else {
+        return row.text.clone();
+    };
+    let name = shown_name(project, w.id(), w.name());
+    match w {
+        Window::Workbook(b) => match b.sheets.first() {
+            Some(s) if b.sheets.len() == 1 => format!("{name} \u{b7} {}", s.name),
+            _ => name,
         },
-        Some(Window::Matrix(m)) => m.name.clone(),
-        Some(Window::Graph(g)) => g.name.clone(),
-        Some(Window::Note(n)) => n.name.clone(),
-        None => row.text.clone(),
+        _ => name,
+    }
+}
+
+/// A window's name as the window shows it: `Book1`, or `Book1 #2` when other windows share the
+/// name (Origin allows that; copies of a book in other folders are common), numbered by file
+/// order (window id). Title bar, tabs, the grid's caption, the inspector, undo labels and the
+/// plots listed for a graph all use it, so two books of one name never look alike.
+pub fn shown_name(project: &Project, id: ordinate_model::WindowId, name: &str) -> String {
+    let mut ids: Vec<ordinate_model::WindowId> = project
+        .root
+        .all_windows()
+        .into_iter()
+        .filter(|w| w.name() == name)
+        .map(Window::id)
+        .collect();
+    if ids.len() < 2 {
+        return name.to_string();
+    }
+    ids.sort_unstable();
+    match ids.iter().position(|&i| i == id) {
+        Some(k) => format!("{name} #{}", k + 1),
+        None => name.to_string(),
     }
 }
 
@@ -308,11 +344,12 @@ impl Viewer {
         } = ordinate_opj::read_project_file(&bytes)
             .map_err(|e| format!("cannot read {file}: {e}"))?;
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let reader_warnings = decoded
-            .warnings
-            .iter()
-            .map(|w| format!("{}: {} (offset 0x{:x})", w.subject, w.message, w.offset))
-            .collect();
+        let reader_warnings = warning_lines(
+            decoded
+                .warnings
+                .iter()
+                .map(|w| (w.subject.as_str(), w.message.as_str(), w.offset)),
+        );
         let placements = crate::folders::from_origin(&placements);
         let name = std::path::Path::new(file)
             .file_name()
@@ -402,6 +439,9 @@ impl Viewer {
             motion: crate::animate::Motion::default(),
             newgraph: crate::plotstrip::NewGraphs::default(),
             save: crate::saveview::SaveState::default(),
+            computed: crate::links::Computed::default(),
+            date_cols: std::collections::HashSet::new(),
+            one_year: std::cell::RefCell::new(HashMap::new()),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
@@ -414,6 +454,14 @@ impl Viewer {
     pub fn open_with_layout(file: &str) -> Result<Viewer, String> {
         let (mut v, bytes) = Viewer::load_keeping(file)?;
         let path = std::path::Path::new(file);
+        // Both read the file again, each on its own: side by side.
+        let (computed, dates) = std::thread::scope(|s| {
+            let c = s.spawn(|| crate::links::Computed::read(&bytes, &v.project));
+            let d = crate::dates::columns(&bytes, &v.project);
+            (c.join().unwrap_or_default(), d)
+        });
+        v.computed = computed;
+        v.date_cols = dates;
         v.save.doc = Some(crate::saveview::Document {
             path: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
             bytes,
@@ -457,6 +505,14 @@ impl Viewer {
     /// The tree row of the window with id `id`.
     pub fn row_of(&self, id: ordinate_model::WindowId) -> Option<usize> {
         rows::find_window(&self.project, &self.rows, id)
+    }
+
+    /// The book a column reference points into, by its shown name ([`shown_name`]).
+    pub fn ref_label(&self, r: &ordinate_model::ColumnRef) -> String {
+        match self.ref_row(r).and_then(|row| self.window(row)) {
+            Some(w) => shown_name(&self.project, w.id(), w.name()),
+            None => r.book.clone(),
+        }
     }
 
     /// The tree row of the window a column reference points into: by its book id, or for a
@@ -779,11 +835,29 @@ impl Viewer {
         } else {
             self.ws.open(row);
         }
+        // A window opened in place of another takes the selection with the one it replaced:
+        // Cmd-V must never write into a book that is no longer on screen.
+        self.drop_selection_off_screen();
         // In a scrolled workspace the pane that shows it comes into view.
         let (center, f) = (self.chrome().center, self.ws.focus);
         self.ws.reveal(center, f);
         self.show_warnings = false;
         self.ensure_graph(row);
+    }
+
+    /// Lets the selection go when what it names is on no pane of the workspace. Menu commands
+    /// read the selection, so one left on a window no longer shown would act out of sight.
+    pub(crate) fn drop_selection_off_screen(&mut self) {
+        let off_screen = match &self.sel {
+            Selection::Axis { graph, .. } | Selection::Plot { graph, .. } => {
+                !self.ws.on_screen(*graph)
+            }
+            Selection::Cells { book_row, .. } => !self.ws.on_screen(*book_row),
+            _ => false,
+        };
+        if off_screen {
+            self.sel = Selection::None;
+        }
     }
 
     /// Focus to the next pane in reading order (`back`: the previous one). A field or a
@@ -1730,5 +1804,49 @@ pub fn open_files(files: &[&str]) -> i32 {
             eprintln!("ordinate: {e}");
             1
         }
+    }
+}
+
+/// The reader's warnings as the warnings list shows them, one line per subject and message: a
+/// warning given alike for several windows of one name (copies of a book or graph in other
+/// folders) is one line that says how many, instead of the same line again and again.
+pub fn warning_lines<'a>(
+    warnings: impl IntoIterator<Item = (&'a str, &'a str, usize)>,
+) -> Vec<String> {
+    let mut seen: Vec<(&str, &str, usize, usize)> = Vec::new();
+    for (subject, message, offset) in warnings {
+        match seen.iter_mut().find(|e| e.0 == subject && e.1 == message) {
+            Some(e) => e.3 += 1,
+            None => seen.push((subject, message, offset, 1)),
+        }
+    }
+    seen.into_iter()
+        .map(|(subject, message, offset, n)| match n {
+            1 => format!("{subject}: {message} (offset 0x{offset:x})"),
+            n => format!("{subject} ({n} windows of this name): {message}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod warning_tests {
+    #[test]
+    fn a_warning_for_copies_of_one_window_is_one_line_with_a_count() {
+        let w = "text may be in a double-byte code page";
+        let lines = super::warning_lines([
+            ("nativ0305", w, 0x10),
+            ("Graph1", w, 0x20),
+            ("Graph1", w, 0x30),
+            ("Graph1", w, 0x40),
+            ("Book1", "other", 0x50),
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                format!("nativ0305: {w} (offset 0x10)"),
+                format!("Graph1 (3 windows of this name): {w}"),
+                "Book1: other (offset 0x50)".to_string(),
+            ]
+        );
     }
 }

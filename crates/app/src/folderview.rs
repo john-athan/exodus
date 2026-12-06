@@ -163,16 +163,7 @@ impl Viewer {
         }
         // The selection restored (none for a folder shown the first time) is let go when what it
         // names is no longer on show (a window that went away while the folder was shelved).
-        let off_screen = match &self.sel {
-            Selection::Axis { graph, .. } | Selection::Plot { graph, .. } => {
-                self.ws.find(*graph).is_none()
-            }
-            Selection::Cells { book_row, .. } => self.ws.find(*book_row).is_none(),
-            _ => false,
-        };
-        if off_screen {
-            self.sel = Selection::None;
-        }
+        self.drop_selection_off_screen();
         self.drag = Drag::None;
         self.show_warnings = false;
         self.report_hits.clear();

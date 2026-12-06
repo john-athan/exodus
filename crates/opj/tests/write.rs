@@ -1813,6 +1813,25 @@ fn date_columns_stay_dates() {
     assert!(err.contains("is a date column"), "{err}");
 }
 
+/// The date columns are named for the app: in `24531040__10_haikui.opju` the one column whose
+/// blob holds kind 3 segments, Book1 A; in an `.opj` none.
+#[test]
+fn date_columns_are_named() {
+    let Some(b) = base("24531040__10_haikui.opju") else {
+        return;
+    };
+    let dates = ordinate_opj::write::date_columns(&b);
+    let names: Vec<(&str, &str)> = dates
+        .iter()
+        .map(|c| (c.book.as_str(), c.column.as_str()))
+        .collect();
+    assert_eq!(names, vec![("Book1", "A")]);
+    assert_eq!(date_blobs(&b).iter().filter(|&&d| d).count(), 1);
+    if let Some(opj) = base(OPJ_BASE) {
+        assert!(ordinate_opj::write::date_columns(&opj).is_empty());
+    }
+}
+
 /// A cell link to another book (`20426478__Fig12-16.opju` ErrorsFIGURE C links cells of
 /// v5Disp7HEnvl AD) is stored as its text only; Origin computes it on open. An edit of the
 /// cells it reads is written, the link's text stays as it was, and read back the link gives

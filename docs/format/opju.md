@@ -416,6 +416,15 @@ Rules proven that way, with the bytes:
 | Tick label type | label record r2 or r4: low nibble of 0x25 the value type, 0 numeric, 1 text from a dataset, 2 time, 3 date, 6 column heading, 10 categorical; u16 0x23 the dataset. Type 1 or 10 with a dataset makes the axis categorical over that column and its plots lose their x (295 of 331 such corpus axes store half-row ranges like 0.5 to 13.5) | `17272468__all_statistics` Slitarea_figure: bars labelled 25 to 37 from `[Slitarea]Sheet1!A` |
 | Dates | value type 3; the low nibble of 0x26 the format: 0 `2023/7/27` (`24531040` doksuri and haikui, the author's short date), 3 `6/1`; others warned. A value is Origin's day number: 2451544 is 2000-01-01, the fraction the time of day. A stored step ticks from the axis start, not from multiples of the step | `24531040__09_doksuri` Graph1 axis 2460152 to 2460155.33, labelled 2023/7/27 ...; `23487298__FA_AA_FIRST_SECOND` TRHsummer from 2460096 in steps of 7, 6/1, 6/8, 6/15 |
 | Stacked area | curve type 214; fill at 0xC2 as type 213; each plot stacks on the sum of the stacked areas before it | `20907345__EDX_nano CuO` Graph1 to Graph5 (template StackArea), Graph4 the red filled spectrum; `23487298` winterTS |
+| Edge of open symbols | curve header 0x136: the edge width in percent of half the symbol size, `ff` default | `19228511` Graph34 triangles: size 16, 0x136 = 100, an edge of 8 |
+| Open single points | `Style` annotation block 1 0x0E the shape and 0x0F the interior, copies of curve header 0x17 and 0x18 (523 of 602 corpus points agree) | `19228511` Graph34: two open squares in a filled series, rows 2 and 3 |
+| Log axis labels | a log axis in decimal writes `1E-16` style below 1e-3 and from 1e6 | `19550276` Graph10: 1E-18 to 1E-12 |
+| Labels on the far side | label record r2 hidden (0x26 bit 0x40 clear) and r4 shown: the axis title and labels go to the top or right | `18667820` Fig5_Anth_HBC_IR: wavenumber axis and title on top |
+| Plots on a categorical axis | every plot on an axis with category labels stands at row numbers, also when its own x is another column | `17272468__all_statistics` Graph4, Material, Graph1, Graph2, SI2_9R_bars and `17598552` Graph12: x 25 to 40 on an axis of 0.5 to 7.5 |
+| Box chart legend | `%(1,@V"Box_R")`, `Box_W`, `Box_MDL`, `Box_M`, `Box_O` name the parts: "25%~75%", "Range within 1.5IQR", "Median Line", "Mean", "Outliers" | `17853876__Figure_4_IOP` IOPgraph thumbnail; `5004700__3._Figure_4BC.opj` Figure4C |
+| Legend samples described in place | `\l(O Style:L, LineStyle:Dash, LineColor:19)` or `\l(O Shape:Circle, Interior:Solid, Style:S, EdgeColor:2, Size:12.0)`: Style `L`, `S` or `LS`, colours indexed from 1 or `#RRGGBB` (39 in the corpus) | `18667820` Graph5 black line; `20729971__4-RA-AF correlation` TS2jiti red dot; `20328786` Graph16 pink dashes |
+| Polar layers | layer header byte 0xAA bit 0x01 (0x08 marks 3D layers); the curve type stays 200 to 202. Warned, not decoded | 28 layers, all circles in their thumbnails: `19567069__Original_Project` REV_E_Z, `19114867__PL` Graph173, `19914117__dataset1` Graph80, `21872405__Figure3abc` Graph3, `19151575__Fig4` Graph7 (0x21, a quarter circle) |
+| Cyrillic text | in a Windows-1252 file, the contents of `\f:<font> CYR(...)` are Windows-1251 | `23555251__LACOSAMIDE_new_2026.opj`: 48 titles in `Times New Roman CYR`, "Распределение частиц ..." |
 | Inside of open symbols | interior 1 to 7 (0x18) with an RGB colour at 0x12E fills the symbol inside its edge (0x132); `f7` or `fc` leaves it empty (674 of 735 open corpus curves) | `17272468` Graph21 blue circles with a black edge (`1e 3c ff 01`), Graph22 teal, light grey and dark grey symbols |
 
 Box whiskers are drawn at 1.5 IQR (the legend of `17853876` Graph1 says "Range within 1.5IQR");
@@ -454,8 +463,17 @@ Graph143) or a `BMP` whose block 2 is a 32 bpp DIB with a 40-byte header, 408 x 
 (`19914117__dataset1` Graph34); not drawn. Others have layers with no curve record at all and
 a legend naming plots (`19114867` Graph37C and 532_rt, 37 entries and a QuickFit gadget;
 `10056580` Graph2): nothing in storage, extras or the layer points to the data, so the plots
-were deleted or never saved and only the thumbnail keeps them. Function datasets (`F33`,
-data type bit 0x80) are plotted by Origin from their formula; not plotted here (78 warnings).
+were deleted or never saved and only the thumbnail keeps them.
+
+Round ten. A function dataset (`F1`, `F33`: no `_` in the name, data type bits 0x81) holds no
+values: the dataset header has u32 0x21 the point count, f64 0x25 the first x and f64 0x2D the
+step, and its blob is `05 01` and the formula, NUL-terminated (`20114138` Graph4: `x` and
+`x/2`, the two blue reference lines; `17568142` FIG2 legend "y = 3.33-0.68*x"). A first x of
+`0e 2c 13 1c fe 74 aa 81` (about -1e-300) means "span the x axis". The formula is computed
+with `+ - * / ^`, parentheses, `x`, `pi` and `sqrt exp ln log sin cos tan asin acos atan abs`;
+any other is warned. Imported `.dat` books whose columns hold one value while the plot range
+names thousands of rows (`19470708__Figures 1-6` Graph2 and Graph3 rows 0 to 16 907,
+`20339374` Graph3) were not saved with the project: warned, not drawn.
 
 ## Axis breaks and loose columns
 

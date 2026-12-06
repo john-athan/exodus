@@ -1016,7 +1016,15 @@ impl Run {
                 let want = unescape(&rest.join(" "));
                 let now = self.state_text();
                 // Tokens lose their quotes, so the comparison ignores quotes on both sides.
-                let seen = format!("{}{now}", &self.log[self.mark..]).replace('"', "");
+                // Only what the window logged counts: the echo of each script line (not
+                // indented) is left out, so `expect X` after a line that names X, or after an
+                // earlier `expect X`, does not pass by reading the script back.
+                let logged: String = self.log[self.mark..]
+                    .lines()
+                    .filter(|l| l.starts_with(' '))
+                    .map(|l| format!("{l}\n"))
+                    .collect();
+                let seen = format!("{logged}{now}").replace('"', "");
                 self.mark = self.log.len();
                 if !seen.contains(&want) {
                     return Err(format!("expected {want:?}"));
@@ -1084,6 +1092,41 @@ impl Run {
                     let t = self.cell_text(b, s, r, c);
                     self.note(&format!("  {t}"));
                 }
+            }
+            // Every folder in turn: a click on its tree row and one frame, each timed; a folder
+            // over `SLOW_MS` is marked SLOW, the slowest is logged last.
+            "sweep" => {
+                // `sweep raster` also draws each frame into a bitmap, as a window would.
+                let raster = rest.first().is_some_and(|s| s == "raster");
+                let mut worst = (0.0_f64, String::new());
+                let mut n = 0usize;
+                for i in 0..self.v.rows.len() {
+                    if self.v.rows[i].is_window {
+                        continue;
+                    }
+                    let name = self.v.rows[i].text.clone();
+                    let Some(p) = self.named("treerow", &i.to_string()) else {
+                        continue;
+                    };
+                    let t0 = Instant::now();
+                    self.mouse(p, Modifiers::default(), 1, false);
+                    let frame = self.v.paint();
+                    if raster {
+                        render_frame_png(&frame, 1.0).map_err(|e| format!("{name}: {e}"))?;
+                    }
+                    let ms = t0.elapsed().as_secs_f64() * 1e3;
+                    n += 1;
+                    if ms > SLOW_MS {
+                        self.note(&format!("  SLOW sweep folder {i} {name}: {ms:.1} ms"));
+                    }
+                    if ms > worst.0 {
+                        worst = (ms, name);
+                    }
+                }
+                self.note(&format!(
+                    "  sweep {n} folders, slowest {:.1} ms ({})",
+                    worst.0, worst.1
+                ));
             }
             "paintbench" => {
                 let n: usize = rest.first().and_then(|s| s.parse().ok()).unwrap_or(10);

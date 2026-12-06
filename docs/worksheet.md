@@ -31,8 +31,13 @@ or past the end of a shorter column, pads with missing values.
 **Text in a numeric column needs intent.** The first Return shows the reason under the cell;
 a second Return with the same text stores it and makes the column Text & Numeric, as one
 undoable step labelled "Edit B[4] (B now Text & Numeric)". Changing the text drops the question.
-Clicking elsewhere while a question or refusal is open drops the typed text and says so in the
-status bar. Origin's own columns are mostly Text & Numeric already; those take text directly.
+Only a second Return answers the question: Tab, an arrow key, a click elsewhere, Plot, Set Column
+Values or Save never do (QA round three found Save, a click, the plot strip and Set Values storing
+it). Tab and the arrows ask again; a click elsewhere drops the typed text and says so in the
+status bar; Save, Save As and closing the window stop with the field still open and say why
+("Not saved: A[1] holds typed text the cell has not taken"), so nothing typed is stored or lost
+behind the person's back. Origin's own columns are mostly Text & Numeric already; those take
+text directly.
 
 **What the file cannot hold is refused while typing**, in the writer's words, with the field left
 open: a sheet over the 2^22 rows the reader reads (`ordinate_opj::blob::MAX_ROWS`; typing, paste,
@@ -52,6 +57,36 @@ The row-number column widens to the largest row number.
 Each stored edit is one undoable command. Graphs that plot from the sheet lay out again at once;
 a fit whose data changed is marked stale in the status bar.
 
+## Formula and link cells
+
+Origin computes some cells when it opens a project: cell formulas (`=2*B1`) and cell links
+(`cell://[Book1]Sheet1!Y[4]`). The file stores only their text. The window reads it again on
+open (`ordinate_opj::cellformula::formula_cells`) and recomputes every such cell after each
+edit, undo and redo with the reader's own evaluator (`cellformula::recompute`), in its book and
+in any other, so a link never shows a value its source no longer has. A formula the evaluator
+cannot compute shows its text, as on open; one that read a column's parameter row (`B[D2]`, not
+in the model) keeps the value read. Code: `links.rs`.
+
+They are drawn with a small triangle in their top left corner. The writer cannot change them,
+so the window refuses at edit time: typing into one ("B[1] not changed: this cell is a link to
+[v5Disp7BEnv1]Sheet1!Y[4]; ordinate cannot write it"), a paste, clear or Set Column Values over
+one, and inserting or deleting rows where the writer refuses it (asked of the writer itself) or
+where they would move. Save compares them by their stored text; the file written gives their
+new values.
+
+## Dates
+
+A column holds dates when the file stores its numbers as dates (`.opju` blob segments of kind
+3, `ordinate_opj::write::date_columns`) or a graph plots it as X on an axis labelled with dates
+(`24531040__10_haikui.opju` Book2 and Book3 A; the file's own column format is not decoded).
+Its cells are Origin's day numbers (2451544 is 2000-01-01, the fraction the time of day) and
+show as `2023/9/1`, `2023/9/1 12:30` or with seconds; a column whose dates fall in one year
+leaves the year out in the grid (`9/1 12:30`) so the time fits. The inspector and the edit
+field show the whole date when it gives the value back bit for bit, else every digit. A typed
+`yyyy/m/d [hh:mm[:ss]]` is stored as its day number; a number is still a number. On a date
+axis From and To take dates the same way. Code: `dates.rs`, the day origin from
+`ordinate_plot::civil_date`.
+
 ## Selection
 
 | Gesture | Selects |
@@ -60,6 +95,10 @@ a fit whose data changed is marked stale in the status bar.
 | header click (Shift extends) | whole columns |
 | row number click | whole rows (also marks the points in linked graphs) |
 | corner, Cmd-A | the whole sheet |
+
+A selection always names something on screen: a window opened in place of a book takes the
+book's cell selection with it, and Cut, Copy, Paste and Clear never reach a book that is not
+shown (QA round three pasted into a hidden book).
 | arrows, Home/End, Page Up/Down | moves the cell; Shift extends |
 | Cmd-arrows | to the sheet's edges |
 

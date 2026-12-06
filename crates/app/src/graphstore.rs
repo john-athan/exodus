@@ -14,9 +14,9 @@
 
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnRef, Connect, Graph, Layer, Notation, NumberFormat, Plot, PlotKind,
-    PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel,
-    TickDir, WindowId,
+    ColorScale, ColumnRef, Connect, FunctionCurve, Graph, Layer, Notation, NumberFormat, Plot,
+    PlotKind, PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
+    TextLabel, TickDir, WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,8 @@ const MAX_LEVELS: usize = 4_096;
 const MAX_DASH: usize = 256;
 /// Corners of one polygon; the opj reader keeps at most as many.
 const MAX_POLYGON_POINTS: usize = 100_000;
+/// Points of one function plot; the opj reader computes at most as many.
+const MAX_FUNCTION_POINTS: usize = 100_000;
 const MAX_NAMES: usize = 1_000_000;
 const MAX_FOLDER_DEPTH: usize = 256;
 const MAX_STRING: usize = 1 << 20;
@@ -551,6 +553,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         y_offset,
         style,
         rows,
+        function,
     } = p;
     let opt_ref = |r: &Option<ColumnRef>| r.as_ref().map_or_else(|| "none".to_string(), colref);
     w.line(&format!("name {}", quote(name)));
@@ -575,6 +578,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         fill,
         symbol_color,
         symbol_fill,
+        symbol_edge,
         points,
         color_map,
     } = style;
@@ -597,8 +601,19 @@ fn write_plot(w: &mut W, p: &Plot) {
     if symbol_fill.is_some() {
         w.line(&format!("symbol-fill {}", opt(*symbol_fill)));
     }
-    for PointStyle { row, color, fill } in points {
-        w.line(&format!("point {row} {} {}", opt(*color), opt(*fill)));
+    if let Some(e) = symbol_edge {
+        w.line(&format!("symbol-edge {}", num(*e)));
+    }
+    for PointStyle {
+        row,
+        color,
+        fill,
+        hollow,
+    } in points
+    {
+        // The interior is written only when the point has one of its own.
+        let h = hollow.map_or_else(String::new, |h| format!(" {h}"));
+        w.line(&format!("point {row} {} {}{h}", opt(*color), opt(*fill)));
     }
     match color_map {
         None => w.line("color-map none"),
@@ -616,6 +631,15 @@ fn write_plot(w: &mut W, p: &Plot) {
                 w.line(&format!("band-fill {}", opt(*f)));
             }
         }
+    }
+    if let Some(FunctionCurve { formula, x, y }) = function {
+        w.line(&format!("function {}", quote(formula)));
+        let p: Vec<String> = x
+            .iter()
+            .zip(y)
+            .map(|(x, y)| format!("{} {}", num(*x), num(*y)))
+            .collect();
+        w.line(format!("function-points {}", p.join(" ")).trim_end());
     }
 }
 
@@ -1407,6 +1431,12 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    // Written only when an open symbol has an edge of its own.
+    let symbol_edge = if p.peek() == Some("symbol-edge") {
+        Some(one_num(p, "symbol-edge")?)
+    } else {
+        None
+    };
     let mut points = Vec::new();
     while p.peek() == Some("point") {
         if points.len() >= MAX_POINT_STYLES {
@@ -1423,7 +1453,13 @@ fn read_plot(p: &mut P) -> R<Plot> {
         };
         let color = opt(&mut a)?;
         let fill = opt(&mut a)?;
-        points.push(a.done(PointStyle { row, color, fill })?);
+        let hollow = if a.more() { Some(a.boolean()?) } else { None };
+        points.push(a.done(PointStyle {
+            row,
+            color,
+            fill,
+            hollow,
+        })?);
     }
     let opt_rgba = |a: &mut Args| -> R<Option<Rgba>> {
         if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
@@ -1465,6 +1501,22 @@ fn read_plot(p: &mut P) -> R<Plot> {
             })
         }
     };
+    // Written only for a function plot: its formula, then its points as `x y` pairs.
+    let function = if p.peek() == Some("function") {
+        let formula = one_string(p, "function")?;
+        let mut a = p.take("function-points")?;
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        while a.more() {
+            if x.len() >= MAX_FUNCTION_POINTS {
+                return a.err(&format!("more than {MAX_FUNCTION_POINTS} function points"));
+            }
+            x.push(a.num()?);
+            y.push(a.num()?);
+        }
+        Some(FunctionCurve { formula, x, y })
+    } else {
+        None
+    };
     Ok(Plot {
         name,
         kind,
@@ -1474,6 +1526,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
         x_error,
         y_offset,
         rows,
+        function,
         style: PlotStyle {
             color,
             line_width,
@@ -1485,6 +1538,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             fill,
             symbol_color,
             symbol_fill,
+            symbol_edge,
             points,
             color_map,
         },
@@ -1641,6 +1695,11 @@ mod tests {
                         x_error: None,
                         y_offset: 2.5,
                         rows: Some((3, 40)),
+                        function: Some(FunctionCurve {
+                            formula: "1.2*x".into(),
+                            x: vec![-2.0, 0.5, 3.0],
+                            y: vec![-2.4, 0.6, ordinate_model::MISSING],
+                        }),
                         style: PlotStyle {
                             color: Rgba(81, 81, 81, 255),
                             line_width: 0.5,
@@ -1655,15 +1714,18 @@ mod tests {
                                     row: 4,
                                     color: Some(Rgba(1, 2, 3, 255)),
                                     fill: None,
+                                    hollow: Some(true),
                                 },
                                 PointStyle {
                                     row: 7,
                                     color: None,
                                     fill: Some(Rgba(4, 5, 6, 255)),
+                                    hollow: None,
                                 },
                             ],
                             symbol_color: Some(Rgba(0, 0, 255, 255)),
                             symbol_fill: Some(Rgba(30, 60, 255, 255)),
+                            symbol_edge: Some(16.0),
                             color_map: Some(ColorMap {
                                 levels: vec![0.0, 0.5, 1.0],
                                 fills: vec![Some(Rgba(0, 0, 255, 255)), None],

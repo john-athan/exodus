@@ -190,12 +190,37 @@ impl Viewer {
             }
             None => {}
         }
-        // A cell being typed into is stored first, as a click elsewhere would.
-        self.commit_or_drop();
+        // A cell being typed into is stored first; one the sheet refused stays open, and the
+        // close question asks about it.
+        self.settle_cell_for_save();
         if !self.needs_asking() {
             return true;
         }
         self.save.sheet = Some(SaveSheet::Close);
+        false
+    }
+
+    /// Stores the cell being typed into before a save. A value the cell refused, or text
+    /// waiting for its second Return, is neither stored nor dropped: the field stays open with
+    /// its reason, nothing is saved, and the status bar says why. Returns whether the save
+    /// may go on.
+    fn settle_cell_for_save(&mut self) -> bool {
+        let Some(e) = self.cell_edit.clone() else {
+            return true;
+        };
+        if self.commit_cell(None, false) {
+            return true;
+        }
+        let what = match e.target {
+            crate::sheetview::Target::Cell(p) => self
+                .worksheet(e.book_row, e.sheet)
+                .map(|ws| crate::sheetedit::cell_name(ws, p.row, p.col))
+                .unwrap_or_default(),
+            crate::sheetview::Target::Meta { field, .. } => field.label().to_string(),
+        };
+        self.flash = Some(format!(
+            "Not saved: {what} holds typed text the cell has not taken. Press Return to answer              its question, or Esc to cancel the edit, then save."
+        ));
         false
     }
 
@@ -209,7 +234,10 @@ impl Viewer {
     /// File > Save: writes the sheet changes into the file, or explains why nothing was
     /// written. With `close_after`, the window closes once it is saved.
     pub fn save_document(&mut self, close_after: bool) {
-        self.commit_or_drop();
+        if !self.settle_cell_for_save() {
+            self.save.requests.push(Request::KeepOpen);
+            return;
+        }
         // The companion files are written as they change; one that failed is tried again.
         self.persist_layout();
         let Some(path) = self.save.doc.as_ref().map(|d| d.path.clone()) else {
@@ -260,7 +288,10 @@ impl Viewer {
 
     /// File > Save As: the save panel, in the file's folder, for the file's own extension.
     pub fn save_as(&mut self, close_after: bool) {
-        self.commit_or_drop();
+        if !self.settle_cell_for_save() {
+            self.save.requests.push(Request::KeepOpen);
+            return;
+        }
         self.ask_panel(Purpose::SaveAs { close_after }, "");
     }
 
@@ -488,9 +519,9 @@ impl Viewer {
             )));
         }
         let built = if without {
-            save::build_without(&doc.bytes, &self.project)
+            save::build_without(&doc.bytes, &self.project, &self.computed)
         } else {
-            save::build(doc.bytes.clone(), &self.project)
+            save::build(doc.bytes.clone(), &self.project, &self.computed)
         }
         .map_err(|e| {
             failed(format!(
@@ -1194,7 +1225,7 @@ mod tests {
             let Some((b, s)) = target(&v) else { continue };
             edit(&mut v, b, s);
             let doc = v.save.doc.clone().unwrap();
-            if save::build(doc.bytes, &v.project).is_ok_and(|x| x.refused.is_empty()) {
+            if save::build(doc.bytes, &v.project, &v.computed).is_ok_and(|x| x.refused.is_empty()) {
                 found = Some((v, path));
                 break;
             }
@@ -1426,7 +1457,8 @@ mod tests {
         }
         let id = changed.expect("a later Book1 with seven rows or more");
         v.project = now;
-        let built = save::build(v.save.doc.clone().unwrap().bytes, &v.project).unwrap();
+        let built =
+            save::build(v.save.doc.clone().unwrap().bytes, &v.project, &v.computed).unwrap();
         assert!(built.refused.is_empty(), "{:?}", built.refused);
         let row = v.row_of(id).unwrap();
         v.history.record(crate::edit::Command {

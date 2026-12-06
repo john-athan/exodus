@@ -36,3 +36,10 @@ script reproduces one QA finding and proves its fix:
 | `q12-backup-note` | the backup note goes with the next action |
 | `q14-new-column-mixed-opj` | in a file without a numeric column a new column is mixed in the window and in the file |
 | `d1-books-named-alike` | of two workbooks named Book1, a typed cell, an inserted row, undo and redo and Save reach the one edited only |
+| `r1-paste-into-hidden-book` | Cmd-V and Cmd-X never reach a book that is no longer on screen |
+| `r2-layout-two-books-one-name` | a layout names windows by id: the second of two books named alike comes back |
+| `r3-new-graph-hidden-after-reopen` | the panes shown with a maximized one come back after reopening |
+| `r4-save-commits-refused-edit` | Save, a click, Tab never answer the question of a refused cell; Save stops and says why |
+| `a3-links-follow-edits`, `a3-opj-formula-link` | link cells follow the cells they read at once, through undo and Save; typing into them is refused |
+| `a4-date-cells` | date columns show, take and save dates as Origin's day numbers |
+| `v1-names-alike` | two windows of one name are `Book1 #1` and `Book1 #2` wherever a name shows |

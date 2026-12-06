@@ -928,6 +928,10 @@ fn every_plot_names_a_column_of_numbers() {
             for l in &g.layers {
                 for pl in &l.plots {
                     plots += 1;
+                    // A function plot draws its formula, not a column (docs/format/opju.md).
+                    if pl.function.is_some() {
+                        continue;
+                    }
                     for r in [
                         Some(&pl.y),
                         pl.x.as_ref(),

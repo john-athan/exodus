@@ -1233,3 +1233,106 @@ fn tick_label_notations_and_separator() {
     };
     assert!(graph(&d, "Graph29").layers[0].x.format.decimal_comma);
 }
+
+/// Round ten. A plot on a categorical x axis stands at the row numbers whichever column its x
+/// names: `17272468__all_statistics.opju` Graph4 categorises by `SI19Replicate` A and plots
+/// against `A3SI1material` A (25 to 40), which put its points off the 0.5 to 7.5 axis.
+#[test]
+fn plots_on_a_categorical_axis_lose_their_x() {
+    let Some(d) = corpus_file("17272468__all_statistics.opju") else {
+        return;
+    };
+    for name in ["Graph4", "Material", "Graph1", "Graph2", "SI2_9R_bars"] {
+        let l = &graph(&d, name).layers[0];
+        assert!(l.x.categories.is_some(), "{name}");
+        assert!(l.plots.iter().all(|p| p.x.is_none()), "{name}");
+    }
+}
+
+/// Function plots: `20114138__2026_Nidoped_figures.opju` Graph4 draws F1 `x/2` and F2 `x`
+/// over their stored range (10 points from -25 in steps of 38.9); `17568142__Fig1.2.S1.S2`
+/// FIG2 stores Origin's "span the axis" mark and spans its x axis 4 to 6.
+#[test]
+fn function_plots_are_computed_from_their_formula() {
+    if let Some(d) = corpus_file("20114138__2026_Nidoped_figures.opju") {
+        let l = &graph(&d, "Graph4").layers[0];
+        let f: Vec<_> = l.plots.iter().filter_map(|p| p.function.as_ref()).collect();
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].formula, "x/2");
+        assert_eq!((f[0].x.len(), f[0].x[0]), (10, -25.0));
+        assert_eq!(f[0].y[0], -12.5);
+    }
+    if let Some(d) = corpus_file("17568142__Fig1.2.S1.S2.opju") {
+        let l = &graph(&d, "FIG2").layers[0];
+        let f: Vec<_> = l.plots.iter().filter_map(|p| p.function.as_ref()).collect();
+        assert_eq!(f.len(), 3);
+        assert_eq!(f[1].formula, "1.1*x");
+        assert_eq!((f[1].x[0], *f[1].x.last().unwrap()), (l.x.from, l.x.to));
+    }
+}
+
+/// Open symbols: the edge width of 0x136 (`19228511__Fig3 bias_...` Graph34: 40 % of half
+/// the 40 pt triangles) and the open points of `Style` annotations (rows 2 and 3 of the blue
+/// squares).
+#[test]
+fn open_symbol_edges_and_open_points() {
+    let Some(d) = corpus_file("19228511__Fig3 bias_contact_resistance_re_0.5Vonly.opju") else {
+        return;
+    };
+    let l = &graph(&d, "Graph34").layers[0];
+    assert_eq!(l.plots[1].style.symbol_edge, Some(8.0));
+    assert_eq!(l.plots[0].style.symbol_edge, None);
+    let open: Vec<usize> = l.plots[0]
+        .style
+        .points
+        .iter()
+        .filter(|p| p.hollow == Some(true))
+        .map(|p| p.row)
+        .collect();
+    assert_eq!(open, [2, 3]);
+}
+
+/// A top axis: both lines shown, only the far side's labels shown (`18667820` Fig5_Anth_HBC_IR
+/// layer 0), so the axis and its title are drawn on top.
+#[test]
+fn labels_on_the_far_side_put_the_axis_there() {
+    let Some(d) = corpus_file("18667820__HBC-Naph-Anth_repository.opju") else {
+        return;
+    };
+    let g = graph(&d, "Fig5_Anth_HBC_IR");
+    assert_eq!(g.layers[0].x.side, AxisSide::Top);
+    assert_eq!(g.layers[2].x.side, AxisSide::Bottom);
+}
+
+/// Polar layers (layer header 0xAA bit 0x01) are warned and not drawn as cartesian graphs;
+/// the cartesian graphs of the same file stay.
+#[test]
+fn polar_graphs_are_not_drawn_as_cartesian() {
+    let Some(d) = corpus_file("19567069__Original_Project.opju") else {
+        return;
+    };
+    assert!(find(&d.project.root, "REV_E_Z").is_none());
+    assert!(find(&d.project.root, "EZ").is_some());
+    let polar = d
+        .warnings
+        .iter()
+        .filter(|w| w.message.contains("polar graph"))
+        .count();
+    assert_eq!(polar, 12);
+}
+
+/// Russian titles written in a `CYR` font are Windows-1251 in a Windows-1252 file.
+#[test]
+fn cyrillic_font_text_reads_windows_1251() {
+    let Some(d) = corpus_file("23555251__LACOSAMIDE_new_2026.opj") else {
+        return;
+    };
+    let g = graph(&d, "80min");
+    assert!(
+        g.layers[0].texts.iter().any(|t| t
+            .text
+            .contains("Распределение частиц по размеру в образце Lcs_80 min MA")),
+        "{:?}",
+        g.layers[0].texts
+    );
+}

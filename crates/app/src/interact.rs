@@ -878,7 +878,11 @@ impl Viewer {
             .filter_map(|(f, ws)| Some((self.folder_names(&f)?, ws)))
             .collect();
         let active = self.folder_names(&self.folder).unwrap_or_default();
-        let saved = layoutfile::save(active, &folders, &linked, &|r| self.window_name(r));
+        let named = |r: usize| {
+            let id = self.window(r)?.id().0;
+            Some(layoutfile::Named::new(id, &self.window_name(r)?))
+        };
+        let saved = layoutfile::save(active, &folders, &linked, &named);
         layoutfile::print(&saved)
     }
 
@@ -935,10 +939,19 @@ impl Viewer {
                 return;
             }
         };
-        let row_of = |name: &str| {
+        // A window by its id when the file gives one and the window there still has that name;
+        // otherwise (a version 3 file, a project changed since) by its name.
+        let by_id = |n: &layoutfile::Named| {
+            (n.id != 0)
+                .then(|| self.row_of(ordinate_model::WindowId(n.id)))
+                .flatten()
+                .filter(|&r| self.window_name(r).as_deref() == Some(n.name.as_str()))
+        };
+        let by_name = |name: &str| {
             (0..self.rows.len())
                 .find(|&r| self.rows[r].is_window && self.window_name(r).as_deref() == Some(name))
         };
+        let row_of = |n: &layoutfile::Named| by_id(n).or_else(|| by_name(&n.name));
         // Every folder first, so a file that cannot be used changes nothing.
         let mut missing = Vec::new();
         let mut restored = std::collections::BTreeMap::new();
@@ -947,15 +960,18 @@ impl Viewer {
                 missing.push(format!("folder {}", path.join("/")));
                 continue;
             };
-            // A name two windows share (in two folders) is the one in this folder first.
-            let here = |name: &str| {
-                (0..self.rows.len())
-                    .find(|&r| {
-                        self.rows[r].is_window
-                            && self.folder_of(r).as_ref() == Some(&folder)
-                            && self.window_name(r).as_deref() == Some(name)
+            // Without an id, a name two windows share (in two folders) is the one in this
+            // folder first.
+            let here = |n: &layoutfile::Named| {
+                by_id(n)
+                    .or_else(|| {
+                        (0..self.rows.len()).find(|&r| {
+                            self.rows[r].is_window
+                                && self.folder_of(r).as_ref() == Some(&folder)
+                                && self.window_name(r).as_deref() == Some(n.name.as_str())
+                        })
                     })
-                    .or_else(|| row_of(name))
+                    .or_else(|| by_name(&n.name))
             };
             match layoutfile::restore(fl, &here) {
                 None => {
@@ -969,10 +985,10 @@ impl Viewer {
             }
         }
         let mut linked = Vec::new();
-        for name in &saved.linked_x {
-            match row_of(name) {
+        for n in &saved.linked_x {
+            match row_of(n) {
                 Some(r) => linked.push(r),
-                None => missing.push(name.clone()),
+                None => missing.push(n.name.clone()),
             }
         }
         let active = match &saved.active {

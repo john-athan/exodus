@@ -1,0 +1,35 @@
+# file: corpus:24531040__10_haikui.opju
+# QA3 A4/B1: date columns show their day numbers as dates (with the time of day), take typed
+# dates, and keep them as the same day numbers through Save and reopen. Book1 A stores dates
+# (segment kind 3); Book3 A is plotted on a date axis.
+size 1400 900
+open "corpus:24531040__10_haikui.opju"
+click treerow:3
+click cell:1,0
+key return
+expect cell_edit: "2023/8/31 00:01"
+key esc
+click cell:0,0
+type 2023/9/1 12:00\r
+col 3 0 0 1
+expect A [X] row 0: Number(2.4601885e6
+click cell:0,0
+key return
+expect cell_edit: "2023/9/1 12:00"
+key esc
+click cell:0,0
+type 2460188\r
+col 3 0 0 1
+expect A [X] row 0: Number(2.460188e6
+shot date-cells
+filesave
+expect Saved 24531040__10_haikui.opju
+verify
+expect 0 differences
+reopen
+col 3 0 0 1
+expect A [X] row 0: Number(2.460188e6
+click treerow:4
+click cell:0,0
+key return
+expect cell_edit: "2023/

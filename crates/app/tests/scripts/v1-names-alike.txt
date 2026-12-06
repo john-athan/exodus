@@ -1,0 +1,12 @@
+# file: corpus:10715905__Fig2b.opju
+# QA3 V1: two workbooks named Book1 are told apart wherever a name is shown: "Book1 #1" and
+# "Book1 #2" by file order (window id). A name no other window has stays as it is.
+size 1400 900
+open "corpus:10715905__Fig2b.opju"
+click treerow:3
+expect Book1 #1
+click cell:0,0
+type 5\r
+expect undo: Some(Edit A[1] in Book1 #1)
+click treerow:1
+expect Book1 #2

@@ -1,0 +1,26 @@
+# file: corpus:5004700__3._Figure_4BC.opj
+# QA3 A3: MG16BOXPLOT A links cells of GROWMG1655noS. An edit of B[28] there shows in the
+# link at once (it showed 220.833 until Save before), and typing into the link is refused.
+size 1400 900
+open "corpus:5004700__3._Figure_4BC.opj"
+col 7 0 0 1
+expect A [X] row 0: Number(2.20833e2
+click treerow:3
+click cell:27,1
+type 999\r
+col 7 0 0 1
+expect A [X] row 0: Number(9.99e2
+filesave
+expect Saved 5004700__3._Figure_4BC.opj
+col 7 0 0 1
+expect A [X] row 0: Number(9.99e2
+click treerow:7
+click cell:1,0
+type 5\r
+expect A[2] not changed: this cell is a link to
+col 7 0 0 2
+expect A [X] row 1: Number(1.80261e2
+filesave
+expect has no changes to save
+verify
+expect 0 differences

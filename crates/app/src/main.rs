@@ -18,6 +18,8 @@ mod animview;
 mod bandzoom;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod customfit;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod dates;
 #[cfg(target_os = "macos")]
 mod draw;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -52,6 +54,8 @@ mod interact;
 mod layout;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layoutfile;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod links;
 #[cfg(target_os = "macos")]
 mod menus;
 #[allow(dead_code)]

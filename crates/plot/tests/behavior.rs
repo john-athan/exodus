@@ -521,6 +521,7 @@ fn plot_ranges_and_point_colours() {
         row: 2,
         color: None,
         fill: Some(Rgba(200, 0, 0, 255)),
+        hollow: None,
     }];
     let l = layer(
         (40.0, 20.0, 220.0, 160.0),
@@ -546,6 +547,7 @@ fn plot_ranges_and_point_colours() {
         row: 0,
         color: Some(Rgba(0, 0, 200, 255)),
         fill: None,
+        hollow: None,
     }];
     let l = layer(
         (40.0, 20.0, 220.0, 160.0),
@@ -642,4 +644,165 @@ fn colour_maps_fill_cells_by_level() {
     });
     let frame_top = 20.0;
     assert!(title.is_some_and(|p| p.y <= frame_top + 1e-9), "{title:?}");
+}
+
+fn texts(s: &Scene) -> Vec<String> {
+    s.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { runs, .. } => Some(runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A box chart's legend names its parts with Origin's words (`%(1,@V"Box_R")`).
+#[test]
+fn box_legend_names_its_parts() {
+    let books = book(vec![col("B", Designation::Y, vec![1.0, 2.0, 3.0, 4.0])]);
+    let mut p = plot(PlotKind::Box, "A", "B", (90, 150, 150), Symbol::None);
+    p.x = None;
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 2.0, ""),
+        axis(0.0, 5.0, ""),
+        vec![p],
+    );
+    l.legend = Some(TextLabel {
+        text: "\\l(1,B) %(1,@V\"Box_R\")\r\n\\l(1,W) %(1,@V\"Box_W\")\r\n\\l(1,M) %(1,@V\"Box_M\")"
+            .into(),
+        x: 0.1,
+        y: 0.1,
+        size: 9.0,
+        ..TextLabel::default()
+    });
+    let out = lay(&graph(l), &books);
+    let t = texts(&out.scene);
+    for want in ["25%~75%", "Range within 1.5IQR", "Mean"] {
+        assert!(t.iter().any(|s| s.contains(want)), "{want} in {t:?}");
+    }
+    assert!(out.warnings.iter().all(|w| !w.message.contains("@V")));
+}
+
+/// A function plot draws the points it carries; its y names no column.
+#[test]
+fn function_plots_draw_their_points() {
+    let books = book(vec![col("A", Designation::X, vec![0.0])]);
+    let p = Plot {
+        name: "F1".into(),
+        kind: PlotKind::Line,
+        y: ColumnRef {
+            column: "F1".into(),
+            ..ColumnRef::default()
+        },
+        function: Some(FunctionCurve {
+            formula: "x/2".into(),
+            x: vec![0.0, 10.0],
+            y: vec![0.0, 5.0],
+        }),
+        ..plot(PlotKind::Line, "A", "A", (0, 0, 255), Symbol::None)
+    };
+    let l = layer(
+        (0.0, 0.0, 100.0, 100.0),
+        axis(0.0, 10.0, ""),
+        axis(0.0, 10.0, ""),
+        vec![p],
+    );
+    let out = lay(&graph(l), &books);
+    let paths = plot_paths(&out.scene);
+    let ends: Vec<(f64, f64)> = paths[0]
+        .iter()
+        .filter_map(|c| match c {
+            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some((p.x, p.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [(0.0, 100.0), (100.0, 50.0)]);
+}
+
+/// An open symbol's edge is drawn with its own width, an open point in a filled plot open.
+#[test]
+fn open_symbol_edges_and_points() {
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0]),
+        col("B", Designation::Y, vec![1.0, 2.0]),
+    ]);
+    let mut p = plot(PlotKind::Scatter, "A", "B", (255, 0, 0), Symbol::Square);
+    p.style.symbol_hollow = true;
+    p.style.symbol_edge = Some(4.0);
+    p.style.points = vec![PointStyle {
+        row: 1,
+        color: None,
+        fill: None,
+        hollow: Some(false),
+    }];
+    let l = layer(
+        (0.0, 0.0, 100.0, 100.0),
+        axis(0.0, 3.0, ""),
+        axis(0.0, 3.0, ""),
+        vec![p],
+    );
+    let out = lay(&graph(l), &books);
+    let symbols: Vec<(Option<f64>, bool)> = out
+        .scene
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Path { stroke, fill, .. } => {
+                Some((stroke.as_ref().map(|s| s.width), fill.is_some()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(symbols.contains(&(Some(4.0), false)), "{symbols:?}");
+    assert!(symbols.contains(&(None, true)), "{symbols:?}");
+}
+
+/// `\l(O ...)` describes its own sample: a line in an indexed or RGB colour, or a symbol.
+#[test]
+fn legend_samples_described_in_place() {
+    let books = book(vec![col("A", Designation::X, vec![1.0])]);
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 2.0, ""),
+        axis(0.0, 2.0, ""),
+        vec![],
+    );
+    l.legend = Some(TextLabel {
+        text: "\\l(O LineStyle:Dash, Style:L, LineColor:#FDC1C1) Carbon\r\n\\l(O Shape:Circle, Interior:Solid, Style:S, EdgeColor:2, Size:12.0) SJ\r\n\\l(O Style:Q) bad".into(),
+        x: 0.1,
+        y: 0.1,
+        size: 9.0,
+        ..TextLabel::default()
+    });
+    let out = lay(&graph(l), &books);
+    let strokes: Vec<(u8, u8, u8, bool)> = out
+        .scene
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Path {
+                stroke: Some(s), ..
+            } => Some((s.color.r, s.color.g, s.color.b, !s.dash.is_empty())),
+            _ => None,
+        })
+        .collect();
+    assert!(strokes.contains(&(0xFD, 0xC1, 0xC1, true)), "{strokes:?}");
+    let fills: Vec<(u8, u8, u8)> = out
+        .scene
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Path { fill: Some(c), .. } => Some((c.r, c.g, c.b)),
+            _ => None,
+        })
+        .collect();
+    assert!(fills.contains(&(255, 0, 0)), "{fills:?}");
+    assert_eq!(
+        out.warnings
+            .iter()
+            .filter(|w| w.message.contains("names no plot"))
+            .count(),
+        1
+    );
 }

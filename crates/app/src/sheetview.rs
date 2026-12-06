@@ -299,7 +299,8 @@ impl Viewer {
         }
     }
 
-    /// The cell selection: workbook row, sheet index and the selection.
+    /// The cell selection: workbook row, sheet index and the selection. Only while its book is
+    /// on screen: a selection left on a book no longer shown is none, so no command reaches it.
     pub fn cells_sel(&self) -> Option<(usize, usize, GridSel)> {
         let Selection::Cells {
             book_row,
@@ -310,6 +311,9 @@ impl Viewer {
         else {
             return None;
         };
+        if !self.ws.on_screen(*book_row) {
+            return None;
+        }
         let w = self.window(*book_row)?;
         Some((*book_row, table::sheet_index(w, sheet), *grid))
     }
@@ -765,15 +769,16 @@ impl Viewer {
                     } else {
                         Some(Move::Down)
                     };
-                    self.commit_cell(mv);
+                    self.commit_cell(mv, true);
                 }
                 Outcome::Next { back } => {
                     let mv = is_cell.then_some(if back { Move::Left } else { Move::Right });
-                    self.commit_cell(mv);
+                    self.commit_cell(mv, false);
                 }
                 Outcome::Cancel => self.cell_edit = None,
                 Outcome::Ignored if is_cell && (key == KEY_UP || key == KEY_DOWN) => {
-                    self.commit_cell(Some(if key == KEY_UP { Move::Up } else { Move::Down }));
+                    let mv = Some(if key == KEY_UP { Move::Up } else { Move::Down });
+                    self.commit_cell(mv, false);
                 }
                 Outcome::Ignored => return false,
             }
@@ -864,7 +869,13 @@ impl Viewer {
         if p.col >= ws.columns.len() {
             return;
         }
-        let current = sheetedit::edit_text(ws, p.col, p.row);
+        // A cell formula or link is computed, not typed: refused before anything is typed.
+        if let Some(fc) = self.computed_at(b, s, p.col, p.row) {
+            let name = sheetedit::cell_name(ws, p.row, p.col);
+            self.sheet_warning = Some(format!("{name} not changed: {}", crate::links::why_not(fc)));
+            return;
+        }
+        let current = self.edit_text_at(b, s, p.col, p.row);
         let mut edit = TextEdit::new(&current);
         if let Some(t) = typed {
             edit.insert(t);
@@ -912,12 +923,14 @@ impl Viewer {
     }
 
     /// Applies the open field when the person goes elsewhere. What cannot be stored is not:
-    /// the field closes and the status bar says what was left unchanged and why.
+    /// the field closes and the status bar says what was left unchanged and why. A question
+    /// still open (text in a numeric column) is never taken as answered: only a second Return
+    /// stores it, so going elsewhere drops it.
     pub fn commit_or_drop(&mut self) {
         let Some(e) = self.cell_edit.clone() else {
             return;
         };
-        if !self.commit_cell(None) {
+        if !self.commit_cell(None, false) {
             let what = match e.target {
                 Target::Cell(p) => self
                     .worksheet(e.book_row, e.sheet)
@@ -945,9 +958,10 @@ impl Viewer {
 
     /// Applies the open field. A cell takes what [`sheetedit::decide`] allows: a value that
     /// needs confirming keeps the field open with the reason under it, and a second Return
-    /// with the same text stores it. With `mv` the selection moves on afterwards. Returns
-    /// false while the field stays open.
-    pub fn commit_cell(&mut self, mv: Option<Move>) -> bool {
+    /// with the same text stores it; `ret` says the key was Return, the only answer to the
+    /// question (Tab, an arrow, a click, Save or Plot never answer it). With `mv` the
+    /// selection moves on afterwards. Returns false while the field stays open.
+    pub fn commit_cell(&mut self, mv: Option<Move>, ret: bool) -> bool {
         let Some(e) = self.cell_edit.clone() else {
             return true;
         };
@@ -1003,7 +1017,16 @@ impl Viewer {
             self.move_after(e.book_row, e.sheet, p, mv);
             return true;
         }
-        let (value, retype) = match sheetedit::decide(sheetedit::kind(&c.data), &c.name, &text) {
+        // A date typed into a date column is its day number.
+        let date = self
+            .is_date_col(e.book_row, e.sheet, p.col)
+            .then(|| crate::dates::parse(&text))
+            .flatten();
+        let verdict = match date {
+            Some(v) => Verdict::Store(Value::Number(v)),
+            None => sheetedit::decide(sheetedit::kind(&c.data), &c.name, &text),
+        };
+        let (value, retype) = match verdict {
             Verdict::Store(v) => (v, false),
             Verdict::Refuse(why) => {
                 if let Some(ce) = self.cell_edit.as_mut() {
@@ -1017,7 +1040,7 @@ impl Viewer {
                 reason,
                 retype,
             } => {
-                if e.confirm.as_deref() == Some(text.as_str()) {
+                if ret && e.confirm.as_deref() == Some(text.as_str()) {
                     (value, retype)
                 } else {
                     if let Some(ce) = self.cell_edit.as_mut() {
@@ -1095,6 +1118,189 @@ impl Viewer {
         names.is_none_or(|(_, s)| self.save.new_column_numeric(self.window_id(book_row), &s))
     }
 
+    /// The computed cell (cell formula or link) at row `row`, column `col` of `book_row`'s
+    /// sheet `sheet`.
+    pub(crate) fn computed_at(
+        &self,
+        book_row: usize,
+        sheet: usize,
+        col: usize,
+        row: usize,
+    ) -> Option<&ordinate_opj::cellformula::FormulaCell> {
+        if self.computed.is_empty() {
+            return None;
+        }
+        let c = self.worksheet(book_row, sheet)?.columns.get(col)?;
+        self.computed
+            .get(self.window_id(book_row), sheet, &c.name, row)
+    }
+
+    /// Whether column `col` of `book_row`'s sheet `sheet` holds dates (`dates.rs`).
+    pub(crate) fn is_date_col(&self, book_row: usize, sheet: usize, col: usize) -> bool {
+        if self.date_cols.is_empty() {
+            return false;
+        }
+        let Some(ws) = self.worksheet(book_row, sheet) else {
+            return false;
+        };
+        ws.columns.get(col).is_some_and(|c| {
+            self.date_cols
+                .contains(&(self.window_id(book_row), ws.name.clone(), c.name.clone()))
+        })
+    }
+
+    /// The cell at `row`, `col` as a date, when its column holds dates and it holds a day
+    /// number.
+    pub(crate) fn date_at(
+        &self,
+        book_row: usize,
+        sheet: usize,
+        col: usize,
+        row: usize,
+    ) -> Option<String> {
+        if !self.is_date_col(book_row, sheet, col) {
+            return None;
+        }
+        let v = sheetedit::number_at(self.worksheet(book_row, sheet)?, col, row)?;
+        crate::dates::format(v)
+    }
+
+    /// The text a cell starts editing with, and the inspector shows: every digit, or in a date
+    /// column the date, when it gives back the value bit for bit.
+    pub(crate) fn edit_text_at(
+        &self,
+        book_row: usize,
+        sheet: usize,
+        col: usize,
+        row: usize,
+    ) -> String {
+        let Some(ws) = self.worksheet(book_row, sheet) else {
+            return String::new();
+        };
+        match self.date_at(book_row, sheet, col, row) {
+            Some(d)
+                if crate::dates::parse(&d).map(f64::to_bits)
+                    == sheetedit::number_at(ws, col, row).map(f64::to_bits) =>
+            {
+                d
+            }
+            _ => sheetedit::edit_text(ws, col, row),
+        }
+    }
+
+    /// Whether every date of a date column falls in one year (cached until the data change).
+    fn one_year(&self, book_row: usize, sheet: usize, col: usize) -> bool {
+        let key = (self.window_id(book_row), sheet, col);
+        if let Some(&(rev, yes)) = self.one_year.borrow().get(&key)
+            && rev == self.data_rev
+        {
+            return yes;
+        }
+        let yes = self.worksheet(book_row, sheet).is_some_and(|ws| {
+            let n = sheetedit::rows(ws);
+            let mut years = (0..n)
+                .filter_map(|r| sheetedit::number_at(ws, col, r))
+                .filter_map(|v| ordinate_plot::civil_date(v).map(|d| d.0));
+            let first = years.next();
+            first.is_some() && years.all(|y| Some(y) == first)
+        });
+        self.one_year.borrow_mut().insert(key, (self.data_rev, yes));
+        yes
+    }
+
+    /// A cell as the grid draws it: its text, whether it holds text, and whether it is computed
+    /// (a cell formula or link, marked in its corner). A date column shows its numbers as dates.
+    pub fn shown_cell(
+        &self,
+        book_row: usize,
+        win: &Window,
+        sheet: usize,
+        col: usize,
+        row: usize,
+    ) -> (String, bool, bool) {
+        let (s, text) = table::shown(win, sheet, col, row);
+        let s = match (text, self.date_at(book_row, sheet, col, row)) {
+            // A column of one year leaves the year out, so the time of day fits.
+            (false, Some(d)) if self.one_year(book_row, sheet, col) => {
+                crate::dates::without_year(&d).to_string()
+            }
+            (false, Some(d)) => d,
+            _ => s,
+        };
+        let computed = self.computed_at(book_row, sheet, col, row).is_some();
+        (s, text, computed)
+    }
+
+    /// Why `ops` cannot run on `book_row`'s sheet `sheet`: they would change, move or remove a
+    /// cell formula or link, which the writer cannot write and the window does not pretend to.
+    fn computed_refusal(&self, book_row: usize, sheet: usize, ops: &[Op]) -> Option<String> {
+        let id = self.window_id(book_row);
+        if self.computed.is_empty() || !self.computed.in_sheet(id, sheet) {
+            return None;
+        }
+        let ws = self.worksheet(book_row, sheet)?;
+        let mut after = ws.clone();
+        sheetedit::apply(&mut after, ops, true).ok()?;
+        for fc in self.computed.of_sheet(id, sheet) {
+            let before = crate::links::cell_in(ws, &fc.column, fc.row);
+            if !crate::links::same(
+                before.as_ref(),
+                crate::links::cell_in(&after, &fc.column, fc.row).as_ref(),
+            ) {
+                let col = ws.columns.iter().position(|c| c.name == fc.column)?;
+                let name = sheetedit::cell_name(ws, fc.row, col);
+                return Some(format!("{name}: {}", crate::links::why_not(fc)));
+            }
+        }
+        None
+    }
+
+    /// Why rows cannot be inserted (`delete` false) or deleted, `n` at `at` of `book_row`'s
+    /// sheet `sheet`, in a project with cell formulas or links: asked of the writer itself, on
+    /// the file as read, so the window refuses what Save would. Its reason about formulas or
+    /// links comes first, then cells of the sheet that would move ([`Viewer::run_sheet`]),
+    /// then any other reason it gives. A book the file does not have is not asked about.
+    fn rows_refusal(
+        &self,
+        book_row: usize,
+        sheet: usize,
+        (at, n, delete): (usize, usize, bool),
+        ops: &[Op],
+    ) -> Option<String> {
+        let writer = self.writer_rows_refusal(book_row, sheet, at, n, delete);
+        match writer {
+            Some(m) if m.contains("cell formula") => Some(crate::save::plain(&m)),
+            other => self
+                .computed_refusal(book_row, sheet, ops)
+                .or_else(|| other.map(|m| crate::save::plain(&m))),
+        }
+    }
+
+    /// The writer's own message refusing the row change of [`Viewer::rows_refusal`].
+    fn writer_rows_refusal(
+        &self,
+        book_row: usize,
+        sheet: usize,
+        at: usize,
+        n: usize,
+        delete: bool,
+    ) -> Option<String> {
+        if self.computed.is_empty() {
+            return None;
+        }
+        let doc = self.save.doc.as_ref()?;
+        let name = self.worksheet(book_row, sheet)?.name.clone();
+        let id = self.window_id(book_row);
+        let mut pe = ordinate_opj::ProjectEdit::open(doc.bytes.clone()).ok()?;
+        let r = if delete {
+            pe.delete_rows(id, &name, at, n)
+        } else {
+            pe.insert_rows(id, &name, at, n)
+        };
+        let msg = crate::save::edit_message(&r.err()?);
+        (!msg.starts_with("no workbook") && !msg.starts_with("no sheet")).then_some(msg)
+    }
+
     pub fn run_sheet(&mut self, book_row: usize, sheet: usize, ops: Vec<Op>, label: &str) -> bool {
         if ops.is_empty() {
             return false;
@@ -1110,7 +1316,18 @@ impl Viewer {
                 return false;
             }
         }
+        if let Some(why) = self.computed_refusal(book_row, sheet, &ops) {
+            self.sheet_warning = Some(format!("{label}: not done, {why}"));
+            return false;
+        }
         let (book, sheet_name) = (self.book_name(book_row), self.sheet_name(book_row, sheet));
+        // Two books of one name: the label says which one.
+        let shown = crate::view::shown_name(&self.project, self.window_id(book_row), &book);
+        let label = &if shown == book {
+            label.to_string()
+        } else {
+            format!("{label} in {shown}")
+        };
         let note = self.data_note(book_row, sheet, &ops);
         let change = SheetChange {
             book_row,
@@ -1142,6 +1359,22 @@ impl Viewer {
     /// After a change to the cells of workbook `book_row`: every graph plotting from it is
     /// laid out again, and the statistics are computed again.
     pub fn sheet_changed(&mut self, book_row: usize) {
+        // The cell formulas and links follow at once, in this book and in any other: none
+        // shows a value its cells no longer give (`links.rs`).
+        let changed = self.computed.apply(&mut self.project);
+        let others: Vec<usize> = changed
+            .into_iter()
+            .filter_map(|id| self.row_of(id))
+            .filter(|&r| r != book_row)
+            .collect();
+        self.data_changed(book_row);
+        for r in others {
+            self.data_changed(r);
+        }
+    }
+
+    /// [`Viewer::sheet_changed`] for one book, its computed cells already up to date.
+    fn data_changed(&mut self, book_row: usize) {
         self.data_rev += 1;
         self.stats_cache = None;
         let (id, book) = (self.window_id(book_row), self.book_name(book_row));
@@ -1300,7 +1533,8 @@ impl Viewer {
                 })
             }
             Selection::Rows { book, sheet, rows } => {
-                let b = self.row_of(*book)?;
+                // Rows marked through a graph's points edit only a book that is on screen.
+                let b = self.row_of(*book).filter(|&b| self.ws.on_screen(b))?;
                 let s = table::sheet_index(self.window(b)?, sheet);
                 let ws = self.worksheet(b, s)?;
                 let first = *rows.iter().next()?;
@@ -1320,9 +1554,20 @@ impl Viewer {
         }
     }
 
+    /// When the selection names worksheet cells or rows of a book that is not on screen, says
+    /// so: nothing is `done` out of sight.
+    fn say_off_screen(&mut self, done: &str) {
+        if matches!(self.sel, Selection::Cells { .. } | Selection::Rows { .. }) {
+            self.sheet_warning = Some(format!(
+                "Nothing {done}: the selected cells are in a book that is not on screen"
+            ));
+        }
+    }
+
     /// Empties the selected cells, one undoable command.
     pub fn clear_cells(&mut self) -> bool {
         let Some(t) = self.target() else {
+            self.say_off_screen("cleared");
             return false;
         };
         let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
@@ -1360,6 +1605,7 @@ impl Viewer {
     /// write) as one undoable command; the pasted cells are selected afterwards.
     pub fn paste_cells(&mut self, text: &str) -> bool {
         let Some(t) = self.target() else {
+            self.say_off_screen("pasted");
             return false;
         };
         if t.runs.len() > 1 {
@@ -1504,6 +1750,10 @@ impl Viewer {
                 } else {
                     format!("Insert {n} rows at {}", at + 1)
                 };
+                if let Some(why) = self.rows_refusal(t.book_row, t.sheet, (at, n, false), &ops) {
+                    self.sheet_warning = Some(format!("{label}: not done, {why}"));
+                    return;
+                }
                 if ops.is_empty() {
                     self.flash = Some("No column reaches that row: nothing to insert".into());
                     return;
@@ -1524,6 +1774,12 @@ impl Viewer {
                 } else {
                     format!("Delete {n} rows")
                 };
+                if let Some(why) = t.runs.iter().find_map(|r| {
+                    self.rows_refusal(t.book_row, t.sheet, (r.start, r.len(), true), &ops)
+                }) {
+                    self.sheet_warning = Some(format!("{label}: not done, {why}"));
+                    return;
+                }
                 let first = t.block.rows.start;
                 self.run_sheet(t.book_row, t.sheet, ops, &label);
                 self.select_cells(t.book_row, t.sheet, GridSel::cell(first, t.sel.cursor.col));
@@ -2150,7 +2406,7 @@ impl Viewer {
                     ..c.clone()
                 })
                 .collect(),
-            cell_text: sheetedit::edit_text(ws, cursor.col, cursor.row),
+            cell_text: self.edit_text_at(book_row, sheet, cursor.col, cursor.row),
         })
     }
 }
@@ -2158,6 +2414,25 @@ impl Viewer {
 /// Whether a column field holds other text than it started with.
 fn t_changed(e: &CellEdit) -> bool {
     e.edit.text != e.edit.original
+}
+
+/// The mark of a computed cell (a cell formula or link): a small triangle in its top left
+/// corner, in the muted ink of the theme, light or dark.
+pub fn draw_computed_mark(p: &mut Painter<'_>, cell: Rect) {
+    use ordinate_scene::PathCommand::{Close, LineTo, MoveTo};
+    let (x, y, k) = (cell.x + 1.0, cell.y + 1.0, 6.0);
+    let at = |x: f64, y: f64| Point { x, y };
+    let muted = p.th.muted;
+    p.path(
+        vec![
+            MoveTo(at(x, y)),
+            LineTo(at(x + k, y)),
+            LineTo(at(x, y + k)),
+            Close,
+        ],
+        Some(muted),
+        None,
+    );
 }
 
 #[cfg(test)]

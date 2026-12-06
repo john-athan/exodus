@@ -148,6 +148,19 @@ pub fn decide(kind: Kind, name: &str, text: &str) -> Verdict {
     }
 }
 
+/// The number cell at `row` of column `col`, unless it is missing.
+pub fn number_at(ws: &Worksheet, col: usize, row: usize) -> Option<f64> {
+    let x = match &ws.columns.get(col)?.data {
+        ColumnData::Numeric(v) => *v.get(row)?,
+        ColumnData::Mixed(v) => match v.get(row)? {
+            Cell::Number(x) => *x,
+            _ => return None,
+        },
+        ColumnData::Text(_) => return None,
+    };
+    (!is_missing(x)).then_some(x)
+}
+
 /// The text a cell starts editing with: every digit of a number (the shortest text that reads
 /// back as the same double), `--` for missing, text as it is.
 pub fn edit_text(ws: &Worksheet, col: usize, row: usize) -> String {

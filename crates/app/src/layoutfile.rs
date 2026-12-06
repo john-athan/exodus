@@ -1,23 +1,43 @@
 //! The companion file that keeps a project's pane layout, one arrangement per folder:
 //! `<file name>.ordinate-layout` next to the project. Plain text, versioned; the format is
-//! described in `docs/layout-file.md`. Version 3 is written and read. Versions 1 and 2 were
-//! written while a folder's automatic arrangement merged overlapping windows into tabs, and
-//! saved every folder visited; they are recognised and ignored, so those folders get today's
-//! arrangement. Pure: printing and parsing only, no file system.
+//! described in `docs/layout-file.md`. Version 4 is written; versions 3 and 4 are read.
+//! Versions 1 and 2 were written while a folder's automatic arrangement merged overlapping
+//! windows into tabs, and saved every folder visited; they are recognised and ignored, so those
+//! folders get today's arrangement. Pure: printing and parsing only, no file system.
 //!
-//! Windows are named, not numbered, so the file still means the same after the project gained
-//! or lost a window; a name the project no longer has is left out when the layout is applied.
+//! Windows are written by id and name. The id tells apart two windows of one name; the name
+//! keeps the file meaning the same after the project gained or lost a window (a version 3 file
+//! has names only). A window the project no longer has is left out when the layout is applied.
 
 use crate::split::{Dir, Node, Pane, PaneId, Workspace};
 use std::collections::BTreeMap;
 
 pub const MAGIC: &str = "ordinate-layout";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
+/// The oldest version still read: version 3 is version 4 without window ids and `max-group`.
+const OLDEST_READ: u32 = 3;
+
+/// A window in the file: its id (`ordinate_model::WindowId`, 0 when the file has none) and its
+/// name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
+    pub id: u32,
+    pub name: String,
+}
+
+impl Named {
+    pub fn new(id: u32, name: &str) -> Named {
+        Named {
+            id,
+            name: name.to_string(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SavedNode {
     Pane {
-        tabs: Vec<String>,
+        tabs: Vec<Named>,
         active: usize,
     },
     Split {
@@ -36,6 +56,9 @@ pub struct FolderLayout {
     pub focus: usize,
     /// Index of the maximized pane in tree order, if one is.
     pub maximized: Option<usize>,
+    /// Panes split off the maximized one, shown with it (`Workspace::max_group`), in tree
+    /// order.
+    pub max_group: Vec<usize>,
     /// The least height of a row of panes in a scrolling workspace (`Workspace::row_min`).
     pub row_min: Option<f64>,
 }
@@ -47,8 +70,8 @@ pub type FolderPath = Vec<String>;
 pub struct Saved {
     /// The folder shown; `None`: the folder the project opens in.
     pub active: Option<FolderPath>,
-    /// Graphs whose X axes are linked, by name.
-    pub linked_x: Vec<String>,
+    /// Graphs whose X axes are linked.
+    pub linked_x: Vec<Named>,
     /// The arrangements of the folders the user rearranged; any number, none included.
     pub folders: Vec<(FolderPath, FolderLayout)>,
 }
@@ -157,6 +180,30 @@ fn unescape(s: &str, line: usize) -> Result<String, String> {
     Ok(out)
 }
 
+/// A window as `<id> <name>`.
+fn named_text(n: &Named) -> String {
+    format!("{} {}", n.id, escape(&n.name))
+}
+
+/// A window as the file of version `ver` writes it: `<id> <name>` from version 4, the name
+/// alone before.
+fn parse_named(s: &str, line: usize, ver: u32) -> Result<Named, String> {
+    if ver < 4 {
+        return Ok(Named {
+            id: 0,
+            name: unescape(s, line)?,
+        });
+    }
+    let (id, name) = word(s);
+    let id = id
+        .parse::<u32>()
+        .map_err(|_| format!("line {line}: window id {id:?} is not a whole number"))?;
+    Ok(Named {
+        id,
+        name: unescape(name, line)?,
+    })
+}
+
 /// Shortest decimal that reads back as the same ratio.
 fn ratio_text(r: f64) -> String {
     format!("{r}")
@@ -168,7 +215,7 @@ fn print_node(n: &SavedNode, depth: usize, out: &mut String) {
         SavedNode::Pane { tabs, active } => {
             out.push_str(&format!("{pad}pane {active}\n"));
             for t in tabs {
-                out.push_str(&format!("{pad}  tab {}\n", escape(t)));
+                out.push_str(&format!("{pad}  tab {}\n", named_text(t)));
             }
         }
         SavedNode::Split { dir, ratio, a, b } => {
@@ -190,13 +237,17 @@ pub fn print(s: &Saved) -> String {
         out.push_str(&format!("active {}\n", path_text(a)));
     }
     for l in &s.linked_x {
-        out.push_str(&format!("link-x {}\n", escape(l)));
+        out.push_str(&format!("link-x {}\n", named_text(l)));
     }
     for (path, f) in &s.folders {
         out.push_str(&format!("folder {}\n", path_text(path)));
         out.push_str(&format!("  focus {}\n", f.focus));
         if let Some(m) = f.maximized {
             out.push_str(&format!("  maximized {m}\n"));
+        }
+        if !f.max_group.is_empty() {
+            let g: Vec<String> = f.max_group.iter().map(usize::to_string).collect();
+            out.push_str(&format!("  max-group {}\n", g.join(" ")));
         }
         if let Some(h) = f.row_min {
             out.push_str(&format!("  row-min {}\n", ratio_text(h)));
@@ -209,6 +260,8 @@ pub fn print(s: &Saved) -> String {
 struct Lines<'a> {
     lines: Vec<(usize, &'a str)>,
     at: usize,
+    /// The file's version: how a window is written.
+    ver: u32,
 }
 
 impl<'a> Lines<'a> {
@@ -255,7 +308,7 @@ fn parse_node(ls: &mut Lines<'_>, depth: usize) -> Result<SavedNode, String> {
                     break;
                 }
                 ls.next();
-                tabs.push(unescape(name, n)?);
+                tabs.push(parse_named(name, n, ls.ver)?);
             }
             Ok(SavedNode::Pane { tabs, active })
         }
@@ -290,14 +343,23 @@ fn leaves(n: &SavedNode) -> usize {
     }
 }
 
-/// A folder's head lines before its tree: `focus`, `maximized`, `row-min`, in any order.
-fn parse_head(ls: &mut Lines<'_>) -> Result<(usize, Option<usize>, Option<f64>), String> {
-    let (mut focus, mut maximized, mut row_min) = (0usize, None, None);
+/// A folder's head lines before its tree: `focus`, `maximized`, `max-group`, `row-min`, in any
+/// order.
+type Head = (usize, Option<usize>, Vec<usize>, Option<f64>);
+
+fn parse_head(ls: &mut Lines<'_>) -> Result<Head, String> {
+    let (mut focus, mut maximized, mut group, mut row_min) = (0usize, None, Vec::new(), None);
     while let Some((n, l)) = ls.peek() {
         let (w, rest) = word(l);
         match w {
             "focus" => focus = index(rest, n, "focus")?,
             "maximized" => maximized = Some(index(rest, n, "maximized")?),
+            "max-group" if ls.ver >= 4 => {
+                group = rest
+                    .split_whitespace()
+                    .map(|g| index(g, n, "max-group pane"))
+                    .collect::<Result<_, _>>()?;
+            }
             "row-min" => {
                 let h: f64 = rest
                     .trim()
@@ -312,7 +374,7 @@ fn parse_head(ls: &mut Lines<'_>) -> Result<(usize, Option<usize>, Option<f64>),
         }
         ls.next();
     }
-    Ok((focus, maximized, row_min))
+    Ok((focus, maximized, group, row_min))
 }
 
 /// `active` and `link-x` lines, then one `folder` block per rearranged folder.
@@ -322,7 +384,7 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
         let (w, rest) = word(l);
         match w {
             "active" => active = Some(parse_path(rest, n)?),
-            "link-x" => linked_x.push(unescape(rest, n)?),
+            "link-x" => linked_x.push(parse_named(rest, n, ls.ver)?),
             _ => break,
         }
         ls.next();
@@ -337,18 +399,22 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
         if folders.iter().any(|(p, _)| *p == path) {
             return Err(format!("line {n}: folder {} comes twice", path_text(&path)));
         }
-        let (focus, maximized, row_min) = parse_head(ls)?;
+        let (focus, maximized, max_group, row_min) = parse_head(ls)?;
         let root = parse_node(ls, 0)?;
         let count = leaves(&root);
-        if focus >= count || maximized.is_some_and(|m| m >= count) {
+        if focus >= count
+            || maximized.is_some_and(|m| m >= count)
+            || max_group.iter().any(|&g| g >= count)
+        {
             return Err(format!(
-                "line {n}: focus or maximized names a pane past the {count} there are"
+                "line {n}: focus, maximized or max-group names a pane past the {count} there are"
             ));
         }
         let fl = FolderLayout {
             root,
             focus,
             maximized,
+            max_group,
             row_min,
         };
         folders.push((path, fl));
@@ -370,15 +436,22 @@ pub fn parse(text: &str) -> Result<Saved, Unusable> {
         .map(|(i, l)| (i + 1, l.trim()))
         .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    let mut ls = Lines { lines, at: 0 };
+    let mut ls = Lines {
+        lines,
+        at: 0,
+        ver: VERSION,
+    };
     let (_, head) = ls.next().ok_or("the file is empty")?;
     let (magic, ver) = word(head);
     if magic != MAGIC {
         return Err(format!("not a layout file (first line {head:?})").into());
     }
     let saved = match ver.trim().parse::<u32>() {
-        Ok(VERSION) => parse_body(&mut ls)?,
-        Ok(v @ 1..VERSION) => return Err(Unusable::Older(v)),
+        Ok(v @ OLDEST_READ..=VERSION) => {
+            ls.ver = v;
+            parse_body(&mut ls)?
+        }
+        Ok(v @ 1..OLDEST_READ) => return Err(Unusable::Older(v)),
         _ => {
             return Err(Unusable::Broken(format!(
                 "unknown layout version {:?} (this ordinate reads {VERSION})",
@@ -394,7 +467,12 @@ pub fn parse(text: &str) -> Result<Saved, Unusable> {
     Ok(saved)
 }
 
-fn save_node(n: &Node, ws: &Workspace, name_of: &dyn Fn(usize) -> Option<String>) -> SavedNode {
+/// A tree row to its window in the file (id and name); `None` for a row that is no window.
+pub type NameOf<'a> = &'a dyn Fn(usize) -> Option<Named>;
+/// A window in the file to its tree row; `None` when the project has no such window.
+pub type RowOf<'a> = &'a dyn Fn(&Named) -> Option<usize>;
+
+fn save_node(n: &Node, ws: &Workspace, name_of: NameOf<'_>) -> SavedNode {
     match n {
         Node::Leaf(id) => {
             let p = ws.panes.get(id).cloned().unwrap_or_default();
@@ -422,13 +500,19 @@ fn save_node(n: &Node, ws: &Workspace, name_of: &dyn Fn(usize) -> Option<String>
 }
 
 /// One folder's arrangement as `ws` has it, windows named by `name_of` (tree row to name).
-pub fn save_folder(ws: &Workspace, name_of: &dyn Fn(usize) -> Option<String>) -> FolderLayout {
+pub fn save_folder(ws: &Workspace, name_of: NameOf<'_>) -> FolderLayout {
     let order = ws.leaves();
     let pos = |id: PaneId| order.iter().position(|&p| p == id);
+    let maximized = ws.maximized.and_then(pos);
     FolderLayout {
         root: save_node(&ws.root, ws, name_of),
         focus: pos(ws.focus).unwrap_or(0),
-        maximized: ws.maximized.and_then(pos),
+        maximized,
+        max_group: if maximized.is_some() {
+            ws.max_group.iter().filter_map(|&g| pos(g)).collect()
+        } else {
+            Vec::new()
+        },
         row_min: ws.row_min,
     }
 }
@@ -440,7 +524,7 @@ pub fn save(
     active: FolderPath,
     folders: &[(FolderPath, &Workspace)],
     linked_x: &[usize],
-    name_of: &dyn Fn(usize) -> Option<String>,
+    name_of: NameOf<'_>,
 ) -> Saved {
     Saved {
         active: Some(active),
@@ -453,16 +537,13 @@ pub fn save(
     }
 }
 
-/// A saved arrangement made into a workspace again, windows found by `row_of` (window name to
-/// tree row). Names it cannot find are left out and returned. A pane left without tabs stays,
-/// so the split looks as it was saved. It counts as rearranged, so it is saved again.
-pub fn restore(
-    s: &FolderLayout,
-    row_of: &dyn Fn(&str) -> Option<usize>,
-) -> Option<(Workspace, Vec<String>)> {
+/// A saved arrangement made into a workspace again, windows found by `row_of` (window in the
+/// file to tree row). Names it cannot find are left out and returned. A pane left without tabs
+/// stays, so the split looks as it was saved. It counts as rearranged, so it is saved again.
+pub fn restore(s: &FolderLayout, row_of: RowOf<'_>) -> Option<(Workspace, Vec<String>)> {
     fn go(
         n: &SavedNode,
-        row_of: &dyn Fn(&str) -> Option<usize>,
+        row_of: RowOf<'_>,
         panes: &mut BTreeMap<PaneId, Pane>,
         missing: &mut Vec<String>,
     ) -> Node {
@@ -480,7 +561,7 @@ pub fn restore(
                             kept.push(r);
                         }
                         Some(_) => {}
-                        None => missing.push(name.clone()),
+                        None => missing.push(name.name.clone()),
                     }
                 }
                 panes.insert(
@@ -511,6 +592,14 @@ pub fn restore(
     let id = |i: usize| i as PaneId + 1;
     let mut ws = Workspace::restore(root, panes, id(s.focus), s.maximized.map(id))?;
     ws.row_min = s.row_min;
+    if ws.maximized.is_some() {
+        ws.max_group = s
+            .max_group
+            .iter()
+            .map(|&g| id(g))
+            .filter(|g| ws.panes.contains_key(g) && Some(*g) != ws.maximized)
+            .collect();
+    }
     ws.rearranged = true;
     Some((ws, missing))
 }
@@ -520,9 +609,14 @@ mod tests {
     use super::*;
     use crate::split::Edge;
 
+    /// A pane whose windows have the ids 1, 2, ... in the order given.
     fn pane(tabs: &[&str], active: usize) -> SavedNode {
         SavedNode::Pane {
-            tabs: tabs.iter().map(|s| s.to_string()).collect(),
+            tabs: tabs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| Named::new(i as u32 + 1, s))
+                .collect(),
             active,
         }
     }
@@ -534,7 +628,7 @@ mod tests {
     fn sample() -> Saved {
         Saved {
             active: Some(path(&["Figures"])),
-            linked_x: vec!["Graph1".into(), "Decay fit".into()],
+            linked_x: vec![Named::new(3, "Graph1"), Named::new(9, "Decay fit")],
             folders: vec![
                 (
                     path(&[]),
@@ -542,6 +636,7 @@ mod tests {
                         root: pane(&["Book1"], 0),
                         focus: 0,
                         maximized: None,
+                        max_group: Vec::new(),
                         row_min: None,
                     },
                 ),
@@ -561,6 +656,7 @@ mod tests {
                         },
                         focus: 2,
                         maximized: Some(1),
+                        max_group: vec![2],
                         row_min: None,
                     },
                 ),
@@ -570,6 +666,7 @@ mod tests {
                         root: pane(&["Book2"], 0),
                         focus: 0,
                         maximized: None,
+                        max_group: Vec::new(),
                         row_min: Some(320.0),
                     },
                 ),
@@ -581,7 +678,7 @@ mod tests {
     fn print_then_parse_gives_the_same_layout() {
         let s = sample();
         let text = print(&s);
-        assert!(text.starts_with("ordinate-layout 3\n"));
+        assert!(text.starts_with("ordinate-layout 4\n"));
         assert_eq!(parse(&text).unwrap(), s);
         // Ratios survive exactly.
         let mut odd = sample();
@@ -595,14 +692,14 @@ mod tests {
     fn the_printed_form_is_readable() {
         let text = print(&sample());
         assert!(text.contains("active /Figures\n"), "{text}");
-        assert!(text.contains("link-x Decay fit\n"));
-        assert!(text.contains("folder /\n  focus 0\n  pane 0\n    tab Book1\n"));
+        assert!(text.contains("link-x 9 Decay fit\n"));
+        assert!(text.contains("folder /\n  focus 0\n  pane 0\n    tab 1 Book1\n"));
         assert!(text.contains(
-            "folder /Figures\n  focus 2\n  maximized 1\n  row 0.37\n    pane 1\n      tab Graph1\n"
+            "folder /Figures\n  focus 2\n  maximized 1\n  max-group 2\n  row 0.37\n    pane 1\n      tab 1 Graph1\n"
         ));
         assert!(text.contains("folder /Raw/a\\/b \\\\ c\n"), "{text}");
         assert!(
-            text.contains("  row-min 320\n  pane 0\n    tab Book2\n"),
+            text.contains("  row-min 320\n  pane 0\n    tab 1 Book2\n"),
             "{text}"
         );
     }
@@ -620,7 +717,7 @@ mod tests {
         );
         // A newer or unknown version is broken, not older.
         for v in [
-            "ordinate-layout 4\n",
+            "ordinate-layout 5\n",
             "ordinate-layout 0\n",
             "ordinate-layout x\n",
         ] {
@@ -632,20 +729,21 @@ mod tests {
     fn a_file_without_folders_keeps_the_folder_shown_and_the_links() {
         let s = Saved {
             active: Some(path(&["Raw"])),
-            linked_x: vec!["Graph1".into()],
+            linked_x: vec![Named::new(4, "Graph1")],
             folders: Vec::new(),
         };
         let text = print(&s);
-        assert_eq!(text, "ordinate-layout 3\nactive /Raw\nlink-x Graph1\n");
+        assert_eq!(text, "ordinate-layout 4\nactive /Raw\nlink-x 4 Graph1\n");
         assert_eq!(parse(&text).unwrap(), s);
+        assert_eq!(parse("ordinate-layout 4\n").unwrap().folders.len(), 0);
         assert_eq!(parse("ordinate-layout 3\n").unwrap().folders.len(), 0);
     }
 
     #[test]
     fn a_workspace_survives_save_and_restore() {
         let names = ["Graph1", "Graph2", "Book1", "Notes"];
-        let name_of = |t: usize| names.get(t).map(|s| s.to_string());
-        let row_of = |n: &str| names.iter().position(|s| *s == n);
+        let name_of = |t: usize| names.get(t).map(|s| Named::new(t as u32 + 1, s));
+        let row_of = |n: &Named| names.iter().position(|s| *s == n.name);
         let mut ws = Workspace::new(Some(0));
         ws.add_tab(1, 2);
         let right = ws.split(1, Edge::Right, 1);
@@ -663,7 +761,10 @@ mod tests {
         );
         let back = parse(&print(&saved)).unwrap();
         assert_eq!(back, saved);
-        assert_eq!(back.linked_x, vec!["Graph1".to_string(), "Graph2".into()]);
+        assert_eq!(
+            back.linked_x,
+            vec![Named::new(1, "Graph1"), Named::new(2, "Graph2")]
+        );
         let (ws2, missing) = restore(&back.folders[0].1, &row_of).unwrap();
         assert!(missing.is_empty());
         let area = ordinate_scene::Rect {
@@ -690,9 +791,20 @@ mod tests {
         let (o2, _) = restore(&back.folders[1].1, &row_of).unwrap();
         assert_eq!(tabs(&o2), tabs(&other));
         // A window the project lost is left out and named.
-        let fewer = |n: &str| (n != "Graph2").then(|| row_of(n)).flatten();
+        let fewer = |n: &Named| (n.name != "Graph2").then(|| row_of(n)).flatten();
         let (_, missing) = restore(&back.folders[0].1, &fewer).unwrap();
         assert_eq!(missing, vec!["Graph2".to_string()]);
+    }
+
+    #[test]
+    fn the_example_of_the_format_document_reads() {
+        let doc = include_str!("../../../docs/layout-file.md");
+        let ex = doc
+            .split("```\n")
+            .find(|b| b.starts_with("ordinate-layout 4"))
+            .expect("the document shows a version 4 file");
+        let l = parse(ex).expect("the example reads");
+        assert_eq!(l.folders.len(), 3);
     }
 
     #[test]
@@ -732,13 +844,19 @@ mod tests {
             parse("# saved by hand\nordinate-layout 3\n\nfolder /\n# x\n  pane 0\n  tab Graph1\n")
                 .unwrap();
         assert_eq!(ok.folders[0].0, path(&[]));
-        assert_eq!(ok.folders[0].1.root, pane(&["Graph1"], 0));
+        assert_eq!(
+            ok.folders[0].1.root,
+            SavedNode::Pane {
+                tabs: vec![Named::new(0, "Graph1")],
+                active: 0
+            }
+        );
     }
 
     #[test]
     fn only_rearranged_folders_are_saved() {
         let names = ["Graph1", "Graph2"];
-        let name_of = |t: usize| names.get(t).map(|s| s.to_string());
+        let name_of = |t: usize| names.get(t).map(|s| Named::new(t as u32 + 1, s));
         let auto = Workspace::new(Some(0));
         let mut moved = Workspace::new(Some(0));
         moved.split(1, Edge::Right, 1);
@@ -760,6 +878,68 @@ mod tests {
         assert_eq!(kept, vec![&vec!["B".to_string()]]);
         // Nothing rearranged: the folder shown is all there is.
         let saved = save(vec![], &[(vec![], &auto)], &[], &name_of);
-        assert_eq!(print(&saved), "ordinate-layout 3\nactive /\n");
+        assert_eq!(print(&saved), "ordinate-layout 4\nactive /\n");
+    }
+
+    #[test]
+    fn two_windows_of_one_name_keep_their_ids_and_a_version_3_file_still_reads() {
+        // QA3 R2: two books named Book1 (ids 21 and 30); the pane shows the one with id 30.
+        let s = Saved {
+            active: None,
+            linked_x: Vec::new(),
+            folders: vec![(
+                path(&["Folder1"]),
+                FolderLayout {
+                    root: SavedNode::Pane {
+                        tabs: vec![Named::new(30, "Book1"), Named::new(21, "Book1")],
+                        active: 0,
+                    },
+                    focus: 0,
+                    maximized: None,
+                    max_group: Vec::new(),
+                    row_min: None,
+                },
+            )],
+        };
+        let text = print(&s);
+        assert!(
+            text.contains("tab 30 Book1\n      tab 21 Book1\n")
+                || text.contains("tab 30 Book1\n    tab 21 Book1\n"),
+            "{text}"
+        );
+        assert_eq!(parse(&text).unwrap(), s);
+        // Version 3 named windows only: they read with id 0, and by name.
+        let v3 = parse("ordinate-layout 3\nlink-x Graph 1\nfolder /\n  pane 0\n    tab Book 1\n")
+            .unwrap();
+        assert_eq!(v3.linked_x, vec![Named::new(0, "Graph 1")]);
+        assert_eq!(
+            v3.folders[0].1.root,
+            SavedNode::Pane {
+                tabs: vec![Named::new(0, "Book 1")],
+                active: 0,
+            }
+        );
+        // In version 4 the id is required, and max-group is not a version 3 line.
+        assert!(parse("ordinate-layout 4\nfolder /\n  pane 0\n    tab Book1\n").is_err());
+        assert!(parse("ordinate-layout 3\nfolder /\n  max-group 0\n  pane 0\n").is_err());
+    }
+
+    #[test]
+    fn the_panes_shown_with_a_maximized_one_survive_save_and_restore() {
+        // QA3 R3: a pane split off a maximized one is shown with it; after reopen too.
+        let name_of = |t: usize| Some(Named::new(t as u32 + 1, &format!("W{t}")));
+        let row_of = |n: &Named| Some(n.id as usize - 1);
+        let mut ws = Workspace::new(Some(0));
+        let b = ws.split(1, Edge::Right, 1);
+        ws.split(b, Edge::Right, 2);
+        ws.maximized = Some(1);
+        ws.max_group.insert(b);
+        ws.rearranged = true;
+        let saved = save(vec![], &[(vec![], &ws)], &[], &name_of);
+        let back = parse(&print(&saved)).unwrap();
+        assert_eq!(back.folders[0].1.max_group, vec![1]);
+        let (ws2, _) = restore(&back.folders[0].1, &row_of).unwrap();
+        assert_eq!(ws2.maximized, Some(1));
+        assert_eq!(ws2.shown(), ws.shown());
     }
 }

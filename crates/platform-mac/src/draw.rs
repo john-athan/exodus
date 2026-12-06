@@ -291,9 +291,7 @@ fn draw_item(
             check_path(commands)?;
             ctx.save();
             if let Some(color) = fill {
-                ctx.set_fill(*color);
-                build_path(ctx, commands);
-                ctx.fill_path();
+                fill_in_parts(ctx, commands, *color);
             }
             if let Some(stroke) = stroke {
                 apply_stroke(ctx, stroke);
@@ -437,6 +435,141 @@ fn stroke_in_parts(ctx: &Context<'_>, commands: &[PathCommand], stroke: &Stroke)
     if layered {
         ctx.end_layer();
     }
+}
+
+/// A filled path with more commands than this is filled in parts when that leaves the shape as
+/// it is.
+const FILL_PARTS_ABOVE: usize = 1024;
+/// Most commands one fill call gets when a long path is filled in parts.
+const FILL_PART: usize = 16;
+
+/// Fills `commands` (nonzero winding) as one path when it has at most [`FILL_PARTS_ABOVE`]
+/// commands, else in groups of whole subpaths of at most [`FILL_PART`] commands. CoreGraphics'
+/// anti-aliased fill grows far faster than the number of subpaths in one path: 12734 circles
+/// (24531040 haikui, the symbols of one series joined by the app) took 8 s at 2x as one path,
+/// and 20729971 (629514 commands) did not finish in 180 s. The parts are as small as for
+/// strokes: on 23506208 a frame took 0.17 s in parts of 16 commands, 0.36 s in parts of 64 and
+/// 1.6 s in parts of 256. A part is filled on its own, so where subpaths
+/// overlap the result is the union of the parts; that is the nonzero fill of the whole only
+/// when no subpath can cancel another, so the path is split only when every subpath that
+/// encloses an area winds the same way (all symbols of a series do). A path with a hole (an
+/// outer and an inner subpath winding opposite ways) is filled as one path, as before. A
+/// translucent fill is drawn inside one transparency layer, so overlapping parts are no darker
+/// than as one path.
+fn fill_in_parts(ctx: &Context<'_>, commands: &[PathCommand], color: Color) {
+    ctx.set_fill(color);
+    let subpaths = if commands.len() > FILL_PARTS_ABOVE {
+        same_winding_subpaths(commands)
+    } else {
+        None
+    };
+    let Some(subpaths) = subpaths else {
+        build_path(ctx, commands);
+        ctx.fill_path();
+        return;
+    };
+    let layered = color.a != 255;
+    if layered {
+        ctx.begin_layer(f64::from(color.a) / 255.0);
+        ctx.set_fill(Color { a: 255, ..color });
+    }
+    let mut pending = 0_usize;
+    ctx.begin_path();
+    for sub in subpaths {
+        if pending > 0 && pending + sub.len() > FILL_PART {
+            ctx.fill_path();
+            ctx.begin_path();
+            pending = 0;
+        }
+        add_commands(ctx, &commands[sub.clone()]);
+        pending += sub.len();
+    }
+    if pending > 0 {
+        ctx.fill_path();
+    }
+    if layered {
+        ctx.end_layer();
+    }
+}
+
+/// The subpaths of `commands` (each starts at a `MoveTo`, or at the first command), when every
+/// one that encloses an area winds the same way; `None` when two wind opposite ways. The
+/// winding of each closed loop is the sign of its area, exact for lines and cubic curves alike.
+fn same_winding_subpaths(commands: &[PathCommand]) -> Option<Vec<Range<usize>>> {
+    let cross = |a: Point, b: Point| a.x * b.y - a.y * b.x;
+    // Whether a loop of twice the signed area `twice` winds as the loops before it did.
+    let agrees = |twice: f64, sign: &mut f64| {
+        if twice == 0.0 {
+            return true;
+        }
+        if *sign != 0.0 && twice.signum() != *sign {
+            return false;
+        }
+        *sign = twice.signum();
+        true
+    };
+    let mut subpaths = Vec::new();
+    let mut sign = 0.0_f64;
+    let mut start = 0;
+    while start < commands.len() {
+        let end = commands[start + 1..]
+            .iter()
+            .position(|c| matches!(c, PathCommand::MoveTo(_)))
+            .map_or(commands.len(), |k| start + 1 + k);
+        // Twice the signed area: the shoelace sum over the subpath, closed back to its start.
+        let mut twice = 0.0;
+        let mut first: Option<Point> = None;
+        let mut at: Option<Point> = None;
+        for c in &commands[start..end] {
+            match *c {
+                PathCommand::MoveTo(p) => {
+                    first = Some(p);
+                    at = Some(p);
+                }
+                PathCommand::LineTo(p) => {
+                    if let Some(a) = at {
+                        twice += cross(a, p);
+                    } else {
+                        first = Some(p);
+                    }
+                    at = Some(p);
+                }
+                PathCommand::CubicTo(b, c, p) => {
+                    let a = at.unwrap_or(b);
+                    if at.is_none() {
+                        first = Some(a);
+                    }
+                    twice += (6.0 * cross(a, b)
+                        + 3.0 * cross(a, c)
+                        + cross(a, p)
+                        + 3.0 * cross(b, c)
+                        + 3.0 * cross(b, p)
+                        + 6.0 * cross(c, p))
+                        / 10.0;
+                    at = Some(p);
+                }
+                PathCommand::Close => {
+                    if let (Some(a), Some(f)) = (at, first) {
+                        twice += cross(a, f);
+                    }
+                    // A command after a close starts a new loop at the same point.
+                    if !agrees(std::mem::take(&mut twice), &mut sign) {
+                        return None;
+                    }
+                    at = first;
+                }
+            }
+        }
+        if let (Some(a), Some(f)) = (at, first) {
+            twice += cross(a, f);
+        }
+        if !agrees(twice, &mut sign) {
+            return None;
+        }
+        subpaths.push(start..end);
+        start = end;
+    }
+    Some(subpaths)
 }
 
 /// CoreGraphics ignores a non-finite point and logs it; a scene with one is a bug upstream.

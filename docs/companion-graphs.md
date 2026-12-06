@@ -95,7 +95,11 @@ end
 `folder` names the folders from the root (none: the root). A layer holds, in this order:
 `frame`, `axis x`, `axis y`, any number of `plot`, `text-label` and `shape` blocks, then
 `legend` or `no-legend`. Every field of the model is written, in a fixed order; reading
-expects exactly that order, so a file says everything or is refused.
+expects exactly that order, so a file says everything or is refused. Three lines of a plot
+are left out when they carry nothing, so older files stay valid: `symbol-edge <width>` (an open
+symbol's own edge), `function "<formula>"` with `function-points x y x y ...` (a function
+plot's computed points, at most 100 000), and the last field of `point <row> <colour> <fill>
+[hollow]`, an open or filled single point in a series of the other kind.
 
 | Values | Written as |
 |---|---|

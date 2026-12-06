@@ -439,6 +439,13 @@ impl Workspace {
         (panes, divs)
     }
 
+    /// Whether window `tab` is on screen: the tab shown by one of the panes on screen.
+    pub fn on_screen(&self, tab: usize) -> bool {
+        self.shown()
+            .iter()
+            .any(|id| self.panes.get(id).and_then(Pane::current) == Some(tab))
+    }
+
     /// The panes on screen: all, or the maximized one and those split off it.
     pub fn shown(&self) -> BTreeSet<PaneId> {
         match self.maximized {

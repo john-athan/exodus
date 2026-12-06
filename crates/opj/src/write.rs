@@ -524,6 +524,46 @@ fn column_datasets(rf: &RecordFile, cp: CodePage) -> Result<HashMap<ColumnRef, u
     Ok(d.ds_of_col)
 }
 
+/// The worksheet columns of `bytes` whose numbers the file stores as dates: in an `.opju`,
+/// blob segments of kind 3 ([`blob::NumberForms::dates`]), Origin's day numbers
+/// (`24531040__09_doksuri.opju` and `24531040__10_haikui.opju` `Book1_A`). An `.opj` gives
+/// none, and so does a file that cannot be read. The app shows these cells as dates.
+pub fn date_columns(bytes: &[u8]) -> Vec<ColumnRef> {
+    if !is_opju(bytes) {
+        return Vec::new();
+    }
+    let Ok(o) = Opju::parse(bytes) else {
+        return Vec::new();
+    };
+    let rf = crate::opju_project::record_file(&o);
+    let Ok(ds_of_col) = column_datasets(&rf, CodePage::Utf8) else {
+        return Vec::new();
+    };
+    let t = o.tree();
+    let mut out: Vec<ColumnRef> = ds_of_col
+        .into_iter()
+        .filter(|(_, di)| {
+            let (Some(d), Some(r)) = (t.datasets.get(*di), rf.datasets.get(*di)) else {
+                return false;
+            };
+            let header = &r.header.payload;
+            let (Ok(layout), Some(blob)) = (
+                Layout::of_header(header),
+                bytes.get(d.blob.0..d.blob.0 + d.blob.1),
+            ) else {
+                return false;
+            };
+            let rows = u32_at(header, ROWS).unwrap_or(0);
+            blob.first() == Some(&0x05)
+                && blob::decode_stored_forms(blob, rows, blob::MAX_FILE_BYTES, layout)
+                    .is_ok_and(|(_, _, f)| f.dates)
+        })
+        .map(|(c, _)| c)
+        .collect();
+    out.sort_by(|a, b| (a.book_id, &a.sheet, &a.column).cmp(&(b.book_id, &b.sheet, &b.column)));
+    out
+}
+
 /// The window name at 2 of a window header.
 fn window_name(h: &[u8], cp: CodePage) -> String {
     cp.decode_cstr(h.get(2..27).unwrap_or_default())

@@ -439,7 +439,15 @@ pub fn format_labels(
                     if t.label.exponent.is_some() && !log && fixed.is_none() {
                         continue;
                     }
-                    // A log axis writes each decade with its own decimals: 0.1 1 10.
+                    // A log axis writes each decade with its own decimals: 0.1 1 10; past
+                    // them, from 1e6 and below 1e-3, as `1E-16` (see [`log_e_label`]).
+                    if log
+                        && fixed.is_none()
+                        && let Some(text) = log_e_label(*v)
+                    {
+                        t.label = TickLabel::plain(text);
+                        continue;
+                    }
                     let d = if log && fixed.is_none() {
                         decimals(*v)
                     } else {
@@ -595,6 +603,27 @@ fn thousands(s: &str) -> String {
 fn decimals(v: f64) -> usize {
     let s = format!("{v}");
     s.split_once('.').map_or(0, |(_, frac)| frac.len())
+}
+
+/// A decimal log axis label Origin writes with an `E`: values from 1e6 and nonzero values
+/// below 1e-3, as `1E-16` or `2E10` (mantissa to 6 significant digits, no `+`). Proof:
+/// `19550276__Figures_v19.opju` Graph10 `1E-18` to `1E-10`, `18760052__thesis.opju` Graph8
+/// `1E10`, `19114867__PL.opju` Graph112 `1E-4` and `1E-5` under `0.001`, `19454968__MonteC_6`
+/// `1E-5`, `1E-4`, `0.001`, `0.01`; `19470708__Figures 1-6` Graph1 writes `100000`. `None` for
+/// a value written as a decimal.
+fn log_e_label(v: f64) -> Option<String> {
+    let a = v.abs();
+    if a == 0.0 || !a.is_finite() || (1e-3..1e6).contains(&a) {
+        return None;
+    }
+    let mut e = a.log10().floor() as i32;
+    let mut m = round_sig(v / pow10(e));
+    if m.abs() >= 10.0 {
+        m /= 10.0;
+        e += 1;
+    }
+    let m = format!("{}", (m * 1e5).round() / 1e5);
+    Some(fix_minus(&format!("{m}E{e}")))
 }
 
 fn fix_minus(s: &str) -> String {
@@ -885,6 +914,34 @@ mod tests {
     fn ranges_not_aligned_to_the_step() {
         let t = lin(0.3, 9.7);
         assert_eq!(majors(&t), vec![2.0, 4.0, 6.0, 8.0]);
+    }
+
+    #[test]
+    fn decimal_log_labels_past_the_decimal_range_take_an_e() {
+        use ordinate_model::Notation as N;
+        let m = |s: &str| s.replace('-', "\u{2212}");
+        assert_eq!(
+            formatted(Scale::Log10, 1e-18, 1e-10, N::Decimal, None),
+            ["1E-18", "1E-16", "1E-14", "1E-12", "1E-10"]
+                .iter()
+                .map(|s| m(s))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            formatted(Scale::Log10, 1e-5, 1.0, N::Decimal, None),
+            ["1E-5", "1E-4", "0.001", "0.01", "0.1", "1"]
+                .iter()
+                .map(|s| m(s))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            formatted(Scale::Log10, 1e3, 1e5, N::Decimal, None),
+            ["1000", "10000", "100000"]
+        );
+        assert_eq!(
+            formatted(Scale::Log10, 1e9, 1e11, N::Decimal, None),
+            ["1E9", "1E10", "1E11"]
+        );
     }
 
     fn formatted(

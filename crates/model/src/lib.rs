@@ -754,6 +754,19 @@ pub struct Plot {
     /// The rows the plot draws, `begin..end` counted from 0 (Origin's plot range); `None`
     /// draws every row. Rows past the data are ignored.
     pub rows: Option<(usize, usize)>,
+    /// A plot of a function instead of worksheet columns (Origin's function datasets `F1`,
+    /// `F2`, ...): its points are drawn and [`Plot::y`] only names the dataset (empty book).
+    pub function: Option<FunctionCurve>,
+}
+
+/// A function plot's formula and the points computed from it when the file was read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FunctionCurve {
+    /// The formula in `x` as Origin stores it (`x/2`, `1.2*x`).
+    pub formula: String,
+    /// The points, `x[i]` with `y[i]`; [`MISSING`] where the formula is not defined.
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -846,6 +859,8 @@ pub struct PlotStyle {
     pub symbol_color: Option<Rgba>,
     /// The inside of a hollow symbol ([`PlotStyle::symbol_hollow`]); `None` leaves it empty.
     pub symbol_fill: Option<Rgba>,
+    /// The edge width of a hollow symbol in points; `None` is the usual thin edge.
+    pub symbol_edge: Option<f64>,
     /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
     pub points: Vec<PointStyle>,
     /// The levels of a [`PlotKind::ColorMap`] plot.
@@ -861,6 +876,8 @@ pub struct PointStyle {
     pub color: Option<Rgba>,
     /// Fill of a column or bar; `None` keeps the plot's.
     pub fill: Option<Rgba>,
+    /// Whether the point's symbol is open; `None` keeps the plot's.
+    pub hollow: Option<bool>,
 }
 
 /// How a plot's line joins its points (Origin's "Connect" in Plot Details).

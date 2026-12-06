@@ -14,14 +14,16 @@
 //! the column records of the preview block and their FPC-compressed values.
 
 pub mod blob;
-mod cellformula;
+pub mod cellformula;
 pub mod codepage;
 pub mod decode;
 pub mod encode;
 pub mod error;
 mod fields;
+mod fontcp;
 pub mod fpc;
 pub mod framing;
+mod function;
 mod graph;
 mod graph_points;
 pub mod opju;

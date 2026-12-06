@@ -503,7 +503,7 @@ fn book_for(pe: &ProjectEdit, id: WindowId, step: &Step) -> ordinate_opj::Result
     }
 }
 
-fn edit_message(e: &ordinate_opj::Error) -> String {
+pub(crate) fn edit_message(e: &ordinate_opj::Error) -> String {
     match &e.kind {
         ErrorKind::Edit(m) => m.clone(),
         _ => e.to_string(),
@@ -631,10 +631,15 @@ fn tidy(msg: &str) -> String {
 /// is shown as the writer gave it.
 pub fn plain(msg: &str) -> String {
     let has = |k: &str| msg.contains(k);
-    let s = if has("string set") {
-        "its text is stored as a string list, which cannot be written yet"
+    // A formula or link is the first reason: it is what the person sees in the cell.
+    let s = if has("read by cell formulas or links of another sheet") {
+        "cell formulas or links of another sheet read rows of this sheet by number; inserting or deleting rows would change what they read"
+    } else if has("holds cell formulas or links, which refer to rows") {
+        "this sheet holds cell formulas or links, which read rows by number; inserting or deleting rows would change what they read"
     } else if has("cell formula") || has("cell formulas") {
-        "it holds cell formulas, which Origin recomputes from row references; they cannot be changed or moved yet"
+        "it holds cell formulas or links, which Origin recomputes from the cells they read; ordinate cannot write them"
+    } else if has("string set") {
+        "its text is stored as a string list, which cannot be written yet"
     } else if has("search index") {
         "this file keeps a search index of names and labels that cannot be updated yet, so only numbers can be saved in it"
     } else if has("only the last dataset") {
@@ -799,8 +804,18 @@ fn misread((_, book, sheet): &SheetKey) -> Refused {
 
 /// The file with every change of the sheets, and each change the writer refused (then
 /// nothing must be written). `Err` when the file cannot be opened for writing at all.
-pub fn build(bytes: Vec<u8>, now: &Project) -> Result<Built, String> {
+///
+/// `computed` are the file's cell formulas and links: the window recomputes them after every
+/// edit, but they are never an edit of their own (the window refuses those), so they are
+/// compared as the file holds them; the file written gives their new values.
+pub fn build(
+    bytes: Vec<u8>,
+    now: &Project,
+    computed: &crate::links::Computed,
+) -> Result<Built, String> {
     let mut pe = open(bytes.clone())?;
+    let as_read = computed.as_in(now, &pe.original().project);
+    let now = as_read.as_ref().unwrap_or(now);
     let plan = plan(&pe.original().project, now);
     let refused = apply(&mut pe, &plan, &BTreeSet::new());
     let mut out: Vec<Refused> = plan.unwritable.iter().map(|u| u.1.clone()).collect();
@@ -850,8 +865,16 @@ fn refusal(step: &Step, why: &str) -> Refused {
 
 /// The file with every sheet that has no refused change, and the refused changes. A sheet
 /// with one is left out whole (its other changes listed too, as left out with it).
-pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
-    let plan = plan(&open(bytes.to_vec())?.original().project, now);
+pub fn build_without(
+    bytes: &[u8],
+    now: &Project,
+    computed: &crate::links::Computed,
+) -> Result<Built, String> {
+    let first = open(bytes.to_vec())?;
+    let as_read = computed.as_in(now, &first.original().project);
+    let now = as_read.as_ref().unwrap_or(now);
+    let plan = plan(&first.original().project, now);
+    drop(first);
     let mut bad: BTreeSet<SheetKey> = plan.unwritable.iter().map(|(k, _)| k.clone()).collect();
     let mut reasons: Vec<Refused> = plan.unwritable.iter().map(|u| u.1.clone()).collect();
     loop {

@@ -1,0 +1,19 @@
+# file: corpus:23554926__CEMS_CuFeO.opj
+# QA3 R3: a graph made in the nested Folder1 (whose windows Origin saved maximized) shows
+# beside its book. Reopened at once, the window comes back in the outer folder, and the nested
+# folder then shows Book1 maximized: Graph4 is selected in the tree and named in the title,
+# but not on screen.
+size 1400 900
+open "corpus:23554926__CEMS_CuFeO.opj"
+click treerow:6
+click treerow:7
+click head:4
+key p cmd
+key return
+expect pane 1 (focus) at 671,40 428x834: [Graph4]
+shot before-reopen
+reopen
+shot after-reopen
+click treerow:6
+expect 428x834: [Graph4]
+shot nested-after-reopen

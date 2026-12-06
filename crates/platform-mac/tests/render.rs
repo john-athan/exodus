@@ -635,3 +635,141 @@ fn a_long_stroke_drawn_in_parts_looks_like_one_path() {
     let ink = ink_in_row(&img, 5);
     assert!((980..=1020).contains(&ink), "{ink}");
 }
+
+/// The commands of a circle of radius `r` around (`x`, `y`) as four cubic curves, clockwise on
+/// screen when `clockwise`, as a scatter symbol is drawn.
+fn circle(x: f64, y: f64, r: f64, clockwise: bool, out: &mut Vec<PathCommand>) {
+    let k = 0.552_284_749_830_793_6 * r;
+    let s = if clockwise { 1.0 } else { -1.0 };
+    out.push(PathCommand::MoveTo(p(x + r, y)));
+    let quarter = [
+        ((x + r, y + s * k), (x + k, y + s * r), (x, y + s * r)),
+        ((x - k, y + s * r), (x - r, y + s * k), (x - r, y)),
+        ((x - r, y - s * k), (x - k, y - s * r), (x, y - s * r)),
+        ((x + k, y - s * r), (x + r, y - s * k), (x + r, y)),
+    ];
+    for (a, b, c) in quarter {
+        out.push(PathCommand::CubicTo(p(a.0, a.1), p(b.0, b.1), p(c.0, c.1)));
+    }
+    out.push(PathCommand::Close);
+}
+
+/// `n` overlapping circles along a noisy band, all in one filled path: the symbols of one
+/// dense scatter series as the app joins them.
+fn dense_symbols(n: usize, color: Color) -> Item {
+    let mut commands = Vec::with_capacity(n * 6);
+    let mut seed = 12345_u64;
+    let mut rand = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    for i in 0..n {
+        let x = 20.0 + 320.0 * i as f64 / n as f64;
+        let y = 60.0 + 25.0 * (x / 40.0).sin() + 15.0 * rand();
+        circle(x, y, 2.5, true, &mut commands);
+    }
+    Item::Path {
+        commands,
+        stroke: None,
+        fill: Some(color),
+    }
+}
+
+#[test]
+fn a_fill_of_many_symbols_in_one_path_finishes_quickly() {
+    // 24531040 haikui joins 12734 circles into one path, which took CoreGraphics 8 s at 2x
+    // filled as one; 20729971 has 100000 and did not finish in 180 s. Filled in parts this is
+    // about 0.1 s; the bound leaves room for a slow machine and a debug build.
+    let s = scene(360.0, 120.0, vec![dense_symbols(30_000, BLUE)]);
+    let t0 = std::time::Instant::now();
+    let img = render_rgba(&s, 2.0).unwrap();
+    let secs = t0.elapsed().as_secs_f64();
+    assert!(secs < 3.0, "30000 circles in one path took {secs:.1} s");
+    assert!(ink_box(&img).is_some());
+}
+
+#[test]
+fn a_fill_in_parts_looks_like_one_path() {
+    // 400 circles in one path fill in parts. Where they overlap a translucent fill must not get
+    // darker than one circle, and the edge of the union looks as when filled whole.
+    let half_blue = Color { a: 128, ..BLUE };
+    for color in [BLUE, half_blue] {
+        let mut many = Vec::new();
+        for i in 0..400 {
+            circle(50.0 + 0.01 * i as f64, 50.0, 20.0, true, &mut many);
+        }
+        let one = render_rgba(
+            &scene(
+                100.0,
+                100.0,
+                vec![Item::Path {
+                    commands: many[..6].to_vec(),
+                    stroke: None,
+                    fill: Some(color),
+                }],
+            ),
+            2.0,
+        )
+        .unwrap();
+        let img = render_rgba(
+            &scene(
+                100.0,
+                100.0,
+                vec![Item::Path {
+                    commands: many,
+                    stroke: None,
+                    fill: Some(color),
+                }],
+            ),
+            2.0,
+        )
+        .unwrap();
+        let inside_differs = px(&img, 100, 100)
+            .iter()
+            .zip(px(&one, 100, 100))
+            .map(|(a, b)| a.abs_diff(b))
+            .max()
+            .unwrap();
+        assert!(
+            inside_differs <= 2,
+            "{color:?}: inside differs by {inside_differs}"
+        );
+        assert_ne!(px(&img, 100, 100), WHITE);
+        assert_eq!(px(&img, 100, 10), WHITE);
+    }
+}
+
+#[test]
+fn a_long_path_with_a_hole_keeps_its_hole() {
+    // A ring as an outer circle and an inner one winding the other way, far apart in a path
+    // long with symbols: the inner circle cancels the outer one only when both are filled
+    // together, so this path must not be split.
+    let mut commands = Vec::new();
+    let pad = |commands: &mut Vec<PathCommand>| {
+        for i in 0..150 {
+            circle(5.0 + 0.1 * (i % 10) as f64, 5.0, 2.0, true, commands);
+        }
+    };
+    circle(50.0, 50.0, 40.0, true, &mut commands);
+    pad(&mut commands);
+    circle(50.0, 50.0, 20.0, false, &mut commands);
+    pad(&mut commands);
+    assert!(commands.len() > 1024);
+    let img = render_rgba(
+        &scene(
+            100.0,
+            100.0,
+            vec![Item::Path {
+                commands,
+                stroke: None,
+                fill: Some(BLUE),
+            }],
+        ),
+        1.0,
+    )
+    .unwrap();
+    assert_eq!(px(&img, 50, 50), WHITE);
+    assert_ne!(px(&img, 50, 20), WHITE);
+}

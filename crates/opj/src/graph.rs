@@ -5,14 +5,15 @@
 //! warning (their bytes stay in the file untouched). Inside a decoded graph a plot whose kind
 //! or data the model cannot hold is skipped with a warning of its own.
 
-use crate::decode::{Decoder, decode_text};
+use crate::decode::{Decoder, DsKind, decode_text};
 use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnData, ColumnRef, Connect, Graph, Layer, Notation, Plot, PlotKind, PlotStyle,
-    PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
+    ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, Layer, MISSING, Notation,
+    Plot, PlotKind, PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
+    TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -282,7 +283,8 @@ struct LayerTexts {
     /// axis stand when their labels come from a tick-indexed dataset.
     user_ticks: [Option<String>; 2],
     /// Colours of single points, with the index of their curve in the layer.
-    points: Vec<(usize, PointStyle)>,
+    /// Point styles with the curve they belong to and the symbol shape they store.
+    points: Vec<(usize, PointStyle, Option<Symbol>)>,
     /// The colour scale's rectangle on the page (left, top, right, bottom) and its title.
     color_scale: Option<([f64; 4], String)>,
 }
@@ -321,11 +323,21 @@ fn side_shown(params: &[Record], index: usize) -> Option<bool> {
     r.payload.get(0x26).map(|&b| b != 0)
 }
 
-/// The side an axis is drawn on: the far side (top or right) only when the near side is hidden
-/// and the far side is shown.
+/// The side an axis is drawn on: the far side (top or right) when the near side is hidden and
+/// the far side is shown, or when both lines are shown and only the far side has tick labels.
+/// `18667820__HBC-Naph-Anth_repository.opju` Fig5_Anth_HBC_IR: the top panels hide the labels
+/// of record 2 and show those of record 4 (bit 0x40 of 0x26), and Origin writes them and the
+/// title "Wavenumber" above the panel.
 fn axis_side(params: &[Record], near: AxisSide, far: AxisSide) -> AxisSide {
     match (side_shown(params, 3), side_shown(params, 5)) {
         (Some(false), Some(true)) => far,
+        (Some(true), Some(true))
+            if labels_hidden(params, near)
+                && params.get(4).is_some()
+                && !labels_hidden(params, far) =>
+        {
+            far
+        }
         _ => near,
     }
 }
@@ -365,7 +377,7 @@ fn axis_colour(params: &[Record], index: usize) -> AxisColour {
 /// `15300633__Carbon_Trends_Paper_Data.opju` Graph9 draws the triangles of curve 0 in rows 8 to
 /// 12 grey, blue, green, pink and violet (`808080`, `7373fe`, `64ff9b`, `ff82a5`, `c35fff`)
 /// and the pentagons of curve 1 in its range rows 1 to 5 (Graph8) likewise.
-fn point_style(b: &[u8]) -> Option<(usize, PointStyle)> {
+fn point_style(b: &[u8]) -> Option<(usize, PointStyle, Option<Symbol>)> {
     let u32_at = |o: usize| {
         b.get(o..o + 4)
             .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
@@ -376,7 +388,18 @@ fn point_style(b: &[u8]) -> Option<(usize, PointStyle)> {
     };
     let (curve, row) = (u32_at(0x00)?, u32_at(0x04)?);
     let (fill, color) = (colour_at(0x96), colour_at(0x106));
-    (fill.is_some() || color.is_some()).then_some((curve, PointStyle { row, color, fill }))
+    b.get(0x106..0x10A)?;
+    // Bytes 0x08 to 0x0F copy the curve header's 0x11 to 0x18 (connection, line style and
+    // width, symbol shape at 0x0E, interior at 0x0F) in 523 of 602 corpus point styles; the
+    // interior is kept here and compared with the plot's when the point is attached.
+    let hollow = Some(matches!(b[0x0F], 1..=7));
+    let point = PointStyle {
+        row,
+        color,
+        fill,
+        hollow,
+    };
+    Some((curve, point, symbol_of(b[0x0E])))
 }
 
 /// Most colour levels a colour-mapped plot may have; Origin's dialog offers up to 200.
@@ -990,7 +1013,7 @@ impl Decoder<'_> {
             );
         }
         Ok(Some(RawText {
-            text: decode_text(self.cp, bytes),
+            text: crate::fontcp::decode_annotation_text(self.cp, bytes),
             rect,
             size,
             rotation,
@@ -1537,6 +1560,19 @@ impl Decoder<'_> {
             return Ok(None);
         }
         for layer in &w.layers {
+            // Layer header byte 0xAA bit 0x01: polar axes, whatever the curve type (28 layers in
+            // the corpus, every one a circle in its thumbnail: `19567069__Original_Project`
+            // REV_E_Z and 11 more, `19114867__PL` Graph173, `19914117__dataset1` Graph80,
+            // `21872405__Figure3abc` Graph3, `19151575__Fig4` Graph7, a quarter circle).
+            if layer
+                .header
+                .payload
+                .get(0xAA)
+                .is_some_and(|b| b & 0x01 != 0)
+            {
+                self.warn(w.header.offset, name, "polar graph; not decoded");
+                return Ok(None);
+            }
             for c in &layer.curves {
                 let ty = Fields::new(&c.header, "curve header").u8(0x4C).unwrap_or(0);
                 if is_special_graph_type(ty) {
@@ -1829,6 +1865,7 @@ impl Decoder<'_> {
             width: to_pt(r - l),
             height: to_pt(b - t_),
         };
+        let x_range = (x.from, x.to);
         let mut plots: Vec<Plot> = Vec::new();
         // Model plot index of each curve; error bars and skipped plots have none.
         let mut model_index = vec![None; layer.curves.len()];
@@ -1907,7 +1944,14 @@ impl Decoder<'_> {
                         ..PlotStyle::default()
                     },
                     rows: None,
+                    function: None,
                 });
+                continue;
+            }
+            if let Some(f) = self.function_plot(&ch, yid, kind, x_range, gname)? {
+                model_index[ci] = Some(plots.len());
+                plot_yid.push(yid);
+                plots.push(f);
                 continue;
             }
             let Some(y_ref) = self.column_ref(yid) else {
@@ -1966,13 +2010,18 @@ impl Decoder<'_> {
                 y_offset,
                 style,
                 rows,
+                function: None,
             });
         }
-        // A plot along a categorical axis whose x is the axis's column stands at the row
-        // numbers 1, 2, 3 (see [`Decoder::categorical_column`]).
+        // A plot along a categorical axis stands at the row numbers 1, 2, 3 (see
+        // [`Decoder::categorical_column`]), whichever column its x is: Origin places rows on
+        // categories and ignores the x values. `17272468__all_statistics.opju` Graph4 names
+        // `SI19Replicate` A for its axis (0.5 to 7.5) and plots against `A3SI1material` A (25
+        // to 40); its thumbnail draws the points at the seven categories, where keeping the
+        // values put all 16 plots of 6 such graphs off the axis.
         for p in &mut plots {
             let k = usize::from(p.kind == PlotKind::Bar);
-            if p.x.is_some() && p.x == category_cols[k] {
+            if p.x.is_some() && category_cols[k].is_some() {
                 p.x = None;
             }
         }
@@ -2001,14 +2050,27 @@ impl Decoder<'_> {
                 plots[k].y_error = Some(err);
             }
         }
-        for (ci, p) in std::mem::take(&mut texts.points) {
+        for (ci, mut p, shape) in std::mem::take(&mut texts.points) {
             match model_index.get(ci).copied().flatten() {
-                Some(k) => plots[k].style.points.push(p),
-                None => self.warn(
+                Some(k) => {
+                    // An open or filled symbol of its own, where the point keeps the plot's
+                    // shape: `19228511__Fig3 bias_contact_...` Graph34 opens rows 2 and 3 of
+                    // its filled blue squares (`Style`, `Style1`: interior 1), as Origin draws
+                    // them.
+                    let st = &plots[k].style;
+                    if p.hollow == Some(st.symbol_hollow) || shape != Some(st.symbol) {
+                        p.hollow = None;
+                    }
+                    if p.fill.is_some() || p.color.is_some() || p.hollow.is_some() {
+                        plots[k].style.points.push(p);
+                    }
+                }
+                None if p.fill.is_some() || p.color.is_some() => self.warn(
                     off,
                     gname,
                     format!("point style for curve {ci}, which was not decoded; not drawn"),
                 ),
+                None => {}
             }
         }
         for p in &mut plots {
@@ -2200,6 +2262,91 @@ impl Decoder<'_> {
         }
     }
 
+    /// A plot of a function dataset (see [`crate::function`]): `None` when `yid` names no
+    /// function, else the plot with its points, or `None` and a warning when the formula cannot
+    /// be evaluated here.
+    fn function_plot(
+        &mut self,
+        ch: &Fields<'_>,
+        yid: u16,
+        kind: PlotKind,
+        x_range: (f64, f64),
+        gname: &str,
+    ) -> Result<Option<Plot>> {
+        let off = ch.rec.offset;
+        let Some(ds) = usize::from(yid).checked_sub(1).and_then(|i| self.ds.get(i)) else {
+            return Ok(None);
+        };
+        if ds.kind == DsKind::Column || ds.dtype & 0x81 != 0x81 || ds.name.contains('@') {
+            return Ok(None);
+        }
+        let name = ds.name.clone();
+        let h = Fields::new(&ds.rec.header, "function header");
+        let (Ok(points), Ok(begin), Ok(step)) = (h.u32(0x21), h.f64(0x25), h.f64(0x2D)) else {
+            return Ok(None);
+        };
+        let Some(text) = crate::function::formula_text(&ds.rec.data.payload) else {
+            self.warn(
+                off,
+                gname,
+                format!("function {name}: its formula is not stored as text; plot not drawn"),
+            );
+            return Ok(None);
+        };
+        let formula = match crate::function::Formula::parse(&text) {
+            Ok(f) => f,
+            Err(why) => {
+                self.warn(
+                    off,
+                    gname,
+                    format!("function {name} = {text}: {why}; plot not drawn"),
+                );
+                return Ok(None);
+            }
+        };
+        let (x, cut) = crate::function::sample_x(points, begin, step, x_range);
+        if cut {
+            self.warn(
+                off,
+                gname,
+                format!(
+                    "function {name}: {points} points stored, {} drawn",
+                    crate::function::MAX_POINTS
+                ),
+            );
+        }
+        let y = x
+            .iter()
+            .map(|&v| {
+                Some(formula.eval(v))
+                    .filter(|y| y.is_finite())
+                    .unwrap_or(MISSING)
+            })
+            .collect();
+        let style = self.plot_style(ch, kind, gname)?;
+        Ok(Some(Plot {
+            name: name.clone(),
+            kind,
+            x: None,
+            y: ColumnRef {
+                book: String::new(),
+                book_id: Default::default(),
+                sheet: String::new(),
+                column: name,
+            },
+            y_error: None,
+            x_error: None,
+            y_offset: 0.0,
+            style,
+            rows: None,
+            function: Some(FunctionCurve {
+                formula: text,
+                x,
+                y,
+            }),
+        }))
+    }
+
     fn plot_style(&mut self, ch: &Fields<'_>, kind: PlotKind, gname: &str) -> Result<PlotStyle> {
         let off = ch.rec.offset;
         let line_width = f64::from(ch.u16(0x15)?) / 500.0;
@@ -2329,6 +2476,19 @@ impl Decoder<'_> {
         } else {
             None
         };
+        // The edge of an open symbol: byte 0x136 in percent of half the symbol size, `ff` for
+        // the usual thin edge (413 of 749 open corpus curves; the values seen are 10, 15, 20,
+        // 30, 40, 50, 60). `19228511__Fig3 bias_contact_...` Graph34 stores 40 for its 40 pt
+        // open triangles, and Origin draws their red outline about 9 pt wide (4 px of the
+        // side-by-side at 2.3 pt per px): 40 % of 20 pt, where 40 % of 40 pt would close them.
+        let symbol_edge = if symbol_hollow && shows_symbols && ch.len() > 0x136 {
+            match ch.u8(0x136)? {
+                0xFF => None,
+                p => Some(symbol_size * f64::from(p) / 200.0),
+            }
+        } else {
+            None
+        };
         let code = ch.u8(0x11)?;
         let lined = matches!(kind, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area);
         let connect = if !lined {
@@ -2354,6 +2514,7 @@ impl Decoder<'_> {
             connect,
             symbol_color,
             symbol_fill,
+            symbol_edge,
             points: Vec::new(),
             color_map: None,
         })
@@ -2976,17 +3137,21 @@ mod break_tests {
     }
 
     #[test]
-    fn point_styles_need_a_colour() {
+    fn point_styles_keep_colours_and_interior() {
         let mut b = vec![0u8; 0x10A];
         b[0x04] = 7;
+        b[0x0E] = 1;
         b[0x96..0x9A].copy_from_slice(&[0xF7, 0xFF, 0xFF, 0xFF]);
         b[0x106..0x10A].copy_from_slice(&[0xF7, 0xFF, 0xFF, 0xFF]);
-        assert!(super::point_style(&b).is_none());
+        let (_, p, shape) = super::point_style(&b).expect("a point");
+        assert_eq!((p.fill, p.color, p.hollow), (None, None, Some(false)));
+        assert_eq!(shape, Some(ordinate_model::Symbol::Square));
+        b[0x0F] = 1;
         b[0x96..0x9A].copy_from_slice(&[1, 2, 3, 1]);
-        let (curve, p) = super::point_style(&b).expect("a fill");
+        let (curve, p, _) = super::point_style(&b).expect("a fill");
         assert_eq!(
-            (curve, p.row, p.fill),
-            (0, 7, Some(ordinate_model::Rgba(1, 2, 3, 255)))
+            (curve, p.row, p.fill, p.hollow),
+            (0, 7, Some(ordinate_model::Rgba(1, 2, 3, 255)), Some(true))
         );
         assert!(super::point_style(&b[..0x20]).is_none());
     }

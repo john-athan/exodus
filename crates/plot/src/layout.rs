@@ -224,7 +224,7 @@ struct PlotData {
 }
 
 /// A legend sample: the plot, and the row of the point it shows when it shows one.
-type Sample<'a> = (&'a m::Plot, Option<usize>);
+type Sample<'a> = (std::borrow::Cow<'a, m::Plot>, Option<usize>);
 
 /// The colours a point of `plot` is drawn in when they differ from the plot's.
 fn point_style(plot: &m::Plot, row: usize) -> Option<&m::PointStyle> {
@@ -385,7 +385,10 @@ fn symbol_commands(
 fn push_symbols(items: &mut Vec<Item>, style: &m::PlotStyle, col: Color, centers: &[Point]) {
     let size = effective_symbol_size(style);
     let (shape_stroke, shape_fill) = if style.symbol_hollow {
-        (Some(stroke(col, 1.0)), style.symbol_fill.map(color))
+        (
+            Some(stroke(col, style.symbol_edge.unwrap_or(1.0))),
+            style.symbol_fill.map(color),
+        )
     } else {
         (None, Some(col))
     };
@@ -1137,66 +1140,72 @@ impl<'a> Ctx<'a> {
                 first_row: 0,
             });
         }
-        let name = |r: &m::ColumnRef| format!("[{}]{}!{}", r.book, r.sheet, r.column);
-        // A column of numbers with some text in it (a header line imported into row 1, notes
-        // below the data) plots its numbers; Origin treats the text cells as missing.
-        // An x column whose cells are text and empty ones (no number at all) names categories,
-        // as a text column does: `22937353__AchE_docking.opju` Graph33 plots its columns at
-        // Control, PiB and Donepezil, rows 1 to 3.
-        let x_names_only = plot.x.as_ref().is_some_and(|r| {
-            self.data.text_cells(r) > 0
-                && self
-                    .data
-                    .values(r)
-                    .is_some_and(|v| v.iter().all(|&x| m::is_missing(x) || !x.is_finite()))
-        });
-        for r in std::iter::once(&plot.y).chain(plot.x.as_ref().filter(|_| !x_names_only)) {
-            let n = self.data.text_cells(r);
-            if n > 0 {
-                self.warn(
-                    &context,
-                    format!("{} has {n} text cell(s), plotted as missing", name(r)),
-                );
-            }
-        }
-        let y = match self.data.values(&plot.y) {
-            Some(v) => v.into_owned(),
-            None if self.data.texts(&plot.y).is_some() => {
-                self.warn(
-                    &context,
-                    format!("y column {} holds only text; plot not drawn", name(&plot.y)),
-                );
-                return Ok(PlotData {
-                    swap,
-                    pts: Vec::new(),
-                    base: Vec::new(),
-                    first_row: 0,
-                });
-            }
-            None => return Err(wrap(PlotError::UnknownColumn(plot.y.clone()))),
-        };
-        let rows = || (1..=y.len()).map(|i| i as f64).collect::<Vec<f64>>();
-        let (x, n) = match &plot.x {
-            Some(_) if x_names_only => (rows(), y.len()),
-            Some(r) => match self.data.values(r) {
-                Some(v) => {
-                    let v = v.into_owned();
-                    let n = v.len().min(y.len());
-                    (v, n)
-                }
-                None if self.data.texts(r).is_some() => {
+        // A function plot draws the points the reader computed from its formula.
+        let (x, y, n) = if let Some(f) = &plot.function {
+            (f.x.clone(), f.y.clone(), f.x.len().min(f.y.len()))
+        } else {
+            let name = |r: &m::ColumnRef| format!("[{}]{}!{}", r.book, r.sheet, r.column);
+            // A column of numbers with some text in it (a header line imported into row 1, notes
+            // below the data) plots its numbers; Origin treats the text cells as missing.
+            // An x column whose cells are text and empty ones (no number at all) names categories,
+            // as a text column does: `22937353__AchE_docking.opju` Graph33 plots its columns at
+            // Control, PiB and Donepezil, rows 1 to 3.
+            let x_names_only = plot.x.as_ref().is_some_and(|r| {
+                self.data.text_cells(r) > 0
+                    && self
+                        .data
+                        .values(r)
+                        .is_some_and(|v| v.iter().all(|&x| m::is_missing(x) || !x.is_finite()))
+            });
+            for r in std::iter::once(&plot.y).chain(plot.x.as_ref().filter(|_| !x_names_only)) {
+                let n = self.data.text_cells(r);
+                if n > 0 {
                     self.warn(
                         &context,
-                        format!(
-                            "x column {} holds only text: plotted against row numbers",
-                            name(r)
-                        ),
+                        format!("{} has {n} text cell(s), plotted as missing", name(r)),
                     );
-                    (rows(), y.len())
                 }
-                None => return Err(wrap(PlotError::UnknownColumn(r.clone()))),
-            },
-            None => (rows(), y.len()),
+            }
+            let y = match self.data.values(&plot.y) {
+                Some(v) => v.into_owned(),
+                None if self.data.texts(&plot.y).is_some() => {
+                    self.warn(
+                        &context,
+                        format!("y column {} holds only text; plot not drawn", name(&plot.y)),
+                    );
+                    return Ok(PlotData {
+                        swap,
+                        pts: Vec::new(),
+                        base: Vec::new(),
+                        first_row: 0,
+                    });
+                }
+                None => return Err(wrap(PlotError::UnknownColumn(plot.y.clone()))),
+            };
+            let rows = || (1..=y.len()).map(|i| i as f64).collect::<Vec<f64>>();
+            let (x, n) = match &plot.x {
+                Some(_) if x_names_only => (rows(), y.len()),
+                Some(r) => match self.data.values(r) {
+                    Some(v) => {
+                        let v = v.into_owned();
+                        let n = v.len().min(y.len());
+                        (v, n)
+                    }
+                    None if self.data.texts(r).is_some() => {
+                        self.warn(
+                            &context,
+                            format!(
+                                "x column {} holds only text: plotted against row numbers",
+                                name(r)
+                            ),
+                        );
+                        (rows(), y.len())
+                    }
+                    None => return Err(wrap(PlotError::UnknownColumn(r.clone()))),
+                },
+                None => (rows(), y.len()),
+            };
+            (x, y, n)
         };
         let errs = |r: &Option<m::ColumnRef>| -> Result<Option<Vec<f64>>, PlotError> {
             r.as_ref().map(|r| self.fetch(r)).transpose()
@@ -1223,6 +1232,21 @@ impl<'a> Ctx<'a> {
         let (lo, hi) = plot
             .rows
             .map_or((0, n), |(b, e)| (b.min(n), e.min(n).max(b.min(n))));
+        // A plot range far past a column of one row: the data came from an imported file
+        // Origin did not keep in the project (`19470708__Figures 1-6.opju` Graph2 names rows 0
+        // to 16907 of `Book15`, "GA MS 205-1_0_B23_1.dat", whose columns hold one 0 each, and
+        // only the thumbnail shows the spectra).
+        if let Some((_, e)) = plot.rows
+            && n <= 1
+            && e > 1
+        {
+            self.warn(
+                &context,
+                format!(
+                    "the plot names rows up to {e} but its columns hold {n}: the values were not saved in the project; not drawn"
+                ),
+            );
+        }
         let mut pts = Vec::with_capacity(hi - lo);
         for i in lo..hi {
             let (mut px, mut py) = (clean(x[i]), clean(y[i]) + plot.y_offset);
@@ -1402,16 +1426,27 @@ impl<'a> Ctx<'a> {
                         // Points with a colour of their own are drawn after the plot's.
                         let (own, plain): (Vec<_>, Vec<_>) =
                             centers.into_iter().partition(|(r, _)| {
-                                point_style(plot, *r).is_some_and(|s| s.color.is_some())
+                                point_style(plot, *r)
+                                    .is_some_and(|s| s.color.is_some() || s.hollow.is_some())
                             });
                         let plain: Vec<Point> = plain.into_iter().map(|(_, c)| c).collect();
                         let own_colour = plot.style.symbol_color.unwrap_or(plot.style.color);
                         push_symbols(&mut self.items, &plot.style, color(own_colour), &plain);
                         for (r, c) in own {
-                            let col = point_style(plot, r)
-                                .and_then(|s| s.color)
-                                .unwrap_or(own_colour);
-                            push_symbols(&mut self.items, &plot.style, color(col), &[c]);
+                            let ps = point_style(plot, r);
+                            let col = ps.and_then(|s| s.color).unwrap_or(own_colour);
+                            match ps.and_then(|s| s.hollow) {
+                                Some(h) => {
+                                    let style = m::PlotStyle {
+                                        symbol_hollow: h,
+                                        ..plot.style.clone()
+                                    };
+                                    push_symbols(&mut self.items, &style, color(col), &[c]);
+                                }
+                                None => {
+                                    push_symbols(&mut self.items, &plot.style, color(col), &[c])
+                                }
+                            }
                         }
                     }
                 }
@@ -1644,7 +1679,12 @@ impl<'a> Ctx<'a> {
             .comments(&p.y)
             .map(first_line)
             .filter(|c| !c.is_empty());
-        let long = self.data.label(&p.y);
+        // A function plot is named by its formula: `17568142__Fig1.2.S1.S2.opju` FIG2 lists
+        // F33, F37 and F38 (`x`, `1.1*x`, `0.9*x`) as "y = x", "y = 1.1*x", "y = 0.9*x".
+        let long = match &p.function {
+            Some(f) => Some(format!("y = {}", f.formula)),
+            None => self.data.label(&p.y),
+        };
         let short = p.y.column.clone();
         Some(match option {
             "" => comments.or(long).unwrap_or(short),
@@ -1654,6 +1694,15 @@ impl<'a> Ctx<'a> {
             "@LU" => self.data.units(&p.y).unwrap_or_default(),
             "@C" => short,
             "@D" => p.name.clone(),
+            // A box chart's legend names its parts by Origin's own words: `17853876__Figure_4_
+            // IOP_origin_flie.opju` IOPgraph stores `%(1,@V"Box_R")` to `Box_O` and its
+            // thumbnail reads "25%~75%", "Range within 1.5IQR", "Median Line", "Mean",
+            // "Outliers" (the same five lines in `5004700__3._Figure_4BC.opj` Figure4C).
+            "@V\"Box_R\"" => "25%~75%".to_string(),
+            "@V\"Box_W\"" => "Range within 1.5IQR".to_string(),
+            "@V\"Box_MDL\"" => "Median Line".to_string(),
+            "@V\"Box_M\"" => "Mean".to_string(),
+            "@V\"Box_O\"" => "Outliers".to_string(),
             _ => return None,
         })
     }
@@ -1707,13 +1756,19 @@ impl<'a> Ctx<'a> {
                 .and_then(|(l, k)| l.plots.get(k));
             i += lead + close + 1;
             if lead == 3 {
-                match plot {
-                    Some(k) => {
-                        let row = option.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-                        samples.push((k, row));
+                match (plot, object_sample(&body)) {
+                    (_, Some(own)) => {
+                        samples.push((std::borrow::Cow::Owned(own), None));
                         out.push(SAMPLE_MARK);
                     }
-                    None => self.warn(context, format!("{whole} names no plot of the graph")),
+                    (Some(k), None) => {
+                        let row = option.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                        samples.push((std::borrow::Cow::Borrowed(k), row));
+                        out.push(SAMPLE_MARK);
+                    }
+                    (None, None) => {
+                        self.warn(context, format!("{whole} names no plot of the graph"))
+                    }
                 }
                 continue;
             }
@@ -1784,7 +1839,10 @@ impl<'a> Ctx<'a> {
         if l.text.trim().is_empty() {
             for p in &layer.plots {
                 let name = self.plot_label(p, "").unwrap_or_default();
-                entries.push(vec![(Some((p, None)), richtext::plain(&name, &style))]);
+                entries.push(vec![(
+                    Some((std::borrow::Cow::Borrowed(p), None)),
+                    richtext::plain(&name, &style),
+                )]);
             }
         } else {
             for raw in l.text.split('\n').filter(|l| !spacing_only(l)) {
@@ -1911,6 +1969,7 @@ impl<'a> Ctx<'a> {
                     sx += width + between;
                     continue;
                 };
+                let plot: &m::Plot = &plot;
                 let own = point.and_then(|r| point_style(plot, r));
                 let col = color(own.and_then(|s| s.color).unwrap_or(plot.style.color));
                 let fill = own.and_then(|s| s.fill).or(plot.style.fill);
@@ -2583,6 +2642,86 @@ fn tick(cmds: &mut Vec<PathCommand>, side: &Side, a: f64, dir: m::TickDir, len: 
 
 /// Stands for `\l(n)` in a legend line while its text is parsed (a private-use character).
 const SAMPLE_MARK: char = '\u{E000}';
+
+/// A legend sample Origin describes in place instead of naming a plot: `\l(O LineStyle:Dash,
+/// Style:L, LineColor:19)` or `\l(O Shape:Circle, Interior:Solid, Style:S, Fill:18,
+/// EdgeColor:2, Size:12.0, EdgeWidth:30.0)` (39 in the corpus). `Style` is `L` (line), `S`
+/// (symbol) or `LS`; colours are Origin's indices counted from 1, like `\c<n>`, or `#RRGGBB`.
+/// `18667820__HBC-Naph-Anth_repository.opju` Graph5 `LineColor:1` is the black line of the
+/// thumbnail, `20729971__4-RA-AF correlation.opju` TS2jiti `EdgeColor:2` a red dot, and
+/// `20328786__DATASET SOLMAT.opju` Graph16 `#FDC1C1` a pink dashed line.
+fn object_sample(body: &str) -> Option<m::Plot> {
+    let rest = body.trim().strip_prefix("O ")?;
+    let mut style = m::PlotStyle::default();
+    let mut kind = None;
+    let mut hollow = false;
+    let colour = |v: &str| -> Option<m::Rgba> {
+        if let Some(hex) = v.strip_prefix('#') {
+            let n = u32::from_str_radix(hex, 16)
+                .ok()
+                .filter(|_| hex.len() == 6)?;
+            let [_, r, g, b] = n.to_be_bytes();
+            Some(m::Rgba(r, g, b, 255))
+        } else {
+            let i = v.parse::<u8>().ok()?.checked_sub(1)?;
+            m::indexed_color(i)
+        }
+    };
+    let number = |v: &str, max: f64| v.parse::<f64>().ok().filter(|w| (0.0..=max).contains(w));
+    for part in rest.split(',') {
+        let (key, value) = part.split_once(':')?;
+        let value = value.trim();
+        match key.trim() {
+            "Style" => {
+                kind = Some(match value {
+                    "L" => m::PlotKind::Line,
+                    "S" => m::PlotKind::Scatter,
+                    "LS" | "SL" => m::PlotKind::LineSymbol,
+                    _ => return None,
+                })
+            }
+            "LineStyle" => {
+                style.dash = match value {
+                    "Solid" => vec![],
+                    "Dash" => vec![4.0, 2.0],
+                    "Dot" => vec![1.0, 2.0],
+                    "DashDot" => vec![4.0, 2.0, 1.0, 2.0],
+                    "ShortDash" => vec![2.0, 1.0],
+                    _ => vec![],
+                }
+            }
+            "LineColor" => style.color = colour(value)?,
+            "EdgeColor" => {
+                let c = colour(value)?;
+                style.color = c;
+                style.symbol_color = Some(c);
+            }
+            "LineWidth" => style.line_width = number(value, 50.0)?,
+            "Size" => style.symbol_size = number(value, 100.0)?,
+            "Interior" => hollow = value != "Solid",
+            "Shape" => {
+                style.symbol = match value {
+                    "Square" => m::Symbol::Square,
+                    "Circle" => m::Symbol::Circle,
+                    "Up" | "TriangleUp" => m::Symbol::TriangleUp,
+                    "Down" | "TriangleDown" => m::Symbol::TriangleDown,
+                    "Diamond" => m::Symbol::Diamond,
+                    _ => m::Symbol::Square,
+                }
+            }
+            _ => {}
+        }
+    }
+    style.symbol_hollow = hollow;
+    if kind == Some(m::PlotKind::Line) {
+        style.symbol = m::Symbol::None;
+    }
+    Some(m::Plot {
+        kind: kind?,
+        style,
+        ..m::Plot::default()
+    })
+}
 
 /// Appends `text` with the style of `run` to the last segment of a legend row.
 fn push_run(row: &mut [(Option<Sample>, Vec<TextRun>)], run: &TextRun, text: &str) {

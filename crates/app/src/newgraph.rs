@@ -430,6 +430,7 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
         fill: None,
         symbol_color: None,
         symbol_fill: None,
+        symbol_edge: None,
         points: Vec::new(),
         color_map: None,
     }
@@ -504,6 +505,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
             y_offset: 0.0,
             style: style(kind, i),
             rows: None,
+            function: None,
         });
     }
     let first = &plan.curves[0];

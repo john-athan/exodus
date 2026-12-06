@@ -359,11 +359,40 @@ pub fn parse_number(s: &str) -> Result<f64, String> {
     }
 }
 
+/// From or To as typed: on an axis labelled with dates also a date, `yyyy/m/d [hh:mm[:ss]]`
+/// (`dates.rs`), stored as Origin's day number.
+fn parse_bound(axis: &Axis, text: &str) -> Result<f64, String> {
+    if crate::dates::is_date_axis(axis)
+        && let Some(v) = crate::dates::parse(text)
+    {
+        return Ok(v);
+    }
+    parse_number(text).map_err(|e| {
+        if crate::dates::is_date_axis(axis) {
+            format!("{e}; a date is typed as 2023/9/1 or 2023/9/1 12:30")
+        } else {
+            e
+        }
+    })
+}
+
+/// From or To as a field shows it: a date on a date axis when the date gives the value back bit
+/// for bit, else the number.
+fn bound_text(axis: &Axis, v: f64) -> String {
+    if crate::dates::is_date_axis(axis)
+        && let Some(d) = crate::dates::format(v)
+        && crate::dates::parse(&d).map(f64::to_bits) == Some(v.to_bits())
+    {
+        return d;
+    }
+    number(v)
+}
+
 /// The text a field starts editing with.
 pub fn field_text(axis: &Axis, f: Field) -> String {
     match f {
-        Field::From => number(axis.from),
-        Field::To => number(axis.to),
+        Field::From => bound_text(axis, axis.from),
+        Field::To => bound_text(axis, axis.to),
         Field::MajorStep => axis.major_step.map_or_else(|| "Auto".into(), number),
         Field::MinorTicks => axis.minor_count.to_string(),
         Field::Title => axis.title.clone(),
@@ -375,8 +404,8 @@ pub fn field_text(axis: &Axis, f: Field) -> String {
 pub fn with_field(axis: &Axis, f: Field, text: &str) -> Result<Axis, String> {
     let mut a = axis.clone();
     match f {
-        Field::From => a.from = parse_number(text)?,
-        Field::To => a.to = parse_number(text)?,
+        Field::From => a.from = parse_bound(axis, text)?,
+        Field::To => a.to = parse_bound(axis, text)?,
         Field::MajorStep => {
             let t = text.trim();
             a.major_step = if t.is_empty() || t.eq_ignore_ascii_case("auto") {
@@ -1007,5 +1036,29 @@ mod tests {
             ..axis(1.0, 99.0)
         };
         assert_eq!(drag_range(&prob, End::To, 0.5), None);
+    }
+
+    #[test]
+    fn a_date_axis_takes_dates_in_from_and_to() {
+        let mut axis = Axis {
+            from: 2_460_152.0,
+            to: 2_460_155.5,
+            ..Axis::default()
+        };
+        axis.format.notation = ordinate_model::Notation::DateYearMonthDay;
+        assert_eq!(field_text(&axis, Field::From), "2023/7/27");
+        assert_eq!(field_text(&axis, Field::To), "2023/7/30 12:00");
+        let a = with_field(&axis, Field::To, "2023/8/1 06:00").unwrap();
+        assert_eq!(a.to, 2_460_157.25);
+        // A number still goes in; text that is neither says how a date is typed.
+        assert_eq!(
+            with_field(&axis, Field::From, "2460150").unwrap().from,
+            2_460_150.0
+        );
+        let e = with_field(&axis, Field::From, "July").unwrap_err();
+        assert!(e.contains("2023/9/1"), "{e}");
+        // On a plain axis a date is not a number.
+        axis.format.notation = ordinate_model::Notation::Auto;
+        assert!(with_field(&axis, Field::From, "2023/7/27").is_err());
     }
 }

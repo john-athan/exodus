@@ -1135,8 +1135,9 @@ impl Viewer {
         if let Some(cap) = g.caption {
             let cy = cap.y + cap.height / 2.0;
             let mut x = cap.x + 14.0;
-            p.text(x, cy, &t.book, 13.0, true, th.text, HAlign::Left);
-            x += p.text_width(&t.book, 13.0, true) + 14.0;
+            let book = crate::view::shown_name(&self.project, t.book_id, &t.book);
+            p.text(x, cy, &book, 13.0, true, th.text, HAlign::Left);
+            x += p.text_width(&book, 13.0, true) + 14.0;
             let sub = format!("{} \u{b7} {}", t.sheet, plural(t.rows, "row", "rows"));
             p.text(x, cy, &sub, 13.0, false, th.muted, HAlign::Left);
             if n_picked > 0 {
@@ -1179,11 +1180,14 @@ impl Viewer {
             }
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
-                let (s, text) = table::shown(win, sheet, c, row);
+                let (s, text, computed) = self.shown_cell(key.book, win, sheet, c, row);
+                let cx = col_x(c);
+                if computed {
+                    crate::sheetview::draw_computed_mark(p, r(cx, y, g.col_w, layout::GRID_ROW));
+                }
                 if s.is_empty() {
                     continue;
                 }
-                let cx = col_x(c);
                 // By what the cell holds, not by how its text looks: text in the proportional
                 // face on the left, numbers in figures on the right.
                 if text {
@@ -1605,7 +1609,9 @@ impl Viewer {
         let name = self
             .row_of(book)
             .and_then(|r| self.window(r))
-            .map_or("", |w| w.name());
+            .map_or(String::new(), |w| {
+                crate::view::shown_name(&self.project, book, w.name())
+            });
         heading(p, x, y, "POINTS", &format!("{name} \u{b7} {sheet}"));
         p.text(
             x,
@@ -1745,11 +1751,10 @@ impl Viewer {
                         ),
                     );
                     for pl in l.plots.iter().take(8) {
+                        let book = self.ref_label(&pl.y);
                         let src = match &pl.x {
-                            Some(xr) => {
-                                format!("{} vs {} \u{b7} {}", pl.y.column, xr.column, pl.y.book)
-                            }
-                            None => format!("{} \u{b7} {}", pl.y.column, pl.y.book),
+                            Some(xr) => format!("{} vs {} \u{b7} {book}", pl.y.column, xr.column),
+                            None => format!("{} \u{b7} {book}", pl.y.column),
                         };
                         kv(p, x, y, w, plot_kind(pl.kind), &src);
                     }

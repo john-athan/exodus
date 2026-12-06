@@ -16,48 +16,49 @@ The window reads it when the project opens and writes it whenever what it record
 closing a project without changing anything never writes it. It is written to
 `<name>.ordinate-layout.tmp` and renamed, so a crash never leaves half a file.
 
-## Format, version 3
+## Format, version 4
 
 UTF-8 text, one statement per line. Leading spaces are ignored (they only show the nesting),
 as are empty lines and lines starting with `#`.
 
 ```
-ordinate-layout 3
+ordinate-layout 4
 active /Figures
-link-x Graph1
-link-x Graph2
+link-x 7 Graph1
+link-x 8 Graph2
 folder /
   focus 0
   pane 0
-    tab Book1
+    tab 1 Book1
 folder /Figures
   focus 2
   maximized 0
+  max-group 1
   row 0.37
     pane 0
-      tab Graph1
-      tab Book1
+      tab 7 Graph1
+      tab 1 Book1
     column 0.5
       pane 0
-        tab Graph2
+        tab 8 Graph2
       pane 1
-        tab Graph3
-        tab Notes
+        tab 9 Graph3
+        tab 10 Notes
 folder /Runs
   focus 1
   row-min 320
   column 0.5
     pane 0
-      tab Run1
+      tab 11 Run1
     pane 0
-      tab Run2
+      tab 12 Run2
 ```
 
 | Line | Meaning |
 |---|---|
-| `ordinate-layout <version>` | First line, always. This document describes version `3`. |
+| `ordinate-layout <version>` | First line, always. This document describes version `4`. |
 | `active <folder>` | The folder shown. Optional; absent means the folder the project opens in. |
-| `link-x <name>` | A graph whose X axis is linked with the others named this way. Any number. |
+| `link-x <id> <name>` | A graph whose X axis is linked with the others named this way. Any number. |
 | `folder <folder>` | Starts one folder's arrangement; any number (none too), each folder at most once. |
 | `focus <n>` | The folder's focused pane, counted in tree order from 0 (first `pane` line is 0). Optional, default 0. |
 | `maximized <n>` | The folder's pane shown alone, same counting. Optional; absent means none. |
@@ -65,9 +66,10 @@ folder /Runs
 | `row <ratio>` | Two children side by side; the first gets `ratio` of the width (0 < ratio < 1). |
 | `column <ratio>` | Two children stacked; the first gets `ratio` of the height. |
 | `pane <active>` | A pane; `active` is the index of its shown tab among the `tab` lines that follow. |
-| `tab <name>` | A window shown as a tab of the pane above it. It may belong to another folder. |
+| `tab <id> <name>` | A window shown as a tab of the pane above it, by window id and name. It may belong to another folder. |
+| `max-group <n> ...` | The panes split off the maximized one and shown with it, same counting. Optional. |
 
-`active` and `link-x` come first. Each `folder` line is followed by its `focus`, `maximized` and
+`active` and `link-x` come first. Each `folder` line is followed by its `focus`, `maximized`, `max-group` and
 `row-min` lines in any order, then its tree in prefix order: a `row` or `column` line is followed by its first child,
 then its second; each child is a `pane` (with its `tab` lines) or another split. Splits nest at
 most 64 deep.
@@ -82,7 +84,14 @@ change of those rules reaches it. Windows are named by their Origin short name (
 windows. In a name a backslash is written `\\`, a line feed `\n`, a carriage return `\r`; in a
 folder name also a slash is written `\/`. No other escape exists.
 
+A window is found by its id when the window of that id still has that name, else by its name
+(first in the folder, then anywhere). Origin lets two windows share a name, so before version 4
+a pane showing the second `Book1` came back showing the first (QA round three); and before
+`max-group` a graph split off a maximized pane was hidden after reopening.
+
 ## Older versions
+
+Version 3 is read as version 4 without ids and `max-group`: windows by name.
 
 Versions 1 and 2 were written while a folder's automatic arrangement merged overlapping windows
 into tabs (at most six panes), and saved every folder visited, rearranged or not. Read now, they
