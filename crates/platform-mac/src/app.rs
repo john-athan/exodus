@@ -3,6 +3,7 @@
 
 use ordinate_scene::{Point, Rect, Scene};
 use std::ops::Range;
+use std::path::PathBuf;
 
 /// A size in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,10 +231,16 @@ pub enum Action {
     ZoomOut,
     /// Close the open tab; with none open, the window.
     CloseTab,
+    /// Plot the selected worksheet columns.
+    Plot,
+    /// Save the document to its file.
+    Save,
+    /// Save the document to a file chosen in the save panel.
+    SaveAs,
 }
 
 impl Action {
-    pub const ALL: [Action; 11] = [
+    pub const ALL: [Action; 14] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -245,6 +252,9 @@ impl Action {
         Action::ZoomIn,
         Action::ZoomOut,
         Action::CloseTab,
+        Action::Plot,
+        Action::Save,
+        Action::SaveAs,
     ];
 }
 
@@ -281,6 +291,25 @@ impl Performed {
             ..Performed::NOTHING
         }
     }
+}
+
+/// What an application asks of its window besides a redraw. The window collects them with
+/// [`App::requests`] after every event, menu action and answer it passes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Close the window now: what it held is saved, or the person chose not to save it.
+    Close,
+    /// The close or quit that [`App::should_close`] held up is called off.
+    KeepOpen,
+    /// Ask where to save, in the native save panel, offering only files ending in
+    /// `extension`. The answer comes back through [`App::save_panel_done`].
+    SavePanel {
+        directory: Option<PathBuf>,
+        name: String,
+        extension: String,
+    },
+    /// The window's document is now the file at this path (after Save As).
+    Moved(PathBuf),
 }
 
 pub trait App {
@@ -332,5 +361,31 @@ pub trait App {
     /// after every [`App::frame`].
     fn layers(&mut self) -> Vec<Layer> {
         Vec::new()
+    }
+    /// Whether the document has changes its file does not hold: the close button shows its
+    /// dot. Asked after every event and menu action.
+    fn edited(&self) -> bool {
+        false
+    }
+    /// Whether closing now would lose something, so [`App::should_close`] would ask: unsaved
+    /// changes, a field being typed into, changes that last only for the session. Quitting
+    /// asks each window that answers true. Defaults to [`App::edited`].
+    fn needs_asking(&self) -> bool {
+        self.edited()
+    }
+    /// The window is about to close (its close button, Close Window, quitting). `true` lets it
+    /// close; `false` keeps it open while the application asks the person, and a later
+    /// [`Request::Close`] or [`Request::KeepOpen`] says how that ended.
+    fn should_close(&mut self) -> bool {
+        true
+    }
+    /// What the application asks of the window now; each request is handed over once.
+    fn requests(&mut self) -> Vec<Request> {
+        Vec::new()
+    }
+    /// The save panel asked for by [`Request::SavePanel`] closed: the file chosen, or `None`
+    /// when it was cancelled. `open` names the files the other windows show.
+    fn save_panel_done(&mut self, _path: Option<PathBuf>, _open: &[PathBuf]) -> Redraw {
+        Redraw::No
     }
 }

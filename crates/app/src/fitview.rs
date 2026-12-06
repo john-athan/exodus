@@ -298,6 +298,7 @@ impl Viewer {
                     changes: Vec::new(),
                     fit: Some(Box::new(swap)),
                     sheet: None,
+                    graph: None,
                 });
                 self.fits_changed();
                 self.flash = Some(label);
@@ -319,6 +320,7 @@ impl Viewer {
                 changes: Vec::new(),
                 fit: Some(Box::new(swap)),
                 sheet: None,
+                graph: None,
             });
             self.fits_changed();
             self.flash = Some(label);

@@ -68,6 +68,8 @@ pub struct Command {
     pub fit: Option<Box<crate::fitting::Swap>>,
     /// Cells and structure of one worksheet (`sheetedit.rs`).
     pub sheet: Option<Box<crate::sheetedit::SheetChange>>,
+    /// A graph added to a folder (`newgraph.rs`).
+    pub graph: Option<Box<crate::newgraph::GraphChange>>,
 }
 
 impl Command {
@@ -92,6 +94,8 @@ pub trait AxisStore: AxisRead {
     fn restore_fits(&mut self, _state: &crate::fitting::State) {}
     /// Carries out a worksheet change, or takes it back.
     fn apply_sheet(&mut self, _change: &crate::sheetedit::SheetChange, _forward: bool) {}
+    /// Adds a graph to the project, or takes it out again.
+    fn apply_graph(&mut self, _change: &crate::newgraph::GraphChange, _forward: bool) {}
 }
 
 /// Sets every axis of `cmd` to its `after` (or, undoing, its `before`) value.
@@ -116,13 +120,70 @@ pub fn apply(store: &mut dyn AxisStore, cmd: &Command, forward: bool) {
     if let Some(sheet) = &cmd.sheet {
         store.apply_sheet(sheet, forward);
     }
+    if let Some(graph) = &cmd.graph {
+        store.apply_graph(graph, forward);
+    }
 }
 
-/// The undo and redo stacks.
+/// A command on a stack, with the number it was recorded under (for the saved mark).
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    id: u64,
+    cmd: Command,
+}
+
+/// Where the file on disk is in the history: before the first command, at the state after
+/// command `id`, or no longer reachable by undo and redo (its redo dropped by a new command
+/// after sheet changes were undone past it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Saved {
+    #[default]
+    Start,
+    After(u64),
+    Lost,
+}
+
+/// The undo and redo stacks, and where the last save was in them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
-    undo: Vec<Command>,
-    redo: Vec<Command>,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    next: u64,
+    saved: Saved,
+    /// The sheets (book, sheet name) the file holds; `None`: every sheet counts as the file's.
+    file_sheets: Option<BTreeSet<(String, String)>>,
+}
+
+impl History {
+    /// Names the sheets the file holds: changes to any other (a fit's curve book) are not
+    /// written by Save and do not make the window edited.
+    pub fn set_file_sheets(&mut self, sheets: BTreeSet<(String, String)>) {
+        self.file_sheets = Some(sheets);
+    }
+
+    /// Whether a command changes what Save writes: cells, rows, columns and their labels of a
+    /// sheet the file holds.
+    fn saveable(&self, cmd: &Command) -> bool {
+        cmd.sheet.as_ref().is_some_and(|s| {
+            !s.ops.is_empty()
+                && self
+                    .file_sheets
+                    .as_ref()
+                    .is_none_or(|f| f.contains(&(s.book.clone(), s.sheet_name.clone())))
+        })
+    }
+
+    /// Whether a done (not undone) command matches `f`.
+    pub fn any_done(&self, f: impl Fn(&Command) -> bool) -> bool {
+        self.undo.iter().any(|e| f(&e.cmd))
+    }
+
+    /// Whether a done sheet change is one Save does not write (a sheet the file lacks).
+    pub fn has_unwritten_sheet_change(&self) -> bool {
+        self.undo.iter().any(|e| {
+            e.cmd.sheet.as_ref().is_some_and(|s| !s.ops.is_empty()) && !self.saveable(&e.cmd)
+        })
+    }
 }
 
 impl History {
@@ -136,35 +197,101 @@ impl History {
     pub fn record(&mut self, cmd: Command) {
         let fit_same = cmd.fit.as_ref().is_none_or(|s| s.before == s.after);
         let sheet_same = cmd.sheet.as_ref().is_none_or(|s| s.ops.is_empty());
-        if cmd.changes.iter().all(|c| c.before == c.after) && fit_same && sheet_same {
+        if cmd.changes.iter().all(|c| c.before == c.after)
+            && fit_same
+            && sheet_same
+            && cmd.graph.is_none()
+        {
             return;
         }
-        self.undo.push(cmd);
+        self.drop_redo();
+        self.next += 1;
+        self.undo.push(Entry { id: self.next, cmd });
+    }
+
+    /// Drops what could be redone. When the saved state is among it, the saved state can no
+    /// longer be reached; if only graph steps lie between, the sheets are as saved now.
+    fn drop_redo(&mut self) {
+        if let Saved::After(id) = self.saved
+            && let Some(k) = self.redo.iter().position(|e| e.id == id)
+        {
+            self.saved = if self.redo[k..].iter().any(|e| self.saveable(&e.cmd)) {
+                Saved::Lost
+            } else {
+                self.top()
+            };
+        }
         self.redo.clear();
+    }
+
+    fn top(&self) -> Saved {
+        self.undo
+            .last()
+            .map_or(Saved::Start, |e| Saved::After(e.id))
+    }
+
+    /// Whether the sheets differ from the file as last saved (or opened): a cell, row, column
+    /// or label step lies between the saved state and now, done or undone.
+    pub fn dirty(&self) -> bool {
+        let between: &[Entry] = match self.saved {
+            Saved::Lost => return true,
+            // Saved before the first step: every step done since lies between.
+            Saved::Start => &self.undo,
+            Saved::After(id) => {
+                if let Some(k) = self.undo.iter().position(|e| e.id == id) {
+                    &self.undo[k + 1..]
+                } else if let Some(k) = self.redo.iter().position(|e| e.id == id) {
+                    // Undone past the save: the saved step and every one after it.
+                    &self.redo[k..]
+                } else {
+                    return true;
+                }
+            }
+        };
+        between.iter().any(|e| self.saveable(&e.cmd))
+    }
+
+    /// The file now holds the sheets as they are: the state reached now is the saved one.
+    pub fn mark_saved(&mut self) {
+        self.saved = self.top();
     }
 
     /// Undoes the last command and returns it.
     pub fn undo(&mut self, store: &mut dyn AxisStore) -> Option<&Command> {
-        let cmd = self.undo.pop()?;
-        apply(store, &cmd, false);
-        self.redo.push(cmd);
-        self.redo.last()
+        let e = self.undo.pop()?;
+        apply(store, &e.cmd, false);
+        self.redo.push(e);
+        self.redo.last().map(|e| &e.cmd)
     }
 
     /// What Undo would undo now, for the menu ("X range of 2 linked graphs").
     pub fn undo_label(&self) -> Option<&str> {
-        self.undo.last().map(|c| c.label.as_str())
+        self.undo.last().map(|e| e.cmd.label.as_str())
     }
 
     pub fn redo_label(&self) -> Option<&str> {
-        self.redo.last().map(|c| c.label.as_str())
+        self.redo.last().map(|e| e.cmd.label.as_str())
+    }
+
+    /// Gives every tree row the commands name (graphs of axis changes, books of sheet
+    /// changes) its number after the tree changed: `map` takes the old number to the new.
+    pub fn renumber(&mut self, map: &mut dyn FnMut(usize) -> usize) {
+        for e in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            let c = &mut e.cmd;
+            for ch in &mut c.changes {
+                ch.axis.graph = map(ch.axis.graph);
+            }
+            if let Some(s) = &mut c.sheet {
+                s.book_row = map(s.book_row);
+            }
+        }
     }
 
     pub fn redo(&mut self, store: &mut dyn AxisStore) -> Option<&Command> {
-        let cmd = self.redo.pop()?;
-        apply(store, &cmd, true);
-        self.undo.push(cmd);
-        self.undo.last()
+        let e = self.redo.pop()?;
+        apply(store, &e.cmd, true);
+        self.undo.push(e);
+        self.undo.last().map(|e| &e.cmd)
     }
 }
 
@@ -329,6 +456,7 @@ pub fn command(
         changes,
         fit: None,
         sheet: None,
+        graph: None,
     };
     let n = cmd.graphs().len();
     if n > 1 {
@@ -362,6 +490,7 @@ pub fn command_xy(
             .collect(),
         fit: None,
         sheet: None,
+        graph: None,
     };
     let n = cmd.graphs().len();
     if n > 1 {
@@ -551,6 +680,130 @@ mod tests {
         let cmd = command(&s, x(1), after, &BTreeSet::new(), &name, "X range").unwrap();
         h.run(&mut s, cmd);
         assert!(h.redo(&mut s).is_none());
+    }
+
+    fn sheet_step(label: &str) -> Command {
+        use crate::sheetedit::{Meta, Op, SheetChange};
+        Command {
+            label: label.into(),
+            changes: Vec::new(),
+            fit: None,
+            sheet: Some(Box::new(SheetChange {
+                book_row: 0,
+                sheet: 0,
+                book: "Book1".into(),
+                sheet_name: "Sheet1".into(),
+                ops: vec![Op::Meta {
+                    col: 0,
+                    old: Meta::default(),
+                    new: Meta {
+                        units: label.into(),
+                        ..Meta::default()
+                    },
+                }],
+            })),
+            graph: None,
+        }
+    }
+
+    fn axis_step(s: &Map, to: &str) -> Command {
+        let after = with_field(&s.0[&x(1)], Field::To, to).unwrap();
+        command(s, x(1), after, &BTreeSet::new(), &name, "X range").unwrap()
+    }
+
+    #[test]
+    fn only_sheet_steps_make_the_document_dirty() {
+        let mut s = store();
+        let mut h = History::default();
+        assert!(!h.dirty());
+        // An axis is not written into the file: not dirty, but it is a change Save leaves.
+        let c = axis_step(&s, "20");
+        h.run(&mut s, c);
+        assert!(!h.dirty());
+        assert!(h.any_done(|c| !c.changes.is_empty()));
+        h.record(sheet_step("a"));
+        assert!(h.dirty());
+        h.undo(&mut s);
+        assert!(!h.dirty());
+        h.redo(&mut s);
+        assert!(h.dirty());
+    }
+
+    #[test]
+    fn dirty_follows_undo_and_redo_across_a_save() {
+        let mut s = store();
+        let mut h = History::default();
+        h.record(sheet_step("a"));
+        h.record(sheet_step("b"));
+        h.mark_saved();
+        assert!(!h.dirty());
+        // Undoing past the save is unsaved; redoing back to it is saved again.
+        h.undo(&mut s);
+        assert!(h.dirty());
+        h.redo(&mut s);
+        assert!(!h.dirty());
+        // A graph step after the save leaves the sheets as saved.
+        let c = axis_step(&s, "30");
+        h.run(&mut s, c);
+        assert!(!h.dirty());
+        h.record(sheet_step("c"));
+        assert!(h.dirty());
+        h.undo(&mut s);
+        assert!(!h.dirty());
+        // Undo the axis and b, then a new sheet step: the saved state cannot come back.
+        h.undo(&mut s);
+        h.undo(&mut s);
+        assert!(h.dirty());
+        h.record(sheet_step("d"));
+        assert!(h.dirty());
+        h.undo(&mut s);
+        assert!(
+            h.dirty(),
+            "after d is undone the sheets are as after a, not as saved"
+        );
+        h.mark_saved();
+        assert!(!h.dirty());
+    }
+
+    #[test]
+    fn a_change_to_a_sheet_the_file_lacks_is_not_saved_nor_cleared_by_a_save() {
+        let mut s = store();
+        let mut h = History::default();
+        h.set_file_sheets(BTreeSet::from([(
+            "Book1".to_string(),
+            "Sheet1".to_string(),
+        )]));
+        // A cell of a fit's curve book: Save does not write it, so it never counts as saved.
+        let mut fit = sheet_step("curve");
+        if let Some(c) = fit.sheet.as_mut() {
+            c.book = "FitCurve1".into();
+        }
+        h.record(fit);
+        assert!(!h.dirty());
+        assert!(h.has_unwritten_sheet_change());
+        h.mark_saved();
+        assert!(h.has_unwritten_sheet_change());
+        h.record(sheet_step("a"));
+        assert!(h.dirty());
+        h.undo(&mut s);
+        h.undo(&mut s);
+        assert!(!h.has_unwritten_sheet_change());
+    }
+
+    #[test]
+    fn a_new_step_after_undoing_only_graph_steps_keeps_the_save() {
+        let mut s = store();
+        let mut h = History::default();
+        h.record(sheet_step("a"));
+        let c = axis_step(&s, "30");
+        h.run(&mut s, c);
+        h.mark_saved();
+        // The axis step is undone and replaced: the sheets are still as saved.
+        h.undo(&mut s);
+        assert!(!h.dirty());
+        let c = axis_step(&s, "40");
+        h.run(&mut s, c);
+        assert!(!h.dirty());
     }
 
     #[test]

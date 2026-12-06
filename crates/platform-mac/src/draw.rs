@@ -4,7 +4,7 @@ use crate::Error;
 use crate::app::{Fonts, Frame, Layer, Size};
 use crate::ffi::{Bitmap, CgImage, Context};
 use crate::text::draw_text;
-use ordinate_scene::{Item, PathCommand, Point, Rect, Scene, Stroke};
+use ordinate_scene::{Color, Item, PathCommand, Point, Rect, Scene, Stroke};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -297,8 +297,7 @@ fn draw_item(
             }
             if let Some(stroke) = stroke {
                 apply_stroke(ctx, stroke);
-                build_path(ctx, commands);
-                ctx.stroke_path();
+                stroke_in_parts(ctx, commands, stroke);
             }
             ctx.restore();
         }
@@ -338,6 +337,10 @@ fn apply_stroke(ctx: &Context<'_>, s: &Stroke) {
 
 fn build_path(ctx: &Context<'_>, commands: &[PathCommand]) {
     ctx.begin_path();
+    add_commands(ctx, commands);
+}
+
+fn add_commands(ctx: &Context<'_>, commands: &[PathCommand]) {
     for c in commands {
         match *c {
             PathCommand::MoveTo(p) => ctx.move_to(p),
@@ -345,6 +348,94 @@ fn build_path(ctx: &Context<'_>, commands: &[PathCommand]) {
             PathCommand::CubicTo(a, b, p) => ctx.curve_to(a, b, p),
             PathCommand::Close => ctx.close_path(),
         }
+    }
+}
+
+/// A stroked path with more commands than this is drawn in parts.
+const STROKE_PARTS_ABOVE: usize = 1024;
+/// Most commands one stroke call gets when a long path is drawn in parts.
+const STROKE_PART: usize = 16;
+
+/// Strokes `commands` as one path when it has at most [`STROKE_PARTS_ABOVE`] commands, else in
+/// parts of at most [`STROKE_PART`]. CoreGraphics rasterises a stroke by intersecting the edges
+/// of its outline, and a dense line gives a huge number of crossings: 15779140
+/// Force-Deflection-Cyclic (13 lines of 30000 points) took 7 s as whole paths, 0.18 s in parts
+/// of 16. Short subpaths are grouped into parts; an open subpath of straight lines longer than
+/// a part is cut, each piece starting one segment back so the join at the cut is still drawn
+/// (that segment is drawn twice, which darkens its anti-aliased edge a little). Dashed lines
+/// are only grouped, never cut, so the dash pattern runs on as before. A translucent stroke is
+/// drawn inside one transparency layer, so where its parts overlap it is no darker than as one
+/// path.
+fn stroke_in_parts(ctx: &Context<'_>, commands: &[PathCommand], stroke: &Stroke) {
+    if commands.len() <= STROKE_PARTS_ABOVE {
+        build_path(ctx, commands);
+        ctx.stroke_path();
+        return;
+    }
+    let layered = stroke.color.a != 255;
+    if layered {
+        ctx.begin_layer(f64::from(stroke.color.a) / 255.0);
+        ctx.set_stroke(Color {
+            a: 255,
+            ..stroke.color
+        });
+    }
+    let cut = stroke.dash.is_empty();
+    let mut pending = 0_usize;
+    ctx.begin_path();
+    let flush = |pending: &mut usize| {
+        if *pending > 0 {
+            ctx.stroke_path();
+            ctx.begin_path();
+            *pending = 0;
+        }
+    };
+    let mut i = 0;
+    while i < commands.len() {
+        let end = commands[i + 1..]
+            .iter()
+            .position(|c| matches!(c, PathCommand::MoveTo(_)))
+            .map_or(commands.len(), |k| i + 1 + k);
+        let sub = &commands[i..end];
+        i = end;
+        if pending + sub.len() > STROKE_PART {
+            flush(&mut pending);
+        }
+        let lines_only = sub[1..].iter().all(|c| matches!(c, PathCommand::LineTo(_)));
+        let start = match sub[0] {
+            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some(p),
+            _ => None,
+        };
+        match start {
+            Some(start) if cut && lines_only && sub.len() > STROKE_PART => {
+                let pts: Vec<Point> = std::iter::once(start)
+                    .chain(sub[1..].iter().filter_map(|c| match c {
+                        PathCommand::LineTo(p) => Some(*p),
+                        _ => None,
+                    }))
+                    .collect();
+                let mut k = 0;
+                while k + 1 < pts.len() {
+                    let to = (k + STROKE_PART).min(pts.len() - 1);
+                    let from = k.saturating_sub(1);
+                    ctx.move_to(pts[from]);
+                    for p in &pts[from + 1..=to] {
+                        ctx.line_to(*p);
+                    }
+                    ctx.stroke_path();
+                    ctx.begin_path();
+                    k = to;
+                }
+            }
+            _ => {
+                add_commands(ctx, sub);
+                pending += sub.len();
+            }
+        }
+    }
+    flush(&mut pending);
+    if layered {
+        ctx.end_layer();
     }
 }
 

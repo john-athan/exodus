@@ -39,6 +39,8 @@ mod folderview;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod formula;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod graphstore;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod gridsel;
 #[cfg(target_os = "macos")]
 mod icon;
@@ -53,13 +55,21 @@ mod menus;
 #[allow(dead_code)]
 mod motion;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod newgraph;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod numfmt;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod paint;
 #[cfg(target_os = "macos")]
+mod plotstrip;
+#[cfg(target_os = "macos")]
 mod preview;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod rows;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod save;
+#[cfg(target_os = "macos")]
+mod saveview;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod selection;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

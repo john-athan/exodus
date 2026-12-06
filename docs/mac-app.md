@@ -1,6 +1,6 @@
 # ordinate as a Mac app
 
-Everything in the window is drawn through `scene`. Native are the menu bar, the open panel,
+Everything in the window is drawn through `scene`. Native are the menu bar, the open and save panels,
 the alert for a file that cannot be opened, and text input.
 
 ## Menus
@@ -13,11 +13,14 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 | Item | Key | Does |
 |---|---|---|
 | Open..., Open Recent | Cmd-O | Open panel for .opj and .opju; the system's recent list |
+| Save | Cmd-S | Writes the sheet changes into the file, or explains why nothing was written ([saving.md](saving.md), "In the app") |
+| Save As... | Shift-Cmd-S | Save panel for the file's own extension; the window then shows the new file, its layout and graphs files copied beside it |
 | Close Tab | Cmd-W | Closes the open tab; with none, the window (the title says so) |
 | Close Window | Shift-Cmd-W | Closes the window |
 | Undo, Redo | Cmd-Z, Shift-Cmd-Z | The history, titled with the step ("Undo X range of 2 linked graphs"); in a field, "Undo Typing" |
 | Cut, Copy, Paste, Select All | Cmd-X, C, V, A | The open field; else, in a worksheet, Copy puts the selected cells, rows or columns on the pasteboard as tab-separated values (numbers as the shortest text that reads back as the same double, no locale, missing values empty), Cut copies and clears them as one undoable step, Paste writes a tab-separated block at the selection as one undoable step (rules in [worksheet.md](worksheet.md)), and Select All takes every cell of the focused grid |
 | Show/Hide Inspector | Cmd-Opt-I | |
+| Plot > Plot Selected Columns... | Cmd-P | Opens the plot strip for the selected worksheet columns; the graph it makes is kept beside the project ([companion-graphs.md](companion-graphs.md)) |
 | Fit Page, Zoom In, Zoom Out | Cmd-0, Cmd-=, Cmd-- | The focused graph's page (plain `0` still fits too) |
 
 Cmd-W closed a tab before the menu bar existed, so it still does; the window has Shift-Cmd-W.
@@ -28,6 +31,14 @@ Each file is its own window. More open from File > Open, Open Recent, the Finder
 icon and a file dropped on a window; a file that is already open brings its window forward.
 From a shell, `ordinate a.opj b.opju` opens both; a file that cannot be read stops the process
 with its reason, as before. Started from the Finder with no file, the open panel asks for one.
+
+Closing a window or quitting with unsaved sheet changes asks first, in a sheet drawn over the
+window: Save (Return), Don't Save (Cmd-D), Cancel (Esc). Changes that last only for the session
+(axis ranges, fits) ask too, with Close and Cancel when there is nothing to save. Quitting asks
+each such window in turn (`App::needs_asking`); Cancel, or a window showing why a save failed,
+stops the quit, and so does a window list that cannot be read at that moment. The close button
+shows AppKit's dot and the title strip says "Edited" while the file lacks a sheet change
+(`App::edited`, `App::should_close`, `App::requests`).
 
 ## Text input
 
@@ -72,5 +83,5 @@ formula of a fitted typed model fits again as one undoable step.
 `tools/bundle.sh` builds release, draws the icon with `ordinate --icon` (an ordinate axis, a
 peak and its points), packs it with `iconutil`, writes `Info.plist` (bundle id
 `dev.kaleve.ordinate`; .opj and .opju as imported types `com.originlab.opj` and
-`com.originlab.opju`, role Viewer, since ordinate cannot save yet) and installs into
+`com.originlab.opju`, role Viewer: saving works, but its close, quit and save panel paths have not been checked in a live window yet) and installs into
 `~/Applications` through the fleet's `install-app.sh` from oss-kit.

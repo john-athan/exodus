@@ -378,6 +378,23 @@ fn a_crafted_column_decodes() {
     assert_eq!(c.data, Ok(ColumnData::Numeric(vec![0.0, 0.0])));
 }
 
+/// A `PrvwOPJU` field of 0 (build 195 files without a thumbnail table): the record stream runs
+/// to the end of the file, and the bytes stay as they were.
+#[test]
+fn a_zero_preview_field_reads_the_stream_to_the_end() {
+    let blob = good_blob();
+    let mut block = global_block();
+    block.extend(column_record(&blob, blob.len() as u64, 2));
+    let mut b = file_with_block(&block);
+    let at = b.windows(8).position(|w| w == b"PrvwOPJU").unwrap() + 8;
+    b[at..at + 8].fill(0);
+    let o = Opju::parse(&b).unwrap();
+    assert_eq!(o.columns().len(), 1);
+    assert_eq!(o.columns()[0].data, Ok(ColumnData::Numeric(vec![0.0, 0.0])));
+    assert!(o.rest().is_empty(), "the stream takes the rest of the file");
+    assert_eq!(o.to_bytes(), b);
+}
+
 #[test]
 fn announced_blob_length_beyond_the_block_is_not_a_record() {
     let blob = good_blob();
@@ -453,4 +470,30 @@ fn token_span_bounds() {
 #[test]
 fn an_opju_is_not_an_opj() {
     assert!(Opj::parse(&file_with_block(&global_block())).is_err());
+}
+
+/// One parse gives what `read_project` and `read_placements` give, for `.opj` and `.opju`.
+#[test]
+fn read_project_file_is_both_reads_in_one() {
+    let Some(dir) = corpus_dir() else { return };
+    let mut files = opju_files(&dir).into_iter().step_by(10).collect::<Vec<_>>();
+    files.push(dir.join("reader-tests/labplot__origin8_test_workbook.opj"));
+    for p in files.iter().filter(|p| p.is_file()) {
+        let b = std::fs::read(p).unwrap();
+        let (Ok(d), Ok(pl)) = (
+            ordinate_opj::read_project(&b),
+            ordinate_opj::read_placements(&b),
+        ) else {
+            assert!(ordinate_opj::read_project_file(&b).is_err());
+            continue;
+        };
+        let f = ordinate_opj::read_project_file(&b).unwrap();
+        assert_eq!(
+            format!("{:?}", f.decoded),
+            format!("{d:?}"),
+            "{}",
+            p.display()
+        );
+        assert_eq!(f.placements, pl, "{}", p.display());
+    }
 }

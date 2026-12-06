@@ -99,6 +99,9 @@ pub fn selector(action: Action) -> &'static str {
         Action::ZoomIn => "ordinateZoomIn:\0",
         Action::ZoomOut => "ordinateZoomOut:\0",
         Action::CloseTab => "ordinateCloseTab:\0",
+        Action::Plot => "ordinatePlot:\0",
+        Action::Save => "ordinateSave:\0",
+        Action::SaveAs => "ordinateSaveAs:\0",
     }
 }
 
@@ -128,6 +131,17 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
             items: vec![
                 Item::Open,
                 Item::Recent,
+                Item::Separator,
+                Item::App {
+                    title: "Save",
+                    action: Action::Save,
+                    key: cmd("s"),
+                },
+                Item::App {
+                    title: "Save As...",
+                    action: Action::SaveAs,
+                    key: cmd_shift("s"),
+                },
                 Item::Separator,
                 Item::App {
                     title: "Close Tab",
@@ -200,6 +214,15 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     key: cmd("-"),
                 },
             ],
+        },
+        Menu {
+            title: "Plot".into(),
+            role: Role::Plain,
+            items: vec![Item::App {
+                title: "Plot Selected Columns...",
+                action: Action::Plot,
+                key: cmd("p"),
+            }],
         },
         Menu {
             title: "Window".into(),

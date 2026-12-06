@@ -20,7 +20,8 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
    an edit touches: the dataset header, data record and value blob of a changed column, its
    column record and label, the sheet's layer header. Every other byte is copied, unknown records
    included. In a changed column, a cell the edit leaves as it was keeps its stored form (an empty
-   cell stays empty, a formula stays a formula).
+   cell stays empty, a formula stays a formula), but only when that form already is the cell
+   the edit sets (see "Empty cells and missing values").
 2. **No edit, no change.** A file opened and written without an edit is the same bytes: 262 of
    262 corpus files (124 `.opj`, 138 `.opju`).
 3. **Every offset and checksum is rewritten.** `.opju`: the `PrvwOPJU` table offset, every
@@ -46,6 +47,35 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 | Text the `.opj` code page (Windows-1252) or cell size cannot hold | it would come back changed |
 | Labels, designation and row edits on a column without a worksheet window | there is no column record; only its values exist |
 | More than 2^22 rows | the reader reads no more |
+| An edit whose book, sheet and column names match more than one place in the file (two workbooks of one name: 13 corpus files, `10715905__Fig2b.opju` has two `Book1`); the reason names the duplicate | the model tells windows apart only by name, so the writer could change the other one |
+
+## Empty cells and missing values
+
+Origin keeps two kinds of "no value" apart, and so does the writer. Both are in the corpus in
+both formats:
+
+| Layout | Empty cell | Missing value (`--`, the double `-1.23456789e-300`) |
+|---|---|---|
+| `.opj` text and numeric cell | an empty text `01 00 00 ...` (310 303 cells in 8 076 datasets) | `00 00 <missing value>` (1 010 006 cells) |
+| `.opju` items blob | an empty text item (16 120 185 cells in 58 681 datasets) | value code `65` (2 566 587 cells) |
+| numbers only (`.opj` doubles, `.opju` numbers blob) | none: the layout cannot hold one | the double |
+| texts only | an empty text | none: the layout cannot hold one |
+
+The model reads them as `Cell::Empty` (or an empty text) and `Cell::Number(MISSING)`. A column
+of numbers only (`ColumnData::Numeric`) has no empty cell, so there the missing value stands for
+both; a column of texts only (`ColumnData::Text`) has no missing value, so there the empty text
+stands for both.
+
+| Rule | Why |
+|---|---|
+| A new cell is stored as what the edit set: an empty cell as Origin's empty cell, the missing value as the missing value; only a layout that cannot hold one stores the other | the file then says what the window said |
+| A kept cell keeps its stored form only if that form is the cell the edit sets; a missing value never stays an empty cell, nor the reverse | QA found both (`20181598__I-V.opju` Book2 B row 101, `7393845__Fig.4b.opj` pre1h row 2) after rows moved |
+| Verification compares them strictly: in a mixed column an empty cell and the missing value are different cells, and any mismatch refuses the save | the read back is the proof, so it must not be more forgiving than the window |
+| Rows inserted into a text and numeric column are empty cells | that is what an inserted row is in Origin |
+
+Proof: `tests/write.rs` `empty_cells_and_missing_values_stay_apart` and
+`inserted_rows_are_empty_cells` on the two QA files (both fail on the writer before this rule),
+and proof b below, whose check compares cells by the same rule.
 
 ## The proofs
 
@@ -73,6 +103,10 @@ uses (an absolute offset or count not yet known) would still go unnoticed. A sca
 325 outside the known tables: 165 inside value blobs (data), the others in storage records,
 window tails and coded headers, not all of them explained.
 
+Proof b on 2026-12-06 (release build, 571 files, cells compared by the rule of "Empty cells and
+missing values"): 9 555 edits written and read back as edited, 3 837 refused with a reason, 0
+wrong; proof a 562 of 571 (9 not opened for editing). The table below is the run of 2026-12-05.
+
 Proof b by edit (release build, all 262 files, 2026-12-05):
 
 | Edit | Written | Refused |
@@ -93,3 +127,64 @@ Proof b by edit (release build, all 262 files, 2026-12-05):
 Most refusals: columns of books without a worksheet window (301), string-set columns (272),
 deleting a dataset that is not the file's last (332) or is plotted (87), text that a fixed
 `.opj` cell or Windows-1252 cannot hold (443), files with the search index (109).
+
+## In the app
+
+`crates/app/src/save.rs` (rules, pure) and `crates/app/src/saveview.rs` (window, sheets).
+
+**What is unsaved.** A sheet step in the undo history (cells, rows, columns, designation, long
+name, units, comments, Set Column Values) between the state last saved and now, done or undone.
+Undoing past a save makes the window edited again; redoing back clears it. A graphs companion file
+that could not be written also keeps the window edited until a later write succeeds. Axis ranges,
+titles, fits and cells of fit curve books are not written into the file: graphs made here stay in
+their companion file, changes to the file's own graphs and fits last for the session. Closing or
+quitting asks about those too (Close or Cancel when there is nothing Save could write), and a Save
+leaves them as they are.
+
+**Save (Cmd-S)** does not replay the history. It compares each worksheet with the same worksheet
+as the file holds it and turns the net difference into `ProjectEdit` calls:
+
+| Net change | Edit |
+|---|---|
+| One block of rows inserted into or deleted from every column that reaches it | `insert_rows`, `delete_rows` |
+| A column's cells differ (after the row block) | `set_values` with the whole column |
+| Designation; long name, units, comments | `set_designation`; `set_label` with only the changed parts |
+| Columns after all kept ones | `add_column`, then `set_label` |
+| A column gone | `delete_column`, last dataset first, retried while one more goes |
+| A column moved, or added before a kept one | refused: no edit for it |
+
+Cells compare bit for bit; an empty cell, an empty text and Origin's missing value all hold no
+value and compare equal (the writer itself keeps the empty cell and the missing value apart:
+see "Empty cells and missing values"). Books are matched by name and by which of that name
+they are: a file can hold a book of loose datasets and a worksheet of one name. The writer names
+a sheet by book and sheet name only, so a change to a sheet whose pair the file holds twice is
+refused (10715905__Fig2b.opju: a row deleted in the loose /Book1 reached /Folder1/Book1). Books
+made in ordinate (fit curves) are not part of the file.
+
+Before anything is written, the edited bytes are read back by a fresh reader and compared with
+the window sheet by sheet; a sheet that differs is refused like any other change.
+
+| Rule | Why |
+|---|---|
+| Any refused change: nothing is written, a sheet lists each change and its reason | a file half saved is a file silently changed |
+| A copy without the refused changes only on request, and it leaves out each sheet with a refusal whole | rows refused in one column but written in the next would shift against each other |
+| The copy never replaces the document's file; the window keeps its file and its changes | the copy is the person's choice, not the document |
+| The file on disk must still be the bytes read; otherwise nothing is written | another program's version is never overwritten |
+| Before the file is first overwritten, and only when no backup exists: `<file>.ordinate-backup`, written after the new bytes are verified; never replaced. To keep a newer state, delete the backup and the next save makes a new one | the backup is the file as it came, not ordinate's own earlier output |
+| A read-only file is not replaced | renaming over it would bypass its permissions; a replaced file keeps its permissions |
+| No net change: nothing is written, no backup | opening and saving never rewrites a file |
+| Save As writes the document's own extension (`x.opj` chosen for an `.opju` becomes `x.opj.opju`) | no conversion between formats |
+| Save As moves the window to the new file and writes its layout and graphs files there fresh (a stale graphs file of that name is removed; an unreadable one of the document is copied unchanged) | the companion files belong to the document |
+| Save As refuses a file another window shows | two windows would write one file |
+
+**Proofs.** `saveview.rs` `saving_corpus_copies_writes_every_edit_or_nothing` edits a copy of
+each corpus file as a person would (a cell, two rows inserted, long name and units, a new column
+with three cells), saves, reads the file back and compares it with the window; then undoes past
+the save, saves again and compares with the original. Release build, all 550 corpus files
+(2026-12-06): 377 saved and read back equal, then equal to the original after the undo; 147
+refused with nothing written and no backup; 26 without an editable sheet. Refusals: 58 labels in
+books without a worksheet window, 32 string-list columns, 29 labels in files with the search
+index, 9 new columns in old `.opj` sheets, 7 cell formulas, 6 sheets whose book and sheet name
+the file holds twice, 6 sheets the writer finds no columns for. On the 241 files of 2026-12-05,
+liborigin read all 81 saved `.opj` files, found the written long name in 81, and differs from our
+reader in exactly the columns it already differed in on the originals.

@@ -51,6 +51,7 @@ fn plot_kind(k: PlotKind) -> &'static str {
         PlotKind::Area => "Area",
         PlotKind::Box => "Box",
         PlotKind::StackedColumn => "Stacked column",
+        PlotKind::ColorMap => "Colour map",
     }
 }
 
@@ -117,6 +118,8 @@ impl Viewer {
         self.draw_fit_tooltip(&mut p);
         self.draw_stat_tooltip(&mut p);
         self.draw_context_menu(&mut p);
+        self.draw_plot_strip(&mut p);
+        self.draw_save_sheet(&mut p);
         // A tab or tree item being dragged with nowhere to land follows the pointer.
         if let Drag::Moving { src, at } = self.drag
             && self.drop_target(src, at).is_none()
@@ -212,6 +215,16 @@ impl Viewer {
                     None,
                 );
             }
+            // AppKit marks an edited document with a dot in the close button.
+            if self.edited() {
+                let dot = Color {
+                    r: 0x8C,
+                    g: 0x1A,
+                    b: 0x10,
+                    a: 255,
+                };
+                p.circle(Point { x: 20.0, y: cy }, 2.5, Some(dot), None);
+            }
         }
         let n = self.ws.panes.len();
         // The folder on show, unless it is the root (the project itself).
@@ -234,15 +247,13 @@ impl Viewer {
                 })
                 .unwrap_or(folder)
         };
-        p.runs(
-            a.x + a.width / 2.0,
-            cy,
-            vec![
-                sans(&self.file, 13.0, true, th.text),
-                sans(&sub, 13.0, false, th.muted),
-            ],
-            HAlign::Center,
-        );
+        // Unsaved sheet changes: "Edited" after the name, as AppKit titles an edited document.
+        let mut title = vec![sans(&self.file, 13.0, true, th.text)];
+        if self.edited() {
+            title.push(sans("  Edited", 13.0, false, th.muted));
+        }
+        title.push(sans(&sub, 13.0, false, th.muted));
+        p.runs(a.x + a.width / 2.0, cy, title, HAlign::Center);
         // Zoom of the focused figure, as the page is shown now.
         let zoom = self.focused_zoom();
         self.zoom_pill = None;
@@ -497,6 +508,8 @@ impl Viewer {
                 runs.push(p.fit_run(sans(&format!("  {label}"), 13.0, false, lc), max_w - nw));
             }
             p.runs(tx, cy, runs, HAlign::Left);
+            // A graph made here that the Origin file does not hold yet (`plotstrip.rs`).
+            self.tree_marker(p, rr, i, active);
             // A window open in a view other than the focused one gets a small mark.
             if !active && row.is_window && open.contains(&i) {
                 p.circle(
@@ -798,18 +811,8 @@ impl Viewer {
             }
         }
         // Selected points: rings.
-        let mut rings = Vec::new();
-        for q in &geom.points {
-            if self.sel.has_point(graph, q.layer, q.plot, q.row) {
-                // Around the symbol as drawn, whatever the zoom.
-                let size = graph.layers[q.layer].plots[q.plot].style.symbol_size;
-                let size = if size > 0.0 { size } else { 6.0 };
-                let rad = (size * pl.scale / 2.0 + 4.0).max(7.0);
-                rings.extend(paint::circle_path(pl.to_screen(q.at), rad));
-            }
-        }
         p.path(
-            rings,
+            selected_rings(&self.sel, graph, geom, pl, body),
             None,
             Some(stroke(with_alpha(th.accent, appear), 1.5)),
         );
@@ -1866,6 +1869,118 @@ fn corner_path(c: Rect, k: f64, left: bool) -> Vec<ordinate_scene::PathCommand> 
     }
 }
 
+/// What [`selected_rings`] last made, and from what: frames at rest ask again and again.
+struct RingCache {
+    sel: Selection,
+    /// Graph symbol sizes, points (a hash of them), placement and view.
+    key: (Vec<u64>, u64, [u64; 7]),
+    rings: Vec<PathCommand>,
+}
+
+thread_local! {
+    static RINGS: std::cell::RefCell<Option<RingCache>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Rings around the selected points of `geom` that can show in `view` (screen points). A ring
+/// is 7 pt or more across, so one whose centre falls in the same half-point cell as a ring
+/// already made, at the same radius, would look the same and is left out; rings wholly outside
+/// `view` are clipped away and left out too. A selection of 10^6 rows then gives at most one
+/// ring per half point of the pane, not 10^6 rings. The last answer is kept: a frame at rest
+/// checks that nothing changed (a hash of the points and a comparison of the selection) and
+/// reuses it instead of looking every point up in the selection again.
+fn selected_rings(
+    sel: &Selection,
+    graph: &ordinate_model::Graph,
+    geom: &crate::figure::FigureGeom,
+    pl: crate::figure::Placement,
+    view: Rect,
+) -> Vec<PathCommand> {
+    if !matches!(sel, Selection::Rows { .. } | Selection::Cells { .. }) {
+        return Vec::new();
+    }
+    let sizes: Vec<u64> = graph
+        .layers
+        .iter()
+        .flat_map(|l| l.plots.iter().map(|p| p.style.symbol_size.to_bits()))
+        .collect();
+    let mut h = std::hash::DefaultHasher::new();
+    for q in &geom.points {
+        use std::hash::Hash;
+        (q.layer, q.plot, q.row, q.at.x.to_bits(), q.at.y.to_bits()).hash(&mut h);
+    }
+    let placed = [
+        pl.scale,
+        pl.x,
+        pl.y,
+        view.x,
+        view.y,
+        view.width,
+        view.height,
+    ]
+    .map(f64::to_bits);
+    let key = (sizes, std::hash::Hasher::finish(&h), placed);
+    let hit = RINGS.with_borrow(|c| {
+        c.as_ref()
+            .filter(|c| c.key == key && c.sel == *sel)
+            .map(|c| c.rings.clone())
+    });
+    if let Some(rings) = hit {
+        return rings;
+    }
+    let rings = make_rings(sel, graph, geom, pl, view);
+    RINGS.set(Some(RingCache {
+        sel: sel.clone(),
+        key,
+        rings: rings.clone(),
+    }));
+    rings
+}
+
+fn make_rings(
+    sel: &Selection,
+    graph: &ordinate_model::Graph,
+    geom: &crate::figure::FigureGeom,
+    pl: crate::figure::Placement,
+    view: Rect,
+) -> Vec<PathCommand> {
+    const CELL: f64 = 0.5;
+    let mut rings = Vec::new();
+    // Cells already ringed, one bitmap per radius over `view` grown by that radius.
+    let mut seen: Vec<(f64, usize, Vec<u64>)> = Vec::new();
+    for q in &geom.points {
+        if !sel.has_point(graph, q.layer, q.plot, q.row) {
+            continue;
+        }
+        // Around the symbol as drawn, whatever the zoom.
+        let size = graph.layers[q.layer].plots[q.plot].style.symbol_size;
+        let size = if size > 0.0 { size } else { 6.0 };
+        let rad = (size * pl.scale / 2.0 + 4.0).max(7.0);
+        let c = pl.to_screen(q.at);
+        let (x, y) = (c.x - view.x + rad, c.y - view.y + rad);
+        let (w, h) = (view.width + 2.0 * rad, view.height + 2.0 * rad);
+        if !(x >= 0.0 && y >= 0.0 && x < w && y < h) {
+            continue;
+        }
+        let cols = (w / CELL).ceil() as usize;
+        let k = match seen.iter().position(|s| s.0 == rad) {
+            Some(k) => k,
+            None => {
+                let cells = cols * (h / CELL).ceil() as usize;
+                seen.push((rad, cols, vec![0; cells.div_ceil(64)]));
+                seen.len() - 1
+            }
+        };
+        let (_, cols, bits) = &mut seen[k];
+        let i = (y / CELL) as usize * *cols + (x / CELL) as usize;
+        let (word, bit) = (i / 64, 1_u64 << (i % 64));
+        if bits[word] & bit == 0 {
+            bits[word] |= bit;
+            rings.extend(paint::circle_path(c, rad));
+        }
+    }
+    rings
+}
+
 /// A path through `pts`.
 fn polyline(pts: impl Iterator<Item = Point>) -> Vec<PathCommand> {
     pts.enumerate()
@@ -1921,4 +2036,64 @@ pub(crate) fn kv(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, k: &str, v: &
     let vr = p.fit_run(sans(v, 12.0, false, th.text), w - kw);
     p.runs(x + kw, *y + 8.0, vec![vr], HAlign::Left);
     *y += 21.0;
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+    use crate::figure::{FigureGeom, Placement, PointGeom};
+
+    fn rows(rows: impl Iterator<Item = usize>) -> Selection {
+        Selection::Rows {
+            book: "Book1".into(),
+            sheet: "Sheet1".into(),
+            rows: rows.collect(),
+        }
+    }
+
+    fn rings(n: usize, sel: &Selection, spread: f64) -> usize {
+        let (_, graph) = crate::figure::tests::sample();
+        let geom = FigureGeom {
+            points: (0..n)
+                .map(|i| PointGeom {
+                    layer: 0,
+                    plot: 0,
+                    row: i,
+                    at: Point {
+                        x: 100.0 + spread * (i % 1000) as f64,
+                        y: 50.0 + spread * (i / 1000) as f64,
+                    },
+                })
+                .collect(),
+            ..FigureGeom::default()
+        };
+        let pl = Placement {
+            scale: 1.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let cmds = selected_rings(sel, &graph, &geom, pl, r(0.0, 0.0, 600.0, 400.0));
+        cmds.iter()
+            .filter(|c| matches!(c, PathCommand::MoveTo(_)))
+            .count()
+    }
+
+    #[test]
+    fn each_selected_point_gets_a_ring() {
+        // Points 1 pt apart: every selected one is ringed, the others are not.
+        assert_eq!(rings(300, &rows([3, 7, 250].into_iter()), 1.0), 3);
+        assert_eq!(rings(300, &rows(0..300), 1.0), 300);
+        assert_eq!(rings(300, &Selection::None, 1.0), 0);
+    }
+
+    #[test]
+    fn a_million_selected_points_give_no_more_rings_than_the_pane_has_room_for() {
+        // 10^6 points in a 100 x 100 pt square (0.1 pt apart): one ring per half-point cell,
+        // and none for points whose ring lies wholly outside the 600 x 400 pane.
+        let n = rings(1_000_000, &rows(0..1_000_000), 0.1);
+        assert!(n <= 201 * 201, "{n}");
+        assert!(n >= 199 * 199, "{n}");
+        // 10 pt apart in one row from x = 100: rings up to x = 607 (pane edge plus radius 7).
+        assert_eq!(rings(1_000, &rows(0..1_000), 10.0), 51);
+    }
 }

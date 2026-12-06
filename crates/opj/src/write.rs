@@ -102,13 +102,14 @@ fn designation_code(d: Designation) -> u8 {
     }
 }
 
-/// A cell as the model means it: a number, a text, or nothing. Origin's missing value, an
-/// empty text and an empty cell are all nothing.
+/// A cell as the model holds it: a number (Origin's missing value is one number among
+/// others), a text, or an empty cell (an empty text is an empty cell). The missing value and
+/// an empty cell are different cells: see [`same_cell`] for the one place they meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Canon<'a> {
     Value(u64),
     Text(&'a str),
-    Blank,
+    Empty,
 }
 
 fn data_len(d: &ColumnData) -> usize {
@@ -119,34 +120,51 @@ fn data_len(d: &ColumnData) -> usize {
     }
 }
 
-fn canon_num<'a>(x: f64) -> Canon<'a> {
-    if x.to_bits() == MISSING.to_bits() {
-        Canon::Blank
-    } else {
-        Canon::Value(x.to_bits())
-    }
-}
-
 fn canon_text(s: &str) -> Canon<'_> {
     if s.is_empty() {
-        Canon::Blank
+        Canon::Empty
     } else {
         Canon::Text(s)
     }
 }
 
 fn canon(d: &ColumnData, i: usize) -> Canon<'_> {
-    let num = canon_num;
-    let text = canon_text;
     match d {
-        ColumnData::Numeric(v) => num(v[i]),
-        ColumnData::Text(v) => text(&v[i]),
+        ColumnData::Numeric(v) => Canon::Value(v[i].to_bits()),
+        ColumnData::Text(v) => canon_text(&v[i]),
         ColumnData::Mixed(v) => match &v[i] {
-            Cell::Number(x) => num(*x),
-            Cell::Text(s) => text(s),
-            Cell::Empty => Canon::Blank,
+            Cell::Number(x) => Canon::Value(x.to_bits()),
+            Cell::Text(s) => canon_text(s),
+            Cell::Empty => Canon::Empty,
         },
     }
+}
+
+/// An empty cell or the missing value.
+fn blank(c: Canon<'_>) -> bool {
+    c == Canon::Empty || c == Canon::Value(MISSING.to_bits())
+}
+
+/// Whether row `i` of `a` and of `b` is the same cell. Strict, with one exception: a column
+/// that holds only numbers ([`ColumnData::Numeric`]) has no empty cell, its missing value
+/// stands for both, and a column of only texts ([`ColumnData::Text`]) has no missing value, its
+/// empty text stands for both; there an empty cell and the missing value are the same. In a
+/// mixed column, and between two mixed columns, they never are (`docs/saving.md`).
+fn same_cell(a: &ColumnData, b: &ColumnData, i: usize) -> bool {
+    let (x, y) = (canon(a, i), canon(b, i));
+    let pure = |d: &ColumnData| !matches!(d, ColumnData::Mixed(_));
+    x == y || (pure(a) || pure(b)) && blank(x) && blank(y)
+}
+
+/// Whether a stored cell already is cell `i` of `data` (as [`same_cell`] compares).
+fn holds(stored: &Stored, data: &ColumnData, i: usize) -> bool {
+    let want = canon(data, i);
+    let have = match stored {
+        Stored::Num(x) => Canon::Value(x.to_bits()),
+        Stored::Text(s) => canon_text(s),
+        Stored::Empty => Canon::Empty,
+    };
+    have == want || !matches!(data, ColumnData::Mixed(_)) && blank(have) && blank(want)
 }
 
 /// The cell to store for a value the edit sets: the missing value of a number stays that
@@ -170,9 +188,9 @@ fn is_formula(c: &Stored) -> bool {
     matches!(c, Stored::Text(s) if s.starts_with('=') || s.starts_with("cell://"))
 }
 
-/// Two columns hold the same cells (see [`Canon`]).
+/// Two columns hold the same cells (see [`same_cell`]).
 fn same_cells(a: &ColumnData, b: &ColumnData) -> bool {
-    data_len(a) == data_len(b) && (0..data_len(a)).all(|i| canon(a, i) == canon(b, i))
+    data_len(a) == data_len(b) && (0..data_len(a)).all(|i| same_cell(a, b, i))
 }
 
 /// One cell of a column being edited: kept from the column as read, or set by the edit.
@@ -275,9 +293,10 @@ struct LayerEdit {
 /// The absolute offsets after the `.opju` project tree.
 #[derive(Clone, Debug)]
 struct Tail {
-    /// File offset of the `PrvwOPJU` field and its value (the thumbnail table's offset).
+    /// File offset of the `PrvwOPJU` field and its value (the thumbnail table's offset);
+    /// `None` where the field is 0: the file has no table (no thumbnails), and the field stays 0.
     field: usize,
-    table: usize,
+    table: Option<usize>,
     /// File offset of each table entry's offset field, and the entry `(offset, length)`.
     entries: Vec<(usize, u64, u64)>,
     /// File offset of the end trailer's offset field and its value, when the file ends with
@@ -296,6 +315,15 @@ fn read_tail(b: &[u8], tag: usize) -> Result<Tail> {
             .try_into()
             .expect("8 bytes"),
     );
+    if table == 0 {
+        // No thumbnail table: nothing after the tree points into the file but the end trailer.
+        return Ok(Tail {
+            field,
+            table: None,
+            entries: Vec::new(),
+            index: end_trailer(b, &bad)?,
+        });
+    }
     let table = usize::try_from(table)
         .ok()
         .filter(|&t| t.checked_add(16).is_some_and(|e| e <= b.len()))
@@ -323,26 +351,29 @@ fn read_tail(b: &[u8], tag: usize) -> Result<Tail> {
         }
         entries.push((at, off, len));
     }
-    let index = if b.len() >= 24 && b[b.len() - 24..b.len() - 16] == INDEX_MAGIC {
-        let at = b.len() - 16;
-        let off = u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"));
-        let len = u64::from_le_bytes(b[at + 8..].try_into().expect("8 bytes"));
-        if off.checked_add(len) != Some(b.len() as u64) || off > b.len() as u64 {
-            return Err(bad(format!(
-                "end trailer names {off} + {len}, the file has {}",
-                b.len()
-            )));
-        }
-        Some((at, off))
-    } else {
-        None
-    };
     Ok(Tail {
         field,
-        table,
+        table: Some(table),
         entries,
-        index,
+        index: end_trailer(b, &bad)?,
     })
+}
+
+/// The end trailer of a file with the search index section: the offset field and its value.
+fn end_trailer(b: &[u8], bad: &dyn Fn(String) -> Error) -> Result<Option<(usize, u64)>> {
+    if b.len() < 24 || b[b.len() - 24..b.len() - 16] != INDEX_MAGIC {
+        return Ok(None);
+    }
+    let at = b.len() - 16;
+    let off = u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"));
+    let len = u64::from_le_bytes(b[at + 8..].try_into().expect("8 bytes"));
+    if off.checked_add(len) != Some(b.len() as u64) || off > b.len() as u64 {
+        return Err(bad(format!(
+            "end trailer names {off} + {len}, the file has {}",
+            b.len()
+        )));
+    }
+    Ok(Some((at, off)))
 }
 
 /// A PNG of `len` bytes starts at `off` and ends with its `IEND` chunk.
@@ -415,6 +446,30 @@ fn column_mut<'a>(p: &'a mut Project, c: &ColumnRef) -> Result<&'a mut Column> {
     find_sheet_mut(&mut p.root, c)
         .and_then(|s| s.columns.iter_mut().find(|x| x.name == c.column))
         .ok_or_else(|| refuse(format!("no column {c:?} in the project")))
+}
+
+/// How many sheets of `f` are named `sheet` in a workbook named `book` (in any case, as the
+/// file's windows are matched by name) and hold column `column` when one is given.
+fn sheets_named(f: &Folder, book: &str, sheet: &str, column: Option<&str>) -> usize {
+    let mut n = 0;
+    for w in &f.windows {
+        if let Window::Workbook(b) = w
+            && b.name.to_lowercase() == book.to_lowercase()
+        {
+            n += b
+                .sheets
+                .iter()
+                .filter(|s| {
+                    s.name == sheet && column.is_none_or(|c| s.columns.iter().any(|x| x.name == c))
+                })
+                .count();
+        }
+    }
+    n + f
+        .folders
+        .iter()
+        .map(|s| sheets_named(s, book, sheet, column))
+        .sum::<usize>()
 }
 
 /// Whether bytes are `.opju` (see `lib.rs`).
@@ -592,7 +647,26 @@ impl ProjectEdit {
         &self.before
     }
 
+    /// Refuses an edit addressed by names that more than one place of the file answers to: a
+    /// project may hold two workbooks of one name (13 corpus files, `10715905__Fig2b.opju` has
+    /// two `Book1`), and until the model tells windows apart by more than their names the
+    /// writer cannot know which one is meant.
+    fn unambiguous(&self, book: &str, sheet: &str, column: Option<&str>) -> Result<()> {
+        let n = sheets_named(&self.before.project.root, book, sheet, column);
+        if n < 2 {
+            return Ok(());
+        }
+        let what = match column {
+            Some(c) => format!("column {c:?} of sheet {sheet:?}"),
+            None => format!("sheet {sheet:?}"),
+        };
+        Err(refuse(format!(
+            "the file has {n} workbooks named {book:?} with a {what}; which one is meant cannot be told from the names, so the edit is not written"
+        )))
+    }
+
     fn col(&self, c: &ColumnRef) -> Result<usize> {
+        self.unambiguous(&c.book, &c.sheet, Some(&c.column))?;
         let i = *self.by_ref.get(c).ok_or_else(|| {
             refuse(format!(
                 "no worksheet column {:?} in sheet {:?} of workbook {:?}",
@@ -772,8 +846,10 @@ impl ProjectEdit {
         let mut out = Vec::with_capacity(n);
         for k in 0..n {
             let old = slots.get(k).filter(|_| k < cur_n);
+            // A cell keeps its stored form only when that form already is the cell the edit
+            // sets: a missing value never stays an empty cell, nor the reverse.
             if let Some(o) = old
-                && canon(&cur, k) == canon(data, k)
+                && holds(&resolve(o), data, k)
             {
                 out.push(o.clone());
                 continue;
@@ -826,8 +902,12 @@ impl ProjectEdit {
         // The model: kept cells keep the value they had, set cells the value given.
         let mut cells: Vec<Cell> = Vec::with_capacity(n);
         for k in 0..n {
-            let kept = k < cur_n && canon(&cur, k) == canon(data, k);
-            let src = if kept { &cur } else { data };
+            let kept = k < cur_n && same_cell(&cur, data, k);
+            let src = if kept && !matches!(data, ColumnData::Mixed(_)) {
+                &cur
+            } else {
+                data
+            };
             cells.push(match src {
                 ColumnData::Numeric(v) => Cell::Number(v[k]),
                 ColumnData::Text(v) if v[k].is_empty() => Cell::Empty,
@@ -1011,6 +1091,7 @@ impl ProjectEdit {
         remove: usize,
         insert: usize,
     ) -> Result<()> {
+        self.unambiguous(book, sheet, None)?;
         let idx = self.sheet_cols(book, sheet);
         if idx.is_empty() {
             return Err(refuse(format!(
@@ -1097,6 +1178,7 @@ impl ProjectEdit {
     /// Sets the number of rows of every column of a sheet: longer columns are cut, shorter
     /// ones get empty cells. The sheet's row count becomes `rows`.
     pub fn set_rows(&mut self, book: &str, sheet: &str, rows: usize) -> Result<()> {
+        self.unambiguous(book, sheet, None)?;
         let idx = self.sheet_cols(book, sheet);
         for i in idx {
             let cref = self.cols[i].cref.clone();
@@ -1163,6 +1245,7 @@ impl ProjectEdit {
         data: &ColumnData,
     ) -> Result<ColumnRef> {
         self.check_text_allowed("a new column")?;
+        self.unambiguous(book, sheet, None)?;
         if name.is_empty()
             || name.len() > CURVE_NAME_LEN - 1
             || !name.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -1484,9 +1567,9 @@ impl ProjectEdit {
                             let b = cp.encode(t).unwrap_or_default();
                             cell[2..2 + b.len()].copy_from_slice(&b);
                         }
-                        (Kind::TextNumeric(_), Stored::Empty) => {
-                            cell[2..10].copy_from_slice(&MISSING.to_le_bytes())
-                        }
+                        // Origin's empty cell here is an empty text (`01 00 00 ...`, 310 303
+                        // cells of the corpus); `00 00 <missing value>` is the missing value.
+                        (Kind::TextNumeric(_), Stored::Empty) => cell[0] = 1,
                         (_, Stored::Text(t)) => {
                             let b = cp.encode(t).unwrap_or_default();
                             cell[..b.len()].copy_from_slice(&b);
@@ -1704,7 +1787,9 @@ impl ProjectEdit {
                 .copy_from_slice(&v.to_le_bytes());
             Ok(())
         };
-        put(tail.field, map(tail.table as u64)?)?;
+        if let Some(table) = tail.table {
+            put(tail.field, map(table as u64)?)?;
+        }
         for &(at, off, _) in &tail.entries {
             put(at, map(off)?)?;
         }
@@ -1777,8 +1862,8 @@ impl ProjectEdit {
             }
         }
         // From the end of the tree or the table, whichever comes first, to the file end.
-        let old_end = o.tree().end.min(tail.table);
-        let new_end = n.tree().end.min(t2.table);
+        let old_end = tail.table.map_or(o.tree().end, |t| o.tree().end.min(t));
+        let new_end = t2.table.map_or(n.tree().end, |t| n.tree().end.min(t));
         let mut a = self.bytes[old_end..].to_vec();
         let mut b = out[new_end..].to_vec();
         let zero = |v: &mut Vec<u8>, at: usize| {
@@ -1801,10 +1886,20 @@ impl ProjectEdit {
         }
         let head_a = &self.bytes[..tail.field];
         let head_b = &out[..t2.field];
-        if head_a != head_b || t2.table - new_end != tail.table - old_end {
+        let gap = |t: Option<usize>, end: usize| t.map(|t| t - end);
+        if head_a != head_b || gap(t2.table, new_end) != gap(tail.table, old_end) {
             return Err(refuse("the file head changed"));
         }
         Ok(())
+    }
+
+    /// Whether a warning's subject is an edited book or one of its datasets (`Book1_G`): its
+    /// warnings may change with the edit (a deleted column's go with it).
+    fn of_edited_book(&self, subject: &str) -> bool {
+        self.edited_books.contains(subject)
+            || subject
+                .rsplit_once('_')
+                .is_some_and(|(b, _)| self.edited_books.contains(b))
     }
 
     fn verify_model(&self, out: &[u8]) -> Result<()> {
@@ -1843,6 +1938,19 @@ impl ProjectEdit {
         }
         blank_columns(&mut want.root);
         blank_columns(&mut have.root);
+        // Matrix values are compared by their bits, not through their text below: printing
+        // millions of doubles took seconds (`22207821__origin_fields.opju`).
+        let (mut ma, mut mb) = (Vec::new(), Vec::new());
+        take_matrix_values(&mut want.root, &mut ma);
+        take_matrix_values(&mut have.root, &mut mb);
+        let bits = |v: &[Vec<f64>]| -> Vec<Vec<u64>> {
+            v.iter()
+                .map(|m| m.iter().map(|x| x.to_bits()).collect())
+                .collect()
+        };
+        if bits(&ma) != bits(&mb) {
+            return Err(refuse("read back: the matrix values differ"));
+        }
         let (a, b) = (format!("{want:#?}"), format!("{have:#?}"));
         if a != b {
             let line = a
@@ -1861,13 +1969,13 @@ impl ProjectEdit {
             .before
             .warnings
             .iter()
-            .filter(|w| !self.edited_books.contains(&w.subject))
+            .filter(|w| !self.of_edited_book(&w.subject))
             .map(key)
             .collect();
         let mut b: Vec<_> = got
             .warnings
             .iter()
-            .filter(|w| !self.edited_books.contains(&w.subject))
+            .filter(|w| !self.of_edited_book(&w.subject))
             .map(key)
             .collect();
         a.sort();
@@ -1949,11 +2057,14 @@ fn cells_of(d: &ColumnData) -> Vec<Cell> {
     }
 }
 
-/// Model cells as the narrowest column type that holds them.
+/// Model cells as the narrowest column type that holds them without losing a cell: numbers
+/// only when there is no text and no empty cell (a numeric column has no empty cell), texts
+/// only when there is no number (an empty text is an empty cell).
 fn normalize(cells: Vec<Cell>) -> ColumnData {
     let texts = cells.iter().any(|c| matches!(c, Cell::Text(_)));
     let numbers = cells.iter().any(|c| matches!(c, Cell::Number(_)));
-    if !texts {
+    let empties = cells.iter().any(|c| matches!(c, Cell::Empty));
+    if !texts && !empties {
         ColumnData::Numeric(
             cells
                 .into_iter()
@@ -1963,7 +2074,7 @@ fn normalize(cells: Vec<Cell>) -> ColumnData {
                 })
                 .collect(),
         )
-    } else if !numbers {
+    } else if texts && !numbers {
         ColumnData::Text(
             cells
                 .into_iter()
@@ -1975,6 +2086,20 @@ fn normalize(cells: Vec<Cell>) -> ColumnData {
         )
     } else {
         ColumnData::Mixed(cells)
+    }
+}
+
+/// Moves the values of every matrix sheet out of the project, in order.
+fn take_matrix_values(f: &mut Folder, out: &mut Vec<Vec<f64>>) {
+    for w in &mut f.windows {
+        if let Window::Matrix(m) = w {
+            for s in &mut m.sheets {
+                out.push(std::mem::take(&mut s.values));
+            }
+        }
+    }
+    for s in &mut f.folders {
+        take_matrix_values(s, out);
     }
 }
 
@@ -2005,15 +2130,12 @@ fn compare_columns(want: &Folder, have: &Folder, out: &mut Vec<(ColumnRef, Vec<u
                     continue;
                 }
                 let n = data_len(&ca.data).max(data_len(&cb.data));
-                fn at(d: &ColumnData, i: usize) -> Canon<'_> {
-                    if i < data_len(d) {
-                        canon(d, i)
-                    } else {
-                        Canon::Blank
-                    }
-                }
                 let rows = (0..n)
-                    .filter(|&i| at(&ca.data, i) != at(&cb.data, i))
+                    .filter(|&i| {
+                        i >= data_len(&ca.data)
+                            || i >= data_len(&cb.data)
+                            || !same_cell(&ca.data, &cb.data, i)
+                    })
                     .collect();
                 out.push((
                     ColumnRef {
@@ -2284,7 +2406,7 @@ mod tests {
     fn the_thumbnail_table_is_read() {
         let b = tail_file(1, 24);
         let t = read_tail(&b, 0).unwrap();
-        assert_eq!(t.entries, vec![(t.table + 16, 16, 24)]);
+        assert_eq!(t.entries, vec![(t.table.unwrap() + 16, 16, 24)]);
         assert!(t.index.is_none());
     }
 
@@ -2317,6 +2439,25 @@ mod tests {
         let n = b.len();
         b[n - 8..].copy_from_slice(&u64::MAX.to_le_bytes());
         assert!(read_tail(&b, 0).is_err());
+    }
+
+    #[test]
+    fn an_empty_cell_and_the_missing_value_differ_in_a_mixed_column() {
+        let m = |c: Cell| ColumnData::Mixed(vec![Cell::Text("t".into()), c]);
+        let (miss, empty) = (m(Cell::Number(MISSING)), m(Cell::Empty));
+        assert!(!same_cell(&miss, &empty, 1));
+        assert!(!same_cell(&empty, &miss, 1));
+        assert!(same_cell(&empty, &m(Cell::Text(String::new())), 1));
+        // a column of numbers only has no empty cell, one of texts only no missing value
+        let num = ColumnData::Numeric(vec![0.0, MISSING]);
+        let txt = ColumnData::Text(vec!["t".into(), String::new()]);
+        assert!(same_cell(&num, &empty, 1) && same_cell(&txt, &miss, 1));
+        assert!(!same_cell(&num, &m(Cell::Number(0.0)), 1));
+        // a stored empty cell is not the missing value a mixed column asks for
+        assert!(!holds(&Stored::Empty, &miss, 1));
+        assert!(!holds(&Stored::Num(MISSING), &empty, 1));
+        assert!(holds(&Stored::Empty, &num, 1));
+        assert!(holds(&Stored::Num(MISSING), &miss, 1));
     }
 
     #[test]

@@ -1,0 +1,1217 @@
+//! Saving worksheet edits into the Origin file. Pure apart from the file helpers at the end:
+//! no drawing, no window.
+//!
+//! Save does not replay the undo history. It compares each worksheet as it is now with the
+//! same worksheet as the file holds it, and turns the net difference into the edits
+//! [`ProjectEdit`] knows (`docs/saving.md`): a block of rows inserted or deleted, a column's
+//! values, its designation, its labels, a column added at the end, a column deleted. Whatever
+//! the writer refuses is collected with its reason, and then nothing is written.
+//!
+//! What a copy without the refused changes leaves out is a whole sheet, never part of one: a
+//! row insertion refused in one column but written in the next would shift one against the
+//! other.
+
+use ordinate_model::{
+    Cell, Column, ColumnData, ColumnRef, Designation, Folder, Project, Window, is_missing,
+};
+use ordinate_opj::{ErrorKind, ProjectEdit};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+/// One edit of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    InsertRows {
+        book: String,
+        sheet: String,
+        at: usize,
+        count: usize,
+    },
+    DeleteRows {
+        book: String,
+        sheet: String,
+        at: usize,
+        count: usize,
+    },
+    /// The column's cells become `data` (written only where the file still differs).
+    Values {
+        col: ColumnRef,
+        data: ColumnData,
+    },
+    Designation {
+        col: ColumnRef,
+        to: Designation,
+    },
+    /// Long name, units, comments: `None` keeps it.
+    Label {
+        col: ColumnRef,
+        long_name: Option<String>,
+        units: Option<String>,
+        comments: Option<String>,
+    },
+    /// A column added at the end of a sheet, with its cells, designation and labels.
+    AddColumn {
+        book: String,
+        sheet: String,
+        column: Column,
+    },
+    DeleteColumn {
+        col: ColumnRef,
+    },
+}
+
+impl Step {
+    /// The workbook and sheet the step is in.
+    pub fn sheet(&self) -> (&str, &str) {
+        match self {
+            Step::InsertRows { book, sheet, .. }
+            | Step::DeleteRows { book, sheet, .. }
+            | Step::AddColumn { book, sheet, .. } => (book, sheet),
+            Step::Values { col, .. }
+            | Step::Designation { col, .. }
+            | Step::Label { col, .. }
+            | Step::DeleteColumn { col } => (&col.book, &col.sheet),
+        }
+    }
+
+    /// What the step is about and what it changes, for the person: ("Column C in Book1,
+    /// Sheet1", "values").
+    pub fn describe(&self) -> (String, String) {
+        let (book, sheet) = self.sheet();
+        let place = if sheet.is_empty() {
+            book.to_string()
+        } else {
+            format!("{book}, {sheet}")
+        };
+        let col = |c: &ColumnRef| format!("Column {} in {place}", c.column);
+        match self {
+            Step::InsertRows { at, count, .. } => (
+                place.clone(),
+                format!("{} inserted at row {}", rows_text(*count), at + 1),
+            ),
+            Step::DeleteRows { at, count, .. } => (
+                place.clone(),
+                format!("{} deleted from row {}", rows_text(*count), at + 1),
+            ),
+            Step::Values { col: c, .. } => (col(c), "cell values".into()),
+            Step::Designation { col: c, to } => {
+                (col(c), format!("designation {}", designation_name(*to)))
+            }
+            Step::Label {
+                col: c,
+                long_name,
+                units,
+                comments,
+            } => {
+                let what: Vec<&str> = [
+                    long_name.as_ref().map(|_| "long name"),
+                    units.as_ref().map(|_| "units"),
+                    comments.as_ref().map(|_| "comments"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                (col(c), what.join(", "))
+            }
+            Step::AddColumn { column, .. } => (
+                format!("Column {} in {place}", column.name),
+                "new column".into(),
+            ),
+            Step::DeleteColumn { col: c } => (col(c), "column deleted".into()),
+        }
+    }
+}
+
+fn rows_text(n: usize) -> String {
+    if n == 1 {
+        "1 row".into()
+    } else {
+        format!("{n} rows")
+    }
+}
+
+fn designation_name(d: Designation) -> &'static str {
+    match d {
+        Designation::X => "X",
+        Designation::Y => "Y",
+        Designation::Z => "Z",
+        Designation::XError => "X Error",
+        Designation::YError => "Y Error",
+        Designation::Label => "Label",
+        Designation::Disregard => "Disregard",
+    }
+}
+
+/// A change that is not written, and why, in the person's words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// "Column C in Book1, Sheet1".
+    pub subject: String,
+    /// "cell values".
+    pub change: String,
+    pub why: String,
+}
+
+/// The net change of the worksheets: the steps, and the changes no step can express.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub steps: Vec<Step>,
+    /// Changes the writer has no edit for, each with the workbook and sheet it is in.
+    pub unwritable: Vec<(String, String, Refused)>,
+}
+
+/// Every workbook, in tree order. A file can hold two of one name (a book of loose datasets
+/// and the worksheet, `18937854__Peak_fitting_all_data_-_OLK.opju`: two `Book2`), so books are
+/// matched by name and by which of that name they are.
+fn books<'a>(f: &'a Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
+    for w in &f.windows {
+        if let Window::Workbook(b) = w {
+            out.push(b);
+        }
+    }
+    for s in &f.folders {
+        books(s, out);
+    }
+}
+
+/// The `k`-th workbook called `name` (from 0), in tree order.
+/// Every (book, sheet name) pair of the project's workbooks.
+pub fn sheet_names(p: &Project) -> BTreeSet<(String, String)> {
+    let mut all = Vec::new();
+    books(&p.root, &mut all);
+    all.iter()
+        .flat_map(|b| b.sheets.iter().map(|s| (b.name.clone(), s.name.clone())))
+        .collect()
+}
+
+fn nth_book<'a>(f: &'a Folder, name: &str, k: usize) -> Option<&'a ordinate_model::Workbook> {
+    let mut all = Vec::new();
+    books(f, &mut all);
+    all.into_iter().filter(|b| b.name == name).nth(k)
+}
+
+/// A column's cells as the file reads them back: numbers as numbers (compared bit for bit),
+/// an empty text as an empty cell (in a text column and in a Text & Numeric one alike).
+fn cells(d: &ColumnData) -> Vec<Cell> {
+    let text = |s: &String| {
+        if s.is_empty() {
+            Cell::Empty
+        } else {
+            Cell::Text(s.clone())
+        }
+    };
+    match d {
+        ColumnData::Numeric(v) => v.iter().map(|&x| Cell::Number(x)).collect(),
+        ColumnData::Text(v) => v.iter().map(text).collect(),
+        ColumnData::Mixed(v) => v
+            .iter()
+            .map(|c| match c {
+                Cell::Text(s) => text(s),
+                other => other.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Two cells hold the same value. An empty cell and Origin's missing value both hold none:
+/// the writer stores a new empty cell of a Text & Numeric column as the missing value (it
+/// reads back as `--`), so they compare equal here.
+fn same_cell(a: &Cell, b: &Cell) -> bool {
+    match (a, b) {
+        (Cell::Number(x), Cell::Empty) | (Cell::Empty, Cell::Number(x)) => is_missing(*x),
+        (Cell::Number(x), Cell::Number(y)) => x.to_bits() == y.to_bits(),
+        (Cell::Text(x), Cell::Text(y)) => x == y,
+        (Cell::Empty, Cell::Empty) => true,
+        _ => false,
+    }
+}
+
+/// Whether two columns hold the same cells, bit for bit.
+pub fn same_data(a: &ColumnData, b: &ColumnData) -> bool {
+    let (a, b) = (cells(a), cells(b));
+    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| same_cell(x, y))
+}
+
+fn common_prefix(a: &[Cell], b: &[Cell]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| same_cell(x, y)).count()
+}
+
+fn common_suffix(a: &[Cell], b: &[Cell]) -> usize {
+    a.iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| same_cell(x, y))
+        .count()
+}
+
+/// Where one block of `count` rows could have been inserted (`grow`) into `old` or deleted
+/// from it to give `new`: the range of first rows that explain it, or `None`.
+fn block_range(old: &[Cell], new: &[Cell], grow: bool) -> Option<(usize, usize)> {
+    let (long, short) = if grow { (new, old) } else { (old, new) };
+    let count = long.len().checked_sub(short.len()).filter(|&k| k > 0)?;
+    let p = common_prefix(long, short).min(short.len());
+    let s = common_suffix(long, short).min(short.len());
+    // Row `a` works when everything before it is a common prefix and everything after the
+    // block a common suffix.
+    let lo = short.len().saturating_sub(s);
+    (count > 0 && lo <= p).then_some((lo, p))
+}
+
+/// One block of rows inserted into or deleted from every column of a sheet that reaches it,
+/// if that explains how the sheet's lengths changed: `(grow, at, count)`.
+fn row_block(pairs: &[(&Column, &Column)]) -> Option<(bool, usize, usize)> {
+    let changed: Vec<(Vec<Cell>, Vec<Cell>)> = pairs
+        .iter()
+        .map(|(o, n)| (cells(&o.data), cells(&n.data)))
+        .filter(|(o, n)| o.len() != n.len())
+        .collect();
+    let (o0, n0) = changed.first()?;
+    let grow = n0.len() > o0.len();
+    let count = o0.len().abs_diff(n0.len());
+    let (mut lo, mut hi) = (0usize, usize::MAX);
+    for (o, n) in &changed {
+        if (n.len() > o.len()) != grow || o.len().abs_diff(n.len()) != count {
+            return None;
+        }
+        let (a, b) = block_range(o, n, grow)?;
+        lo = lo.max(a);
+        hi = hi.min(b);
+    }
+    if lo > hi {
+        return None;
+    }
+    // A column long enough to reach the block but not changed would not be explained.
+    let reaches = |len: usize| if grow { len >= lo } else { len > lo };
+    let unexplained = pairs.iter().any(|(o, n)| {
+        let len = cells(&o.data).len();
+        reaches(len) && same_data(&o.data, &n.data)
+    });
+    (!unexplained).then_some((grow, lo, count))
+}
+
+/// A sheet as the writer names it: book name, sheet name.
+type SheetKey = (String, String);
+
+const SHARED: &str = "two sheets in the file share this book and sheet name, so the file cannot say which one the change belongs to";
+
+/// The net change from `base` (the file as read) to `now` (the window's project), sheet by
+/// sheet. Workbooks only `now` has (fit curves made here) are not part of the file and are
+/// left out.
+pub fn plan(base: &Project, now: &Project) -> Plan {
+    let mut out = Plan::default();
+    let mut all = Vec::new();
+    books(&base.root, &mut all);
+    // The writer names a sheet by book and sheet name: a pair the file holds twice (a book of
+    // loose datasets beside a worksheet of that name, sheets of an old `.opj` named "") could
+    // reach the wrong sheet, so a change to either is refused.
+    let mut seen: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for b in &all {
+        for s in &b.sheets {
+            *seen.entry((b.name.as_str(), s.name.as_str())).or_default() += 1;
+        }
+    }
+    for (i, ob) in all.iter().enumerate() {
+        let k = all[..i].iter().filter(|b| b.name == ob.name).count();
+        let Some(nb) = nth_book(&now.root, &ob.name, k) else {
+            continue;
+        };
+        for (os, ns) in ob.sheets.iter().zip(&nb.sheets) {
+            let (book, sheet) = (ob.name.clone(), os.name.clone());
+            let (steps, bad) = sheet_plan(&book, &sheet, &os.columns, &ns.columns);
+            if steps.is_empty() && bad.is_empty() {
+                continue;
+            }
+            if seen[&(ob.name.as_str(), os.name.as_str())] > 1 {
+                out.unwritable.push((
+                    book.clone(),
+                    sheet.clone(),
+                    Refused {
+                        subject: format!("{book}, {sheet}"),
+                        change: "sheet changes".into(),
+                        why: SHARED.into(),
+                    },
+                ));
+                continue;
+            }
+            out.steps.extend(steps);
+            out.unwritable
+                .extend(bad.into_iter().map(|r| (book.clone(), sheet.clone(), r)));
+        }
+    }
+    out
+}
+
+/// The steps of one sheet, from its columns in the file (`old`) to those in the window
+/// (`new`), and the changes no step can make.
+fn sheet_plan(
+    book: &str,
+    sheet: &str,
+    old: &[Column],
+    new: &[Column],
+) -> (Vec<Step>, Vec<Refused>) {
+    let cref = |c: &str| ColumnRef {
+        book: book.to_string(),
+        sheet: sheet.to_string(),
+        column: c.to_string(),
+    };
+    let no = |what: String, change: &str, why: &str| Refused {
+        subject: what,
+        change: change.into(),
+        why: why.into(),
+    };
+    let mut bad = Vec::new();
+    let kept: Vec<(&Column, &Column)> = old
+        .iter()
+        .filter_map(|o| Some((o, new.iter().find(|n| n.name == o.name)?)))
+        .collect();
+    // Kept columns keep their order, and new ones come after all of them.
+    let order: Vec<&str> = new
+        .iter()
+        .filter(|n| old.iter().any(|o| o.name == n.name))
+        .map(|n| n.name.as_str())
+        .collect();
+    let base_order: Vec<&str> = kept.iter().map(|(o, _)| o.name.as_str()).collect();
+    if order != base_order {
+        bad.push(no(
+            format!("{book}, {sheet}"),
+            "column order",
+            "columns cannot be moved in the file yet",
+        ));
+        return (Vec::new(), bad);
+    }
+    let last_kept = new
+        .iter()
+        .rposition(|n| old.iter().any(|o| o.name == n.name));
+    let mut steps = Vec::new();
+    for o in old
+        .iter()
+        .rev()
+        .filter(|o| !new.iter().any(|n| n.name == o.name))
+    {
+        steps.push(Step::DeleteColumn { col: cref(&o.name) });
+    }
+    match row_block(&kept) {
+        Some((true, at, count)) => steps.push(Step::InsertRows {
+            book: book.to_string(),
+            sheet: sheet.to_string(),
+            at,
+            count,
+        }),
+        Some((false, at, count)) => steps.push(Step::DeleteRows {
+            book: book.to_string(),
+            sheet: sheet.to_string(),
+            at,
+            count,
+        }),
+        None => {}
+    }
+    for (o, n) in &kept {
+        if !same_data(&o.data, &n.data) {
+            steps.push(Step::Values {
+                col: cref(&n.name),
+                data: n.data.clone(),
+            });
+        }
+        if o.designation != n.designation {
+            steps.push(Step::Designation {
+                col: cref(&n.name),
+                to: n.designation,
+            });
+        }
+        let ch = |a: &String, b: &String| (a != b).then(|| b.clone());
+        let label = (
+            ch(&o.long_name, &n.long_name),
+            ch(&o.units, &n.units),
+            ch(&o.comments, &n.comments),
+        );
+        if label != (None, None, None) {
+            steps.push(Step::Label {
+                col: cref(&n.name),
+                long_name: label.0,
+                units: label.1,
+                comments: label.2,
+            });
+        }
+    }
+    for (i, n) in new.iter().enumerate() {
+        if old.iter().any(|o| o.name == n.name) {
+            continue;
+        }
+        if last_kept.is_some_and(|k| i < k) {
+            bad.push(no(
+                format!("Column {} in {book}, {sheet}", n.name),
+                "new column",
+                "a new column can be written only at the end of a sheet so far",
+            ));
+            continue;
+        }
+        steps.push(Step::AddColumn {
+            book: book.to_string(),
+            sheet: sheet.to_string(),
+            column: n.clone(),
+        });
+    }
+    (steps, bad)
+}
+
+/// The column `c` names in `p`. `plan` only makes steps for a book and sheet name the file
+/// holds once, so the first match is the only one.
+fn column_now<'a>(p: &'a Project, c: &ColumnRef) -> Option<&'a Column> {
+    let mut all = Vec::new();
+    books(&p.root, &mut all);
+    all.into_iter()
+        .filter(|b| b.name == c.book)
+        .flat_map(|b| &b.sheets)
+        .filter(|s| s.name == c.sheet)
+        .find_map(|s| s.columns.iter().find(|x| x.name == c.column))
+}
+
+fn edit_message(e: &ordinate_opj::Error) -> String {
+    match &e.kind {
+        ErrorKind::Edit(m) => m.clone(),
+        _ => e.to_string(),
+    }
+}
+
+/// Carries out one step. `Ok(false)` when there was nothing left to write.
+fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
+    let r = match step {
+        Step::InsertRows {
+            book,
+            sheet,
+            at,
+            count,
+        } => pe.insert_rows(book, sheet, *at, *count),
+        Step::DeleteRows {
+            book,
+            sheet,
+            at,
+            count,
+        } => pe.delete_rows(book, sheet, *at, *count),
+        Step::Values { col, data } => {
+            // A block of rows already moved the cells: write only what still differs.
+            if column_now(pe.project(), col).is_some_and(|c| same_data(&c.data, data)) {
+                return Ok(false);
+            }
+            pe.set_values(col, data)
+        }
+        Step::Designation { col, to } => pe.set_designation(col, *to),
+        Step::Label {
+            col,
+            long_name,
+            units,
+            comments,
+        } => pe.set_label(
+            col,
+            long_name.as_deref(),
+            units.as_deref(),
+            comments.as_deref(),
+        ),
+        Step::AddColumn {
+            book,
+            sheet,
+            column,
+        } => pe
+            .add_column(book, sheet, &column.name, column.designation, &column.data)
+            .and_then(|c| {
+                fn set(s: &str) -> Option<&str> {
+                    (!s.is_empty()).then_some(s)
+                }
+                let (l, u, m) = (
+                    set(&column.long_name),
+                    set(&column.units),
+                    set(&column.comments),
+                );
+                if l.is_some() || u.is_some() || m.is_some() {
+                    pe.set_label(&c, l, u, m)?;
+                }
+                Ok(())
+            }),
+        Step::DeleteColumn { col } => pe.delete_column(col),
+    };
+    r.map(|()| true).map_err(|e| edit_message(&e))
+}
+
+/// Carries out every step of `plan` not in `skip`, and returns the refused ones with their
+/// reasons. Column deletions go first and are tried again while one more succeeds: only the
+/// file's last dataset can go, and deleting it can make the next one last.
+pub fn apply(pe: &mut ProjectEdit, plan: &Plan, skip: &BTreeSet<usize>) -> Vec<(usize, String)> {
+    let mut refused = Vec::new();
+    let mut deletes: Vec<usize> = (0..plan.steps.len())
+        .filter(|i| !skip.contains(i) && matches!(plan.steps[*i], Step::DeleteColumn { .. }))
+        .collect();
+    let mut last_err = std::collections::HashMap::new();
+    loop {
+        let before = deletes.len();
+        deletes.retain(|&i| match run_step(pe, &plan.steps[i]) {
+            Ok(_) => false,
+            Err(e) => {
+                last_err.insert(i, e);
+                true
+            }
+        });
+        if deletes.len() == before || deletes.is_empty() {
+            break;
+        }
+    }
+    for i in deletes {
+        refused.push((i, last_err.remove(&i).unwrap_or_default()));
+    }
+    for (i, step) in plan.steps.iter().enumerate() {
+        if skip.contains(&i) || matches!(step, Step::DeleteColumn { .. }) {
+            continue;
+        }
+        if let Err(e) = run_step(pe, step) {
+            refused.push((i, e));
+        }
+    }
+    refused.sort_by_key(|r| r.0);
+    refused
+}
+
+/// A writer message with each `ColumnRef { .. }` (its debug form) replaced by the column's
+/// short name.
+fn tidy(msg: &str) -> String {
+    let mut s = msg.to_string();
+    while let Some(a) = s.find("ColumnRef {") {
+        let Some(len) = s[a..].find('}') else { break };
+        let inner = &s[a..a + len];
+        let name = inner
+            .split("column: \"")
+            .nth(1)
+            .and_then(|t| t.split('"').next())
+            .unwrap_or("")
+            .to_string();
+        s.replace_range(a..a + len + 1, &name);
+    }
+    s
+}
+
+/// The writer's reason in the person's words. Known reasons get a plain sentence; any other
+/// is shown as the writer gave it.
+pub fn plain(msg: &str) -> String {
+    let has = |k: &str| msg.contains(k);
+    let s = if has("string set") {
+        "its text is stored as a string list, which cannot be written yet"
+    } else if has("cell formula") || has("cell formulas") {
+        "it holds cell formulas, which Origin recomputes from row references; they cannot be changed or moved yet"
+    } else if has("search index") {
+        "this file keeps a search index of names and labels that cannot be updated yet, so only numbers can be saved in it"
+    } else if has("only the last dataset") {
+        "only the column stored last in the file can be deleted so far"
+    } else if has("plotted or used elsewhere") {
+        "a graph plots it"
+    } else if has("no worksheet window") {
+        "its book has no worksheet window in the file, only values; only the values can change"
+    } else if has("code page") {
+        "the text has characters an .opj file cannot hold"
+    } else if has("label of") && has("are written") {
+        "labels are limited to 127 bytes"
+    } else if has("NUL, `@${`") {
+        "a NUL, \"@${\" or a line break (outside comments) cannot be stored in a label"
+    } else if has("stored as numbers only") {
+        "the file stores this column as numbers only; text cannot be written into it yet"
+    } else if has("stored as texts only") {
+        "the file stores this column as text only; numbers cannot be written into it yet"
+    } else if has("cells of column") && has("hold") {
+        "the text is longer than the cells of this column hold"
+    } else if has("a column was deleted in this edit") {
+        "a column is also deleted; save once with the deletion, then add the column"
+    } else if has("layout the writer does not write") || has("cell layout") {
+        "it is stored in a layout that cannot be written yet"
+    } else if has("layer header too short") {
+        "this older file keeps the sheet in a form that cannot take this change yet"
+    } else if has("reads at most") || has("reads no more") {
+        "more rows than ordinate reads back (4 194 304)"
+    } else if has("1 to 11 ASCII") || has("ASCII letters and digits") {
+        "the file takes column names of 1 to 11 letters and digits"
+    } else {
+        return tidy(msg);
+    };
+    s.to_string()
+}
+
+/// A file built from the window's sheets: the bytes to write (verified by the writer and read
+/// back), what it leaves out, and how many edits it holds (0: the file stays as it is).
+pub struct Built {
+    pub bytes: Vec<u8>,
+    pub refused: Vec<Refused>,
+    pub steps: usize,
+}
+
+fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
+    ProjectEdit::open(bytes).map_err(|e| plain(&edit_message(&e)))
+}
+
+/// The edited file as bytes, read back by a fresh reader and compared with the window sheet
+/// by sheet: every sheet not in `skip` must hold exactly what the window has. A sheet that
+/// does not is refused, so a writer that touched the wrong sheet, or missed one, never
+/// reaches the disk.
+fn finish(
+    pe: &ProjectEdit,
+    now: &Project,
+    skip: &BTreeSet<(String, String)>,
+) -> Result<Result<Vec<u8>, Vec<SheetKey>>, String> {
+    let out = pe.to_bytes().map_err(|e| plain(&edit_message(&e)))?;
+    let back = ordinate_opj::read_project(&out)
+        .map_err(|e| format!("the written file does not read back ({e})"))?
+        .project;
+    let rest = plan(&back, now);
+    let wrong: BTreeSet<(String, String)> = rest
+        .steps
+        .iter()
+        .map(|s| {
+            let (b, s) = s.sheet();
+            (b.to_string(), s.to_string())
+        })
+        .chain(
+            rest.unwritable
+                .iter()
+                .map(|(b, s, _)| (b.clone(), s.clone())),
+        )
+        .filter(|k| !skip.contains(k))
+        .collect();
+    if wrong.is_empty() {
+        return Ok(Ok(out));
+    }
+    Ok(Err(wrong.into_iter().collect()))
+}
+
+fn misread((book, sheet): &SheetKey) -> Refused {
+    Refused {
+        subject: format!("{book}, {sheet}"),
+        change: "sheet changes".into(),
+        why: "read back, the written file did not hold this sheet as the window has it".into(),
+    }
+}
+
+/// The file with every change of the sheets, and each change the writer refused (then
+/// nothing must be written). `Err` when the file cannot be opened for writing at all.
+pub fn build(bytes: Vec<u8>, now: &Project) -> Result<Built, String> {
+    let mut pe = open(bytes.clone())?;
+    let plan = plan(&pe.original().project, now);
+    let refused = apply(&mut pe, &plan, &BTreeSet::new());
+    let mut out: Vec<Refused> = plan.unwritable.iter().map(|u| u.2.clone()).collect();
+    out.extend(
+        refused
+            .into_iter()
+            .map(|(i, why)| refusal(&plan.steps[i], &why)),
+    );
+    if !out.is_empty() || plan.steps.is_empty() {
+        return Ok(Built {
+            bytes,
+            refused: out,
+            steps: plan.steps.len(),
+        });
+    }
+    match finish(&pe, now, &BTreeSet::new())? {
+        Ok(written) => Ok(Built {
+            bytes: written,
+            refused: out,
+            steps: plan.steps.len(),
+        }),
+        Err(wrong) => Ok(Built {
+            bytes,
+            refused: wrong.iter().map(misread).collect(),
+            steps: plan.steps.len(),
+        }),
+    }
+}
+
+fn refusal(step: &Step, why: &str) -> Refused {
+    let (subject, change) = step.describe();
+    Refused {
+        subject,
+        change,
+        why: plain(why),
+    }
+}
+
+/// The file with every sheet that has no refused change, and the refused changes. A sheet
+/// with one is left out whole (its other changes listed too, as left out with it).
+pub fn build_without(bytes: &[u8], now: &Project) -> Result<Built, String> {
+    let plan = plan(&open(bytes.to_vec())?.original().project, now);
+    let mut bad: BTreeSet<(String, String)> = plan
+        .unwritable
+        .iter()
+        .map(|(b, s, _)| (b.clone(), s.clone()))
+        .collect();
+    let mut reasons: Vec<Refused> = plan.unwritable.iter().map(|u| u.2.clone()).collect();
+    loop {
+        let skip: BTreeSet<usize> = (0..plan.steps.len())
+            .filter(|&i| {
+                let (b, s) = plan.steps[i].sheet();
+                bad.contains(&(b.to_string(), s.to_string()))
+            })
+            .collect();
+        let mut pe = open(bytes.to_vec())?;
+        let refused = apply(&mut pe, &plan, &skip);
+        if refused.is_empty() {
+            let written = if skip.len() == plan.steps.len() {
+                bytes.to_vec()
+            } else {
+                match finish(&pe, now, &bad)? {
+                    Ok(w) => w,
+                    Err(wrong) => {
+                        // Leave those sheets out too and build again.
+                        for key in wrong {
+                            reasons.push(misread(&key));
+                            if !bad.insert(key) {
+                                return Err("a sheet left out still differs after writing".into());
+                            }
+                        }
+                        continue;
+                    }
+                }
+            };
+            // The steps left out with a refused one, named so the list is complete.
+            for &i in &skip {
+                let r = refusal(&plan.steps[i], "");
+                if !reasons
+                    .iter()
+                    .any(|x| x.subject == r.subject && x.change == r.change)
+                {
+                    reasons.push(Refused {
+                        why: "left out with a refused change in the same sheet, so its rows stay aligned".into(),
+                        ..r
+                    });
+                }
+            }
+            return Ok(Built {
+                bytes: written,
+                refused: reasons,
+                steps: plan.steps.len() - skip.len(),
+            });
+        }
+        for (i, why) in refused {
+            let (b, s) = plan.steps[i].sheet();
+            bad.insert((b.to_string(), s.to_string()));
+            reasons.push(refusal(&plan.steps[i], &why));
+        }
+    }
+}
+
+// -- files ------------------------------------------------------------------------------------
+
+/// The one backup of a document, next to it: `R0-2.opju.ordinate-backup`.
+pub fn backup_path(file: &Path) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".ordinate-backup");
+    file.with_file_name(name)
+}
+
+/// Writes `bytes` to `path` without ever leaving it half written: a temporary file in the same
+/// folder, flushed to disk and read back, then renamed over it. A file that is replaced keeps
+/// its permissions.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.ordinate-{}.tmp", std::process::id()));
+    let keep = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let r = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        if std::fs::read(&tmp)? != bytes {
+            return Err(std::io::Error::other(
+                "the file on disk differs from the bytes written",
+            ));
+        }
+        if let Some(p) = keep {
+            std::fs::set_permissions(&tmp, p)?;
+        }
+        std::fs::rename(&tmp, path)?;
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+        if let Ok(d) = std::fs::File::open(dir.unwrap_or(Path::new("."))) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// The extension a document keeps: `opj` or `opju`, lower case.
+pub fn extension(file: &Path) -> String {
+    file.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Where Save As writes when the panel answered `chosen`: with the document's own extension
+/// (`ext`), added when the name has another one. No format is converted into another.
+pub fn target_path(chosen: &Path, ext: &str) -> PathBuf {
+    if ext.is_empty() || extension(chosen) == ext {
+        return chosen.to_path_buf();
+    }
+    let mut name = chosen.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(ext);
+    chosen.with_file_name(name)
+}
+
+/// The companion files of a document: its layout and the graphs made in ordinate.
+#[cfg(target_os = "macos")]
+pub fn companions(file: &Path) -> [PathBuf; 2] {
+    [
+        crate::interact::layout_path_for(file),
+        crate::graphstore::path_for(file),
+    ]
+}
+
+/// The name the save panel proposes: `stem` + `suffix`, with the document's extension when it
+/// has one (`R0-2 copy.opju`, `notes copy`).
+pub fn proposed_name(file: &Path, suffix: &str) -> String {
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match extension(file) {
+        e if e.is_empty() => format!("{stem}{suffix}"),
+        e => format!("{stem}{suffix}.{e}"),
+    }
+}
+
+/// Whether two paths name one file: the same device and inode (the second may not exist yet,
+/// then they are not one).
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => (x.dev(), x.ino()) == (y.dev(), y.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ordinate_model::{MISSING, Workbook, Worksheet};
+
+    fn num(name: &str, v: &[f64]) -> Column {
+        Column {
+            name: name.into(),
+            data: ColumnData::Numeric(v.to_vec()),
+            ..Column::default()
+        }
+    }
+
+    fn project(cols: Vec<Column>) -> Project {
+        Project {
+            root: Folder {
+                windows: vec![Window::Workbook(Workbook {
+                    name: "Book1".into(),
+                    label: String::new(),
+                    sheets: vec![Worksheet {
+                        name: "Sheet1".into(),
+                        columns: cols,
+                    }],
+                })],
+                ..Folder::default()
+            },
+            ..Project::default()
+        }
+    }
+
+    fn base() -> Project {
+        project(vec![
+            num("A", &[1.0, 2.0, 3.0, 4.0]),
+            num("B", &[10.0, 20.0, 30.0, 40.0]),
+        ])
+    }
+
+    fn cols(p: &mut Project) -> &mut Vec<Column> {
+        match &mut p.root.windows[0] {
+            Window::Workbook(b) => &mut b.sheets[0].columns,
+            _ => unreachable!(),
+        }
+    }
+
+    fn cref(c: &str) -> ColumnRef {
+        ColumnRef {
+            book: "Book1".into(),
+            sheet: "Sheet1".into(),
+            column: c.into(),
+        }
+    }
+
+    #[test]
+    fn no_change_no_step() {
+        let p = plan(&base(), &base());
+        assert!(p.steps.is_empty() && p.unwritable.is_empty());
+    }
+
+    #[test]
+    fn a_changed_cell_is_one_values_step() {
+        let mut now = base();
+        cols(&mut now)[1].data = ColumnData::Numeric(vec![10.0, 21.5, 30.0, 40.0]);
+        let p = plan(&base(), &now);
+        assert_eq!(
+            p.steps,
+            vec![Step::Values {
+                col: cref("B"),
+                data: ColumnData::Numeric(vec![10.0, 21.5, 30.0, 40.0]),
+            }]
+        );
+        // The same value typed again is no change: compared bit for bit, not by display.
+        let mut same = base();
+        cols(&mut same)[1].data = ColumnData::Numeric(vec![10.0, 20.0, 30.0, 40.0]);
+        assert!(plan(&base(), &same).steps.is_empty());
+        // -0 is not +0: the file would change.
+        let (z, nz) = (
+            ColumnData::Numeric(vec![0.0]),
+            ColumnData::Numeric(vec![-0.0]),
+        );
+        assert!(!same_data(&z, &nz));
+        // An empty cell and the missing value both hold no value.
+        assert!(same_data(
+            &ColumnData::Numeric(vec![MISSING]),
+            &ColumnData::Mixed(vec![Cell::Empty])
+        ));
+        // An empty text and an empty cell read back alike.
+        assert!(same_data(
+            &ColumnData::Text(vec![String::new()]),
+            &ColumnData::Mixed(vec![Cell::Empty])
+        ));
+    }
+
+    #[test]
+    fn rows_inserted_in_every_column_are_one_row_step() {
+        let mut now = base();
+        cols(&mut now)[0].data = ColumnData::Numeric(vec![1.0, MISSING, MISSING, 2.0, 3.0, 4.0]);
+        cols(&mut now)[1].data =
+            ColumnData::Numeric(vec![10.0, MISSING, MISSING, 20.0, 30.0, 40.0]);
+        let p = plan(&base(), &now);
+        assert_eq!(
+            p.steps[0],
+            Step::InsertRows {
+                book: "Book1".into(),
+                sheet: "Sheet1".into(),
+                at: 1,
+                count: 2,
+            }
+        );
+        // The values steps follow; the executor writes them only where the rows left a
+        // difference.
+        assert!(
+            p.steps[1..]
+                .iter()
+                .all(|s| matches!(s, Step::Values { .. }))
+        );
+    }
+
+    #[test]
+    fn rows_deleted_from_every_column_are_one_row_step() {
+        let mut now = base();
+        cols(&mut now)[0].data = ColumnData::Numeric(vec![1.0, 4.0]);
+        cols(&mut now)[1].data = ColumnData::Numeric(vec![10.0, 40.0]);
+        let p = plan(&base(), &now);
+        assert_eq!(
+            p.steps[0],
+            Step::DeleteRows {
+                book: "Book1".into(),
+                sheet: "Sheet1".into(),
+                at: 1,
+                count: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn rows_that_differ_per_column_are_values_only() {
+        let mut now = base();
+        // A grew at its end, B shrank: no one block of rows explains both.
+        cols(&mut now)[0].data = ColumnData::Numeric(vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+        cols(&mut now)[1].data = ColumnData::Numeric(vec![10.0, 20.0]);
+        let p = plan(&base(), &now);
+        assert_eq!(p.steps.len(), 2);
+        assert!(p.steps.iter().all(|s| matches!(s, Step::Values { .. })));
+    }
+
+    #[test]
+    fn designation_and_labels_are_their_own_steps() {
+        let mut now = base();
+        cols(&mut now)[0].designation = Designation::X;
+        cols(&mut now)[1].units = "mV".into();
+        cols(&mut now)[1].long_name = "Signal".into();
+        let p = plan(&base(), &now);
+        assert_eq!(
+            p.steps,
+            vec![
+                Step::Designation {
+                    col: cref("A"),
+                    to: Designation::X
+                },
+                Step::Label {
+                    col: cref("B"),
+                    long_name: Some("Signal".into()),
+                    units: Some("mV".into()),
+                    comments: None,
+                },
+            ]
+        );
+        assert_eq!(
+            p.steps[1].describe(),
+            (
+                "Column B in Book1, Sheet1".to_string(),
+                "long name, units".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_column_added_at_the_end_is_added_and_one_in_the_middle_is_not() {
+        let mut now = base();
+        cols(&mut now).push(num("C", &[7.0]));
+        let p = plan(&base(), &now);
+        assert!(matches!(&p.steps[..], [Step::AddColumn { column, .. }] if column.name == "C"));
+        let mut mid = base();
+        cols(&mut mid).insert(1, num("C", &[7.0]));
+        let p = plan(&base(), &mid);
+        assert!(p.steps.is_empty());
+        assert_eq!(p.unwritable.len(), 1);
+        assert!(p.unwritable[0].2.why.contains("end of a sheet"));
+    }
+
+    #[test]
+    fn a_deleted_column_and_a_moved_one() {
+        let mut now = base();
+        cols(&mut now).remove(1);
+        assert_eq!(
+            plan(&base(), &now).steps,
+            vec![Step::DeleteColumn { col: cref("B") }]
+        );
+        let mut moved = base();
+        cols(&mut moved).swap(0, 1);
+        let p = plan(&base(), &moved);
+        assert!(p.steps.is_empty());
+        assert!(p.unwritable[0].2.why.contains("moved"));
+    }
+
+    #[test]
+    fn books_made_here_are_not_part_of_the_file() {
+        let mut now = base();
+        now.root.windows.push(Window::Workbook(Workbook {
+            name: "FitCurve1".into(),
+            label: String::new(),
+            sheets: vec![Worksheet {
+                name: "Sheet1".into(),
+                columns: vec![num("A", &[1.0])],
+            }],
+        }));
+        assert!(plan(&base(), &now).steps.is_empty());
+    }
+
+    #[test]
+    fn refusals_read_as_sentences() {
+        let m = r#"column ColumnRef { book: "Book1", sheet: "Sheet1", column: "C" } keeps its texts in a string set (codec 04), which the writer does not write"#;
+        assert_eq!(
+            plain(m),
+            "its text is stored as a string list, which cannot be written yet"
+        );
+        assert!(plain("label of 300 bytes; at most 127 are written").contains("127"));
+        // An unknown reason is shown as given, without the debug form of the column.
+        let other = r#"column ColumnRef { book: "B", sheet: "S", column: "C" }: something new"#;
+        assert_eq!(plain(other), "column C: something new");
+    }
+
+    #[test]
+    fn save_as_keeps_the_format() {
+        assert_eq!(
+            target_path(Path::new("/d/x.opju"), "opju"),
+            PathBuf::from("/d/x.opju")
+        );
+        assert_eq!(
+            target_path(Path::new("/d/x.OPJU"), "opju"),
+            PathBuf::from("/d/x.OPJU")
+        );
+        // Another extension is never a conversion: the document's own is added.
+        assert_eq!(
+            target_path(Path::new("/d/x.opj"), "opju"),
+            PathBuf::from("/d/x.opj.opju")
+        );
+        assert_eq!(
+            target_path(Path::new("/d/data"), "opj"),
+            PathBuf::from("/d/data.opj")
+        );
+        assert_eq!(
+            backup_path(Path::new("/d/R0-2.opju")),
+            PathBuf::from("/d/R0-2.opju.ordinate-backup")
+        );
+    }
+
+    #[test]
+    fn a_book_and_sheet_name_the_file_holds_twice_is_not_written() {
+        // As in 10715905__Fig2b.opju: a book of loose datasets and a worksheet, both Book1,
+        // Sheet1. A row deleted in either must not reach the other.
+        let twice = |p: &mut Project| {
+            let first = p.root.windows[0].clone();
+            p.root.windows.push(first);
+        };
+        let mut b = base();
+        twice(&mut b);
+        let mut now = b.clone();
+        for c in cols(&mut now) {
+            if let ColumnData::Numeric(v) = &mut c.data {
+                v.remove(1);
+            }
+        }
+        let p = plan(&b, &now);
+        assert!(p.steps.is_empty(), "{:?}", p.steps);
+        assert_eq!(p.unwritable.len(), 1);
+        assert_eq!(p.unwritable[0].2.why, SHARED);
+        // Unchanged, the pair is no reason to refuse.
+        assert!(plan(&b, &b).unwritable.is_empty());
+        // Two sheets of one book both named "" (old .opj): the same.
+        let mut b = base();
+        if let Window::Workbook(w) = &mut b.root.windows[0] {
+            w.sheets[0].name.clear();
+            let s = w.sheets[0].clone();
+            w.sheets.push(s);
+        }
+        let mut now = b.clone();
+        cols(&mut now)[0].long_name = "x".into();
+        assert_eq!(plan(&b, &now).unwritable[0].2.why, SHARED);
+    }
+
+    #[test]
+    fn files_are_replaced_whole_and_keep_their_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ordinate-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.opju");
+        std::fs::write(&a, b"old").unwrap();
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&a, b"new").unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), b"new");
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1, "a temporary file was left");
+        // One file under two names; a file that does not exist is no other's.
+        let link = dir.join("link.opju");
+        std::fs::hard_link(&a, &link).unwrap();
+        assert!(same_file(&a, &link));
+        assert!(!same_file(&a, &dir.join("b.opju")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_document_without_an_extension_gets_none() {
+        assert_eq!(
+            proposed_name(Path::new("/d/R0-2.opju"), " copy"),
+            "R0-2 copy.opju"
+        );
+        assert_eq!(proposed_name(Path::new("/d/notes"), " copy"), "notes copy");
+        assert_eq!(
+            target_path(Path::new("/d/x.opj"), ""),
+            PathBuf::from("/d/x.opj")
+        );
+    }
+}

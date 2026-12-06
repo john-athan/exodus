@@ -805,3 +805,142 @@ fn drawn_objects() {
             .any(|s| s.kind == ShapeKind::Ellipse && s.fill == Some(Rgba(0, 147, 0, 255)))
     );
 }
+
+/// Axis, tick label and title colours: byte 0x0F of the axis line and tick label records, `f7`
+/// the automatic colour (the line takes the layer's first plot colour, the labels and the title
+/// the line's), as Origin's thumbnails draw them.
+#[test]
+fn axis_colours() {
+    let blue = Rgba(0, 0, 255, 255);
+    let orange = Rgba(255, 128, 0, 255);
+    let red = Rgba(255, 0, 0, 255);
+    let black = Rgba(0, 0, 0, 255);
+    if let Some(d) = corpus_file("22643708__AlGaAs_data.opju") {
+        // figure4a: explicit blue (3) left axis, orange (0x0e) right labels on an automatic
+        // line that follows the orange plot.
+        let g = graph(&d, "figure4a");
+        let (l0, l1) = (&g.layers[0], &g.layers[1]);
+        assert_eq!(
+            (l0.y.color, l0.y.label_color, l0.y.title_color),
+            (blue, blue, blue)
+        );
+        assert_eq!(
+            (l0.x.color, l0.x.label_color, l0.x.title_color),
+            (black, black, black)
+        );
+        assert_eq!(l1.y.side, AxisSide::Right);
+        assert_eq!(l1.plots[0].style.color, orange);
+        assert_eq!(
+            (l1.y.color, l1.y.label_color, l1.y.title_color),
+            (orange, orange, orange)
+        );
+        // figures2a: everything automatic on the left, drawn in the blue of the line plot.
+        let l0 = &graph(&d, "figures2a").layers[0];
+        assert_eq!(l0.plots[0].style.color, blue);
+        assert_eq!(
+            (l0.y.color, l0.y.label_color, l0.y.title_color),
+            (blue, blue, blue)
+        );
+    }
+    if let Some(d) = corpus_file("21346161__UNTITLED.opju") {
+        // Graph1 layer 2: a red (1) right axis line with automatic labels.
+        let l1 = &graph(&d, "Graph1").layers[1];
+        assert_eq!((l1.y.color, l1.y.label_color), (red, red));
+    }
+}
+
+/// Plot ranges (curve header u32 0x07 and 0x0B) and single points in their own colours
+/// (annotation kind 0x47): one pair of columns plotted as three series, columns filled one by
+/// one, and scatter points coloured one by one.
+#[test]
+fn plot_ranges_and_point_colours() {
+    if let Some(d) = corpus_file("22106814__All_Data_and_Graphs.opju") {
+        let rows: Vec<_> = graph(&d, "Graph8").layers[0]
+            .plots
+            .iter()
+            .map(|p| p.rows)
+            .collect();
+        assert_eq!(rows, [Some((0, 11)), Some((11, 22)), Some((22, 33))]);
+    }
+    if let Some(d) = corpus_file("24713672__C-Yield.opju") {
+        let p = &graph(&d, "Graph1").layers[0].plots[0];
+        let fills: Vec<_> = p.style.points.iter().map(|s| (s.row, s.fill)).collect();
+        assert_eq!(
+            fills,
+            [
+                (0, Some(Rgba(0xc0, 0xdb, 0xbb, 255))),
+                (1, Some(Rgba(0xe7, 0xe3, 0xb0, 255))),
+                (2, Some(Rgba(0xc4, 0xa8, 0x67, 255))),
+                (3, Some(Rgba(0x87, 0x50, 0x24, 255))),
+            ]
+        );
+    }
+    if let Some(d) = corpus_file("15300633__Carbon_Trends_Paper_Data.opju") {
+        let l = &graph(&d, "Graph9").layers[0];
+        assert_eq!(l.plots[0].rows, Some((8, 13)));
+        let colours: Vec<_> = l.plots[1]
+            .style
+            .points
+            .iter()
+            .map(|s| (s.row, s.color))
+            .collect();
+        assert_eq!(colours[0], (8, Some(Rgba(64, 64, 64, 255))));
+        assert_eq!(colours[1], (9, Some(Rgba(0x32, 0x32, 0xff, 255))));
+        assert_eq!(colours.len(), 5);
+    }
+}
+
+/// Colour-mapped matrices (curve types 220 and 226): the matrix sheet, the levels and fills from
+/// the curve's data record, and the colour scale's box.
+#[test]
+fn colour_maps_of_matrices() {
+    use ordinate_model::PlotKind;
+    if let Some(d) = corpus_file("22643708__AlGaAs_data.opju") {
+        let l = &graph(&d, "figure4c1").layers[0];
+        let p = &l.plots[0];
+        assert_eq!(p.kind, PlotKind::ColorMap);
+        assert!(p.y.column.is_empty() && !p.y.book.is_empty());
+        let m = p.style.color_map.as_ref().expect("levels");
+        assert_eq!((m.levels.len(), m.fills.len()), (31, 30));
+        assert_eq!((m.levels[0], m.levels[30]), (0.0, 1.0));
+        assert_eq!(m.fills[0], Some(Rgba(0, 0, 255, 255)));
+        assert_eq!(m.fills[29], Some(Rgba(255, 0, 0, 255)));
+        assert_eq!((m.below, m.above), (None, None));
+        let s = l.color_scale.as_ref().expect("a colour scale");
+        assert_eq!(s.plot, 0);
+        // Right of the frame, about as high as it.
+        assert!(s.x > 1.0 && s.height > 0.8 && s.height < 1.2, "{s:?}");
+    }
+    if let Some(d) = corpus_file("4012308__data.opju") {
+        let ends = |g: &str| {
+            let m = graph(&d, g).layers[0].plots[0]
+                .style
+                .color_map
+                .clone()
+                .expect("levels");
+            (m.levels[0], *m.levels.last().expect("a level"))
+        };
+        assert_eq!(ends("Fig4b"), (-0.059000000000000004, 0.194));
+        assert_eq!(ends("Graph1"), (0.0, 2.14e-9));
+    }
+}
+
+/// Curves whose header byte 0x26 lacks bit 0x40 are kept in the layer but not drawn: the five
+/// fitted peaks of a fit graph, the second trace of a pair.
+#[test]
+fn hidden_curves_are_not_drawn() {
+    if let Some(d) = corpus_file("10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit.opju") {
+        assert_eq!(graph(&d, "Graph3").layers[0].plots.len(), 2);
+    }
+    if let Some(d) = corpus_file("22106814__All_Data_and_Graphs.opju") {
+        assert_eq!(graph(&d, "Graph12").layers[0].plots.len(), 2);
+    }
+    if let Some(d) = corpus_file("19055200__SEC_Data_Figure_6_.opju") {
+        let n: Vec<usize> = graph(&d, "Graph3")
+            .layers
+            .iter()
+            .map(|l| l.plots.len())
+            .collect();
+        assert_eq!(n.iter().sum::<usize>(), 2, "{n:?}");
+    }
+}

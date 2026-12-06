@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub use app::{
     Action, App, Appearance, Cursor, Event, Fonts, Frame, Layer, Mapping, MenuState, Modifiers,
-    MouseButton, Performed, Redraw, Size,
+    MouseButton, Performed, Redraw, Request, Size,
 };
 pub use draw::LayerCache;
 pub use ffi::{media_time, reduce_motion};
@@ -128,6 +128,25 @@ impl ffi::Host for Adapter {
     }
     fn advance(&mut self, now: f64) -> bool {
         self.app.advance(now) == Redraw::Yes
+    }
+    fn edited(&self) -> bool {
+        self.app.edited()
+    }
+    fn needs_asking(&self) -> bool {
+        self.app.needs_asking()
+    }
+    fn should_close(&mut self) -> bool {
+        self.app.should_close()
+    }
+    fn requests(&mut self) -> Vec<Request> {
+        let r = self.app.requests();
+        self.update_cursor();
+        r
+    }
+    fn save_panel_done(&mut self, path: Option<PathBuf>, open: &[PathBuf]) -> bool {
+        let redraw = self.app.save_panel_done(path, open) == Redraw::Yes;
+        self.update_cursor();
+        redraw
     }
 }
 

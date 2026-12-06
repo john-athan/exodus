@@ -234,6 +234,22 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     // ORDINATE_UI_ONLY=arrange renders only the first arrangement of synthetic folders of 2, 4,
     // 7 and 15 overlapping windows.
     let only_arrange = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "arrange");
+    // ORDINATE_UI_ONLY=newgraph renders only plotting from the sheet: columns, the plot strip,
+    // the new graph beside the sheet, the tree marker, undo, the companion file read back.
+    if std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "newgraph") {
+        for dark in [false, true] {
+            newgraph_states(file, dir, dark, if dark { "dark" } else { "light" })?;
+        }
+        return Ok(());
+    }
+    // ORDINATE_UI_ONLY=save renders saving: the edited title, the close question, a refused
+    // save; on a copy of the file next to `dir` (the file itself is never written).
+    if std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "save") {
+        for dark in [false, true] {
+            crate::saveview::preview_states(file, dir, dark)?;
+        }
+        return Ok(());
+    }
     // ORDINATE_UI_ONLY=glide measures what one frame of an axis glide costs for every graph.
     if std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "glide") {
         return glide_costs(file);
@@ -1960,6 +1976,121 @@ fn glide_costs(file: &str) -> Result<(), String> {
                 "glides"
             }
         );
+    }
+    Ok(())
+}
+
+/// The first workbook sheet with an X column and a Y column after it: tree row of the book,
+/// and the columns from the X to the last numeric column of the sheet.
+fn plottable_sheet(v: &Viewer) -> Option<(usize, usize)> {
+    use ordinate_model::{ColumnData, Designation, Window};
+    (0..v.rows.len()).find_map(|r| {
+        let Some(Window::Workbook(b)) = v.window(r) else {
+            return None;
+        };
+        let cols = &b.sheets.first()?.columns;
+        let x = cols.iter().position(|c| c.designation == Designation::X)?;
+        let last = cols
+            .iter()
+            .rposition(|c| !matches!(c.data, ColumnData::Text(_)))?;
+        let has_y = cols[x..=last]
+            .iter()
+            .any(|c| c.designation == Designation::Y);
+        has_y.then_some((r, last + 1))
+    })
+}
+
+fn newgraph_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use crate::textedit::KEY_RETURN;
+    use ordinate_model::Designation;
+    const KEY_P: u16 = 35;
+    let mut v = fresh(file, dark)?;
+    let Some((book, end)) = plottable_sheet(&v) else {
+        eprintln!("{file} has no sheet with X and Y columns: no new-graph states");
+        return Ok(());
+    };
+    let companion = dir.join(format!("newgraph-{tone}.ordinate-graphs"));
+    let _ = std::fs::remove_file(&companion);
+    v.newgraph.path = Some(companion.clone());
+    // The book alone in the work area, its columns from the X on selected.
+    v.ws.open(book);
+    let first = match v.window(book) {
+        Some(ordinate_model::Window::Workbook(b)) => b.sheets[0]
+            .columns
+            .iter()
+            .position(|c| c.designation == Designation::X)
+            .unwrap_or(0),
+        _ => 0,
+    };
+    if let Some(p) = header_point(&mut v, first) {
+        click(&mut v, p);
+    }
+    // The last column may be scrolled out of view: the range is set as Shift-click would.
+    if let crate::selection::Selection::Cells { grid, .. } = &mut v.sel {
+        grid.cursor.col = end - 1;
+    }
+    save(&mut v, dir, &format!("ng1-columns-{tone}"))?;
+    // Cmd-P: the strip with a live preview of each type.
+    key(&mut v, KEY_P, cmd());
+    save(&mut v, dir, &format!("ng2-strip-line-{tone}"))?;
+    type_text(&mut v, "2");
+    save(&mut v, dir, &format!("ng3-strip-scatter-{tone}"))?;
+    type_text(&mut v, "4");
+    save(&mut v, dir, &format!("ng4-strip-column-{tone}"))?;
+    type_text(&mut v, "6");
+    save(&mut v, dir, &format!("ng5-strip-box-{tone}"))?;
+    type_text(&mut v, "3");
+    // Return: the graph, beside the sheet, focused and marked in the tree.
+    key(&mut v, KEY_RETURN, Modifiers::default());
+    save(&mut v, dir, &format!("ng6-created-{tone}"))?;
+    let made = v.ws.focused().current();
+    if let Some(row) = made
+        && let Some(p) = tree_point(&v, row)
+    {
+        hover(&mut v, p);
+    }
+    save(&mut v, dir, &format!("ng7-marker-{tone}"))?;
+    let text = std::fs::read_to_string(&companion)
+        .map_err(|e| format!("companion not written: {}: {e}", companion.display()))?;
+    eprintln!(
+        "companion {}: {} lines, {} bytes",
+        companion.display(),
+        text.lines().count(),
+        text.len()
+    );
+    // Undo takes the graph and its pane away and deletes the companion file; redo brings both.
+    key(&mut v, crate::view::KEY_Z, cmd());
+    save(&mut v, dir, &format!("ng8-undone-{tone}"))?;
+    if companion.exists() {
+        return Err("the companion file outlived the last graph made here".into());
+    }
+    key(
+        &mut v,
+        crate::view::KEY_Z,
+        Modifiers {
+            cmd: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    if !companion.exists() {
+        return Err("redo did not write the companion file again".into());
+    }
+    // The project opened again: the graph comes from the companion file, marked.
+    let mut w = fresh(file, dark)?;
+    w.load_companion(&companion);
+    let last_graph = (0..w.rows.len())
+        .rev()
+        .find(|&r| w.rows[r].kind == crate::rows::Kind::Graph);
+    if let Some(row) = last_graph {
+        w.ws.open(row);
+        if let Some(p) = tree_point(&w, row) {
+            hover(&mut w, p);
+        }
+    }
+    save(&mut w, dir, &format!("ng9-reopened-{tone}"))?;
+    if std::env::var_os("ORDINATE_UI_KEEP").is_none() {
+        let _ = std::fs::remove_file(&companion);
     }
     Ok(())
 }

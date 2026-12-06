@@ -164,6 +164,10 @@ impl Viewer {
 
     /// How the menu item of `action` shows now.
     pub fn menu_item(&mut self, action: Action) -> MenuState {
+        // A sheet over the window waits for its answer, as AppKit's sheets do.
+        if self.save.sheet.is_some() {
+            return MenuState::default();
+        }
         let field = self.field().cloned();
         let typed_selection = field.as_ref().is_some_and(|e| e.selection().is_some());
         match action {
@@ -202,12 +206,21 @@ impl Viewer {
                     titled(true, "Close Window")
                 }
             }
+            Action::Plot => on(self.can_plot()),
+            Action::Save | Action::SaveAs => on(self.save.doc.is_some()),
         }
     }
 
     /// Carries out a menu item's `action`.
     pub fn act(&mut self, action: Action, pasted: Option<&str>) -> Performed {
+        if self.save.sheet.is_some() {
+            return Performed::NOTHING;
+        }
         let mut done = Performed::redraw();
+        // Another menu command closes the plot strip: the strip shows the data as they are.
+        if action != Action::Plot {
+            self.newgraph.strip = None;
+        }
         match action {
             Action::Undo => match self.field_mut() {
                 Some(e) => e.revert(),
@@ -320,6 +333,9 @@ impl Viewer {
                     done.close_window = true;
                 }
             }
+            Action::Plot => self.begin_plot(),
+            Action::Save => self.save_document(false),
+            Action::SaveAs => self.save_as(false),
         }
         done
     }

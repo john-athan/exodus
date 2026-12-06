@@ -86,6 +86,8 @@ pub enum MenuCmd {
     Clear,
     /// Opens the formula form of the column inspector.
     SetColumnValues,
+    /// Opens the plot strip over the selected columns (`plotstrip.rs`).
+    Plot,
 }
 
 /// The grid's context menu, drawn by the app: items (title, command, enabled), `None` for a
@@ -582,16 +584,15 @@ impl Viewer {
             if !inside {
                 self.select_cells(key.book, sheet, GridSel::columns(c, c));
             }
-            let mut items: Vec<Option<(String, MenuCmd, bool)>> = DESIGNATIONS
-                .iter()
-                .map(|(d, _)| {
-                    Some((
-                        format!("Set as {}", designation_name(*d)),
-                        MenuCmd::Designate(*d),
-                        true,
-                    ))
-                })
-                .collect();
+            let mut items: Vec<Option<(String, MenuCmd, bool)>> =
+                vec![Some(("Plot...".into(), MenuCmd::Plot, true)), None];
+            items.extend(DESIGNATIONS.iter().map(|(d, _)| {
+                Some((
+                    format!("Set as {}", designation_name(*d)),
+                    MenuCmd::Designate(*d),
+                    true,
+                ))
+            }));
             items.push(None);
             items.push(Some((
                 "Insert Column Left".into(),
@@ -644,6 +645,8 @@ impl Viewer {
                     self.select_cells(key.book, sheet, GridSel::cell(row, col));
                 }
                 vec![
+                    Some(("Plot...".into(), MenuCmd::Plot, true)),
+                    None,
                     Some(("Clear".into(), MenuCmd::Clear, true)),
                     None,
                     Some(("Insert Row Above".into(), MenuCmd::InsertRowsAbove, true)),
@@ -1060,6 +1063,7 @@ impl Viewer {
             changes: Vec::new(),
             fit: None,
             sheet: Some(Box::new(change)),
+            graph: None,
         };
         let mut store = ProjectAxes {
             project: &mut self.project,
@@ -1440,6 +1444,7 @@ impl Viewer {
                 self.clear_cells();
             }
             MenuCmd::SetColumnValues => self.open_set_values(),
+            MenuCmd::Plot => self.begin_plot(),
         }
     }
 

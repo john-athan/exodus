@@ -14,7 +14,7 @@ use ordinate_model::Axis;
 use ordinate_model::{Project, Window};
 use ordinate_platform_mac::{
     Action, App, Appearance, CoreTextMetrics, Cursor, Documents, Event, Frame, MenuState,
-    Modifiers, MouseButton, Performed, Redraw, Size, quit_after, run_documents,
+    Modifiers, MouseButton, Performed, Redraw, Request, Size, quit_after, run_documents,
 };
 use ordinate_plot::{DataSource, ProjectData, layout_with_warnings};
 use ordinate_scene::{Point, Rect, Scene, TextMetrics};
@@ -234,6 +234,11 @@ pub struct Viewer {
     pub stat_hits: Vec<(Rect, f64)>,
     /// What is on its way on screen (`animate.rs`).
     pub motion: crate::animate::Motion,
+    /// Graphs made here: the plot strip, the ones not in the Origin file, their companion file
+    /// (`plotstrip.rs`).
+    pub newgraph: crate::plotstrip::NewGraphs,
+    /// The file and what is unsaved in it (`saveview.rs`).
+    pub save: crate::saveview::SaveState,
 }
 
 pub fn tab_label(project: &Project, row: &Row) -> String {
@@ -257,36 +262,30 @@ impl Viewer {
     }
 
     pub fn load(file: &str) -> Result<Viewer, String> {
+        Viewer::load_keeping(file).map(|(v, _)| v)
+    }
+
+    /// [`Viewer::load`], and the bytes it read: what a save edits.
+    pub fn load_keeping(file: &str) -> Result<(Viewer, Vec<u8>), String> {
         let t0 = std::time::Instant::now();
         let bytes = std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
-        let decoded =
-            ordinate_opj::read_project(&bytes).map_err(|e| format!("cannot read {file}: {e}"))?;
+        let ordinate_opj::ProjectFile {
+            decoded,
+            placements,
+        } = ordinate_opj::read_project_file(&bytes)
+            .map_err(|e| format!("cannot read {file}: {e}"))?;
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let reader_warnings = decoded
             .warnings
             .iter()
             .map(|w| format!("{}: {} (offset 0x{:x})", w.subject, w.message, w.offset))
             .collect();
-        let mut reader_warnings: Vec<String> = reader_warnings;
-        // Window placement only shapes a folder's first arrangement: without it the folders
-        // open with their first graph, so a failure is a warning, not an error.
-        let placements = match ordinate_opj::read_placements(&bytes) {
-            Ok(p) => crate::folders::from_origin(&p),
-            Err(e) => {
-                reader_warnings.push(format!("Window placement not read: {e}"));
-                HashMap::new()
-            }
-        };
+        let placements = crate::folders::from_origin(&placements);
         let name = std::path::Path::new(file)
             .file_name()
             .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
-        Ok(Viewer::build(
-            decoded.project,
-            name,
-            reader_warnings,
-            read_ms,
-            placements,
-        ))
+        let v = Viewer::build(decoded.project, name, reader_warnings, read_ms, placements);
+        Ok((v, bytes))
     }
 
     fn build(
@@ -358,6 +357,8 @@ impl Viewer {
             stats_cache: None,
             stat_hits: Vec::new(),
             motion: crate::animate::Motion::default(),
+            newgraph: crate::plotstrip::NewGraphs::default(),
+            save: crate::saveview::SaveState::default(),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
@@ -368,7 +369,16 @@ impl Viewer {
 
     /// Opens `file` and, for the window, its saved layout, which is kept up to date from then on.
     pub fn open_with_layout(file: &str) -> Result<Viewer, String> {
-        let mut v = Viewer::load(file)?;
+        let (mut v, bytes) = Viewer::load_keeping(file)?;
+        let path = std::path::Path::new(file);
+        v.save.doc = Some(crate::saveview::Document {
+            path: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+            bytes,
+        });
+        v.history
+            .set_file_sheets(crate::save::sheet_names(&v.project));
+        // Graphs made in ordinate join the tree before the layout file names them.
+        v.load_companion(&crate::graphstore::path_for(std::path::Path::new(file)));
         let path = crate::interact::layout_path_for(std::path::Path::new(file));
         // What is on screen now counts as saved: the file is written only once the layout
         // changes, so opening and closing never rewrites (or replaces an ignored) file.
@@ -762,6 +772,9 @@ impl Viewer {
     }
 
     fn press(&mut self, pos: Point, mods: Modifiers, clicks: u32) {
+        if self.strip_press(pos) {
+            return;
+        }
         let ch = self.chrome();
         if self.context_menu.is_some() {
             self.press_menu(pos);
@@ -1265,7 +1278,8 @@ impl Viewer {
 
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
         self.sheet_warning = None;
-        if self.param_key(text, key, mods)
+        if self.strip_key(text, key, mods)
+            || self.param_key(text, key, mods)
             || self.formula_key(text, key, mods)
             || self.form_key(text, key, mods)
             || self.edit_key(text, key, mods)
@@ -1340,6 +1354,9 @@ impl Viewer {
     /// Handles one event at its target; `handle` (in `animview.rs`) wraps it with the
     /// transitions it starts. The window and the offscreen previews both come through there.
     pub fn handle_event(&mut self, event: Event) -> Redraw {
+        if let Some(r) = self.save_sheet_event(&event) {
+            return r;
+        }
         match event {
             Event::Resize(s) => {
                 let before = self.chrome().center;
@@ -1531,6 +1548,27 @@ impl App for Viewer {
 
     fn text_field(&mut self) -> Option<Rect> {
         self.caret_box()
+    }
+
+    fn edited(&self) -> bool {
+        Viewer::edited(self)
+    }
+
+    fn needs_asking(&self) -> bool {
+        Viewer::needs_asking(self)
+    }
+
+    fn should_close(&mut self) -> bool {
+        self.request_close()
+    }
+
+    fn requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.save.requests)
+    }
+
+    fn save_panel_done(&mut self, path: Option<PathBuf>, open: &[PathBuf]) -> Redraw {
+        self.panel_done(path, open);
+        Redraw::Yes
     }
 }
 

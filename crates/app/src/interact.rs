@@ -84,6 +84,13 @@ impl AxisStore for ProjectAxes<'_> {
         state.restore(self.project, self.fits);
     }
 
+    fn apply_graph(&mut self, change: &crate::newgraph::GraphChange, forward: bool) {
+        // Steps are made from the tree they apply to, so this is a bug if it happens: say so.
+        if let Err(e) = change.apply(self.project, forward) {
+            eprintln!("ordinate: {}: {e}", if forward { "redo" } else { "undo" });
+        }
+    }
+
     fn apply_sheet(&mut self, change: &crate::sheetedit::SheetChange, forward: bool) {
         let sheet = self
             .rows
@@ -369,6 +376,9 @@ impl Viewer {
             Some(cmd) => {
                 if cmd.fit.is_some() {
                     self.fits_changed();
+                }
+                if let Some(g) = &cmd.graph {
+                    self.graph_changed(g, redo);
                 }
                 if let Some(s) = &cmd.sheet {
                     self.sheet_changed(s.book_row);
@@ -845,6 +855,7 @@ impl Viewer {
 
     /// Writes the layout file when the layout changed since it was last read or written.
     pub fn persist_layout(&mut self) {
+        self.persist_graphs();
         let Some(path) = self.layout_path.clone() else {
             return;
         };

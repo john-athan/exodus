@@ -1192,6 +1192,7 @@ pub fn apply(
             texts: Vec::new(),
             legend: None,
             shapes: Vec::new(),
+            color_scale: None,
         }],
     };
     folder.windows.push(Window::Workbook(curve));
@@ -1459,6 +1460,7 @@ pub(crate) mod tests {
                     ..TextLabel::default()
                 }),
                 shapes: Vec::new(),
+                color_scale: None,
             }],
         };
         Project {

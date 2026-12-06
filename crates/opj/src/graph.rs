@@ -10,9 +10,9 @@ use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
-    Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColumnRef,
-    Connect, Graph, Layer, Notation, Plot, PlotKind, PlotStyle, Rect, Rgba, Scale, Shape,
-    ShapeKind, Symbol, TextLabel, TickDir,
+    Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
+    ColorScale, ColumnRef, Connect, Graph, Layer, Notation, Plot, PlotKind, PlotStyle, PointStyle,
+    Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -26,6 +26,7 @@ fn plot_kind(code: u8) -> Option<PlotKind> {
         206 => PlotKind::Box,
         213 => PlotKind::StackedColumn,
         215 => PlotKind::Bar,
+        220 | 226 => PlotKind::ColorMap,
         _ => return None,
     })
 }
@@ -83,6 +84,9 @@ struct RawText {
     size: f64,
     rotation: f64,
     color: Rgba,
+    /// The colour is Origin's automatic one (`f7` at header 0x33): an axis title then takes
+    /// its axis's colour.
+    color_auto: bool,
     /// Attached to the page (low nibble 1 of byte 0x28), not to the layer: the layer's element
     /// scale factor does not apply to it.
     on_page: bool,
@@ -108,11 +112,15 @@ struct RawShape {
     on_page: bool,
 }
 
+/// A shown axis title: annotation name (`XB`, `XT`, `YL`, `YR`), text, font size, rectangle
+/// and colour (`None` for the automatic one).
+type Title = (String, String, f64, [f64; 4], Option<Rgba>);
+
 /// What a layer's annotations say about its axes and legend.
 #[derive(Default)]
 struct LayerTexts {
-    /// Shown axis titles and their font sizes by annotation name: `XB`, `XT`, `YL`, `YR`.
-    titles: Vec<(String, String, f64, [f64; 4])>,
+    /// Shown axis titles, in the order stored.
+    titles: Vec<Title>,
     /// Divide-by factors as typed, by annotation name: `OB`, `OT`, `OL`, `OR`.
     factors: Vec<(String, String, usize)>,
     legend: Option<RawText>,
@@ -127,14 +135,18 @@ struct LayerTexts {
     /// Datasets named by `_X?UserTicks` and `_Y?UserTicks`: where the ticks of the x and y
     /// axis stand when their labels come from a tick-indexed dataset.
     user_ticks: [Option<String>; 2],
+    /// Colours of single points, with the index of their curve in the layer.
+    points: Vec<(usize, PointStyle)>,
+    /// The colour scale's rectangle on the page (left, top, right, bottom).
+    color_scale: Option<[f64; 4]>,
 }
 
 impl LayerTexts {
-    fn title(&self, name: &str) -> Option<(&str, f64, [f64; 4])> {
+    fn title(&self, name: &str) -> Option<(&str, f64, [f64; 4], Option<Rgba>)> {
         self.titles
             .iter()
-            .find(|(n, _, _, _)| n == name)
-            .map(|(_, t, s, r)| (t.as_str(), *s, *r))
+            .find(|(n, ..)| n == name)
+            .map(|(_, t, s, r, c)| (t.as_str(), *s, *r, *c))
     }
 
     fn factor(&self, name: &str) -> Option<(&str, usize)> {
@@ -170,6 +182,109 @@ fn axis_side(params: &[Record], near: AxisSide, far: AxisSide) -> AxisSide {
         (Some(false), Some(true)) => far,
         _ => near,
     }
+}
+
+enum AxisColour {
+    Rgb(Rgba),
+    Auto,
+    Unknown(u8),
+}
+
+/// The colour of an axis line (record 3 or 5) or of its tick labels (record 2 or 4): byte 0x0F
+/// an index into Origin's 24 colours, or `f7` with byte 0x10 `ff` or `7f` for the automatic
+/// colour. No RGB value is stored there: over the 10 814 axes of the corpus 0x10 holds only
+/// `00`, `ff` or `7f`. Proof against the thumbnails: `22643708__AlGaAs_data.opju` figure4a
+/// stores 3 (blue) for the left axis line and labels and `0e` (orange) for the right axis's
+/// labels; `19055200__SEC_Data_Figure_6_.opju` Graph6 3 on the left and 1 (red) on the right.
+/// Automatic: figures2a stores `f7` for the left line and labels, drawn in the blue of its
+/// line plot, and `f7` labels beside a `0e` line, drawn orange; `21346161__UNTITLED.opju`
+/// Graph1 `f7` labels beside a red (1) line, red; the `f7` x labels beside black (0) lines,
+/// black. The record missing: black.
+fn axis_colour(params: &[Record], index: usize) -> AxisColour {
+    let Some(b) = params.get(index).and_then(|r| r.payload.get(0x0F..0x11)) else {
+        return AxisColour::Rgb(Rgba::default());
+    };
+    match b[0] {
+        0xF7 => AxisColour::Auto,
+        i => palette(i).map_or(AxisColour::Unknown(i), AxisColour::Rgb),
+    }
+}
+
+/// A point drawn in its own colours (annotation kind 0x47, named `Style`, `Style1`, ...; Origin's
+/// "Edit Point"): block 1 u32 0x00 the curve's index in the layer, u32 0x04 the row from 0,
+/// 0x96 the fill of a column and 0x106 the symbol colour, each a colour field whose automatic
+/// value (`f7`) keeps the plot's. `None` when neither colour is set. Proof against the
+/// thumbnails: `24713672__C-Yield.opju` Graph1 fills its four columns, rows 0 to 3, with
+/// `c0dbbb`, `e7e3b0`, `c4a867`, `875024` (green to brown) over the plot's `fdc897`;
+/// `15300633__Carbon_Trends_Paper_Data.opju` Graph9 draws the triangles of curve 0 in rows 8 to
+/// 12 grey, blue, green, pink and violet (`808080`, `7373fe`, `64ff9b`, `ff82a5`, `c35fff`)
+/// and the pentagons of curve 1 in its range rows 1 to 5 (Graph8) likewise.
+fn point_style(b: &[u8]) -> Option<(usize, PointStyle)> {
+    let u32_at = |o: usize| {
+        b.get(o..o + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
+    };
+    let colour_at = |o: usize| match b.get(o..o + 4).map(colour) {
+        Some(Colour::Rgb(c)) => Some(c),
+        _ => None,
+    };
+    let (curve, row) = (u32_at(0x00)?, u32_at(0x04)?);
+    let (fill, color) = (colour_at(0x96), colour_at(0x106));
+    (fill.is_some() || color.is_some()).then_some((curve, PointStyle { row, color, fill }))
+}
+
+/// Most colour levels a colour-mapped plot may have; Origin's dialog offers up to 200.
+const MAX_LEVELS: usize = 4096;
+
+/// The colour levels of a colour-mapped plot from the curve's data record: a tagged block
+/// `76 11 11 11` (its u32 size before the tag, u32 0x60 at +0x0C) with the number of colours `n`
+/// at +0x14 and entries of 0x40 bytes from +0x146: the colour below the first level, then `n`
+/// bands, then the last level with the colour above it. In an entry the fill is the colour field
+/// at +0x28 and the level the f64 at +0x30. Proof against the thumbnails:
+/// `22643708__AlGaAs_data.opju` figure4c1 stores 30 colours from `0000ff` at 0 through white at
+/// 0.5 to `ff0000` at 0.9667, levels to 1, nothing below or above, and Origin's scale runs blue,
+/// white, red from 0.00 to 1.00; `4012308__data.opju` Fig4b 48 colours from -0.059 to 0.194 and
+/// Graph1 from 0 to 2.14e-9, the ends of their scales. The layer's `_226` annotation holds a
+/// block of the same shape, token-coded, whose levels are not the plot's (Graph1's holds
+/// Fig4b's).
+fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
+    let u32_at = |p: usize| {
+        o.get(p..p + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
+    };
+    let s = o
+        .windows(4)
+        .enumerate()
+        .skip(4)
+        .find(|&(j, w)| w == [0x76, 0x11, 0x11, 0x11] && u32_at(j + 8) == Some(0x60))
+        .map(|(j, _)| j - 4)
+        .ok_or("no level block")?;
+    let n = u32_at(s + 0x14).ok_or("level block too short")?;
+    if n == 0 || n > MAX_LEVELS {
+        return Err(format!("{n} colours, outside 1 to {MAX_LEVELS}"));
+    }
+    let entry = |k: usize| s + 0x146 + k * 0x40;
+    if o.len() < entry(n + 1) + 0x38 {
+        return Err(format!("{n} colours do not fit the block"));
+    }
+    let fill = |k: usize| match colour(&o[entry(k) + 0x28..entry(k) + 0x2C]) {
+        Colour::Rgb(c) => Some(c),
+        Colour::Unresolved(_) => None,
+    };
+    let level = |k: usize| {
+        let p = entry(k) + 0x30;
+        f64::from_le_bytes(o[p..p + 8].try_into().unwrap_or([0; 8]))
+    };
+    let levels: Vec<f64> = (1..=n + 1).map(level).collect();
+    if levels.iter().any(|v| !v.is_finite()) || levels.windows(2).any(|w| w[1] < w[0]) {
+        return Err("levels not finite and ascending".into());
+    }
+    Ok(ColorMap {
+        levels,
+        fills: (1..=n).map(fill).collect(),
+        below: fill(0),
+        above: fill(n + 1),
+    })
 }
 
 /// Origin's tick direction code: 0 none, 1 in, 2 out, 3 both. Proof: the default template of
@@ -636,6 +751,7 @@ impl Decoder<'_> {
             Some(Colour::Rgb(c)) => c,
             _ => Rgba::default(),
         };
+        let color_auto = h.u8(0x33).is_ok_and(|b| b == 0xF7);
         let end = r
             .payload
             .iter()
@@ -655,6 +771,7 @@ impl Decoder<'_> {
             size,
             rotation,
             color,
+            color_auto,
             on_page: h.u8(0x28).is_ok_and(|v| v & 0x0F == 1),
         }))
     }
@@ -817,7 +934,8 @@ impl Decoder<'_> {
                         continue;
                     }
                     if let Some(t) = self.raw_text(a, gname)? {
-                        out.titles.push((name, t.text, t.size, t.rect));
+                        let c = (!t.color_auto).then_some(t.color);
+                        out.titles.push((name, t.text, t.size, t.rect, c));
                     }
                 }
                 n if n.starts_with("_X") && n.ends_with("UserTicks") => {
@@ -847,6 +965,19 @@ impl Decoder<'_> {
                                 format!("drawn object {name:?} not drawn: {why}"),
                             ),
                         }
+                    }
+                }
+                n if kind == 0x23 && n.starts_with("SPECTRUM") && !hidden => {
+                    let h = Fields::new(&a.header, "colour scale header");
+                    let rect =
+                        [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
+                    if rect.iter().all(|v| v.is_finite()) && out.color_scale.is_none() {
+                        out.color_scale = Some(rect);
+                    }
+                }
+                _ if kind == 0x47 => {
+                    if let Some(p) = point_style(&a.block1.payload) {
+                        out.points.push(p);
                     }
                 }
                 _ if kind != 0 || hidden => {}
@@ -1100,7 +1231,7 @@ impl Decoder<'_> {
                 ..Axis::default()
             });
         }
-        let texts = self.layer_texts(layer, gname)?;
+        let mut texts = self.layer_texts(layer, gname)?;
         let mut it = axes.into_iter();
         let (mut x, mut y) = (it.next().expect("two axes"), it.next().expect("two axes"));
         x.side = axis_side(&layer.axis_params[0], AxisSide::Bottom, AxisSide::Top);
@@ -1121,11 +1252,13 @@ impl Decoder<'_> {
             ("YL", "YR", "OL")
         };
         let mut title_rects = [None, None];
+        let mut title_colours = [None, None];
         for (k, (axis, near, far)) in [(&mut x, xn, xf), (&mut y, yn, yf)].into_iter().enumerate() {
-            if let Some((text, size, rect)) = texts.title(near).or(texts.title(far)) {
+            if let Some((text, size, rect, c)) = texts.title(near).or(texts.title(far)) {
                 axis.title = text.to_string();
                 axis.title_size = size;
                 title_rects[k] = Some(rect);
+                title_colours[k] = c;
             }
         }
         (x.line, x.opposite) = axis_lines(&layer.axis_params[0], x.side);
@@ -1229,6 +1362,8 @@ impl Decoder<'_> {
         let mut error_bars = Vec::new();
         // The y dataset of each model plot, to find the plot an error bar belongs to.
         let mut plot_yid: Vec<u16> = Vec::new();
+        // The y datasets of hidden plots, whose error bars are hidden with them.
+        let mut hidden_yid: Vec<u16> = Vec::new();
         for (ci, c) in layer.curves.iter().enumerate() {
             let ch = Fields::new(&c.header, "curve header");
             let ty = ch.u8(0x4C)?;
@@ -1240,12 +1375,17 @@ impl Decoder<'_> {
                 error_bars.push((ty, yid, xid, c.header.offset));
                 continue;
             }
+            // Bit 0x40 of byte 0x26 is clear for a plot Origin keeps in the layer but does not
+            // draw (Plot Details, "Show" unticked): `10056580` ..._truncated_and_fit Graph3 stores
+            // its five fitted peaks so and its thumbnail shows only the data and the cumulative
+            // fit; `19055200` Graph3, `22106814` Graph12 and `13959907` Rh_Rh3d_cont_gap lose
+            // exactly the curves with the bit clear (2 170 of 112 755 corpus curves).
+            if ch.u8(0x26)? & 0x40 == 0 {
+                hidden_yid.push(yid);
+                continue;
+            }
             let Some(kind) = plot_kind(ty) else {
-                // Colour-mapped plots (liborigin's curve types): their colour levels live in a
-                // tag-coded block (palette name, level values, RGB per level) not decoded yet.
                 let what = match ty {
-                    220 => Some("matrix image"),
-                    226 => Some("contour of a matrix"),
                     243 => Some("contour from XYZ columns"),
                     236 | 237 => Some("colour-mapped surface"),
                     _ => None,
@@ -1259,6 +1399,44 @@ impl Decoder<'_> {
                 self.warn(c.header.offset, gname, msg);
                 continue;
             };
+            if kind == PlotKind::ColorMap {
+                let matrix = (yid as usize)
+                    .checked_sub(1)
+                    .and_then(|i| self.matrix_of_ds.get(&i))
+                    .cloned();
+                let Some(y_ref) = matrix else {
+                    self.warn(c.header.offset, gname, format!("colour-mapped plot refers to dataset {yid}, which is not a matrix sheet; plot not decoded"));
+                    continue;
+                };
+                let map = match color_map(&c.data.payload) {
+                    Ok(m) => m,
+                    Err(why) => {
+                        self.warn(
+                            c.header.offset,
+                            gname,
+                            format!("colour levels not decoded ({why}); plot not drawn"),
+                        );
+                        continue;
+                    }
+                };
+                model_index[ci] = Some(plots.len());
+                plot_yid.push(yid);
+                plots.push(Plot {
+                    name: self.ds[usize::from(yid) - 1].name.clone(),
+                    kind,
+                    x: None,
+                    y: y_ref,
+                    y_error: None,
+                    x_error: None,
+                    y_offset: 0.0,
+                    style: PlotStyle {
+                        color_map: Some(map),
+                        ..PlotStyle::default()
+                    },
+                    rows: None,
+                });
+                continue;
+            }
             let Some(y_ref) = self.column_ref(yid) else {
                 self.warn(c.header.offset, gname, format!("plot refers to dataset {yid}, which is not a worksheet column; plot not decoded"));
                 continue;
@@ -1294,6 +1472,15 @@ impl Decoder<'_> {
                 0.0
             };
             let name = self.ds[usize::from(yid) - 1].name.clone();
+            // The plot range: rows `begin..end` from 0, u32 at 0x07 and 0x0B (end 0 when the
+            // plot was never limited). Proof: `22106814__All_Data_and_Graphs.opju` Graph8
+            // plots one pair of columns three times, rows 0..11, 11..22 and 22..33, Origin's
+            // three series; `15300633__Carbon_Trends_Paper_Data.opju` Graph8 rows 1..6 and
+            // Graph9 8..13 of the same columns, as their thumbnails show.
+            let rows = match (ch.u32(0x07), ch.u32(0x0B)) {
+                (Ok(begin), Ok(end)) if end > 0 => Some((begin as usize, end as usize)),
+                _ => None,
+            };
             model_index[ci] = Some(plots.len());
             plot_yid.push(yid);
             plots.push(Plot {
@@ -1305,12 +1492,16 @@ impl Decoder<'_> {
                 x_error: None,
                 y_offset,
                 style,
+                rows,
             });
         }
         // An error bar names the y dataset of its plot in its x field (0x23): true of all 49
         // error bars in the corpus, where only 20 follow their plot directly (the 8 of
         // 4950197 come after all 8 column plots; those of 5014790 Graph3 before their plots).
         for (ty, yid, xid, off) in error_bars {
+            if hidden_yid.contains(&xid) && !plot_yid.contains(&xid) {
+                continue;
+            }
             let target = plot_yid.iter().position(|&y| y == xid);
             let (Some(err), Some(k)) = (self.column_ref(yid), target) else {
                 let why = if self.column_ref(yid).is_none() {
@@ -1329,6 +1520,46 @@ impl Decoder<'_> {
                 plots[k].y_error = Some(err);
             }
         }
+        for (ci, p) in std::mem::take(&mut texts.points) {
+            match model_index.get(ci).copied().flatten() {
+                Some(k) => plots[k].style.points.push(p),
+                None => self.warn(
+                    off,
+                    gname,
+                    format!("point style for curve {ci}, which was not decoded; not drawn"),
+                ),
+            }
+        }
+        for p in &mut plots {
+            p.style.points.sort_by_key(|s| s.row);
+        }
+        // Axis colours; Origin's automatic one is the colour of the layer's first plot for the
+        // line, and the line's for the tick labels and the title.
+        let first = plots.first().map_or_else(Rgba::default, |p| p.style.color);
+        for (k, (axis, which)) in [(&mut x, "x"), (&mut y, "y")].into_iter().enumerate() {
+            let far = matches!(axis.side, AxisSide::Top | AxisSide::Right);
+            let (line_at, label_at) = if far { (5, 4) } else { (3, 2) };
+            let params = &layer.axis_params[k];
+            let mut resolve =
+                |index: usize, auto: Rgba, what: &str| match axis_colour(params, index) {
+                    AxisColour::Rgb(c) => c,
+                    AxisColour::Auto => auto,
+                    AxisColour::Unknown(code) => {
+                        self.warn(
+                            off,
+                            gname,
+                            format!(
+                                "{which} axis {what} colour code {code:#04x} not known; black used"
+                            ),
+                        );
+                        Rgba::default()
+                    }
+                };
+            axis.color = resolve(line_at, first, "line");
+            let line = axis.color;
+            axis.label_color = resolve(label_at, line, "tick label");
+            axis.title_color = title_colours[k].unwrap_or(line);
+        }
         // Text rectangles are in page units like the layer's frame; a label keeps its place
         // relative to the frame, as in Origin, whatever the axis ranges.
         let label = |t: RawText| {
@@ -1343,14 +1574,27 @@ impl Decoder<'_> {
             };
             (label, t.on_page)
         };
-        let mut legend = texts.legend.map(label);
-        let mut text_labels: Vec<(TextLabel, bool)> = texts.texts.into_iter().map(label).collect();
         let frac = |x: f64, y: f64| {
             (
                 if r > l { (x - l) / (r - l) } else { 0.0 },
                 if b > t_ { (y - t_) / (b - t_) } else { 0.0 },
             )
         };
+        // The colour scale shows the first colour-mapped plot; its rectangle is in page units.
+        let color_scale = texts.color_scale.and_then(|[rl, rt, rr, rb]| {
+            let plot = plots.iter().position(|p| p.kind == PlotKind::ColorMap)?;
+            let (x, y) = frac(rl, rt);
+            let (x1, y1) = frac(rr, rb);
+            Some(ColorScale {
+                plot,
+                x,
+                y,
+                width: x1 - x,
+                height: y1 - y,
+            })
+        });
+        let mut legend = texts.legend.map(label);
+        let mut text_labels: Vec<(TextLabel, bool)> = texts.texts.into_iter().map(label).collect();
         let mut shapes: Vec<(Shape, bool)> = texts
             .shapes
             .into_iter()
@@ -1424,6 +1668,7 @@ impl Decoder<'_> {
                 texts: text_labels.into_iter().map(|(t, _)| t).collect(),
                 legend: legend.map(|(t, _)| t),
                 shapes: shapes.into_iter().map(|(s, _)| s).collect(),
+                color_scale,
             },
             model_index,
         )))
@@ -1596,6 +1841,8 @@ impl Decoder<'_> {
             symbol_hollow,
             dash,
             connect,
+            points: Vec::new(),
+            color_map: None,
         })
     }
 }
@@ -1844,5 +2091,59 @@ mod break_tests {
     fn arrow_heads_are_bounded() {
         assert_eq!(super::head_size(2500), 5.0);
         assert_eq!(super::head_size(u32::MAX), 100.0);
+    }
+
+    /// A level block as the curve data stores it: `n` colours from 0 in steps of 1.
+    fn level_block(n: u32, entries: usize) -> Vec<u8> {
+        let mut o = vec![0u8; 8];
+        let s = o.len();
+        o.resize(s + 0x146 + entries * 0x40 + 0x40, 0);
+        o[s + 4..s + 8].copy_from_slice(&[0x76, 0x11, 0x11, 0x11]);
+        o[s + 0x0C..s + 0x10].copy_from_slice(&0x60u32.to_le_bytes());
+        o[s + 0x14..s + 0x18].copy_from_slice(&n.to_le_bytes());
+        for k in 0..entries {
+            let e = s + 0x146 + k * 0x40;
+            o[e + 0x28..e + 0x2C].copy_from_slice(&[k as u8, 0, 0xFF, 1]);
+            let level = (k as f64 - 1.0).max(0.0);
+            o[e + 0x30..e + 0x38].copy_from_slice(&level.to_le_bytes());
+        }
+        o
+    }
+
+    #[test]
+    fn colour_levels_are_bounded_and_must_fit() {
+        let m = super::color_map(&level_block(3, 5)).expect("three colours");
+        assert_eq!(m.levels, [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(m.fills.len(), 3);
+        assert_eq!(m.below, Some(ordinate_model::Rgba(0, 0, 255, 255)));
+        assert_eq!(m.above, Some(ordinate_model::Rgba(4, 0, 255, 255)));
+        // A count past the ceiling is refused before anything is read for it.
+        let mut big = level_block(3, 5);
+        big[8 + 0x14..8 + 0x18].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(super::color_map(&big).unwrap_err().contains("outside"));
+        let mut over = level_block(3, 5);
+        over[8 + 0x14..8 + 0x18].copy_from_slice(&(super::MAX_LEVELS as u32 + 1).to_le_bytes());
+        assert!(super::color_map(&over).unwrap_err().contains("outside"));
+        // A count the block cannot hold.
+        let mut long = level_block(3, 5);
+        long[8 + 0x14..8 + 0x18].copy_from_slice(&40u32.to_le_bytes());
+        assert!(super::color_map(&long).unwrap_err().contains("do not fit"));
+        assert!(super::color_map(&[0x76, 0x11, 0x11, 0x11]).is_err());
+    }
+
+    #[test]
+    fn point_styles_need_a_colour() {
+        let mut b = vec![0u8; 0x10A];
+        b[0x04] = 7;
+        b[0x96..0x9A].copy_from_slice(&[0xF7, 0xFF, 0xFF, 0xFF]);
+        b[0x106..0x10A].copy_from_slice(&[0xF7, 0xFF, 0xFF, 0xFF]);
+        assert!(super::point_style(&b).is_none());
+        b[0x96..0x9A].copy_from_slice(&[1, 2, 3, 1]);
+        let (curve, p) = super::point_style(&b).expect("a fill");
+        assert_eq!(
+            (curve, p.row, p.fill),
+            (0, 7, Some(ordinate_model::Rgba(1, 2, 3, 255)))
+        );
+        assert!(super::point_style(&b[..0x20]).is_none());
     }
 }

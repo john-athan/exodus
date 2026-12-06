@@ -570,3 +570,68 @@ fn interface_text_uses_the_system_font_and_figures_keep_theirs() {
     assert_eq!(frame.fonts_of(0), ordinate_platform_mac::Fonts::Interface);
     assert_eq!(frame.fonts_of(1), ordinate_platform_mac::Fonts::Document);
 }
+
+/// A horizontal stroke through `n` points along the middle of pixel row 5, 1 px wide.
+fn long_line(n: usize, color: Color, dash: Vec<f64>) -> Item {
+    let mut commands = vec![PathCommand::MoveTo(p(2.0, 5.5))];
+    for i in 1..n {
+        commands.push(PathCommand::LineTo(p(
+            2.0 + 96.0 * i as f64 / (n - 1) as f64,
+            5.5,
+        )));
+    }
+    Item::Path {
+        commands,
+        stroke: Some(Stroke {
+            color,
+            width: 1.0,
+            dash,
+            cap: LineCap::Butt,
+            join: LineJoin::Round,
+        }),
+        fill: None,
+    }
+}
+
+#[test]
+fn a_long_stroke_drawn_in_parts_looks_like_one_path() {
+    // 3000 points are drawn in parts that overlap by a segment; a translucent line must not get
+    // darker where they overlap. (As one path CoreGraphics itself is 57 levels off here.)
+    let half_red = Color { a: 128, ..RED };
+    for color in [RED, half_red] {
+        let long = render_rgba(
+            &scene(100.0, 10.0, vec![long_line(3000, color, vec![])]),
+            1.0,
+        )
+        .unwrap();
+        let short =
+            render_rgba(&scene(100.0, 10.0, vec![long_line(2, color, vec![])]), 1.0).unwrap();
+        let worst = long
+            .rgba
+            .iter()
+            .zip(&short.rgba)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(worst <= 2, "{color:?}: differs by {worst}");
+        assert_ne!(px(&long, 50, 5), WHITE);
+    }
+    // A dashed line is never cut, so its pattern runs on: about half of the row is inked. (The
+    // points are 1 pt apart: on much shorter segments CoreGraphics loses the pattern by itself.)
+    let mut commands = vec![PathCommand::MoveTo(p(2.0, 5.5))];
+    commands.extend((1..2000).map(|i| PathCommand::LineTo(p(2.0 + i as f64, 5.5))));
+    let dashed = Item::Path {
+        commands,
+        stroke: Some(Stroke {
+            color: RED,
+            width: 1.0,
+            dash: vec![4.0, 4.0],
+            cap: LineCap::Butt,
+            join: LineJoin::Round,
+        }),
+        fill: None,
+    };
+    let img = render_rgba(&scene(2010.0, 10.0, vec![dashed]), 1.0).unwrap();
+    let ink = ink_in_row(&img, 5);
+    assert!((980..=1020).contains(&ink), "{ink}");
+}

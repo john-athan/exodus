@@ -170,6 +170,17 @@ struct PlotData {
     pts: Vec<Pt>,
     /// For a stacked column: the data value each column stands on, one per point.
     base: Vec<f64>,
+    /// The row of the first point (the plot range's begin).
+    first_row: usize,
+}
+
+/// A legend sample: the plot, and the row of the point it shows when it shows one.
+type Sample<'a> = (&'a m::Plot, Option<usize>);
+
+/// The colours a point of `plot` is drawn in when they differ from the plot's.
+fn point_style(plot: &m::Plot, row: usize) -> Option<&m::PointStyle> {
+    let p = &plot.style.points;
+    p.binary_search_by_key(&row, |s| s.row).ok().map(|i| &p[i])
 }
 
 struct Frame {
@@ -318,30 +329,34 @@ fn symbol_commands(
     }
 }
 
+/// One path per symbol, in the order of `centers`, as Origin draws them: a symbol is never
+/// merged with its neighbours. One path for a whole series makes the rasteriser's cost grow far
+/// faster than the number of symbols (4000 circles in one path take 30 times as long as 4000
+/// paths, 16000 take 300 times), and overlapping symbols then blend as one shape.
 fn push_symbols(items: &mut Vec<Item>, style: &m::PlotStyle, col: Color, centers: &[Point]) {
     let size = effective_symbol_size(style);
+    let (shape_stroke, shape_fill) = if style.symbol_hollow {
+        (Some(stroke(col, 1.0)), None)
+    } else {
+        (None, Some(col))
+    };
     let (mut shapes, mut strokes) = (Vec::new(), Vec::new());
     for c in centers {
         symbol_commands(style.symbol, *c, size, &mut shapes, &mut strokes);
-    }
-    if !shapes.is_empty() {
-        let (stroke_, fill) = if style.symbol_hollow {
-            (Some(stroke(col, 1.0)), None)
-        } else {
-            (None, Some(col))
-        };
-        items.push(Item::Path {
-            commands: shapes,
-            stroke: stroke_,
-            fill,
-        });
-    }
-    if !strokes.is_empty() {
-        items.push(Item::Path {
-            commands: strokes,
-            stroke: Some(stroke(col, 1.0)),
-            fill: None,
-        });
+        if !shapes.is_empty() {
+            items.push(Item::Path {
+                commands: std::mem::take(&mut shapes),
+                stroke: shape_stroke.clone(),
+                fill: shape_fill,
+            });
+        }
+        if !strokes.is_empty() {
+            items.push(Item::Path {
+                commands: std::mem::take(&mut strokes),
+                stroke: Some(stroke(col, 1.0)),
+                fill: None,
+            });
+        }
     }
 }
 
@@ -438,8 +453,11 @@ fn draw_plot(
         m::PlotKind::Column | m::PlotKind::Bar | m::PlotKind::StackedColumn => {
             let (width, offset) = column_slot(&placed, pd.swap, group);
             let mut cmds = Vec::new();
+            // Columns whose point has a fill of its own, each drawn with its colour.
+            let mut own: Vec<(Vec<PathCommand>, Color)> = Vec::new();
             for (i, p) in placed.iter().enumerate() {
                 let Some(p) = p else { continue };
+                let fill = point_style(plot, pd.first_row + i).and_then(|s| s.fill);
                 // A stacked column stands on the top of the ones below it.
                 let stacked = pd
                     .base
@@ -454,21 +472,27 @@ fn draw_plot(
                     let base = stacked.unwrap_or_else(|| cell.base_y());
                     (c - width / 2.0, base, c + width / 2.0, p.y)
                 };
-                cmds.extend(rect_commands(
-                    x0.min(x1),
-                    y0.min(y1),
-                    (x1 - x0).abs(),
-                    (y1 - y0).abs(),
-                ));
+                let r = rect_commands(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+                match fill {
+                    Some(f) => own.push((r.to_vec(), color(f))),
+                    None => cmds.extend(r),
+                }
             }
             items.push(Item::Path {
                 commands: cmds,
                 stroke: Some(stroke(Color::BLACK, 0.5)),
                 fill: Some(style.fill.map_or(col, color)),
             });
+            for (commands, f) in own {
+                items.push(Item::Path {
+                    commands,
+                    stroke: Some(stroke(Color::BLACK, 0.5)),
+                    fill: Some(f),
+                });
+            }
         }
         m::PlotKind::Box => draw_box(items, cell, plot, pd),
-        m::PlotKind::Scatter => {}
+        m::PlotKind::Scatter | m::PlotKind::ColorMap => {}
     }
     // A column's error bar stands on the column, which sits beside the others of its group.
     let shift = if matches!(
@@ -480,6 +504,78 @@ fn draw_plot(
         0.0
     };
     draw_error_bars(items, cell, plot, pd, shift);
+}
+
+/// A matrix as coloured cells: each value fills the cell around its place (columns from `x.0`
+/// to `x.1`, rows from `y.0` to `y.1`) with its band's colour. Neighbours of one colour in a
+/// row are one rectangle, and each colour is one path.
+fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, sheet: &m::MatrixSheet, map: &m::ColorMap) {
+    let (rows, cols) = (sheet.rows, sheet.columns);
+    if rows == 0 || cols == 0 || sheet.values.len() != rows * cols || map.levels.len() < 2 {
+        return;
+    }
+    let n = map.fills.len();
+    // Band of a value: 0 below, 1..=n the bands, n + 1 above; `None` for no value.
+    let band = |v: f64| -> Option<usize> {
+        if m::is_missing(v) || !v.is_finite() {
+            return None;
+        }
+        let last = *map.levels.last()?;
+        if v < map.levels[0] {
+            return Some(0);
+        }
+        if v > last {
+            return Some(n + 1);
+        }
+        Some(map.levels.partition_point(|&l| l <= v).clamp(1, n))
+    };
+    let fill_of = |b: usize| match b {
+        0 => map.below,
+        b if b == n + 1 => map.above,
+        b => map.fills.get(b - 1).copied().flatten(),
+    };
+    let step = |a: f64, b: f64, k: usize| if k > 1 { (b - a) / (k - 1) as f64 } else { 1.0 };
+    let (dx, dy) = (
+        step(sheet.x.0, sheet.x.1, cols),
+        step(sheet.y.0, sheet.y.1, rows),
+    );
+    let mut paths: Vec<Vec<PathCommand>> = vec![Vec::new(); n + 2];
+    for r in 0..rows {
+        let yc = sheet.y.0 + r as f64 * dy;
+        let mut c = 0;
+        while c < cols {
+            let b = band(sheet.values[r * cols + c]);
+            let mut e = c + 1;
+            while e < cols && band(sheet.values[r * cols + e]) == b {
+                e += 1;
+            }
+            if let Some(b) = b.filter(|&b| fill_of(b).is_some()) {
+                let x0 = sheet.x.0 + (c as f64 - 0.5) * dx;
+                let x1 = sheet.x.0 + (e as f64 - 0.5) * dx;
+                if let (Some(p0), Some(p1)) = (
+                    cell.place(false, x0, yc - dy / 2.0),
+                    cell.place(false, x1, yc + dy / 2.0),
+                ) {
+                    paths[b].extend(rect_commands(
+                        p0.x.min(p1.x),
+                        p0.y.min(p1.y),
+                        (p1.x - p0.x).abs(),
+                        (p1.y - p0.y).abs(),
+                    ));
+                }
+            }
+            c = e;
+        }
+    }
+    for (b, commands) in paths.into_iter().enumerate() {
+        if let (false, Some(f)) = (commands.is_empty(), fill_of(b)) {
+            items.push(Item::Path {
+                commands,
+                stroke: None,
+                fill: Some(color(f)),
+            });
+        }
+    }
 }
 
 /// Stacked columns get the running sum of the stacked plots before them (row by row, a missing
@@ -741,15 +837,17 @@ fn column_slot(placed: &[Option<Point>], swap: bool, group: (usize, usize)) -> (
     (width, offset)
 }
 
-/// Symbol centres of a plot that lie in the cell. Symbols are drawn after the cell's clip is
-/// lifted: Origin does not cut a symbol at the frame edge, but draws none for a point outside.
-fn symbol_centers(cell: &Cell, pd: &PlotData) -> Vec<Point> {
+/// Symbol centres of a plot that lie in the cell, with their rows. Symbols are drawn after the
+/// cell's clip is lifted: Origin does not cut a symbol at the frame edge, but draws none for a
+/// point outside.
+fn symbol_centers(cell: &Cell, pd: &PlotData) -> Vec<(usize, Point)> {
     let r = cell.rect();
     let tol = 1e-6 * (r.width.abs() + r.height.abs());
     pd.pts
         .iter()
-        .filter_map(|p| cell.place(pd.swap, p.x, p.y))
-        .filter(|c| {
+        .enumerate()
+        .filter_map(|(i, p)| Some((pd.first_row + i, cell.place(pd.swap, p.x, p.y)?)))
+        .filter(|(_, c)| {
             c.x >= r.x - tol
                 && c.x <= r.x + r.width + tol
                 && c.y >= r.y - tol
@@ -771,6 +869,12 @@ fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &Plot
         }
     };
     let place = |x: f64, y: f64| cell.place(pd.swap, x, y).map(mv);
+    let bar_stroke = stroke(
+        color(plot.style.color),
+        effective_line_width(&plot.style).min(1.0),
+    );
+    // One path per point, as with symbols (see `push_symbols`): a single path of 10^5 bars
+    // takes minutes to rasterise.
     let mut cmds = Vec::new();
     for p in &pd.pts {
         let Some(center) = place(p.x, p.y) else {
@@ -787,16 +891,13 @@ fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &Plot
             let hi = place(p.x + e, p.y);
             error_bar(&mut cmds, cell, center, lo, hi, !pd.swap);
         }
-    }
-    if !cmds.is_empty() {
-        items.push(Item::Path {
-            commands: cmds,
-            stroke: Some(stroke(
-                color(plot.style.color),
-                effective_line_width(&plot.style).min(1.0),
-            )),
-            fill: None,
-        });
+        if !cmds.is_empty() {
+            items.push(Item::Path {
+                commands: std::mem::take(&mut cmds),
+                stroke: Some(bar_stroke.clone()),
+                fill: None,
+            });
+        }
     }
 }
 
@@ -920,6 +1021,24 @@ impl<'a> Ctx<'a> {
         // and y[i] exist, and an error bar is drawn where its value exists.
         let context = format!("layer {li} plot {pi}");
         let swap = plot.kind == m::PlotKind::Bar;
+        // A colour-mapped plot draws its matrix, not points.
+        if plot.kind == m::PlotKind::ColorMap {
+            if self.data.matrix(&plot.y).is_none() {
+                self.warn(
+                    &context,
+                    format!(
+                        "matrix [{}]{} not found; plot not drawn",
+                        plot.y.book, plot.y.sheet
+                    ),
+                );
+            }
+            return Ok(PlotData {
+                swap,
+                pts: Vec::new(),
+                base: Vec::new(),
+                first_row: 0,
+            });
+        }
         let name = |r: &m::ColumnRef| format!("[{}]{}!{}", r.book, r.sheet, r.column);
         // A column of numbers with some text in it (a header line imported into row 1, notes
         // below the data) plots its numbers; Origin treats the text cells as missing.
@@ -953,6 +1072,7 @@ impl<'a> Ctx<'a> {
                     swap,
                     pts: Vec::new(),
                     base: Vec::new(),
+                    first_row: 0,
                 });
             }
             None => return Err(wrap(PlotError::UnknownColumn(plot.y.clone()))),
@@ -1001,8 +1121,12 @@ impl<'a> Ctx<'a> {
         };
         let (sx, sy) = if swap { (ys, xs) } else { (xs, ys) };
         let mut skipped = 0usize;
-        let mut pts = Vec::with_capacity(n);
-        for i in 0..n {
+        // Origin's plot range; rows outside it are not drawn.
+        let (lo, hi) = plot
+            .rows
+            .map_or((0, n), |(b, e)| (b.min(n), e.min(n).max(b.min(n))));
+        let mut pts = Vec::with_capacity(hi - lo);
+        for i in lo..hi {
             let (mut px, mut py) = (clean(x[i]), clean(y[i]) + plot.y_offset);
             if !px.is_nan()
                 && !py.is_nan()
@@ -1029,6 +1153,7 @@ impl<'a> Ctx<'a> {
             swap,
             pts,
             base: Vec::new(),
+            first_row: lo,
         })
     }
 
@@ -1129,6 +1254,14 @@ impl<'a> Ctx<'a> {
                 };
                 self.items.push(Item::PushClip(cell.rect()));
                 for (pi, plot) in layer.plots.iter().enumerate() {
+                    if plot.kind == m::PlotKind::ColorMap {
+                        if let (Some(sheet), Some(map)) =
+                            (self.data.matrix(&plot.y), &plot.style.color_map)
+                        {
+                            draw_color_map(&mut self.items, &cell, sheet, map);
+                        }
+                        continue;
+                    }
                     draw_plot(&mut self.items, &cell, plot, &prepared[pi], groups[pi]);
                 }
                 self.items.push(Item::PopClip);
@@ -1155,18 +1288,33 @@ impl<'a> Ctx<'a> {
                 for (pi, plot) in layer.plots.iter().enumerate() {
                     if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
                         let centers = symbol_centers(&cell, &prepared[pi]);
+                        // Points with a colour of their own are drawn after the plot's.
+                        let (own, plain): (Vec<_>, Vec<_>) =
+                            centers.into_iter().partition(|(r, _)| {
+                                point_style(plot, *r).is_some_and(|s| s.color.is_some())
+                            });
+                        let plain: Vec<Point> = plain.into_iter().map(|(_, c)| c).collect();
                         push_symbols(
                             &mut self.items,
                             &plot.style,
                             color(plot.style.color),
-                            &centers,
+                            &plain,
                         );
+                        for (r, c) in own {
+                            let col = point_style(plot, r)
+                                .and_then(|s| s.color)
+                                .unwrap_or(plot.style.color);
+                            push_symbols(&mut self.items, &plot.style, color(col), &[c]);
+                        }
                     }
                 }
                 self.items.push(Item::PopClip);
             }
         }
         self.axes(li, layer, &frame, &xm, &ym)?;
+        if let Some(cs) = &layer.color_scale {
+            self.color_scale(li, layer, cs, &frame);
+        }
         self.shapes(layer, &frame, &xm, &ym, false);
         for (ti, t) in layer.texts.iter().enumerate() {
             self.text_label(li, ti, layer, t, &frame);
@@ -1321,8 +1469,9 @@ impl<'a> Ctx<'a> {
     /// One legend line: the plots whose samples `\l(n)` ask for, in order, and the text with each
     /// `\l(n)` replaced by [`SAMPLE_MARK`] and `%(n)` by plot `n`'s name. A reference is `n` (plot `n` of this
     /// layer) or `L.n` (plot `n` of layer `L`, both counted from 1); options after a comma are
-    /// ignored for `\l` (sample size, box style) and must be `@LG` or absent for `%`.
-    fn legend_line(&mut self, li: usize, line: &str, context: &str) -> (Vec<&'a m::Plot>, String) {
+    /// ignored for `\l` except a point number (`\l(2,10)`: plot 2 as point 10, from 1, is drawn,
+    /// in that point's own colours) and must be `@LG` or absent for `%`.
+    fn legend_line(&mut self, li: usize, line: &str, context: &str) -> (Vec<Sample<'a>>, String) {
         let chars: Vec<char> = line.chars().collect();
         let mut out = String::new();
         let mut samples = Vec::new();
@@ -1368,7 +1517,8 @@ impl<'a> Ctx<'a> {
             if lead == 3 {
                 match plot {
                     Some(k) => {
-                        samples.push(k);
+                        let row = option.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                        samples.push((k, row));
                         out.push(SAMPLE_MARK);
                     }
                     None => self.warn(context, format!("{whole} names no plot of the graph")),
@@ -1394,10 +1544,10 @@ impl<'a> Ctx<'a> {
         raw: &str,
         style: &Style,
         context: &str,
-    ) -> Vec<(Option<&'a m::Plot>, Vec<TextRun>)> {
+    ) -> Vec<(Option<Sample<'a>>, Vec<TextRun>)> {
         let (samples, text) = self.legend_line(li, raw, context);
         let runs = self.rich(&text, style, context);
-        let mut row: Vec<(Option<&'a m::Plot>, Vec<TextRun>)> = vec![(None, Vec::new())];
+        let mut row: Vec<(Option<Sample<'a>>, Vec<TextRun>)> = vec![(None, Vec::new())];
         let mut next = samples.into_iter();
         for run in runs {
             let mut parts = run.text.split(SAMPLE_MARK);
@@ -1438,11 +1588,11 @@ impl<'a> Ctx<'a> {
         let size = if l.size > 0.0 { l.size } else { default };
         let style = Style::new(size, FontFamily::Sans, color(l.color));
         // Each row is a list of segments: a sample (or none) and its text.
-        let mut entries: Vec<Vec<(Option<&m::Plot>, Vec<TextRun>)>> = Vec::new();
+        let mut entries: Vec<Vec<(Option<Sample>, Vec<TextRun>)>> = Vec::new();
         if l.text.trim().is_empty() {
             for p in &layer.plots {
                 let name = self.plot_label(p, "").unwrap_or_default();
-                entries.push(vec![(Some(p), richtext::plain(&name, &style))]);
+                entries.push(vec![(Some((p, None)), richtext::plain(&name, &style))]);
             }
         } else {
             for raw in l.text.split('\n').filter(|l| !spacing_only(l)) {
@@ -1460,7 +1610,7 @@ impl<'a> Ctx<'a> {
         let any_sample = entries.iter().flatten().any(|(s, _)| s.is_some());
         let text_x = if any_sample { sample_w + gap } else { 0.0 };
         let metrics = self.metrics;
-        let seg_w = |s: &Option<&m::Plot>, r: &[TextRun]| {
+        let seg_w = |s: &Option<Sample>, r: &[TextRun]| {
             runs_width(metrics, r) + if s.is_some() { text_x } else { 0.0 }
         };
         let text_w = entries
@@ -1511,7 +1661,7 @@ impl<'a> Ctx<'a> {
             let mut sx = x0 + pad;
             for (sample, runs) in row {
                 let width = seg_w(&sample, &runs);
-                let Some(plot) = sample else {
+                let Some((plot, point)) = sample else {
                     self.items.push(Item::Text {
                         at: pt(sx, cy),
                         runs,
@@ -1522,7 +1672,9 @@ impl<'a> Ctx<'a> {
                     sx += width + between;
                     continue;
                 };
-                let col = color(plot.style.color);
+                let own = point.and_then(|r| point_style(plot, r));
+                let col = color(own.and_then(|s| s.color).unwrap_or(plot.style.color));
+                let fill = own.and_then(|s| s.fill).or(plot.style.fill);
                 match plot.kind {
                     m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area => {
                         self.items.push(Item::Path {
@@ -1537,9 +1689,9 @@ impl<'a> Ctx<'a> {
                     | m::PlotKind::Box => self.items.push(Item::Path {
                         commands: rect_commands(sx + sample_w / 2.0 - 6.0, cy - 4.0, 12.0, 8.0),
                         stroke: Some(stroke(Color::BLACK, 0.5)),
-                        fill: Some(plot.style.fill.map_or(col, color)),
+                        fill: Some(fill.map_or(col, color)),
                     }),
-                    m::PlotKind::Scatter => {}
+                    m::PlotKind::Scatter | m::PlotKind::ColorMap => {}
                 }
                 if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
                     push_symbols(
@@ -1558,6 +1710,80 @@ impl<'a> Ctx<'a> {
                 });
                 sx += width + between;
             }
+        }
+    }
+
+    /// A colour scale: the plot's bands as a bar in the left part of the stored box, lowest at
+    /// the bottom, with the values of every few levels beside it.
+    fn color_scale(&mut self, li: usize, layer: &m::Layer, cs: &m::ColorScale, frame: &Frame) {
+        let context = format!("layer {li} colour scale");
+        let Some(map) = layer
+            .plots
+            .get(cs.plot)
+            .and_then(|p| p.style.color_map.as_ref())
+        else {
+            self.warn(
+                &context,
+                "names no colour-mapped plot; not drawn".to_string(),
+            );
+            return;
+        };
+        let (x, y) = (frame.x + cs.x * frame.w, frame.y + cs.y * frame.h);
+        let (w, h) = (cs.width * frame.w, cs.height * frame.h);
+        let n = map.fills.len();
+        if n == 0 || ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
+            self.warn(&context, "box or levels unusable; not drawn".to_string());
+            return;
+        }
+        let bar_w = 0.35 * w;
+        let band = h / n as f64;
+        for (i, f) in map.fills.iter().enumerate() {
+            let Some(f) = f else { continue };
+            self.items.push(Item::Path {
+                commands: rect_commands(x, y + h - band * (i + 1) as f64, bar_w, band).to_vec(),
+                stroke: None,
+                fill: Some(color(*f)),
+            });
+        }
+        self.items.push(Item::Path {
+            commands: rect_commands(x, y, bar_w, h).to_vec(),
+            stroke: Some(stroke(Color::BLACK, 0.5)),
+            fill: None,
+        });
+        // About five labelled levels.
+        let every = n.div_ceil(5).max(1);
+        let picked: Vec<(usize, f64)> = map
+            .levels
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(i, _)| i % every == 0 || *i == n)
+            .collect();
+        let decimals = (0..=4)
+            .find(|&d| {
+                let k = 10f64.powi(d);
+                picked
+                    .iter()
+                    .all(|(_, v)| ((v * k).round() - v * k).abs() < 1e-6 * k.max(v.abs() * k))
+            })
+            .unwrap_or(4) as usize;
+        // The scale's labels take the size of the layer's tick labels.
+        let size = label_size(&layer.y);
+        for (i, v) in picked {
+            let at = pt(x + bar_w + LABEL_GAP, y + h - band * i as f64);
+            self.items.push(Item::Path {
+                commands: line(pt(x + bar_w - 3.0, at.y), pt(x + bar_w, at.y)).to_vec(),
+                stroke: Some(stroke(Color::BLACK, 0.5)),
+                fill: None,
+            });
+            let text = format!("{v:.decimals$}");
+            self.items.push(Item::Text {
+                at,
+                runs: richtext::plain(&text, &Style::new(size, FontFamily::Sans, Color::BLACK)),
+                h: HAlign::Left,
+                v: VAlign::Middle,
+                rotation: 0.0,
+            });
         }
     }
 
@@ -1649,7 +1875,6 @@ impl<'a> Ctx<'a> {
         side: &Side,
         opposite: &Side,
     ) -> Result<Vec<PathCommand>, PlotError> {
-        let black = Color::BLACK;
         let mut cmds = Vec::new();
         let mut far = Vec::new();
         let own = axis.line;
@@ -1666,14 +1891,27 @@ impl<'a> Ctx<'a> {
         // that those either side of a break never run into each other.
         let mut sets = Vec::with_capacity(map.segs.len());
         for s in &map.segs {
-            sets.push(
-                self.pick_ticks(axis, map.scale, s, side.horizontal)
-                    .map_err(|e| PlotError::Axis {
-                        layer: li,
-                        axis: name,
-                        source: Box::new(e),
-                    })?,
-            );
+            let (set, dropped) = self
+                .pick_ticks(axis, map.scale, s, side.horizontal)
+                .map_err(|e| PlotError::Axis {
+                    layer: li,
+                    axis: name,
+                    source: Box::new(e),
+                })?;
+            if let Some((step, count)) = dropped {
+                let context = format!("layer {li} {name} axis");
+                let message = format!(
+                    "stored major step {step} would give about {count:.0} ticks; drawn with an automatic step"
+                );
+                if !self
+                    .warnings
+                    .iter()
+                    .any(|w| w.context == context && w.message == message)
+                {
+                    self.warn(&context, message);
+                }
+            }
+            sets.push(set);
         }
         let shown = if axis.tick_labels_hidden {
             Vec::new()
@@ -1736,7 +1974,7 @@ impl<'a> Ctx<'a> {
         }
         self.items.push(Item::Path {
             commands: cmds,
-            stroke: Some(stroke(black, AXIS_WIDTH)),
+            stroke: Some(stroke(color(axis.color), AXIS_WIDTH)),
             fill: None,
         });
         self.items.extend(labels);
@@ -1751,7 +1989,7 @@ impl<'a> Ctx<'a> {
                         TITLE_SIZE
                     },
                     FontFamily::Sans,
-                    black,
+                    color(axis.title_color),
                 ),
                 &context,
             );
@@ -1811,30 +2049,42 @@ impl<'a> Ctx<'a> {
 
     /// Ticks for one segment, thinned until the labels do not touch (automatic steps only).
     /// With a factor, ticks are chosen and labelled in `value / factor` and placed at their
-    /// data value.
+    /// data value. A stored step that would give too many ticks for the range is dropped for an
+    /// automatic one, as Origin still draws such an axis: the second value is then the stored
+    /// step and the tick count it would have given.
     fn pick_ticks(
         &self,
         axis: &m::Axis,
         scale: m::Scale,
         s: &Seg,
         horizontal: bool,
-    ) -> Result<TickSet, PlotError> {
+    ) -> Result<(TickSet, Option<(f64, f64)>), PlotError> {
         if let Some(c) = &axis.categories {
-            return Ok(self.category_ticks(axis, c, s));
+            return Ok((self.category_ticks(axis, c, s), None));
         }
         let f = axis.factor.filter(|f| f.is_finite() && *f != 0.0);
         let k = f.unwrap_or(1.0);
         let len = (s.a1 - s.a0).abs();
         let mut target = ((len / 60.0).round() as usize).clamp(2, 10);
+        let mut step = axis.major_step;
+        let mut dropped = None;
         loop {
-            let mut set = ticks::ticks(
+            let tried = ticks::ticks(
                 scale,
                 s.d0 / k,
                 s.d1 / k,
-                axis.major_step.map(|st| st / k.abs()),
+                step.map(|st| st / k.abs()),
                 axis.minor_count,
                 target,
-            )?;
+            );
+            let mut set = match (tried, step) {
+                (Err(PlotError::TooManyTicks { count }), Some(st)) => {
+                    dropped = Some((st, count));
+                    step = None;
+                    continue;
+                }
+                (r, _) => r?,
+            };
             if f.is_some() {
                 for t in &mut set.majors {
                     t.value *= k;
@@ -1846,9 +2096,9 @@ impl<'a> Ctx<'a> {
             ticks::format_labels(&mut set.majors, k, &axis.format, is_log(scale));
             // A stored step is a linear increment: it does not fix where a log axis is ticked
             // (16144462 Fig-7 (i) stores 2e7 on a log axis), so only linear axes keep it as is.
-            let fixed = axis.major_step.is_some() && !is_log(scale);
+            let fixed = step.is_some() && !is_log(scale);
             if fixed || target <= 2 || !self.labels_collide(&set, scale, s, horizontal, axis) {
-                return Ok(set);
+                return Ok((set, dropped));
             }
             target -= 1;
         }
@@ -1998,7 +2248,7 @@ fn tick(cmds: &mut Vec<PathCommand>, side: &Side, a: f64, dir: m::TickDir, len: 
 const SAMPLE_MARK: char = '\u{E000}';
 
 /// Appends `text` with the style of `run` to the last segment of a legend row.
-fn push_run(row: &mut [(Option<&m::Plot>, Vec<TextRun>)], run: &TextRun, text: &str) {
+fn push_run(row: &mut [(Option<Sample>, Vec<TextRun>)], run: &TextRun, text: &str) {
     if let Some((_, r)) = row.last_mut() {
         r.push(TextRun {
             text: text.to_string(),
@@ -2014,14 +2264,11 @@ fn is_log(scale: m::Scale) -> bool {
 /// A tick label as text runs: names of a categorical axis are Origin rich text
 /// (`1Pd/Al\-(2)O\-(3)`), numbers are plain.
 fn label_runs(axis: &m::Axis, label: &TickLabel, size: f64) -> Vec<TextRun> {
+    let c = color(axis.label_color);
     if axis.categories.is_some() {
-        richtext::parse(
-            &label.text,
-            &Style::new(size, FontFamily::Sans, Color::BLACK),
-        )
-        .runs
+        richtext::parse(&label.text, &Style::new(size, FontFamily::Sans, c)).runs
     } else {
-        label.to_runs(size, Color::BLACK)
+        label.to_runs(size, c)
     }
 }
 

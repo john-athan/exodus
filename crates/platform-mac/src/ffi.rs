@@ -11,7 +11,7 @@
 
 use crate::Error;
 use crate::app::{
-    Action, Appearance, Event, MenuState, Modifiers, MouseButton, Performed, Redraw, Size,
+    Action, Appearance, Event, MenuState, Modifiers, MouseButton, Performed, Redraw, Request, Size,
 };
 use crate::menu;
 use ordinate_scene::{Color, LineCap, LineJoin, Point, Rect};
@@ -191,6 +191,9 @@ unsafe extern "C" {
     fn CGContextSetTextPosition(ctx: *mut c_void, x: f64, y: f64);
     fn CGContextDrawImage(ctx: *mut c_void, rect: CGRect, image: *const c_void);
     fn CGContextGetUserSpaceToDeviceSpaceTransform(ctx: *mut c_void) -> CGAffineTransform;
+    fn CGContextSetAlpha(ctx: *mut c_void, alpha: f64);
+    fn CGContextBeginTransparencyLayer(ctx: *mut c_void, aux: *const c_void);
+    fn CGContextEndTransparencyLayer(ctx: *mut c_void);
 }
 
 #[link(name = "CoreText", kind = "framework")]
@@ -406,6 +409,17 @@ impl Context<'_> {
     }
     pub fn set_text_position(&self, x: f64, y: f64) {
         unsafe { CGContextSetTextPosition(self.raw, x, y) }
+    }
+    /// Draws what follows until [`Context::end_layer`] into an offscreen layer that is then
+    /// composited at `alpha` (0..=1) as one image: overlapping parts drawn inside blend as one.
+    pub fn begin_layer(&self, alpha: f64) {
+        unsafe {
+            CGContextSetAlpha(self.raw, alpha);
+            CGContextBeginTransparencyLayer(self.raw, ptr::null());
+        }
+    }
+    pub fn end_layer(&self) {
+        unsafe { CGContextEndTransparencyLayer(self.raw) }
     }
     /// Device pixels per user-space unit: the larger of the two axis scales of the current
     /// transform (2 on a Retina window in points).
@@ -829,6 +843,17 @@ pub trait Host {
     /// One display frame: `now` is when it will reach the screen, in seconds of
     /// [`media_time`]. Returns whether the window should redraw.
     fn advance(&mut self, now: f64) -> bool;
+    /// Whether the document has unsaved changes (the close button's dot).
+    fn edited(&self) -> bool;
+    /// Whether closing would lose something, so quitting asks this window.
+    fn needs_asking(&self) -> bool;
+    /// Whether the window may close now; `false` while the application asks the person.
+    fn should_close(&mut self) -> bool;
+    /// What the application asks of the window now.
+    fn requests(&mut self) -> Vec<crate::app::Request>;
+    /// The save panel's answer, with the files the other windows show. Returns whether the
+    /// window should redraw.
+    fn save_panel_done(&mut self, path: Option<PathBuf>, open: &[PathBuf]) -> bool;
 }
 
 /// Makes the window for a document, or says why it cannot.
@@ -869,6 +894,8 @@ struct Win {
     host: Box<dyn Host>,
     marked: Option<Marked>,
     clock: Clock,
+    /// What the close button's dot shows now.
+    edited: bool,
 }
 
 /// The frame clock of a window. Made on the first request and kept, paused, while idle: a
@@ -900,6 +927,9 @@ thread_local! {
     /// The key being handed to the input system, sent as a plain key if it turns out to be a
     /// command (Return, an arrow, Escape) rather than text.
     static PENDING_KEY: RefCell<Option<Event>> = const { RefCell::new(None) };
+    /// Quit was asked while a window held unsaved changes: once that window closes, quitting
+    /// goes on (and asks the next such window).
+    static QUITTING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Runs `f` on the window whose view is `view`. A callback that arrives while another one runs
@@ -922,6 +952,136 @@ fn dispatch(view: Id, event: Event) {
         redraw(view);
     }
     sync_clock(view);
+    after_input(view);
+}
+
+/// After the application had an event, an action or an answer: the close button's dot follows
+/// its document, and what it asked of the window is done.
+fn after_input(view: Id) {
+    let Some((window, edited, changed, requests)) = with_win(view, |w| {
+        let edited = w.host.edited();
+        let changed = edited != w.edited;
+        w.edited = edited;
+        (w.window, edited, changed, w.host.requests())
+    }) else {
+        return;
+    };
+    if changed {
+        // SAFETY: `window` is one of our live windows; setDocumentEdited: takes a BOOL.
+        unsafe { msg!((), window, "setDocumentEdited:", bool => edited) };
+    }
+    for r in requests {
+        match r {
+            Request::Close => {
+                // After this callback: closing drops the application, which is still on the
+                // stack here. A quit held up by this window goes on after it.
+                perform_later(window, "close\0");
+                if QUITTING.with(Cell::get) {
+                    perform_later(shared_app(), "terminate:\0");
+                }
+            }
+            Request::KeepOpen => QUITTING.with(|q| q.set(false)),
+            Request::SavePanel {
+                directory,
+                name,
+                extension,
+            } => {
+                let chosen = run_save_panel(directory.as_deref(), &name, &extension);
+                if chosen.is_none() {
+                    QUITTING.with(|q| q.set(false));
+                }
+                let open: Vec<PathBuf> = WINDOWS.with(|w| {
+                    w.try_borrow()
+                        .map(|g| {
+                            g.iter()
+                                .filter(|x| x.view != view)
+                                .filter_map(|x| x.path.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                });
+                if with_win(view, |w| w.host.save_panel_done(chosen, &open)) == Some(true) {
+                    redraw(view);
+                }
+                sync_clock(view);
+                after_input(view);
+            }
+            Request::Moved(path) => {
+                let path = path.canonicalize().unwrap_or(path);
+                let title = with_win(view, |w| {
+                    w.path = Some(path.clone());
+                    w.host.title()
+                });
+                if let Some(t) = title.and_then(|t| cf_string(&t).ok()) {
+                    // SAFETY: `window` is live; setTitle: copies the string.
+                    unsafe { msg!((), window, "setTitle:", *const c_void => t.ptr()) };
+                }
+                note_recent(&path);
+            }
+        }
+    }
+}
+
+/// Sends `selector` (nul-terminated, taking one object argument or none) to `target` from the
+/// main loop, once the current callback has returned.
+fn perform_later(target: Id, selector: &'static str) {
+    // SAFETY: `target` is a live NSObject (a window or NSApp); performSelector:withObject:
+    // afterDelay: retains it until the selector runs; a nil argument is allowed.
+    unsafe {
+        msg!(
+            (),
+            target,
+            "performSelector:withObject:afterDelay:",
+            Sel => sel(selector),
+            Id => ptr::null_mut(),
+            f64 => 0.0
+        );
+    }
+}
+
+/// The native save panel, for a file ending in `extension`: the chosen path, or `None`.
+fn run_save_panel(directory: Option<&Path>, name: &str, extension: &str) -> Option<PathBuf> {
+    let name = cf_string(name).ok()?;
+    let ext = cf_string(extension).ok()?;
+    let dir = directory.and_then(|d| cf_string(&d.to_string_lossy()).ok());
+    // SAFETY: NSSavePanel, UTType and NSURL are used on the main thread as documented; every
+    // object here is autoreleased or owned by AppKit, and the URL is copied into a path before
+    // the pool drains. The strings are live CFStrings (NSStrings), copied by the receivers.
+    unsafe {
+        let panel = msg!(Id, class("NSSavePanel\0"), "savePanel");
+        if panel.is_null() {
+            return None;
+        }
+        let ut = class("UTType\0");
+        if !ut.is_null() {
+            let t = msg!(Id, ut, "typeWithFilenameExtension:", *const c_void => ext.ptr());
+            if !t.is_null() {
+                let types = msg!(Id, class("NSArray\0"), "arrayWithObject:", Id => t);
+                msg!((), panel, "setAllowedContentTypes:", Id => types);
+            }
+        }
+        msg!((), panel, "setAllowsOtherFileTypes:", bool => false);
+        msg!((), panel, "setCanCreateDirectories:", bool => true);
+        msg!((), panel, "setExtensionHidden:", bool => false);
+        msg!((), panel, "setNameFieldStringValue:", *const c_void => name.ptr());
+        if let Some(d) = &dir {
+            let url = msg!(
+                Id,
+                class("NSURL\0"),
+                "fileURLWithPath:isDirectory:",
+                *const c_void => d.ptr(),
+                bool => true
+            );
+            if !url.is_null() {
+                msg!((), panel, "setDirectoryURL:", Id => url);
+            }
+        }
+        // NSModalResponseOK.
+        if msg!(isize, panel, "runModal") != 1 {
+            return None;
+        }
+        url_path(msg!(Id, panel, "URL"))
+    }
 }
 
 /// Seconds on the display clock (`CACurrentMediaTime`, the host's monotonic time). Display
@@ -1536,6 +1696,7 @@ extern "C" fn menu_action(this: Id, selector: Sel, _sender: Id) {
         redraw(this);
     }
     sync_clock(this);
+    after_input(this);
     if done.close_window {
         // SAFETY: `this` is our view; its window answers performClose:, which may close it
         // after this callback returns.
@@ -1971,6 +2132,66 @@ extern "C" fn window_did_resize(_this: Id, _sel: Sel, note: Id) {
     }
 }
 
+/// The close button, Close Window and Close Tab with no tab ask the application first: a
+/// document with unsaved changes stays open while it asks the person.
+extern "C" fn window_should_close(_this: Id, _sel: Sel, window: Id) -> bool {
+    // A window not ours (no document) closes; one whose state cannot be reached now (a
+    // callback inside another) stays open rather than closing without asking.
+    let Ok(view) = WINDOWS.with(|w| {
+        w.try_borrow()
+            .map(|g| g.iter().find(|x| x.window == window).map(|x| x.view))
+    }) else {
+        return false;
+    };
+    let Some(view) = view else {
+        return true;
+    };
+    let ok = with_win(view, |w| w.host.should_close()).unwrap_or(false);
+    if !ok {
+        redraw(view);
+        sync_clock(view);
+        after_input(view);
+    }
+    ok
+}
+
+/// Quitting with unsaved changes: the first window that holds some comes forward and asks;
+/// quitting goes on once it closes (`after_input`), and stops if the person cancels.
+extern "C" fn should_terminate(_this: Id, _sel: Sel, _app: Id) -> usize {
+    let first = WINDOWS.with(|w| {
+        w.try_borrow().ok().map(|g| {
+            g.iter()
+                .find(|x| x.host.needs_asking())
+                .map(|x| (x.window, x.view))
+        })
+    });
+    // The windows cannot be asked now (a callback inside another): do not quit unasked.
+    let Some(first) = first else {
+        QUITTING.with(|q| q.set(false));
+        // NSTerminateCancel.
+        return 0;
+    };
+    let Some((window, view)) = first else {
+        QUITTING.with(|q| q.set(false));
+        // NSTerminateNow.
+        return 1;
+    };
+    QUITTING.with(|q| q.set(true));
+    // SAFETY: `window` is one of our live windows.
+    unsafe { msg!((), window, "makeKeyAndOrderFront:", Id => ptr::null_mut()) };
+    if with_win(view, |w| w.host.should_close()) == Some(true) {
+        // Nothing to ask after all: close it and quit again.
+        perform_later(window, "close\0");
+        perform_later(shared_app(), "terminate:\0");
+    } else {
+        redraw(view);
+        sync_clock(view);
+        after_input(view);
+    }
+    // NSTerminateCancel.
+    0
+}
+
 /// A closing window drops its application state and is released once AppKit is done with it.
 extern "C" fn window_will_close(_this: Id, _sel: Sel, note: Id) {
     // SAFETY: `note` is an NSNotification whose object is the window.
@@ -2191,6 +2412,20 @@ fn make_delegate_class() -> Class {
         );
         add_method!(
             cls,
+            "windowShouldClose:",
+            "B@:@",
+            window_should_close,
+            extern "C" fn(Id, Sel, Id) -> bool
+        );
+        add_method!(
+            cls,
+            "applicationShouldTerminate:",
+            "Q@:@",
+            should_terminate,
+            extern "C" fn(Id, Sel, Id) -> usize
+        );
+        add_method!(
+            cls,
             "applicationShouldTerminateAfterLastWindowClosed:",
             "B@:@",
             yes_arg,
@@ -2354,6 +2589,7 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> 
             host,
             marked: None,
             clock: Clock::None,
+            edited: false,
         })
     });
     dispatch(view, Event::AppearanceChanged(appearance_of(view)));

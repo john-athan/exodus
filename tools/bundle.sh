@@ -5,7 +5,9 @@
 #   tools/bundle.sh --no-install   only build and assemble
 #
 # The icon is drawn by ordinate itself (`ordinate --icon`) and packed by iconutil. The app
-# declares .opj and .opju as documents it views (role Viewer: ordinate cannot save yet).
+# declares .opj and .opju as documents it views. Role Viewer although ordinate saves sheet
+# edits (docs/saving.md): the close, quit and save panel paths with unsaved changes have not
+# been checked in a live window yet; Editor once they have.
 # Installing goes through the fleet's tools/install-app.sh from oss-kit (signs with this
 # Mac's own certificate, so a rebuild stays the same app to macOS) into ~/Applications.
 # Without oss-kit the bundle is signed with tools/sign-app.sh if there is one, else ad hoc,

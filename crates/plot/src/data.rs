@@ -1,4 +1,7 @@
-use ordinate_model::{Cell, ColumnData, ColumnRef, Folder, MISSING, Project, Window, Workbook};
+use ordinate_model::{
+    Cell, ColumnData, ColumnRef, Folder, MISSING, MatrixBook, MatrixSheet, Project, Window,
+    Workbook,
+};
 use std::borrow::Cow;
 
 /// Resolves a column reference to numbers. Missing cells hold [`MISSING`].
@@ -33,24 +36,33 @@ pub trait DataSource {
     fn comments(&self, _column: &ColumnRef) -> Option<String> {
         None
     }
+
+    /// The matrix sheet a colour-mapped plot names (its `book` and `sheet`; the column is
+    /// empty). `None` when there is no such sheet.
+    fn matrix(&self, _sheet: &ColumnRef) -> Option<&MatrixSheet> {
+        None
+    }
 }
 
 /// A [`DataSource`] over workbooks, looked up by book, sheet and column name.
 pub struct ProjectData<'a> {
     books: Vec<&'a Workbook>,
+    matrices: Vec<&'a MatrixBook>,
 }
 
 impl<'a> ProjectData<'a> {
     pub fn from_workbooks(books: &'a [Workbook]) -> Self {
         ProjectData {
             books: books.iter().collect(),
+            matrices: Vec::new(),
         }
     }
 
     pub fn from_project(project: &'a Project) -> Self {
         let mut books = Vec::new();
-        collect(&project.root, &mut books);
-        ProjectData { books }
+        let mut matrices = Vec::new();
+        collect(&project.root, &mut books, &mut matrices);
+        ProjectData { books, matrices }
     }
 
     fn find(&self, r: &ColumnRef) -> Option<&'a ordinate_model::Column> {
@@ -64,14 +76,16 @@ impl<'a> ProjectData<'a> {
     }
 }
 
-fn collect<'a>(folder: &'a Folder, out: &mut Vec<&'a Workbook>) {
+fn collect<'a>(folder: &'a Folder, out: &mut Vec<&'a Workbook>, mats: &mut Vec<&'a MatrixBook>) {
     for w in &folder.windows {
-        if let Window::Workbook(b) = w {
-            out.push(b);
+        match w {
+            Window::Workbook(b) => out.push(b),
+            Window::Matrix(m) => mats.push(m),
+            _ => {}
         }
     }
     for f in &folder.folders {
-        collect(f, out);
+        collect(f, out, mats);
     }
 }
 
@@ -137,5 +151,13 @@ impl DataSource for ProjectData<'_> {
     fn comments(&self, column: &ColumnRef) -> Option<String> {
         let c = self.find(column)?;
         (!c.comments.is_empty()).then(|| c.comments.clone())
+    }
+
+    fn matrix(&self, sheet: &ColumnRef) -> Option<&MatrixSheet> {
+        self.matrices
+            .iter()
+            .filter(|b| b.name == sheet.book)
+            .flat_map(|b| b.sheets.iter())
+            .find(|s| s.name == sheet.sheet)
     }
 }

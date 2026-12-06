@@ -56,11 +56,16 @@ pub fn parse_version_line(line: &[u8]) -> Result<FileVersion> {
     {
         return Err(bad("build is not digits with a decimal separator"));
     }
+    // `CPYA 4,2625 #` (18285025, two files) has no revision: read as 0.
     let rev = it.next().ok_or_else(|| bad("no revision"))?;
     let digits: String = rev.chars().take_while(char::is_ascii_digit).collect();
-    let revision = digits
-        .parse::<u32>()
-        .map_err(|_| bad("revision is not a number"))?;
+    let revision = if rev == "#" {
+        0
+    } else {
+        digits
+            .parse::<u32>()
+            .map_err(|_| bad("revision is not a number"))?
+    };
     if !text.ends_with('#') {
         return Err(bad("does not end with #"));
     }
@@ -131,6 +136,7 @@ pub(crate) fn column_values(
     info: &DsInfo<'_>,
     text_numeric: bool,
     cp: CodePage,
+    notes: &mut Vec<Warning>,
 ) -> Result<ColumnData> {
     let d = &info.rec.data;
     let vs = info.valuesize;
@@ -152,7 +158,10 @@ pub(crate) fn column_values(
             .collect();
         return Ok(ColumnData::Numeric(v));
     }
-    if vs < 8 {
+    // A text column (type bit 0x20 without the integer bit 0x800) keeps its cells as text
+    // whatever its cell width: `18760052__thesis.opju` has one of type 0x6021 two bytes wide.
+    let text = info.dtype & 0x820 == 0x020;
+    if vs < 8 && !text {
         // Float and integer columns (only seen in files written by newer builds).
         return Ok(ColumnData::Numeric(matrix_values(info)?));
     }
@@ -169,12 +178,24 @@ pub(crate) fn column_values(
             let c = &p[i * vs..(i + 1) * vs];
             if c[0] == 1 {
                 let text = &c[2..];
-                // Origin leaves 0x0E in cells it could not fill; liborigin turns those into "".
-                if text.contains(&0x0E) {
-                    return Err(Error::value(
-                        at + i * vs,
-                        "text cell holds a 0x0E marker byte",
-                    ));
+                // A 0x0E in the text is a marker whose meaning is not known (liborigin turns
+                // such cells into ""): the cell is kept as the text it holds and named in a
+                // warning, never a reason to refuse the file (`16882143__F5_A.opj`, two cells
+                // `0e 7f 7f 7f` and three letters, among cells that start `0d`, `0f` or `02` to
+                // `05` the same way). Bytes after the NUL are left over from earlier contents
+                // (4 corpus files hold a 0x0E there) and are not part of the text.
+                let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
+                if text[..end].contains(&0x0E) {
+                    notes.push(Warning {
+                        offset: at + i * vs,
+                        subject: info.book.clone(),
+                        message: format!(
+                            "{}: row {} holds the bytes {:02x?} (a 0x0E marker not understood); kept as text",
+                            info.name,
+                            i + 1,
+                            &text[..end]
+                        ),
+                    });
                 }
                 cells.push(Cell::Text(decode_text_cstr(cp, text)));
             } else {
@@ -274,6 +295,8 @@ pub(crate) struct Decoder<'a> {
     pub col_of_ds: HashMap<usize, ColumnRef>,
     /// Dataset index of each worksheet column, for edits.
     pub ds_of_col: HashMap<ColumnRef, usize>,
+    /// Which matrix sheet each dataset index became: its book and sheet, the column empty.
+    pub matrix_of_ds: HashMap<usize, ColumnRef>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -315,6 +338,7 @@ impl<'a> Decoder<'a> {
             warnings: Vec::new(),
             col_of_ds: HashMap::new(),
             ds_of_col: HashMap::new(),
+            matrix_of_ds: HashMap::new(),
         })
     }
 
@@ -432,7 +456,9 @@ impl<'a> Decoder<'a> {
                     None => (c.to_string(), 0),
                 }
             };
-            let data = column_values(info, false, self.cp)?;
+            let mut notes = Vec::new();
+            let data = column_values(info, false, self.cp, &mut notes)?;
+            self.warnings.extend(notes);
             first_offset.get_or_insert(info.rec.header.offset);
             let book = info.book.clone();
             let wb = match out.iter().position(|w| lower(&w.name) == lower(&book)) {
@@ -543,7 +569,9 @@ impl<'a> Decoder<'a> {
                 })?;
                 let c1 = ch.u8(0x1E)?;
                 let text_numeric = c1 & 0x0F == 0x09;
-                let data = column_values(info, text_numeric, self.cp)?;
+                let mut notes = Vec::new();
+                let data = column_values(info, text_numeric, self.cp, &mut notes)?;
+                self.warnings.extend(notes);
                 let (long_name, units, comments) = column_label(&curve.data.payload, self.cp);
                 let cref = ColumnRef {
                     book: name.to_string(),
@@ -628,26 +656,39 @@ impl<'a> Decoder<'a> {
         let mut sheets = Vec::new();
         for (layer, &di) in w.layers.iter().zip(&sheet_ds) {
             let lh = Fields::new(&layer.header, "matrix layer header");
-            let columns = lh.u16(0x2B)? as usize;
-            let rows = lh.u16(0x52)? as usize;
+            let mut columns = lh.u16(0x2B)? as usize;
+            let mut rows = lh.u16(0x52)? as usize;
             let sheet_name = if lh.len() > 0xD2 {
                 self.cp
                     .decode_cstr(lh.bytes(0xD2, (lh.len() - 0xD2).min(32))?)
             } else {
                 self.ds[di].name.clone()
             };
-            let values = matrix_values(&self.ds[di])?;
+            let mut values = matrix_values(&self.ds[di])?;
             if values.len() != rows * columns {
-                return Err(Error::bad_size(
+                // `17879999__TiO2 DHQ 457nm_final.opj` holds three matrices whose data block is
+                // one zero int32 while the layer says 643 x 642: the values are not in the file,
+                // so the sheet is shown empty rather than the project refused.
+                self.warn(
                     self.ds[di].rec.data.offset,
-                    "matrix data block",
+                    name,
                     format!(
-                        "{rows} rows x {columns} columns = {} values",
+                        "sheet {sheet_name:?}: the data block holds {} values, not {rows} rows x {columns} columns = {}; the sheet is left empty",
+                        values.len(),
                         rows * columns
                     ),
-                    values.len(),
-                ));
+                );
+                (rows, columns) = (0, 0);
+                values.clear();
             }
+            self.matrix_of_ds.insert(
+                di,
+                ColumnRef {
+                    book: name.to_string(),
+                    sheet: sheet_name.clone(),
+                    column: String::new(),
+                },
+            );
             let mut ext = [None::<f64>; 4];
             for a in &layer.annotations {
                 let slot = match self.annotation_name(a)?.as_str() {
@@ -969,5 +1010,81 @@ mod tests {
         assert_eq!(decode_text(cp, b"25 \xb0C"), "25 \u{b0}C");
         assert_eq!(decode_text(cp, b"\xe4pfel"), "\u{e4}pfel");
         assert_eq!(decode_text_cstr(cp, b"ab\xc2\xb1\0zz"), "ab\u{b1}");
+    }
+
+    #[test]
+    fn a_version_line_without_revision_reads_as_revision_0() {
+        let v = parse_version_line(b"CPYA 4,2625 #\n").unwrap();
+        assert_eq!((v.build.as_str(), v.revision), ("4,2625", 0));
+        assert_eq!(
+            parse_version_line(b"CPYA 4.2878 724#").unwrap().revision,
+            724
+        );
+        assert!(parse_version_line(b"CPYA 4,2625 x#").is_err());
+        assert!(parse_version_line(b"CPYA 4,2625").is_err());
+    }
+
+    fn dataset(dtype: u16, valuesize: u8, data: Vec<u8>) -> DatasetRec {
+        let mut h = vec![0u8; 0x71];
+        h[0x16..0x18].copy_from_slice(&dtype.to_le_bytes());
+        h[DS_VALUESIZE_OFF] = valuesize;
+        h[DS_NAME_OFF..DS_NAME_OFF + 7].copy_from_slice(b"Book1_A");
+        let rec = |payload| crate::records::Record { offset: 0, payload };
+        DatasetRec {
+            header: rec(h),
+            data: rec(data),
+            mask: rec(Vec::new()),
+        }
+    }
+
+    fn read(rec: &DatasetRec, text_numeric: bool) -> (Result<ColumnData>, Vec<Warning>) {
+        let info = ds_info(rec, CodePage::Windows1252).unwrap();
+        let mut notes = Vec::new();
+        let data = column_values(&info, text_numeric, CodePage::Windows1252, &mut notes);
+        (data, notes)
+    }
+
+    #[test]
+    fn a_0x0e_text_cell_is_kept_as_text_with_a_warning() {
+        // Two cells of 10 bytes: `0e 7f 7f 7f "ado"` (16882143__F5_A.opj) and a number.
+        let mut cells = vec![1, 0, 0x0E, 0x7F, 0x7F, 0x7F, b'a', b'd', b'o', 0];
+        cells.extend([0, 0]);
+        cells.extend(2.5f64.to_le_bytes());
+        let (data, notes) = read(&dataset(0x6121, 10, cells), false);
+        assert_eq!(
+            data.unwrap(),
+            ColumnData::Mixed(vec![
+                Cell::Text("\u{e}\u{7f}\u{7f}\u{7f}ado".into()),
+                Cell::Number(2.5)
+            ])
+        );
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].message.contains("[0e, 7f, 7f, 7f, 61, 64, 6f]"),
+            "{}",
+            notes[0].message
+        );
+    }
+
+    #[test]
+    fn a_0x0e_after_the_nul_is_left_over_and_not_read() {
+        // `18757474__viscosity curves.opj`: the text ends at the NUL, a 0x0E follows.
+        let cells = vec![1, 0, b'a', b'b', 0, 0x0E, 0x0E, 0, 0, 0];
+        let (data, notes) = read(&dataset(0x6121, 10, cells), false);
+        assert_eq!(data.unwrap(), ColumnData::Text(vec!["ab".into()]));
+        assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn a_narrow_text_column_is_text_not_a_matrix() {
+        // `18760052__thesis.opju`: type 0x6021 with cells two bytes wide.
+        let (data, _) = read(&dataset(0x6021, 2, b"a\0b\0".to_vec()), false);
+        assert_eq!(
+            data.unwrap(),
+            ColumnData::Text(vec!["a".into(), "b".into()])
+        );
+        // An integer type of the same width stays a number.
+        let (data, _) = read(&dataset(0x6803, 2, vec![7, 0]), false);
+        assert_eq!(data.unwrap(), ColumnData::Numeric(vec![7.0]));
     }
 }

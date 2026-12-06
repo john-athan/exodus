@@ -76,40 +76,33 @@ fn all_columns(p: &Project) -> Vec<(ColumnRef, Column)> {
     v
 }
 
-/// A cell as a reader of the model means it: Origin's missing value, an empty text and an
-/// empty cell are all nothing.
+/// A cell as the model holds it: a number (Origin's missing value is one), a text, or an empty
+/// cell (an empty text is one). The missing value and an empty cell differ (`docs/saving.md`).
 #[derive(Debug, PartialEq)]
 enum C<'a> {
     N(u64),
     T(&'a str),
-    Blank,
+    Empty,
 }
 
 fn cell(d: &ColumnData, i: usize) -> C<'_> {
-    let n = |x: f64| {
-        if x.to_bits() == MISSING.to_bits() {
-            C::Blank
-        } else {
-            C::N(x.to_bits())
-        }
-    };
     let len = match d {
         ColumnData::Numeric(v) => v.len(),
         ColumnData::Text(v) => v.len(),
         ColumnData::Mixed(v) => v.len(),
     };
     if i >= len {
-        return C::Blank;
+        return C::Empty;
     }
     match d {
-        ColumnData::Numeric(v) => n(v[i]),
-        ColumnData::Text(v) if v[i].is_empty() => C::Blank,
+        ColumnData::Numeric(v) => C::N(v[i].to_bits()),
+        ColumnData::Text(v) if v[i].is_empty() => C::Empty,
         ColumnData::Text(v) => C::T(&v[i]),
         ColumnData::Mixed(v) => match &v[i] {
-            Cell::Number(x) => n(*x),
-            Cell::Text(s) if s.is_empty() => C::Blank,
+            Cell::Number(x) => C::N(x.to_bits()),
+            Cell::Text(s) if s.is_empty() => C::Empty,
             Cell::Text(s) => C::T(s),
-            Cell::Empty => C::Blank,
+            Cell::Empty => C::Empty,
         },
     }
 }
@@ -122,8 +115,18 @@ fn len(d: &ColumnData) -> usize {
     }
 }
 
+/// Row `i` is the same cell in both. A column of numbers only has no empty cell and a column
+/// of texts only no missing value: there the two stand for each other. In mixed columns they
+/// never do.
+fn same_at(a: &ColumnData, b: &ColumnData, i: usize) -> bool {
+    let (x, y) = (cell(a, i), cell(b, i));
+    let blank = |c: &C<'_>| *c == C::Empty || *c == C::N(MISSING.to_bits());
+    let pure = |d: &ColumnData| !matches!(d, ColumnData::Mixed(_));
+    x == y || (pure(a) || pure(b)) && blank(&x) && blank(&y)
+}
+
 fn same(a: &ColumnData, b: &ColumnData) -> bool {
-    len(a) == len(b) && (0..len(a)).all(|i| cell(a, i) == cell(b, i))
+    len(a) == len(b) && (0..len(a)).all(|i| same_at(a, b, i))
 }
 
 fn to_cells(d: &ColumnData) -> Vec<Cell> {
@@ -131,7 +134,7 @@ fn to_cells(d: &ColumnData) -> Vec<Cell> {
         .map(|i| match cell(d, i) {
             C::N(b) => Cell::Number(f64::from_bits(b)),
             C::T(s) => Cell::Text(s.to_string()),
-            C::Blank => Cell::Empty,
+            C::Empty => Cell::Empty,
         })
         .collect()
 }
@@ -182,9 +185,7 @@ fn check(
             (Some(w), Some(h)) => {
                 if !same(&w.data, &h.data) {
                     let n = len(&w.data).max(len(&h.data));
-                    let i = (0..n)
-                        .find(|&i| cell(&w.data, i) != cell(&h.data, i))
-                        .unwrap_or(n);
+                    let i = (0..n).find(|&i| !same_at(&w.data, &h.data, i)).unwrap_or(n);
                     return Err(format!(
                         "{k}: row {i} is {:?}, want {:?} ({} rows, want {})",
                         cell(&h.data, i),
@@ -208,15 +209,21 @@ fn check(
     if let Some(k) = have.keys().find(|k| !want.contains_key(*k)) {
         return Err(format!("{k} appeared"));
     }
+    // An edited book's warnings, and its datasets' (`Book1_G`), may change with the edit.
+    let of_edited = |s: &str| {
+        edited_books.iter().any(|b| b == s)
+            || s.rsplit_once('_')
+                .is_some_and(|(b, _)| edited_books.iter().any(|e| e == b))
+    };
     let mut a: Vec<_> = warnings_before
         .iter()
-        .filter(|(s, _)| !edited_books.contains(s))
+        .filter(|(s, _)| !of_edited(s))
         .cloned()
         .collect();
     let mut b: Vec<_> = got
         .warnings
         .iter()
-        .filter(|w| !edited_books.contains(&w.subject))
+        .filter(|w| !of_edited(&w.subject))
         .map(|w| (w.subject.clone(), w.message.clone()))
         .collect();
     a.sort();
@@ -677,11 +684,16 @@ fn encoders_reproduce_origin_bytes() {
     for (k, v) in &c {
         eprintln!("{v:>7}  {k}");
     }
-    assert!(
+    // The one blob written differently: `19055200__SEC_Data_Figure_6_.opju` `EcoliNB10uM2_B`,
+    // one FPC piece of 19 801 values. From value 967 on Origin takes DFCM where both
+    // predictors give the same residue, and at 983, 984, 987 and 989 where FCM's is smaller;
+    // no rule over the stream's own state gives that, and every other FPC piece of the corpus
+    // follows "DFCM only when smaller". Both streams decode to the same doubles.
+    assert_eq!(
         c.get("blob re-encoded to other bytes, same cells")
             .copied()
-            .unwrap_or(0)
-            <= 2
+            .unwrap_or(0),
+        1
     );
     assert_eq!(
         c.get("data record: checksum differs").copied().unwrap_or(0),
@@ -1083,5 +1095,208 @@ fn long_labels_and_labels_with_runs_read_back() {
                 },
             )]
         });
+    }
+}
+
+/// The QA repro files: a text and numeric column in each format (`20181598__I-V.opju` Book2,
+/// `7393845__Fig.4b.opj` pre1h).
+const MIXED_BASES: [&str; 2] = ["20181598__I-V.opju", "7393845__Fig.4b.opj"];
+
+/// The first placed column that takes a text cell.
+fn text_numeric_column(b: &[u8]) -> (ColumnRef, Column) {
+    placed(b)
+        .into_iter()
+        .find(|(r, _)| {
+            let mut e = ProjectEdit::open(b.to_vec()).unwrap();
+            e.set_values(r, &ColumnData::Mixed(vec![Cell::Text("t".into())]))
+                .is_ok()
+                && e.to_bytes().is_ok()
+        })
+        .expect("a text and numeric column")
+}
+
+fn read_cells(out: &[u8], r: &ColumnRef) -> ColumnData {
+    let got = read_project(out).unwrap();
+    all_columns(&got.project)
+        .into_iter()
+        .find(|(x, _)| x == r)
+        .unwrap()
+        .1
+        .data
+}
+
+/// An empty cell and Origin's missing value are different cells of a text and numeric column:
+/// each is written as Origin stores it and reads back as itself, also where the edit swaps
+/// them in place (the stored form of the old cell must not be kept).
+#[test]
+fn empty_cells_and_missing_values_stay_apart() {
+    for name in MIXED_BASES {
+        let Some(b) = base(name) else { return };
+        let (r, c) = text_numeric_column(&b);
+        let first = vec![
+            Cell::Text("a".into()),
+            Cell::Number(MISSING),
+            Cell::Empty,
+            Cell::Number(1.5),
+            Cell::Empty,
+        ];
+        let mut swapped = first.clone();
+        swapped.swap(1, 2);
+        swapped[4] = Cell::Number(MISSING);
+        let mut bytes = b.clone();
+        for cells in [first, swapped] {
+            let d = ColumnData::Mixed(cells.clone());
+            bytes = edit_and_check(&bytes, |e| {
+                e.set_values(&r, &d).unwrap();
+                vec![Expect::Column(
+                    r.clone(),
+                    Column {
+                        data: d.clone(),
+                        ..c.clone()
+                    },
+                )]
+            });
+            let back = read_cells(&bytes, &r);
+            let want: Vec<C<'_>> = (0..cells.len()).map(|i| cell(&d, i)).collect();
+            let got: Vec<C<'_>> = (0..cells.len()).map(|i| cell(&back, i)).collect();
+            assert_eq!(got, want, "{name}: {back:?}");
+        }
+    }
+}
+
+/// Rows inserted into a text and numeric column are empty cells, not missing values, in both
+/// formats (the `.opj` empty cell is an empty text, `01 00 00 ...`).
+#[test]
+fn inserted_rows_are_empty_cells() {
+    for name in MIXED_BASES {
+        let Some(b) = base(name) else { return };
+        let (r, _) = text_numeric_column(&b);
+        let d = ColumnData::Mixed(vec![
+            Cell::Text("a".into()),
+            Cell::Number(MISSING),
+            Cell::Number(2.0),
+        ]);
+        let mut e = ProjectEdit::open(b.clone()).unwrap();
+        e.set_values(&r, &d).unwrap();
+        e.insert_rows(&r.book, &r.sheet, 1, 2).unwrap();
+        let out = e.to_bytes().unwrap();
+        let back = read_cells(&out, &r);
+        let got: Vec<C<'_>> = (0..5).map(|i| cell(&back, i)).collect();
+        assert_eq!(
+            got,
+            vec![
+                C::T("a"),
+                C::Empty,
+                C::Empty,
+                C::N(MISSING.to_bits()),
+                C::N(2f64.to_bits())
+            ],
+            "{name}"
+        );
+    }
+}
+
+/// Two workbooks of one name: an edit whose names match more than one sheet or column is
+/// refused with the duplicate named; a column only one of them holds still edits.
+#[test]
+fn edits_that_names_cannot_place_are_refused() {
+    let Some(b) = base("10715905__Fig2b.opju") else {
+        return;
+    };
+    let mut e = ProjectEdit::open(b.clone()).unwrap();
+    let err = e
+        .insert_rows("Book1", "Sheet1", 0, 1)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("2 workbooks named \"Book1\""), "{err}");
+    assert!(e.set_rows("Book1", "Sheet1", 3).is_err());
+    let r = ColumnRef {
+        book: "Book1".into(),
+        sheet: "Sheet1".into(),
+        column: "ZZ".into(),
+    };
+    let err = e
+        .add_column(
+            &r.book,
+            &r.sheet,
+            "ZZ",
+            Designation::Y,
+            &ColumnData::Numeric(vec![1.0]),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("workbooks named"), "{err}");
+
+    let Some(b) = base("23555251__LACOSAMIDE_new_2026.opj") else {
+        return;
+    };
+    let mut e = ProjectEdit::open(b.clone()).unwrap();
+    let a = ColumnRef {
+        book: "Book1".into(),
+        sheet: "Sheet1".into(),
+        column: "A".into(),
+    };
+    let err = e
+        .set_values(&a, &ColumnData::Numeric(vec![1.0]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("2 workbooks named \"Book1\" with a column \"A\""),
+        "{err}"
+    );
+    assert!(e.set_designation(&a, Designation::X).is_err());
+    assert!(e.set_label(&a, Some("x"), None, None).is_err());
+    assert!(e.delete_column(&a).is_err());
+    // `D` is only in the worksheet: it edits and reads back.
+    let d = ColumnRef {
+        column: "D".into(),
+        ..a.clone()
+    };
+    let col = all_columns(e.project())
+        .into_iter()
+        .find(|(x, _)| *x == d)
+        .unwrap()
+        .1;
+    let data = ColumnData::Numeric(vec![1.0, 2.0, 3.5]);
+    edit_and_check(&b, |e| {
+        e.set_values(&d, &data).unwrap();
+        vec![Expect::Column(
+            d.clone(),
+            Column {
+                data: data.clone(),
+                ..col.clone()
+            },
+        )]
+    });
+}
+
+/// `.opju` files whose `PrvwOPJU` field is 0 (no thumbnail table; five corpus files of build
+/// 195): read, written back unchanged, and edited with the field left at 0.
+#[test]
+fn files_without_a_thumbnail_table() {
+    for name in [
+        "23336664__data.opju",
+        "22284598__Raw data_Figure S31_Origin File.opju",
+    ] {
+        let Some(b) = base(name) else { return };
+        let got = read_project(&b).unwrap();
+        assert!(!all_columns(&got.project).is_empty(), "{name}");
+        let e = ProjectEdit::open(b.clone()).unwrap();
+        assert!(e.to_bytes().unwrap() == b, "{name}");
+        let (r, c) = placed(&b)[0].clone();
+        let d = ColumnData::Numeric(vec![1.0, 2.0, MISSING, 4.0]);
+        let out = edit_and_check(&b, |e| {
+            e.set_values(&r, &d).unwrap();
+            vec![Expect::Column(
+                r.clone(),
+                Column {
+                    data: d.clone(),
+                    ..c.clone()
+                },
+            )]
+        });
+        assert_ne!(out.len(), b.len(), "{name}: the edit changed the size");
+        let tag = out.windows(8).position(|w| w == b"PrvwOPJU").unwrap();
+        assert_eq!(out[tag + 8..tag + 16], [0; 8], "{name}: the field stays 0");
     }
 }

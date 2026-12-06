@@ -159,6 +159,8 @@ pub struct Layer {
     pub legend: Option<TextLabel>,
     /// Lines, arrows, rectangles and ellipses drawn on the layer, in the order stored.
     pub shapes: Vec<Shape>,
+    /// The colour scale of a colour-mapped plot, if the layer shows one.
+    pub color_scale: Option<ColorScale>,
 }
 
 /// A drawn object: a line or arrow from `from` to `to`, or a rectangle or ellipse in the box
@@ -285,6 +287,12 @@ pub struct Axis {
     pub categories: Option<Categories>,
     /// How tick label numbers are written.
     pub format: NumberFormat,
+    /// Colour of the axis line and its ticks on the axis's own side.
+    pub color: Rgba,
+    /// Colour of the tick labels.
+    pub label_color: Rgba,
+    /// Colour of the title text where its rich text sets none.
+    pub title_color: Rgba,
 }
 
 impl Default for Axis {
@@ -312,6 +320,9 @@ impl Default for Axis {
             },
             categories: None,
             format: NumberFormat::default(),
+            color: Rgba::default(),
+            label_color: Rgba::default(),
+            title_color: Rgba::default(),
         }
     }
 }
@@ -426,6 +437,37 @@ pub enum PlotKind {
     /// Stacked column (curve type 213): the plot's columns stand on those of the stacked
     /// plots before it in the layer.
     StackedColumn,
+    /// A matrix drawn as coloured cells by [`PlotStyle::color_map`] (Origin's image plot, curve
+    /// type 220, and the contour of a matrix, 226). [`Plot::y`] names the matrix sheet: its
+    /// `book` and `sheet`, with an empty `column`.
+    ColorMap,
+}
+
+/// The colour levels of a [`PlotKind::ColorMap`] plot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColorMap {
+    /// Level boundaries, ascending: a value from `levels[i]` up to `levels[i + 1]` takes
+    /// `fills[i]`.
+    pub levels: Vec<f64>,
+    /// One fill per band, one fewer than `levels`; `None` leaves the band empty.
+    pub fills: Vec<Option<Rgba>>,
+    /// Fill of values below the first level and above the last one; `None` leaves them empty.
+    pub below: Option<Rgba>,
+    pub above: Option<Rgba>,
+}
+
+/// A colour scale: the levels of a colour-mapped plot as a bar of colours with their values
+/// beside it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColorScale {
+    /// The plot whose levels it shows, an index into [`Layer::plots`].
+    pub plot: usize,
+    /// The box it fills, as fractions of the layer frame from its top-left corner like
+    /// [`TextLabel::x`]: left, top, width, height.
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -441,6 +483,9 @@ pub struct Plot {
     /// spectra); the column data are not changed.
     pub y_offset: f64,
     pub style: PlotStyle,
+    /// The rows the plot draws, `begin..end` counted from 0 (Origin's plot range); `None`
+    /// draws every row. Rows past the data are ignored.
+    pub rows: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -528,6 +573,21 @@ pub struct PlotStyle {
     /// How the line runs from point to point.
     pub connect: Connect,
     /// Fill of columns, bars and boxes when it differs from `color`.
+    pub fill: Option<Rgba>,
+    /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
+    pub points: Vec<PointStyle>,
+    /// The levels of a [`PlotKind::ColorMap`] plot.
+    pub color_map: Option<ColorMap>,
+}
+
+/// The colours one point of a plot is drawn in instead of the plot's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PointStyle {
+    /// The point's row, counted from 0 like [`Plot::rows`].
+    pub row: usize,
+    /// Symbol colour; `None` keeps the plot's.
+    pub color: Option<Rgba>,
+    /// Fill of a column or bar; `None` keeps the plot's.
     pub fill: Option<Rgba>,
 }
 

@@ -10,7 +10,8 @@ file it was seen in.
 ```
 'CPYUA <version> <build>\n'          no '#' and no 'W64' as in .opj; version written in the writer's locale: '4.3268' or '4,3268'
 <u8 N> <N bytes preamble> '\n'       preamble holds the project description string (NUL-terminated)
-'PrvwOPJU' <u64 LE offset T>         T is the absolute file offset of the thumbnail table
+'PrvwOPJU' <u64 LE offset T>         T is the absolute file offset of the thumbnail table;
+                                     0 when there is none (see below)
   <an .opj-style record stream, see below; it ends 2 bytes (00 00) before T>
 <thumbnail table at T>               u64 n, u32 0, u32 16 n, then n pairs (u64 offset, u64 length)
 <raw record>                         the storage tree with <OriginStorage> XML: analysis
@@ -101,6 +102,8 @@ How each rule is proven:
 | Annotation tail 2 or 3 | of 20 895 annotations in the first 112 files walked, 470 have 3 records after block 3, and those 470 are exactly the ones whose block 1 is empty |
 | Blob without a length | trailer missing (`00`) or length `22 22 ... 22`: the blob ends where its layout ends (`blob::decode`); when that fails, at the place from which its 4 records land on the nearest next dataset header, column record or list end (`17853876__Figure_4_IOP_origin_flie.opju`, 4 such blobs in a row) |
 | Leaf end mark | written `00` or `00 00 00 00 0a` (`11234499__Figure_3_ALL_Parameters.opju.opju`) |
+| `PrvwOPJU` field 0 | no thumbnail table and no PNG anywhere in the file; the record stream runs from the global header to the storage records at the end. Five files, all `CPYUA 4.3268 195` (`23336664__data.opju`, `22284074__Raw data_Figure 1_Panel d_Left_Origin File.opju` and three more of 22284074 and 22284598); they read and edit like the others, and the writer leaves the field at 0 |
+| Column records found in one pass | `opju.rs` looks for column records at every `80` byte. Each claims a token span; reading every span in turn cost the length it claims (megabytes in compressed values), 25 s for `19914117__dataset1.opju`. Now O(1) checks (`span_at`: the span ends in a zero-run token byte, then `00 05` or a 24-byte trailer whose blob fits and ends `ce fa`) and one sweep over the block decide every span: token chains that meet are merged (union-find), so each byte is visited once. Same model, warnings, placements and thumbnails in 570 of 575 corpus files (hash of each, before and after; the 5 others are the files above, refused before); 0.085 s for that file, 3.2 s for the whole corpus instead of 35.5 s |
 | LZ4 | block 2 of large text annotations; `10715905__FigureS6` stores one with `c == d` |
 | Window label, sheet name, column label | the project of `13959907__NF_GapRadDam_Data.opju` (workbooks `Rhcontlattic1` "Fig3a", graphs, 7 CIF notes) and the Scherrer template (units `\f:m(°)`) |
 
@@ -144,6 +147,9 @@ are made readable, each with a warning: a column whose dataset is named for anot
 (`data6pwaveBB_A` in book `data6pwaveA`, three times in `17713921__Master_Origin_data.opju`)
 reads under the book's name; a matrix whose values do not decode keeps its window with empty
 sheets (1 left: `MBook1` of `20995634__Fig2.opju`, value size 4, a layout not seen twice).
+A matrix whose data block holds fewer values than its layer's rows times columns is shown
+empty with a warning, in `.opj` too (`17879999__TiO2 DHQ 457nm_final.opj`: three matrices of
+643 x 642 whose block is one zero int32).
 8 of the 9 corpus matrices decode since their blobs are read as "numbers without items"
 (below): `22643708__AlGaAs_data.opju` `MBook31` is 190 x 523 smooth simulated values with
 maximum exactly 1, `4012308__data.opju` `Fig4bmatrix` 507 x 31 values of 5 digits.
@@ -256,6 +262,7 @@ items. Without it the header names one of these layouts (`blob::Layout::of_heade
 | size 8 (`0x6001`, `0x5001`, `0x0401`, `0x0001`) | `05 <rows>`, then the runs of one kind 0 segment over all rows (odd `x` stored, even `x` repeated, as above); no `ce fa` | `10715905__Fig2b.opju` `Book1_B.Y2`: `05 32 09 0c <FPC 5 values> 5a 65`, 5 values and 45 missing; 8 matrices |
 | size 16 (`0x0601`) | the same runs, two doubles per cell (complex): read for the length, a skip | `17853876__Figure_6_Keratinization_origin_file.opju` `CS_1`: `07 0c` and FPC of 8 doubles for 4 cells, then `de 44 65 64`, 4 399 repeats of (missing, `+0.0`) |
 | size above 16 (`0x5021`, `0x6021`; 50 or 28) | `05 <rows>`, then every row `<varint len> <bytes>`; no `ce fa` | `15300633__Carbon_Trends_Paper_Data.opju` `Book1_A@3`: `06 YP-80F` 6 times, `00`, `09 AWC 2-700` ... 34 rows |
+| text type (`0x6021`) of size 2 | not proven: read as the size above 16 it gives 94 texts but ends one byte (`02`) before the next record; the column is left out with a warning, the file reads | `18760052__thesis.opju` `Book1_B` (rich text labels); its other nine `0x6021` columns are size 50 or 102 and decode |
 
 Each layout ends exactly where the next raw records land on the next dataset header: the walk
 measured these blobs by that landing before (`blob_len`), and the layouts give the same ends.
@@ -335,7 +342,7 @@ plots its numbers and treats text and empty cells as missing, with a warning nam
 ## Legends
 
 A legend names plots per layer by curve record, from 1, the records the model leaves out (plot
-kinds 226, 232, 243; 206 box and 213 stacked column are in the model) included; `\l(L.n)` names plot `n` of layer
+kinds 232, 243 and hidden curves; 206 box, 213 stacked column and 220 and 226 colour maps are in the model) included; `\l(L.n)` names plot `n` of layer
 `L`. `\l(p,i)` is point `i` of plot `p`, not layer and plot: `15300633` Graph8 has one layer
 of two plots and names `\l(1,3)` to `\l(2,6)`, rows 3 to 6 of its x categories, and Graph9
 names rows 10 to 13, the 1.2 V block of the same sheet; the thumbnail colours the entries per
@@ -370,6 +377,11 @@ Rules proven that way, with the bytes:
 | Stacked column | curve type 213; fill RGB at 0xC2 (byte 3 = 1) | `19818494` Pd_Mo_160C_190C: navy, blue, olive stacks, totals 70, 61, 46 |
 | Tick label display | label record r2 or r4 byte 0x25 bits 4 to 6: 0 decimal, 1 scientific, 2 engineering, 3 decimal with thousands commas; 4 and 5 seen, not known (warned, drawn decimal). A log axis in decimal writes each decade with its own decimals | `19055200` Graph16 layer 1: 1, "10^0" to "10^4"; `21496582__Fig._3h` Graph14: "60.0k"; `20995634__Fig2` Graph2: "-250,000"; `18551232` Graph2: "5.0x10^-3" |
 | Symbol size | the size (curve header u16 0x19, /500) is the square's side and the circle's diameter; triangles, diamond, pentagon, hexagon and star are inscribed in the circle of radius size/sqrt(2) around that square | `21966320__ProteinDenat` Graph8 and Graph9 legends, measured at 0.518 px/pt |
+| Axis colours | axis record byte 0x0F: the line (r3 near, r5 far) and the tick labels (r2, r4); a palette index (24 indexed colours, no RGB in 10 814 axes), or `f7` with 0x10 `ff` or `7f` for automatic: the line takes the layer's first plot colour, labels and title take the line's. The title's own colour is header 0x33 of its `XB` / `YL` annotation, `f7` automatic | `22643708` figure4a and figures2a: blue and red y axes of a double-y graph, labels and titles in the axis colour; `21346161` Graph1 |
+| Plot row range | curve header u32 0x07 and 0x0B: rows `begin..end`, from 0, end exclusive; end 0 means every row | `22106814` Graph8: three curves on one pair of columns, rows 0..11, 11..22, 22..33, one group each in the thumbnail; `15300633` Graph8 rows 1..6, Graph9 8..13 |
+| Single points in their own colours | annotation kind 0x47 (`Style`, `Style1`, ...), block 1 laid out like a curve header from 0x2C: u32 0x00 the curve's index in the layer, u32 0x04 the row, 0x96 the fill, 0x106 the symbol colour, `f7` for none | `24713672` Graph1: four columns in four greens and browns; `22937353` Graph33; `15300633` Graph9 scatter points, and `\l(n,k)` legend samples in the same colours |
+| Hidden plots | curve header byte 0x26 bit 0x40 clear: kept in the layer, not drawn (2 170 of 112 755 corpus curves) | `10056580` ..._truncated_and_fit Graph3: five fitted peaks stored, only data and cumulative fit drawn; `19055200` Graph3, `22106814` Graph12, `13959907` Rh_Rh3d_cont_gap lose exactly those curves |
+| Colour maps | curve types 220 (image) and 226 (contour fill) of a matrix; the curve's data record holds a tagged block `76 11 11 11` (u32 size before the tag, u32 0x60 at +0x0C): colour count n at +0x14, entries of 0x40 bytes from +0x146 (below colour, n bands, last level with the above colour), fill at +0x28, level f64 at +0x30. The layer's `_220` / `_226` annotation holds a token-coded block of the same shape whose levels are not the plot's. The colour scale is the `SPECTRUM1` annotation (kind 0x23), its header rectangle in page units | `22643708` figure4c1: 30 colours blue, white, red over 0..1; `4012308` Fig4b -0.059 to 0.194 and Graph1 0 to 2.14e-9, the ends of their scales |
 | Line and arrow objects | annotation kind 0x22 (kind 0x32 is a vertical or horizontal line); header 0x28 low nibble: 0 frame, 1 page, 2 axis scales; block 1 (120 bytes) f64 0x20 and 0x28 begin and end x, 0x40 and 0x48 begin and end y (axis values, or fractions of the frame or page from the top-left); byte 0x12 the dash style, u16 0x13 the width x 500; header 0x33 the colour; heads u32 0x60 (begin) and 0x6C (end): 0 none, 1 filled, 3 open, 7 bar, then width and length x 500 | `22937353` Graph33: `Line21` (frame) 0.4876 to 0.8616 of the frame lands on its header rectangle 415 to 596; `Line2` (page) 0.3724 to 0.8096 of the 709 unit page on 264 to 574; `22106814` Graph24 bars, `22643708` figure4a filled heads |
 | Rectangle and ellipse objects | annotation kind 0x21 (0x31 the integration range of the peak tools); block 1 (130 bytes) byte 0x00 the shape (0 rectangle, 2 ellipse), u16 0x05 the border width x 500, byte 0x08 the dash style, 0x42 the fill colour (`fc ff ff ff` none); header 0x33 the border colour (`fc` none); the place is the header rectangle | `13959907` Graph21: light yellow range behind the data; `19342723` Graph4: filled circles and squares as the legend's markers |
 | Text escapes | `\c<n>(...)` indexed colour n - 1 (counted from 1: `19055200` SizeintPOPC `\c2` red, `\c4` blue; zero, negative or larger indices keep the colour); `\f:Name(...)` a font, its family (serif, sans, mono) kept; `\q(...)` LaTeX; `\sep:N` and `\z(N)` layout only, drawn as nothing | `22643708` figure4a serif titles; `22106814` Graph24 legend lines `\sep:-20`; `13959907` Graph21 `\z(0)\z(12)` buttons |
@@ -384,16 +396,23 @@ data only and bar; the bytes that differ (0x2B to 0x2E, 0x1E2, 0x1E3) differ bet
 one kind too. Curve header byte 0x142 is 1 only in the data-only charts of `22937353` and 0x196
 only in the bar charts of `15300633` and `19549171`, one author each, so neither is proof. Origin also stores
 each box's percentiles 1, 2.5, 5, 10, 25, 50, 75, 90, 95, 97.5, 99 and their values in the
-curve's extra record.
+curve's extra record. Round six looked further and found nothing either: the layer's `_206`
+annotation (kind 7) is the curve header's layout from 0x2C (its 0x96 is the header's fill at
+0xC2) and is absent in `22106814` Graph9 and `15110945` Sn2_histogram, so it cannot carry the
+mode; the curve header's 0xD2 is a second colour (equal to the fill in `17948755__ALD` Graph1);
+and byte 13 of the layer's `__BCO2` text (2, 6 or 0x0B) is 2 both in the bars of `22106814`
+Graph9 and in the data-only chart of `22937353` Graph28.
 
 Not found in the file: the decimal separator (neither the version line nor the global header
 holds it; an Origin machine setting, so labels use a point), per-text font families other than
 by `\f:Name(...)` (block 1 bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans
 texts and differ in some serif ones, but `22643708` figure4c1 draws a serif x title with zeros
-there), the row range of a plot
-(the `15300633` Graph8 thumbnail is older than the data), the colour map of contour and image
-plots (types 220, 226, 243: a tag-coded block 3 with the palette name, `Thermometer.pal` in
-`22643708`, and RGB per level), and the dark page of three thumbnails (`14016517` Fig8a and
+there), the colour map of contours from XYZ columns (type 243), the scale labels' own format
+(ours label every few levels with the fewest decimals that show them), the fill of the peak
+integration tool (`13959907` Graph21 to Graph61: the area between the curve and zero inside the
+`Rect` range is grey and the curve black there; `RectIntegArea` is a kind 0x33 object with only
+a header rectangle, `RectIntegCurve` and `RectBaseline` kind 0x23 with 33-byte blocks, and no
+byte names the grey), and the dark page of three thumbnails (`14016517` Fig8a and
 Fig8b, `14919799` Graph5), which Origin drew in its dark mode: the stored colours are black on
 white.
 
@@ -428,12 +447,15 @@ proof for each rule (counts over the 138 public `.opju` files, `tests/write.rs`)
 
 **Encoders.** `crates/opj/src/encode.rs` follows Origin's own choices: token records reproduce
 all 32 992 dataset headers and 38 749 column headers byte for byte; value blobs (codec 05)
-reproduce 31 265 blobs byte for byte, and the 2 others decode to the same cells (an R3 at a
-segment end in `15275780__24_07_05_Exp3_300mV`, and the SEC blob above). Not encoded: 1 649 blobs
+reproduce 89 431 blobs of the grown corpus byte for byte, and the one other (the SEC blob
+above) decodes to the same cells: from its value 967 Origin takes DFCM where both residues are
+equal, and four times where FCM's is smaller, which no rule over the stream's state explains. Not encoded: 1 649 blobs
 in codec 04 (texts in a string set), 76 with a layout the writer does not write. The blob rules:
 `05 <rows>`; cells grouped by kind, a group of fewer than 4 as single items, 4 or more as one
 segment; a run of 4 or more equal cells is a repeat, but a stored piece before it keeps at least
-3 cells; two equal cells alone are a repeat of 2; one stored cell is a value code (0x64 for +0,
+3 cells; two equal cells alone are a repeat of 2; three equal cells that end a segment right
+after a repeat (or start it) are a repeat of 3 (31 blobs, e.g. `R4 R3` in
+`15275780__24_07_05_Exp3_300mV`); one stored cell is a value code (0x64 for +0,
 0x65 for the missing value, else `9n + 8` and the top n bytes), more are FPC at level 12, with
 DFCM chosen only when its residue is smaller.
 

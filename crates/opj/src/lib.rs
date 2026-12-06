@@ -186,11 +186,34 @@ pub fn read_records(bytes: &[u8]) -> Result<RecordFile> {
     RecordFile::parse(bytes)
 }
 
+/// A project read in one parse: the decoded model and what was left out, and where each
+/// window sat in Origin.
+#[derive(Debug)]
+pub struct ProjectFile {
+    pub decoded: Decoded,
+    pub placements: Vec<WindowPlacement>,
+}
+
+/// Decodes `.opj` or `.opju` bytes (told apart by the first line) into a project, what was
+/// left out, and the window placements, parsing the file once. [`read_project`] and
+/// [`read_placements`] each give one part of it.
+pub fn read_project_file(bytes: &[u8]) -> Result<ProjectFile> {
+    if is_opju(bytes) {
+        let o = Opju::parse(bytes)?;
+        return Ok(ProjectFile {
+            decoded: opju_project::project(&o)?,
+            placements: o.placements(),
+        });
+    }
+    let opj = Opj::parse(bytes)?;
+    Ok(ProjectFile {
+        decoded: opj.project()?,
+        placements: opju_placement::placements_opj(opj.records()),
+    })
+}
+
 /// Decodes `.opj` or `.opju` bytes (told apart by the first line) into a project, and what
 /// was left out.
 pub fn read_project(bytes: &[u8]) -> Result<Decoded> {
-    if is_opju(bytes) {
-        return opju_project::project(&Opju::parse(bytes)?);
-    }
-    Opj::parse(bytes)?.project()
+    read_project_file(bytes).map(|f| f.decoded)
 }

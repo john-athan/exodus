@@ -54,7 +54,10 @@ pub const MIN_STORED: usize = 3;
 /// Splits a segment's cells into runs as Origin does: `(start, end, repeated)`. A maximal run
 /// of [`MIN_REPEAT`] or more equal cells is repeated, unless taking the cells the stored piece
 /// before it lacks ([`MIN_STORED`]) leaves fewer than that; the rest is stored, except a
-/// stored piece of exactly two equal cells, which is a repeat of two.
+/// stored piece of exactly two equal cells, which is a repeat of two. Three equal cells that end
+/// the segment right after a repeat (or start it) are a repeat of three: Origin writes `06` and
+/// one value code there (31 blobs of the corpus, e.g. `R4 R3 ce fa` in
+/// `15275780__24_07_05_Exp3_300mV.opju` `iCO_B@3`).
 fn split_runs<T>(cells: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<(usize, usize, bool)> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -70,7 +73,8 @@ fn split_runs<T>(cells: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<(usize, usiz
         } else {
             MIN_STORED.saturating_sub(stored)
         };
-        if j - i >= MIN_REPEAT + need {
+        let last_three = j == cells.len() && stored == 0 && j - i == 3;
+        if j - i >= MIN_REPEAT + need || last_three {
             if i + need > start {
                 out.push((start, i + need, false));
             }
@@ -341,6 +345,28 @@ mod tests {
         v.extend([Stored::Num(-0.0), Stored::Num(0.0), Stored::Num(f64::NAN)]);
         v.extend(std::iter::repeat_n(Stored::Text("x".into()), 5));
         round(v);
+    }
+
+    #[test]
+    fn three_equal_cells_after_a_repeat_end_the_segment_as_a_repeat() {
+        // `22828403__Solubility Data.opju` `Book1BAAHALA_G@5`: R5 and R3, as Origin wrote it.
+        let (a, b) = (
+            f64::from_bits(0x3F50_624D_D2F1_A9FC),
+            f64::from_bits(0x3F84_7AE1_47AE_147B),
+        );
+        let mut cells = vec![Stored::Num(a); 5];
+        cells.extend(vec![Stored::Num(b); 3]);
+        let mut want = vec![0x05, 0x08, 0xFF, 0xFF, 0x08, 0x00, 0x0A, 0x50];
+        want.extend(a.to_bits().to_le_bytes());
+        want.extend([0x06, 0x50]);
+        want.extend(b.to_bits().to_le_bytes());
+        want.extend(END_MARK);
+        assert_eq!(items_blob(&cells), want);
+        // Three equal cells after stored ones stay stored.
+        let mut cells = vec![Stored::Num(1.0), Stored::Num(2.0), Stored::Num(3.0)];
+        cells.extend(vec![Stored::Num(b); 3]);
+        let blob = items_blob(&cells);
+        assert_eq!(blob[6], 11, "one stored piece of six cells: {blob:02x?}");
     }
 
     #[test]

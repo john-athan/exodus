@@ -1,0 +1,1748 @@
+//! The companion file of graphs made in ordinate: `<project file>.ordinate-graphs`, next to the
+//! project, until the `.opju` writer can add windows. Text, versioned, one statement per line;
+//! the format is described in `docs/companion-graphs.md`.
+//!
+//! Every field of every model struct a graph holds is written, and read back into the same
+//! value: the writer takes each struct apart without `..` and the reader builds each one as a
+//! literal, so a field added to the model fails to compile here until it is handled. (Another
+//! agent adds model fields while this is written: that is the point of it.) Enum names come
+//! from one table per enum (`names!`), whose match is exhaustive in both directions.
+//!
+//! Reading is bounded: the file's size, each list and each string have a ceiling, the grammar
+//! has a fixed depth, and a file of a newer version is refused, never half read. Pure: no I/O
+//! beyond [`write_atomic`].
+
+use ordinate_model::{
+    Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
+    ColorScale, ColumnRef, Connect, Graph, Layer, Notation, NumberFormat, Plot, PlotKind,
+    PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextLabel, TickDir,
+};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// The first word of the file.
+pub const MAGIC: &str = "ordinate-graphs";
+/// The version this ordinate writes and reads.
+pub const VERSION: u32 = 1;
+
+/// Ceilings of a file this reader takes. A list longer than these is refused, not truncated.
+const MAX_BYTES: usize = 64 << 20;
+const MAX_GRAPHS: usize = 10_000;
+const MAX_LAYERS: usize = 1_000;
+const MAX_PLOTS: usize = 100_000;
+const MAX_LABELS: usize = 100_000;
+const MAX_SHAPES: usize = 100_000;
+const MAX_BREAKS: usize = 1_000;
+const MAX_POINT_STYLES: usize = 100_000;
+const MAX_LEVELS: usize = 4_096;
+const MAX_DASH: usize = 256;
+const MAX_NAMES: usize = 1_000_000;
+const MAX_FOLDER_DEPTH: usize = 256;
+const MAX_STRING: usize = 1 << 20;
+
+/// A graph made in ordinate and the folder it belongs to (names from the root; empty for the
+/// root itself).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stored {
+    pub folder: Vec<String>,
+    pub graph: Graph,
+}
+
+/// Why a companion file cannot be used.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unusable {
+    /// Written by a newer ordinate: this one does not know all of it, so it reads none of it.
+    Newer(u32),
+    /// Not a companion file, or damaged: the reason, with its line.
+    Broken(String),
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unusable::Newer(v) => write!(
+                f,
+                "it was written by a newer ordinate (format {v}; this one reads {VERSION})"
+            ),
+            Unusable::Broken(e) => f.write_str(e),
+        }
+    }
+}
+
+/// The companion file of the project file `file`: its full name plus `.ordinate-graphs`.
+pub fn path_for(file: &Path) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".ordinate-graphs");
+    file.with_file_name(name)
+}
+
+/// Writes `text` to `path` as `save::write_atomic` writes the project (beside it, flushed,
+/// renamed), after reading it back: a text this reader would refuse is never written.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    parse(text).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("the graphs would not load again ({e}), so they were not written"),
+        )
+    })?;
+    crate::save::write_atomic(path, text.as_bytes())
+}
+
+// -- names of enum values ------------------------------------------------------------------
+
+/// One table per enum gives both directions; the match over the variants is exhaustive, so a
+/// new variant fails to compile until it has a name.
+macro_rules! names {
+    ($ty:ident, $name:ident, $parse:ident { $($v:ident => $s:literal),+ $(,)? }) => {
+        fn $name(v: $ty) -> &'static str {
+            match v {
+                $($ty::$v => $s),+
+            }
+        }
+        fn $parse(s: &str) -> Option<$ty> {
+            match s {
+                $($s => Some($ty::$v),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+names!(Scale, scale_name, parse_scale {
+    Linear => "linear",
+    Log10 => "log10",
+    Ln => "ln",
+    Log2 => "log2",
+    Reciprocal => "reciprocal",
+    Probability => "probability",
+});
+
+names!(AxisSide, side_name, parse_side {
+    Bottom => "bottom",
+    Left => "left",
+    Top => "top",
+    Right => "right",
+});
+
+names!(TickDir, tick_name, parse_tick {
+    Out => "out",
+    In => "in",
+    Both => "both",
+    None => "none",
+});
+
+names!(Notation, notation_name, parse_notation {
+    Auto => "auto",
+    Decimal => "decimal",
+    Scientific => "scientific",
+    Engineering => "engineering",
+    DecimalThousands => "decimal-thousands",
+});
+
+names!(PlotKind, kind_name, parse_kind {
+    Line => "line",
+    Scatter => "scatter",
+    LineSymbol => "line-symbol",
+    Column => "column",
+    Bar => "bar",
+    Area => "area",
+    Box => "box",
+    StackedColumn => "stacked-column",
+    ColorMap => "color-map",
+});
+
+names!(Symbol, symbol_name, parse_symbol {
+    None => "none",
+    Square => "square",
+    Circle => "circle",
+    TriangleUp => "triangle-up",
+    TriangleDown => "triangle-down",
+    TriangleLeft => "triangle-left",
+    TriangleRight => "triangle-right",
+    Diamond => "diamond",
+    Plus => "plus",
+    Cross => "cross",
+    Star => "star",
+    HBar => "h-bar",
+    VBar => "v-bar",
+    Hexagon => "hexagon",
+    Pentagon => "pentagon",
+    FivePointStar => "five-point-star",
+});
+
+names!(ShapeKind, shape_kind_name, parse_shape_kind {
+    Line => "line",
+    Rectangle => "rectangle",
+    Ellipse => "ellipse",
+});
+
+names!(Anchor, anchor_name, parse_anchor {
+    Frame => "frame",
+    Data => "data",
+    Page => "page",
+});
+
+names!(Connect, connect_name, parse_connect {
+    Straight => "straight",
+    NoLine => "no-line",
+    Spline => "spline",
+    BSpline => "b-spline",
+    Bezier => "bezier",
+    StepHorizontal => "step-horizontal",
+    StepVertical => "step-vertical",
+    StepHorizontalCenter => "step-horizontal-center",
+    StepVerticalCenter => "step-vertical-center",
+    Segments2 => "segments-2",
+    Segments3 => "segments-3",
+});
+
+// -- writing ---------------------------------------------------------------------------------
+
+/// A number as the shortest text that reads back as the same double (`0.1`, `1e-300`, `NaN`,
+/// `inf`), with no locale.
+fn num(v: f64) -> String {
+    format!("{v:?}")
+}
+
+fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn opt_num(v: Option<f64>) -> String {
+    v.map_or_else(|| "none".into(), num)
+}
+
+fn colref(r: &ColumnRef) -> String {
+    let ColumnRef {
+        book,
+        sheet,
+        column,
+    } = r;
+    format!("{} {} {}", quote(book), quote(sheet), quote(column))
+}
+
+fn rgba(c: Rgba) -> String {
+    let Rgba(r, g, b, a) = c;
+    format!("{r} {g} {b} {a}")
+}
+
+struct W {
+    out: String,
+    depth: usize,
+}
+
+impl W {
+    fn line(&mut self, s: &str) {
+        for _ in 0..self.depth {
+            self.out.push_str("  ");
+        }
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn open(&mut self, s: &str) {
+        self.line(s);
+        self.depth += 1;
+    }
+
+    fn close(&mut self) {
+        self.depth -= 1;
+        self.line("end");
+    }
+}
+
+/// The companion file's text for `graphs`, in their order.
+pub fn print(graphs: &[Stored]) -> String {
+    let mut w = W {
+        out: String::new(),
+        depth: 0,
+    };
+    w.line(&format!("{MAGIC} {VERSION}"));
+    w.line("# Graphs made in ordinate that the Origin file does not hold yet.");
+    w.line("# ordinate reads this file with the project; Origin never does.");
+    for s in graphs {
+        let Stored { folder, graph } = s;
+        w.open("graph");
+        let names: Vec<String> = folder.iter().map(|n| quote(n)).collect();
+        w.line(format!("folder {}", names.join(" ")).trim_end());
+        write_graph(&mut w, graph);
+        w.close();
+    }
+    w.out
+}
+
+fn write_graph(w: &mut W, g: &Graph) {
+    let Graph {
+        name,
+        label,
+        width,
+        height,
+        layers,
+    } = g;
+    w.line(&format!("name {}", quote(name)));
+    w.line(&format!("label {}", quote(label)));
+    w.line(&format!("width {}", num(*width)));
+    w.line(&format!("height {}", num(*height)));
+    for l in layers {
+        write_layer(w, l);
+    }
+}
+
+fn write_layer(w: &mut W, l: &Layer) {
+    let Layer {
+        frame,
+        x,
+        y,
+        plots,
+        texts,
+        legend,
+        shapes,
+        color_scale,
+    } = l;
+    w.open("layer");
+    let Rect {
+        x: fx,
+        y: fy,
+        width,
+        height,
+    } = *frame;
+    w.line(&format!(
+        "frame {} {} {} {}",
+        num(fx),
+        num(fy),
+        num(width),
+        num(height)
+    ));
+    w.open("axis x");
+    write_axis(w, x);
+    w.close();
+    w.open("axis y");
+    write_axis(w, y);
+    w.close();
+    for p in plots {
+        w.open("plot");
+        write_plot(w, p);
+        w.close();
+    }
+    for t in texts {
+        w.open("text-label");
+        write_label(w, t);
+        w.close();
+    }
+    match legend {
+        Some(t) => {
+            w.open("legend");
+            write_label(w, t);
+            w.close();
+        }
+        None => w.line("no-legend"),
+    }
+    for s in shapes {
+        w.open("shape");
+        write_shape(w, s);
+        w.close();
+    }
+    w.line(&match color_scale {
+        None => "color-scale none".to_string(),
+        Some(ColorScale {
+            plot,
+            x,
+            y,
+            width,
+            height,
+        }) => format!(
+            "color-scale {plot} {} {} {} {}",
+            num(*x),
+            num(*y),
+            num(*width),
+            num(*height)
+        ),
+    });
+    w.close();
+}
+
+fn arrow(h: ArrowHead) -> String {
+    match h {
+        ArrowHead::None => "none".to_string(),
+        ArrowHead::Filled { width, length } => format!("filled {} {}", num(width), num(length)),
+        ArrowHead::Open { width, length } => format!("open {} {}", num(width), num(length)),
+        ArrowHead::Bar { width } => format!("bar {}", num(width)),
+    }
+}
+
+fn write_shape(w: &mut W, s: &Shape) {
+    let Shape {
+        kind,
+        anchor,
+        from,
+        to,
+        color,
+        width,
+        dash,
+        fill,
+        begin,
+        end,
+    } = s;
+    let opt_rgba = |c: &Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
+    w.line(&format!("kind {}", shape_kind_name(*kind)));
+    w.line(&format!("anchor {}", anchor_name(*anchor)));
+    w.line(&format!("from {} {}", num(from.0), num(from.1)));
+    w.line(&format!("to {} {}", num(to.0), num(to.1)));
+    w.line(&format!("color {}", opt_rgba(color)));
+    w.line(&format!("width {}", num(*width)));
+    let d: Vec<String> = dash.iter().map(|v| num(*v)).collect();
+    w.line(format!("dash {}", d.join(" ")).trim_end());
+    w.line(&format!("fill {}", opt_rgba(fill)));
+    w.line(&format!("begin {}", arrow(*begin)));
+    w.line(&format!("end-head {}", arrow(*end)));
+}
+
+fn axis_line(l: &AxisLine) -> String {
+    let AxisLine {
+        shown,
+        major,
+        minor,
+    } = *l;
+    format!("{shown} {} {}", tick_name(major), tick_name(minor))
+}
+
+fn write_axis(w: &mut W, a: &Axis) {
+    let Axis {
+        from,
+        to,
+        scale,
+        side,
+        position,
+        factor,
+        tick_labels_hidden,
+        major_step,
+        minor_count,
+        title,
+        title_size,
+        title_offset,
+        label_size,
+        breaks,
+        line,
+        opposite,
+        categories,
+        format,
+        color,
+        label_color,
+        title_color,
+    } = a;
+    w.line(&format!("from {}", num(*from)));
+    w.line(&format!("to {}", num(*to)));
+    w.line(&format!("scale {}", scale_name(*scale)));
+    w.line(&format!("side {}", side_name(*side)));
+    w.line(&match position {
+        AxisPosition::Frame => "position frame".to_string(),
+        AxisPosition::Offset(v) => format!("position offset {}", num(*v)),
+        AxisPosition::At(v) => format!("position at {}", num(*v)),
+    });
+    w.line(&format!("factor {}", opt_num(*factor)));
+    w.line(&format!("tick-labels-hidden {tick_labels_hidden}"));
+    w.line(&format!("major-step {}", opt_num(*major_step)));
+    w.line(&format!("minor-count {minor_count}"));
+    w.line(&format!("title {}", quote(title)));
+    w.line(&format!("title-size {}", num(*title_size)));
+    w.line(&format!("title-offset {}", opt_num(*title_offset)));
+    w.line(&format!("label-size {}", num(*label_size)));
+    for b in breaks {
+        let AxisBreak { from, to, position } = *b;
+        w.line(&format!(
+            "break {} {} {}",
+            num(from),
+            num(to),
+            num(position)
+        ));
+    }
+    w.line(&format!("line {}", axis_line(line)));
+    w.line(&format!("opposite {}", axis_line(opposite)));
+    w.line(&match categories {
+        None => "categories none".to_string(),
+        Some(Categories::Column(r)) => format!("categories column {}", colref(r)),
+        Some(Categories::Names(names)) => {
+            let mut s = "categories names".to_string();
+            for n in names {
+                s.push(' ');
+                s.push_str(&quote(n));
+            }
+            s
+        }
+        Some(Categories::AtValues { at, labels }) => {
+            format!("categories at-values {} {}", colref(at), colref(labels))
+        }
+    });
+    let NumberFormat {
+        decimals,
+        decimal_comma,
+        notation,
+    } = *format;
+    w.line(&format!(
+        "format {} {decimal_comma} {}",
+        decimals.map_or_else(|| "none".to_string(), |d| d.to_string()),
+        notation_name(notation)
+    ));
+    w.line(&format!("color {}", rgba(*color)));
+    w.line(&format!("label-color {}", rgba(*label_color)));
+    w.line(&format!("title-color {}", rgba(*title_color)));
+}
+
+fn write_plot(w: &mut W, p: &Plot) {
+    let Plot {
+        name,
+        kind,
+        x,
+        y,
+        y_error,
+        x_error,
+        y_offset,
+        style,
+        rows,
+    } = p;
+    let opt_ref = |r: &Option<ColumnRef>| r.as_ref().map_or_else(|| "none".to_string(), colref);
+    w.line(&format!("name {}", quote(name)));
+    w.line(&format!("kind {}", kind_name(*kind)));
+    w.line(&format!("x {}", opt_ref(x)));
+    w.line(&format!("y {}", colref(y)));
+    w.line(&format!("y-error {}", opt_ref(y_error)));
+    w.line(&format!("x-error {}", opt_ref(x_error)));
+    w.line(&format!("y-offset {}", num(*y_offset)));
+    w.line(&match rows {
+        None => "rows all".to_string(),
+        Some((b, e)) => format!("rows {b} {e}"),
+    });
+    let PlotStyle {
+        color,
+        line_width,
+        symbol,
+        symbol_size,
+        symbol_hollow,
+        dash,
+        connect,
+        fill,
+        points,
+        color_map,
+    } = style;
+    w.line(&format!("color {}", rgba(*color)));
+    w.line(&format!("line-width {}", num(*line_width)));
+    w.line(&format!("symbol {}", symbol_name(*symbol)));
+    w.line(&format!("symbol-size {}", num(*symbol_size)));
+    w.line(&format!("symbol-hollow {symbol_hollow}"));
+    let d: Vec<String> = dash.iter().map(|v| num(*v)).collect();
+    w.line(format!("dash {}", d.join(" ")).trim_end());
+    w.line(&format!("connect {}", connect_name(*connect)));
+    w.line(&format!(
+        "fill {}",
+        fill.map_or_else(|| "none".to_string(), rgba)
+    ));
+    let opt = |c: Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
+    for PointStyle { row, color, fill } in points {
+        w.line(&format!("point {row} {} {}", opt(*color), opt(*fill)));
+    }
+    match color_map {
+        None => w.line("color-map none"),
+        Some(ColorMap {
+            levels,
+            fills,
+            below,
+            above,
+        }) => {
+            w.line(&format!("color-map {} {}", opt(*below), opt(*above)));
+            for l in levels {
+                w.line(&format!("level {}", num(*l)));
+            }
+            for f in fills {
+                w.line(&format!("band-fill {}", opt(*f)));
+            }
+        }
+    }
+}
+
+fn write_label(w: &mut W, t: &TextLabel) {
+    let TextLabel {
+        text,
+        x,
+        y,
+        size,
+        rotation,
+        color,
+    } = t;
+    w.line(&format!("text {}", quote(text)));
+    w.line(&format!("x {}", num(*x)));
+    w.line(&format!("y {}", num(*y)));
+    w.line(&format!("size {}", num(*size)));
+    w.line(&format!("rotation {}", num(*rotation)));
+    w.line(&format!("color {}", rgba(*color)));
+}
+
+// -- reading ---------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Word(String),
+    Str(String),
+}
+
+/// The tokens of one line: bare words and quoted strings. `None` for an empty or comment line.
+fn tokens(line: &str, no: usize) -> Result<Option<Vec<Tok>>, String> {
+    let t = line.trim_start();
+    if t.is_empty() || t.starts_with('#') {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    let mut it = t.chars().peekable();
+    while let Some(&c) = it.peek() {
+        if c.is_whitespace() {
+            it.next();
+            continue;
+        }
+        if c == '"' {
+            it.next();
+            let mut s = String::new();
+            loop {
+                let Some(c) = it.next() else {
+                    return Err(format!("line {no}: a string is not closed"));
+                };
+                match c {
+                    '"' => break,
+                    '\\' => match it.next() {
+                        Some('"') => s.push('"'),
+                        Some('\\') => s.push('\\'),
+                        Some('n') => s.push('\n'),
+                        Some('r') => s.push('\r'),
+                        Some('t') => s.push('\t'),
+                        Some('u') => {
+                            if it.next() != Some('{') {
+                                return Err(format!("line {no}: \\u must be followed by {{"));
+                            }
+                            let mut hex = String::new();
+                            loop {
+                                match it.next() {
+                                    Some('}') => break,
+                                    Some(h) if h.is_ascii_hexdigit() && hex.len() < 6 => {
+                                        hex.push(h);
+                                    }
+                                    _ => return Err(format!("line {no}: a bad \\u{{...}} escape")),
+                                }
+                            }
+                            let ch = u32::from_str_radix(&hex, 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .ok_or_else(|| {
+                                    format!("line {no}: \\u{{{hex}}} is no character")
+                                })?;
+                            s.push(ch);
+                        }
+                        _ => return Err(format!("line {no}: an unknown escape in a string")),
+                    },
+                    c => s.push(c),
+                }
+                if s.len() > MAX_STRING {
+                    return Err(format!(
+                        "line {no}: a string longer than {MAX_STRING} bytes"
+                    ));
+                }
+            }
+            out.push(Tok::Str(s));
+        } else {
+            let mut s = String::new();
+            while let Some(&c) = it.peek() {
+                if c.is_whitespace() || c == '"' {
+                    break;
+                }
+                s.push(c);
+                it.next();
+            }
+            out.push(Tok::Word(s));
+        }
+    }
+    Ok(Some(out))
+}
+
+struct Line {
+    no: usize,
+    toks: Vec<Tok>,
+}
+
+struct P {
+    lines: Vec<Line>,
+    i: usize,
+}
+
+type R<T> = Result<T, String>;
+
+impl P {
+    fn at(&self) -> usize {
+        self.lines
+            .get(self.i)
+            .or(self.lines.last())
+            .map_or(0, |l| l.no)
+    }
+
+    fn err<T>(&self, what: &str) -> R<T> {
+        Err(format!("line {}: {what}", self.at()))
+    }
+
+    /// The key of the line at hand, without taking it.
+    fn peek(&self) -> Option<&str> {
+        match self.lines.get(self.i)?.toks.first()? {
+            Tok::Word(w) => Some(w.as_str()),
+            Tok::Str(_) => None,
+        }
+    }
+
+    /// Takes the line at hand, which must start with `key` (one or two words), and returns
+    /// what follows it.
+    fn take(&mut self, key: &str) -> R<Args> {
+        let words: Vec<&str> = key.split(' ').collect();
+        let Some(l) = self.lines.get(self.i) else {
+            return Err(format!(
+                "line {}: the file ends where `{key}` was expected",
+                self.at()
+            ));
+        };
+        let matches = words.len() <= l.toks.len()
+            && words
+                .iter()
+                .zip(&l.toks)
+                .all(|(w, t)| matches!(t, Tok::Word(x) if x == w));
+        if !matches {
+            return self.err(&format!("`{key}` was expected"));
+        }
+        let args = Args {
+            no: l.no,
+            key: key.to_string(),
+            toks: l.toks[words.len()..].to_vec(),
+            i: 0,
+        };
+        self.i += 1;
+        Ok(args)
+    }
+}
+
+/// What follows a key on one line, taken in order.
+struct Args {
+    no: usize,
+    key: String,
+    toks: Vec<Tok>,
+    i: usize,
+}
+
+impl Args {
+    fn err<T>(&self, what: &str) -> R<T> {
+        Err(format!("line {}: `{}`: {what}", self.no, self.key))
+    }
+
+    fn word(&mut self) -> R<String> {
+        match self.toks.get(self.i) {
+            Some(Tok::Word(w)) => {
+                self.i += 1;
+                Ok(w.clone())
+            }
+            _ => self.err("a word is missing"),
+        }
+    }
+
+    fn string(&mut self) -> R<String> {
+        match self.toks.get(self.i) {
+            Some(Tok::Str(s)) => {
+                self.i += 1;
+                Ok(s.clone())
+            }
+            _ => self.err("a quoted string is missing"),
+        }
+    }
+
+    fn num(&mut self) -> R<f64> {
+        let w = self.word()?;
+        w.parse::<f64>()
+            .or_else(|_| self.err(&format!("`{w}` is not a number")))
+    }
+
+    fn opt_num(&mut self) -> R<Option<f64>> {
+        if matches!(self.toks.get(self.i), Some(Tok::Word(w)) if w == "none") {
+            self.i += 1;
+            return Ok(None);
+        }
+        self.num().map(Some)
+    }
+
+    fn int<T: std::str::FromStr>(&mut self) -> R<T> {
+        let w = self.word()?;
+        w.parse::<T>()
+            .or_else(|_| self.err(&format!("`{w}` is not a whole number in range")))
+    }
+
+    fn boolean(&mut self) -> R<bool> {
+        match self.word()?.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            w => self.err(&format!("`{w}` is neither true nor false")),
+        }
+    }
+
+    fn named<T>(&mut self, parse: fn(&str) -> Option<T>) -> R<T> {
+        let w = self.word()?;
+        match parse(&w) {
+            Some(v) => Ok(v),
+            None => self.err(&format!("`{w}` is not known")),
+        }
+    }
+
+    fn colref(&mut self) -> R<ColumnRef> {
+        Ok(ColumnRef {
+            book: self.string()?,
+            sheet: self.string()?,
+            column: self.string()?,
+        })
+    }
+
+    fn opt_colref(&mut self) -> R<Option<ColumnRef>> {
+        if matches!(self.toks.get(self.i), Some(Tok::Word(w)) if w == "none") {
+            self.i += 1;
+            return Ok(None);
+        }
+        self.colref().map(Some)
+    }
+
+    fn rgba(&mut self) -> R<Rgba> {
+        Ok(Rgba(self.int()?, self.int()?, self.int()?, self.int()?))
+    }
+
+    fn more(&self) -> bool {
+        self.i < self.toks.len()
+    }
+
+    /// Nothing may be left on the line.
+    fn done<T>(self, v: T) -> R<T> {
+        if self.more() {
+            return self.err("more on the line than expected");
+        }
+        Ok(v)
+    }
+}
+
+/// The graphs of a companion file's text, in their order.
+pub fn parse(text: &str) -> Result<Vec<Stored>, Unusable> {
+    if text.len() > MAX_BYTES {
+        return Err(Unusable::Broken(format!(
+            "the file is larger than {} MiB",
+            MAX_BYTES >> 20
+        )));
+    }
+    // The version first, on its own: a newer file is refused before anything else is judged.
+    let Some((k, first)) = text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+    else {
+        return Err(Unusable::Broken("the file is empty".into()));
+    };
+    let mut head = first.split_whitespace();
+    let version = match (head.next(), head.next(), head.next()) {
+        (Some(MAGIC), Some(v), None) => v.parse::<u32>().ok(),
+        _ => None,
+    };
+    let Some(version) = version else {
+        return Err(Unusable::Broken(format!(
+            "line {}: not a companion file: it must start with `{MAGIC} {VERSION}`",
+            k + 1
+        )));
+    };
+    if version > VERSION {
+        return Err(Unusable::Newer(version));
+    }
+    if version < 1 {
+        return Err(Unusable::Broken(format!(
+            "version {version} does not exist"
+        )));
+    }
+    let mut lines = Vec::new();
+    for (k, l) in text.lines().enumerate() {
+        if let Some(toks) = tokens(l, k + 1).map_err(Unusable::Broken)? {
+            lines.push(Line { no: k + 1, toks });
+        }
+    }
+    let mut p = P { lines, i: 1 };
+    let mut out = Vec::new();
+    while p.i < p.lines.len() {
+        if out.len() >= MAX_GRAPHS {
+            return Err(Unusable::Broken(format!("more than {MAX_GRAPHS} graphs")));
+        }
+        out.push(read_stored(&mut p).map_err(Unusable::Broken)?);
+    }
+    Ok(out)
+}
+
+fn read_end(p: &mut P) -> R<()> {
+    p.take("end")?.done(())
+}
+
+fn read_stored(p: &mut P) -> R<Stored> {
+    p.take("graph")?.done(())?;
+    let mut a = p.take("folder")?;
+    let mut folder = Vec::new();
+    while a.more() {
+        if folder.len() >= MAX_FOLDER_DEPTH {
+            return a.err(&format!("more than {MAX_FOLDER_DEPTH} folders deep"));
+        }
+        folder.push(a.string()?);
+    }
+    let graph = read_graph(p)?;
+    read_end(p)?;
+    Ok(Stored { folder, graph })
+}
+
+fn read_graph(p: &mut P) -> R<Graph> {
+    let name = {
+        let mut a = p.take("name")?;
+        let v = a.string()?;
+        a.done(v)?
+    };
+    let label = {
+        let mut a = p.take("label")?;
+        let v = a.string()?;
+        a.done(v)?
+    };
+    let width = one_num(p, "width")?;
+    let height = one_num(p, "height")?;
+    let mut layers = Vec::new();
+    while p.peek() == Some("layer") {
+        if layers.len() >= MAX_LAYERS {
+            return p.err(&format!("more than {MAX_LAYERS} layers"));
+        }
+        layers.push(read_layer(p)?);
+    }
+    Ok(Graph {
+        name,
+        label,
+        width,
+        height,
+        layers,
+    })
+}
+
+fn one_num(p: &mut P, key: &str) -> R<f64> {
+    let mut a = p.take(key)?;
+    let v = a.num()?;
+    a.done(v)
+}
+
+fn one_opt_num(p: &mut P, key: &str) -> R<Option<f64>> {
+    let mut a = p.take(key)?;
+    let v = a.opt_num()?;
+    a.done(v)
+}
+
+fn one_bool(p: &mut P, key: &str) -> R<bool> {
+    let mut a = p.take(key)?;
+    let v = a.boolean()?;
+    a.done(v)
+}
+
+fn one_string(p: &mut P, key: &str) -> R<String> {
+    let mut a = p.take(key)?;
+    let v = a.string()?;
+    a.done(v)
+}
+
+fn one_named<T>(p: &mut P, key: &str, parse: fn(&str) -> Option<T>) -> R<T> {
+    let mut a = p.take(key)?;
+    let v = a.named(parse)?;
+    a.done(v)
+}
+
+fn one_rgba(p: &mut P, key: &str) -> R<Rgba> {
+    let mut a = p.take(key)?;
+    let v = a.rgba()?;
+    a.done(v)
+}
+
+fn read_layer(p: &mut P) -> R<Layer> {
+    p.take("layer")?.done(())?;
+    let frame = {
+        let mut a = p.take("frame")?;
+        let r = Rect {
+            x: a.num()?,
+            y: a.num()?,
+            width: a.num()?,
+            height: a.num()?,
+        };
+        a.done(r)?
+    };
+    p.take("axis x")?.done(())?;
+    let x = read_axis(p)?;
+    read_end(p)?;
+    p.take("axis y")?.done(())?;
+    let y = read_axis(p)?;
+    read_end(p)?;
+    let mut plots = Vec::new();
+    while p.peek() == Some("plot") {
+        if plots.len() >= MAX_PLOTS {
+            return p.err(&format!("more than {MAX_PLOTS} plots in a layer"));
+        }
+        p.take("plot")?.done(())?;
+        plots.push(read_plot(p)?);
+        read_end(p)?;
+    }
+    let mut texts = Vec::new();
+    while p.peek() == Some("text-label") {
+        if texts.len() >= MAX_LABELS {
+            return p.err(&format!("more than {MAX_LABELS} text labels in a layer"));
+        }
+        p.take("text-label")?.done(())?;
+        texts.push(read_label(p)?);
+        read_end(p)?;
+    }
+    let legend = if p.peek() == Some("legend") {
+        p.take("legend")?.done(())?;
+        let t = read_label(p)?;
+        read_end(p)?;
+        Some(t)
+    } else {
+        p.take("no-legend")?.done(())?;
+        None
+    };
+    let mut shapes = Vec::new();
+    while p.peek() == Some("shape") {
+        if shapes.len() >= MAX_SHAPES {
+            return p.err(&format!("more than {MAX_SHAPES} shapes in a layer"));
+        }
+        p.take("shape")?.done(())?;
+        shapes.push(read_shape(p)?);
+        read_end(p)?;
+    }
+    let color_scale = {
+        let mut a = p.take("color-scale")?;
+        if matches!(a.toks.as_slice(), [Tok::Word(w)] if w == "none") {
+            a.i = 1;
+            a.done(None)?
+        } else {
+            let c = ColorScale {
+                plot: a.int()?,
+                x: a.num()?,
+                y: a.num()?,
+                width: a.num()?,
+                height: a.num()?,
+            };
+            a.done(Some(c))?
+        }
+    };
+    read_end(p)?;
+    Ok(Layer {
+        frame,
+        x,
+        y,
+        plots,
+        texts,
+        legend,
+        shapes,
+        color_scale,
+    })
+}
+
+fn read_dash(p: &mut P) -> R<Vec<f64>> {
+    let mut a = p.take("dash")?;
+    let mut v = Vec::new();
+    while a.more() {
+        if v.len() >= MAX_DASH {
+            return a.err(&format!("more than {MAX_DASH} dash lengths"));
+        }
+        v.push(a.num()?);
+    }
+    Ok(v)
+}
+
+fn one_opt_rgba(p: &mut P, key: &str) -> R<Option<Rgba>> {
+    let mut a = p.take(key)?;
+    let v = if matches!(a.toks.first(), Some(Tok::Word(w)) if w == "none") {
+        a.i = 1;
+        None
+    } else {
+        Some(a.rgba()?)
+    };
+    a.done(v)
+}
+
+fn one_pair(p: &mut P, key: &str) -> R<(f64, f64)> {
+    let mut a = p.take(key)?;
+    let v = (a.num()?, a.num()?);
+    a.done(v)
+}
+
+fn read_arrow(p: &mut P, key: &str) -> R<ArrowHead> {
+    let mut a = p.take(key)?;
+    let v = match a.word()?.as_str() {
+        "none" => ArrowHead::None,
+        "filled" => ArrowHead::Filled {
+            width: a.num()?,
+            length: a.num()?,
+        },
+        "open" => ArrowHead::Open {
+            width: a.num()?,
+            length: a.num()?,
+        },
+        "bar" => ArrowHead::Bar { width: a.num()? },
+        w => return a.err(&format!("`{w}` is not an arrow head")),
+    };
+    a.done(v)
+}
+
+fn read_shape(p: &mut P) -> R<Shape> {
+    Ok(Shape {
+        kind: one_named(p, "kind", parse_shape_kind)?,
+        anchor: one_named(p, "anchor", parse_anchor)?,
+        from: one_pair(p, "from")?,
+        to: one_pair(p, "to")?,
+        color: one_opt_rgba(p, "color")?,
+        width: one_num(p, "width")?,
+        dash: read_dash(p)?,
+        fill: one_opt_rgba(p, "fill")?,
+        begin: read_arrow(p, "begin")?,
+        end: read_arrow(p, "end-head")?,
+    })
+}
+
+fn read_axis_line(p: &mut P, key: &str) -> R<AxisLine> {
+    let mut a = p.take(key)?;
+    let l = AxisLine {
+        shown: a.boolean()?,
+        major: a.named(parse_tick)?,
+        minor: a.named(parse_tick)?,
+    };
+    a.done(l)
+}
+
+fn read_axis(p: &mut P) -> R<Axis> {
+    let from = one_num(p, "from")?;
+    let to = one_num(p, "to")?;
+    let scale = one_named(p, "scale", parse_scale)?;
+    let side = one_named(p, "side", parse_side)?;
+    let position = {
+        let mut a = p.take("position")?;
+        let v = match a.word()?.as_str() {
+            "frame" => AxisPosition::Frame,
+            "offset" => AxisPosition::Offset(a.num()?),
+            "at" => AxisPosition::At(a.num()?),
+            w => return a.err(&format!("`{w}` is not a position")),
+        };
+        a.done(v)?
+    };
+    let factor = one_opt_num(p, "factor")?;
+    let tick_labels_hidden = one_bool(p, "tick-labels-hidden")?;
+    let major_step = one_opt_num(p, "major-step")?;
+    let minor_count = {
+        let mut a = p.take("minor-count")?;
+        let v = a.int::<u32>()?;
+        a.done(v)?
+    };
+    let title = one_string(p, "title")?;
+    let title_size = one_num(p, "title-size")?;
+    let title_offset = one_opt_num(p, "title-offset")?;
+    let label_size = one_num(p, "label-size")?;
+    let mut breaks = Vec::new();
+    while p.peek() == Some("break") {
+        if breaks.len() >= MAX_BREAKS {
+            return p.err(&format!("more than {MAX_BREAKS} axis breaks"));
+        }
+        let mut a = p.take("break")?;
+        let b = AxisBreak {
+            from: a.num()?,
+            to: a.num()?,
+            position: a.num()?,
+        };
+        breaks.push(a.done(b)?);
+    }
+    let line = read_axis_line(p, "line")?;
+    let opposite = read_axis_line(p, "opposite")?;
+    let categories = {
+        let mut a = p.take("categories")?;
+        let v = match a.word()?.as_str() {
+            "none" => None,
+            "column" => Some(Categories::Column(a.colref()?)),
+            "names" => {
+                let mut names = Vec::new();
+                while a.more() {
+                    if names.len() >= MAX_NAMES {
+                        return a.err(&format!("more than {MAX_NAMES} names"));
+                    }
+                    names.push(a.string()?);
+                }
+                Some(Categories::Names(names))
+            }
+            "at-values" => Some(Categories::AtValues {
+                at: a.colref()?,
+                labels: a.colref()?,
+            }),
+            w => return a.err(&format!("`{w}` is not a kind of categories")),
+        };
+        a.done(v)?
+    };
+    let format = {
+        let mut a = p.take("format")?;
+        let decimals = match a.word()?.as_str() {
+            "none" => None,
+            w => Some(
+                w.parse::<u8>()
+                    .or_else(|_| a.err(&format!("`{w}` is not a number of decimals")))?,
+            ),
+        };
+        let f = NumberFormat {
+            decimals,
+            decimal_comma: a.boolean()?,
+            notation: a.named(parse_notation)?,
+        };
+        a.done(f)?
+    };
+    let color = one_rgba(p, "color")?;
+    let label_color = one_rgba(p, "label-color")?;
+    let title_color = one_rgba(p, "title-color")?;
+    Ok(Axis {
+        from,
+        to,
+        scale,
+        side,
+        position,
+        factor,
+        tick_labels_hidden,
+        major_step,
+        minor_count,
+        title,
+        title_size,
+        title_offset,
+        label_size,
+        breaks,
+        line,
+        opposite,
+        categories,
+        format,
+        color,
+        label_color,
+        title_color,
+    })
+}
+
+fn read_plot(p: &mut P) -> R<Plot> {
+    let name = one_string(p, "name")?;
+    let kind = one_named(p, "kind", parse_kind)?;
+    let opt_ref = |p: &mut P, key: &str| -> R<Option<ColumnRef>> {
+        let mut a = p.take(key)?;
+        let v = a.opt_colref()?;
+        a.done(v)
+    };
+    let x = opt_ref(p, "x")?;
+    let y = {
+        let mut a = p.take("y")?;
+        let v = a.colref()?;
+        a.done(v)?
+    };
+    let y_error = opt_ref(p, "y-error")?;
+    let x_error = opt_ref(p, "x-error")?;
+    let y_offset = one_num(p, "y-offset")?;
+    let rows = {
+        let mut a = p.take("rows")?;
+        let v = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "all") {
+            a.i += 1;
+            None
+        } else {
+            Some((a.int::<usize>()?, a.int::<usize>()?))
+        };
+        a.done(v)?
+    };
+    let color = one_rgba(p, "color")?;
+    let line_width = one_num(p, "line-width")?;
+    let symbol = one_named(p, "symbol", parse_symbol)?;
+    let symbol_size = one_num(p, "symbol-size")?;
+    let symbol_hollow = one_bool(p, "symbol-hollow")?;
+    let dash = read_dash(p)?;
+    let connect = one_named(p, "connect", parse_connect)?;
+    let fill = one_opt_rgba(p, "fill")?;
+    let mut points = Vec::new();
+    while p.peek() == Some("point") {
+        if points.len() >= MAX_POINT_STYLES {
+            return p.err(&format!("more than {MAX_POINT_STYLES} point styles"));
+        }
+        let mut a = p.take("point")?;
+        let row = a.int::<usize>()?;
+        let opt = |a: &mut Args| -> R<Option<Rgba>> {
+            if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+                a.i += 1;
+                return Ok(None);
+            }
+            a.rgba().map(Some)
+        };
+        let color = opt(&mut a)?;
+        let fill = opt(&mut a)?;
+        points.push(a.done(PointStyle { row, color, fill })?);
+    }
+    let opt_rgba = |a: &mut Args| -> R<Option<Rgba>> {
+        if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+            a.i += 1;
+            return Ok(None);
+        }
+        a.rgba().map(Some)
+    };
+    let color_map = {
+        let mut a = p.take("color-map")?;
+        if matches!(a.toks.as_slice(), [Tok::Word(w)] if w == "none") {
+            a.i = 1;
+            a.done(None)?
+        } else {
+            let below = opt_rgba(&mut a)?;
+            let above = opt_rgba(&mut a)?;
+            a.done(())?;
+            let mut levels = Vec::new();
+            while p.peek() == Some("level") {
+                if levels.len() > MAX_LEVELS {
+                    return p.err(&format!("more than {MAX_LEVELS} colour levels"));
+                }
+                levels.push(one_num(p, "level")?);
+            }
+            let mut fills = Vec::new();
+            while p.peek() == Some("band-fill") {
+                if fills.len() >= MAX_LEVELS {
+                    return p.err(&format!("more than {MAX_LEVELS} colour bands"));
+                }
+                let mut a = p.take("band-fill")?;
+                let f = opt_rgba(&mut a)?;
+                fills.push(a.done(f)?);
+            }
+            Some(ColorMap {
+                levels,
+                fills,
+                below,
+                above,
+            })
+        }
+    };
+    Ok(Plot {
+        name,
+        kind,
+        x,
+        y,
+        y_error,
+        x_error,
+        y_offset,
+        rows,
+        style: PlotStyle {
+            color,
+            line_width,
+            symbol,
+            symbol_size,
+            symbol_hollow,
+            dash,
+            connect,
+            fill,
+            points,
+            color_map,
+        },
+    })
+}
+
+fn read_label(p: &mut P) -> R<TextLabel> {
+    Ok(TextLabel {
+        text: one_string(p, "text")?,
+        x: one_num(p, "x")?,
+        y: one_num(p, "y")?,
+        size: one_num(p, "size")?,
+        rotation: one_num(p, "rotation")?,
+        color: one_rgba(p, "color")?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ordinate_model::{Folder, Window};
+
+    fn sample() -> Graph {
+        let r = |c: &str| ColumnRef {
+            book: "Book1".into(),
+            sheet: "Sheet \"1\"".into(),
+            column: c.into(),
+        };
+        let mut x = Axis {
+            from: -0.0,
+            to: 1e-300,
+            scale: Scale::Log10,
+            side: AxisSide::Top,
+            position: AxisPosition::Offset(0.1),
+            factor: Some(1e-9),
+            tick_labels_hidden: true,
+            major_step: Some(0.25),
+            minor_count: 3,
+            title: "\\g(m)m\r\nline \u{7}two".into(),
+            title_size: 22.0,
+            title_offset: Some(12.5),
+            label_size: 18.0,
+            breaks: vec![AxisBreak {
+                from: 1.0,
+                to: 2.0,
+                position: 0.5,
+            }],
+            line: AxisLine {
+                shown: false,
+                major: TickDir::Both,
+                minor: TickDir::None,
+            },
+            categories: Some(Categories::AtValues {
+                at: r("A"),
+                labels: r("B"),
+            }),
+            format: NumberFormat {
+                decimals: Some(3),
+                decimal_comma: true,
+                notation: Notation::Engineering,
+            },
+            ..Axis::default()
+        };
+        x.opposite.major = TickDir::In;
+        let y = Axis {
+            from: ordinate_model::MISSING,
+            to: f64::MAX,
+            position: AxisPosition::At(-3.5),
+            categories: Some(Categories::Names(vec!["a b".into(), String::new()])),
+            ..Axis::default()
+        };
+        let label = TextLabel {
+            text: "\\l(1) %(1)".into(),
+            x: 0.8,
+            y: -0.1,
+            size: 16.0,
+            rotation: 90.0,
+            color: Rgba(1, 2, 3, 4),
+        };
+        Graph {
+            name: "Graph7".into(),
+            label: "Décroissance 光".into(),
+            width: 771.84,
+            height: 590.76,
+            layers: vec![
+                Layer {
+                    frame: Rect {
+                        x: 138.12,
+                        y: 68.52,
+                        width: 526.32,
+                        height: 424.08,
+                    },
+                    x,
+                    y,
+                    plots: vec![Plot {
+                        name: "Book1_B".into(),
+                        kind: PlotKind::StackedColumn,
+                        x: Some(r("A")),
+                        y: r("B"),
+                        y_error: Some(r("C")),
+                        x_error: None,
+                        y_offset: 2.5,
+                        rows: Some((3, 40)),
+                        style: PlotStyle {
+                            color: Rgba(81, 81, 81, 255),
+                            line_width: 0.5,
+                            symbol: Symbol::FivePointStar,
+                            symbol_size: 9.0,
+                            symbol_hollow: true,
+                            dash: vec![4.0, 2.0],
+                            connect: Connect::StepVerticalCenter,
+                            fill: Some(Rgba(9, 8, 7, 6)),
+                            points: vec![
+                                PointStyle {
+                                    row: 4,
+                                    color: Some(Rgba(1, 2, 3, 255)),
+                                    fill: None,
+                                },
+                                PointStyle {
+                                    row: 7,
+                                    color: None,
+                                    fill: Some(Rgba(4, 5, 6, 255)),
+                                },
+                            ],
+                            color_map: Some(ColorMap {
+                                levels: vec![0.0, 0.5, 1.0],
+                                fills: vec![Some(Rgba(0, 0, 255, 255)), None],
+                                below: None,
+                                above: Some(Rgba(255, 0, 0, 255)),
+                            }),
+                        },
+                    }],
+                    texts: vec![label.clone(), TextLabel::default()],
+                    legend: Some(label),
+                    shapes: vec![
+                        Shape {
+                            kind: ShapeKind::Ellipse,
+                            anchor: Anchor::Data,
+                            from: (1.5, -2.0),
+                            to: (3.0, 4.0),
+                            color: None,
+                            width: 1.5,
+                            dash: vec![1.0],
+                            fill: Some(Rgba(1, 1, 1, 1)),
+                            begin: ArrowHead::Filled {
+                                width: 6.0,
+                                length: 9.0,
+                            },
+                            end: ArrowHead::Bar { width: 4.0 },
+                        },
+                        Shape {
+                            begin: ArrowHead::Open {
+                                width: 2.0,
+                                length: 3.0,
+                            },
+                            ..Shape::default()
+                        },
+                    ],
+                    color_scale: Some(ColorScale {
+                        plot: 0,
+                        x: 1.05,
+                        y: 0.1,
+                        width: 0.2,
+                        height: 0.8,
+                    }),
+                },
+                Layer::default(),
+            ],
+        }
+    }
+
+    #[test]
+    fn every_field_reads_back_as_written() {
+        let s = vec![
+            Stored {
+                folder: vec!["Figures".into(), "Sub \"folder\"".into()],
+                graph: sample(),
+            },
+            Stored {
+                folder: Vec::new(),
+                graph: Graph::default(),
+            },
+        ];
+        let text = print(&s);
+        assert_eq!(parse(&text), Ok(s));
+        // -0.0 keeps its sign, the missing value its bits.
+        let back = parse(&text).unwrap();
+        assert!(back[0].graph.layers[0].x.from.is_sign_negative());
+        assert!(ordinate_model::is_missing(back[0].graph.layers[0].y.from));
+    }
+
+    #[test]
+    fn the_text_is_plain_and_indented() {
+        let text = print(&[Stored {
+            folder: vec!["Figures".into()],
+            graph: sample(),
+        }]);
+        assert!(text.starts_with("ordinate-graphs 1\n"));
+        assert!(text.contains("\n  folder \"Figures\"\n  name \"Graph7\"\n"));
+        assert!(text.contains("\n      title \"\\\\g(m)m\\r\\nline \\u{7}two\"\n"));
+        assert!(text.contains("\n      from -0.0\n"));
+        assert!(text.contains("\n      from -1.23456789e-300\n"));
+    }
+
+    #[test]
+    fn a_newer_file_is_refused_whole() {
+        let text = print(&[Stored {
+            folder: Vec::new(),
+            graph: sample(),
+        }])
+        .replacen("ordinate-graphs 1", "ordinate-graphs 2", 1);
+        assert_eq!(parse(&text), Err(Unusable::Newer(2)));
+        // Even when the rest would not parse at all.
+        assert_eq!(
+            parse("ordinate-graphs 9\nwhatever \"\n"),
+            Err(Unusable::Newer(9))
+        );
+        assert_eq!(
+            parse("ordinate-graphs 9\nwhatever\n"),
+            Err(Unusable::Newer(9))
+        );
+    }
+
+    fn broken(text: &str) -> String {
+        match parse(text) {
+            Err(Unusable::Broken(e)) => e,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crafted_files_are_refused_with_their_line() {
+        assert_eq!(broken(""), "the file is empty");
+        assert!(broken("ordinate-layout 3\n").contains("not a companion file"));
+        assert!(broken("ordinate-graphs one\n").contains("not a companion file"));
+        assert!(broken("ordinate-graphs 0\n").contains("does not exist"));
+        let good = print(&[Stored {
+            folder: Vec::new(),
+            graph: sample(),
+        }]);
+        // Cut anywhere, the file is refused, never read in part.
+        let lines: Vec<&str> = good.lines().collect();
+        for n in 4..lines.len() {
+            let cut = lines[..n].join("\n");
+            assert!(parse(&cut).is_err(), "cut after line {n} was accepted");
+        }
+        // A field out of order, a field missing, an unknown name, a bad number, extra words.
+        assert!(broken(&good.replacen("  name \"Graph7\"\n", "", 1)).contains("`name`"));
+        assert!(broken(&good.replacen("scale log10", "scale log11", 1)).contains("log11"));
+        assert!(broken(&good.replacen("width 771.84", "width 7,5", 1)).contains("7,5"));
+        assert!(broken(&good.replacen("minor-count 3", "minor-count -3", 1)).contains("-3"));
+        assert!(broken(&good.replacen("minor-count 3", "minor-count 3 4", 1)).contains("more on"));
+        assert!(
+            broken(&good.replacen("color 81 81 81 255", "color 81 81 81 256", 1)).contains("256")
+        );
+        assert!(broken(&good.replacen("光\"", "光", 1)).contains("not closed"));
+        assert!(broken(&good.replacen("\\\\g", "\\q", 1)).contains("unknown escape"));
+        assert!(broken(&good.replacen("\\u{7}", "\\u{110000}", 1)).contains("no character"));
+        assert!(broken(&good.replacen("\\u{7}", "\\u{1234567}", 1)).contains("bad"));
+        assert!(broken(&format!("{good}junk\n")).contains("line"));
+    }
+
+    #[test]
+    fn lists_have_ceilings() {
+        let mut text = String::from("ordinate-graphs 1\ngraph\nfolder");
+        for _ in 0..=MAX_FOLDER_DEPTH {
+            text.push_str(" \"f\"");
+        }
+        assert!(broken(&text).contains("folders deep"));
+        let dash = format!("dash{}", " 1".repeat(MAX_DASH + 1));
+        let good = print(&[Stored {
+            folder: Vec::new(),
+            graph: sample(),
+        }]);
+        assert!(broken(&good.replacen("dash 4.0 2.0", &dash, 1)).contains("dash lengths"));
+        let points = "point 0 none none\n".repeat(MAX_POINT_STYLES + 1);
+        let at = good.find("point 4").expect("a point line");
+        let many = format!("{}{points}{}", &good[..at], &good[at..]);
+        assert!(broken(&many).contains("point styles"));
+        let levels = "level 0.5\n".repeat(MAX_LEVELS + 2);
+        let at = good.find("level 0.0").expect("a level line");
+        let many = format!("{}{levels}{}", &good[..at], &good[at..]);
+        assert!(broken(&many).contains("colour levels"));
+        let huge = "x".repeat(MAX_STRING + 2);
+        assert!(
+            broken(&format!("ordinate-graphs 1\ngraph\nfolder \"{huge}\"\n")).contains("longer")
+        );
+        assert!(broken(&" ".repeat(MAX_BYTES + 1)).contains("larger"));
+    }
+
+    #[test]
+    fn the_companion_sits_beside_the_project() {
+        assert_eq!(
+            path_for(Path::new("/data/R0-2.opju")),
+            PathBuf::from("/data/R0-2.opju.ordinate-graphs")
+        );
+    }
+
+    #[test]
+    fn written_through_a_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("ordinate-graphstore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.opju.ordinate-graphs");
+        write_atomic(&path, "ordinate-graphs 1\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "ordinate-graphs 1\n"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "a temporary file was left"
+        );
+        // A text the reader refuses is not written: the file keeps what it had.
+        assert!(write_atomic(&path, "ordinate-graphs 1\nnot a statement\n").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "ordinate-graphs 1\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn corpus_dir() -> Option<PathBuf> {
+        let dir = std::env::var_os("ORDINATE_CORPUS")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
+            })
+            .filter(|d| d.is_dir());
+        if dir.is_none() {
+            if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+                panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+            }
+            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        }
+        dir
+    }
+
+    fn graphs(f: &Folder, out: &mut Vec<Graph>) {
+        for w in &f.windows {
+            if let Window::Graph(g) = w {
+                out.push(g.clone());
+            }
+        }
+        for s in &f.folders {
+            graphs(s, out);
+        }
+    }
+
+    /// Every graph of the public corpus, written and read back, is the same graph: the format
+    /// carries everything the reader of Origin files puts into a graph.
+    #[test]
+    fn every_corpus_graph_survives_the_round_trip() {
+        let Some(dir) = corpus_dir() else { return };
+        let private = std::env::var_os("ORDINATE_PRIVATE_OPJU").map(PathBuf::from);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|x| {
+                    x.eq_ignore_ascii_case("opju") || x.eq_ignore_ascii_case("opj")
+                })
+            })
+            .filter(|p| private.as_deref() != Some(p.as_path()))
+            .collect();
+        files.sort();
+        let (mut n_files, mut n_graphs) = (0, 0);
+        for f in &files {
+            let Ok(bytes) = std::fs::read(f) else {
+                continue;
+            };
+            let Ok(dec) = ordinate_opj::read_project(&bytes) else {
+                continue;
+            };
+            let mut gs = Vec::new();
+            graphs(&dec.project.root, &mut gs);
+            n_files += 1;
+            let stored: Vec<Stored> = gs
+                .into_iter()
+                .map(|graph| Stored {
+                    folder: vec!["corpus".into()],
+                    graph,
+                })
+                .collect();
+            n_graphs += stored.len();
+            let text = print(&stored);
+            let back = parse(&text).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            for (a, b) in stored.iter().zip(&back) {
+                assert_eq!(a, b, "{}: {}", f.display(), a.graph.name);
+            }
+            assert_eq!(stored.len(), back.len(), "{}", f.display());
+        }
+        eprintln!("round trip: {n_graphs} graphs of {n_files} corpus files");
+    }
+}

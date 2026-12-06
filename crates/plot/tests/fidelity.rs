@@ -194,17 +194,15 @@ fn legend_text_names_plots_by_number_and_layer() {
         "{:?}",
         out.warnings
     );
-    // The sample of layer 2's plot is drawn: its symbols are one path, the sample another.
+    // The sample of layer 2's plot is drawn: a path for each of its three symbols, and one
+    // for the sample.
     let blue_fill = out
         .scene
         .items
         .iter()
         .filter(|it| matches!(it, Item::Path { fill: Some(f), .. } if f.b == 200))
         .count();
-    assert_eq!(
-        blue_fill, 2,
-        "one path of data symbols and one legend sample"
-    );
+    assert_eq!(blue_fill, 4, "three data symbols and one legend sample");
 }
 
 /// The box of the first legend: the first white-filled path.
@@ -513,4 +511,38 @@ fn a_stored_title_offset_places_the_title() {
     let title = t.iter().find(|(s, _)| s == "Title").expect("title");
     // Frame bottom 120, title's top edge 40 pt below it.
     assert!((title.1.y - 160.0).abs() < 1e-9, "{:?}", title.1);
+}
+
+#[test]
+fn a_stored_step_with_too_many_ticks_falls_back_to_an_automatic_step() {
+    // 21960974 KineticsAtMinimumBiexp: the stored x step would give about 14420 ticks. The graph
+    // is still drawn, with automatic ticks, and the warning names the stored step.
+    let books = book(vec![
+        col("A", Designation::X, vec![0.0, 14420.0]),
+        col("B", Designation::Y, vec![1.0, 2.0]),
+    ]);
+    let mut x = axis(0.0, 14420.0, "");
+    x.major_step = Some(1.0);
+    let l = layer(
+        (40.0, 20.0, 200.0, 114.0),
+        x,
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "B", (0, 0, 0), Symbol::None)],
+    );
+    let out = lay(&graph(vec![l]), &books);
+    let xs: Vec<String> = texts(&out.scene)
+        .into_iter()
+        .filter(|(_, p)| p.y > 134.0)
+        .map(|(s, _)| s)
+        .collect();
+    assert!((2..=10).contains(&xs.len()), "{xs:?}");
+    assert!(xs.iter().any(|s| s == "0"), "{xs:?}");
+    let w: Vec<_> = out
+        .warnings
+        .iter()
+        .filter(|w| w.message.contains("stored major step 1 "))
+        .collect();
+    assert_eq!(w.len(), 1, "{:?}", out.warnings);
+    assert_eq!(w[0].context, "layer 0 x axis");
+    assert!(w[0].message.contains("14420 ticks"), "{}", w[0].message);
 }

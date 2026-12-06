@@ -882,7 +882,10 @@ fn all_graphs(f: &Folder, out: &mut Vec<ordinate_model::Graph>) {
 /// Every plot of every graph in the corpus names columns that exist and hold numbers: what
 /// the layout needs. Before the layouts without items, cell formulas and text x columns, 55
 /// plots in 13 files named text columns (`[PdMocompariso]Vergleich 160\u{b0}C_OhneWOx!A` in
-/// 19818494).
+/// 19818494). A plot of a matrix names its sheet with an empty column. A column of formulas
+/// or links the reader cannot evaluate keeps their text with a warning (`numberValue(...)`
+/// in 22828403 `Calibration!C`, links to other books in 20426478 `ErrorsFIGURE`): it counts,
+/// as the text stands for numbers Origin computes.
 #[test]
 fn every_plot_names_a_column_of_numbers() {
     let Some(dir) = corpus_dir() else { return };
@@ -896,9 +899,22 @@ fn every_plot_names_a_column_of_numbers() {
                 if let Window::Workbook(b) = w {
                     for s in &b.sheets {
                         for c in &s.columns {
-                            let numeric = !matches!(c.data, ordinate_model::ColumnData::Text(_));
+                            let numeric = match &c.data {
+                                ordinate_model::ColumnData::Text(t) => {
+                                    t.iter()
+                                        .filter(|x| !x.is_empty())
+                                        .all(|x| x.starts_with('=') || x.starts_with("cell://"))
+                                        && t.iter().any(|x| !x.is_empty())
+                                }
+                                _ => true,
+                            };
                             out.insert((b.name.clone(), s.name.clone(), c.name.clone()), numeric);
                         }
+                    }
+                }
+                if let Window::Matrix(m) = w {
+                    for s in &m.sheets {
+                        out.insert((m.name.clone(), s.name.clone(), String::new()), true);
                     }
                 }
             }

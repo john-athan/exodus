@@ -77,11 +77,16 @@ fn missing_values_draw_no_symbol_and_are_not_zero() {
     );
     let out = lay(&graph(l), &books);
     let paths = plot_paths(&out.scene);
-    // a square symbol is MoveTo + 3 LineTo + Close; two symbols expected
-    assert_eq!(count(paths[0], |c| matches!(c, PathCommand::Close)), 2);
+    // a square symbol is one path, MoveTo + 3 LineTo + Close; two symbols expected
+    assert_eq!(paths.len(), 2);
+    assert!(
+        paths
+            .iter()
+            .all(|p| count(p, |c| matches!(c, PathCommand::Close)) == 1)
+    );
     // the y of every symbol corner is above the x axis (a value of 0 would sit on it)
     let base = 20.0 + 150.0;
-    for c in paths[0] {
+    for c in paths.iter().flat_map(|p| p.iter()) {
         if let PathCommand::MoveTo(p) | PathCommand::LineTo(p) = c {
             assert!(p.y < base - 3.0);
         }
@@ -155,10 +160,14 @@ fn columns_of_different_length_plot_the_common_rows() {
     let out = lay(&graph(l), &books);
     assert!(out.warnings.is_empty());
     let paths = plot_paths(&out.scene);
-    // one error bar (two caps plus the bar), then three symbols (x has a fourth value without
-    // a y); symbols are drawn after the plots so the frame does not cut them
+    // one error bar (two caps plus the bar), then three symbols, one path each (x has a
+    // fourth value without a y); symbols are drawn after the plots so the frame does not cut
+    // them
+    assert_eq!(paths.len(), 4);
     assert_eq!(count(paths[0], |c| matches!(c, PathCommand::MoveTo(_))), 3);
-    assert_eq!(count(paths[1], |c| matches!(c, PathCommand::Close)), 3);
+    for p in &paths[1..] {
+        assert_eq!(count(p, |c| matches!(c, PathCommand::Close)), 1);
+    }
 }
 
 #[test]
@@ -458,4 +467,137 @@ fn project_data_resolves_columns_and_rejects_text() {
     assert!(d.values(&cref("A")).is_some());
     assert!(d.values(&cref("T")).is_none());
     assert!(d.values(&cref("Z")).is_none());
+}
+
+fn fills(s: &Scene) -> Vec<(u8, u8, u8)> {
+    s.items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Path { fill: Some(c), .. } => Some((c.r, c.g, c.b)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A plot range draws only its rows; a point with its own fill or symbol colour is drawn in it,
+/// the others in the plot's.
+#[test]
+fn plot_ranges_and_point_colours() {
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0, 3.0, 4.0]),
+        col("B", Designation::Y, vec![1.0, 2.0, 3.0, 4.0]),
+    ]);
+    let mut p = plot(PlotKind::Column, "A", "B", (10, 10, 10), Symbol::None);
+    p.rows = Some((1, 3));
+    p.style.points = vec![PointStyle {
+        row: 2,
+        color: None,
+        fill: Some(Rgba(200, 0, 0, 255)),
+    }];
+    let l = layer(
+        (40.0, 20.0, 220.0, 160.0),
+        axis(0.0, 5.0, ""),
+        axis(0.0, 5.0, ""),
+        vec![p],
+    );
+    let s = lay(&graph(l), &books).scene;
+    // Rows 1 and 2 only: one column in the plot's colour, one in its own.
+    let f = fills(&s);
+    assert!(
+        f.contains(&(10, 10, 10)) && f.contains(&(200, 0, 0)),
+        "{f:?}"
+    );
+    let columns: usize = plot_paths(&s)
+        .iter()
+        .map(|c| count(c, |x| matches!(x, PathCommand::Close)))
+        .sum();
+    assert_eq!(columns, 2);
+
+    let mut p = plot(PlotKind::Scatter, "A", "B", (10, 10, 10), Symbol::Square);
+    p.style.points = vec![PointStyle {
+        row: 0,
+        color: Some(Rgba(0, 0, 200, 255)),
+        fill: None,
+    }];
+    let l = layer(
+        (40.0, 20.0, 220.0, 160.0),
+        axis(0.0, 5.0, ""),
+        axis(0.0, 5.0, ""),
+        vec![p],
+    );
+    let f = fills(&lay(&graph(l), &books).scene);
+    assert_eq!(f.iter().filter(|c| **c == (0, 0, 200)).count(), 1, "{f:?}");
+}
+
+/// A colour-mapped matrix fills its cells by level, one path per colour, and its colour scale
+/// draws one band per colour.
+#[test]
+fn colour_maps_fill_cells_by_level() {
+    let m = MatrixBook {
+        name: "MBook1".into(),
+        label: String::new(),
+        sheets: vec![MatrixSheet {
+            name: "MSheet1".into(),
+            rows: 2,
+            columns: 2,
+            values: vec![0.1, 0.9, 0.9, -5.0],
+            x: (0.0, 1.0),
+            y: (0.0, 1.0),
+        }],
+    };
+    let p = Plot {
+        kind: PlotKind::ColorMap,
+        y: ColumnRef {
+            book: "MBook1".into(),
+            sheet: "MSheet1".into(),
+            column: String::new(),
+        },
+        style: PlotStyle {
+            color_map: Some(ColorMap {
+                levels: vec![0.0, 0.5, 1.0],
+                fills: vec![Some(Rgba(0, 0, 255, 255)), Some(Rgba(255, 0, 0, 255))],
+                below: None,
+                above: None,
+            }),
+            ..PlotStyle::default()
+        },
+        ..Plot::default()
+    };
+    let mut l = layer(
+        (40.0, 20.0, 150.0, 150.0),
+        axis(-0.5, 1.5, ""),
+        axis(-0.5, 1.5, ""),
+        vec![p],
+    );
+    l.color_scale = Some(ColorScale {
+        plot: 0,
+        x: 1.1,
+        y: 0.0,
+        width: 0.3,
+        height: 1.0,
+    });
+    let project = Project {
+        root: Folder {
+            windows: vec![Window::Matrix(m)],
+            ..Folder::default()
+        },
+        ..Project::default()
+    };
+    let out = layout_with_warnings(
+        &graph(l),
+        &ProjectData::from_project(&project),
+        &ApproxMetrics,
+    )
+    .unwrap();
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    let f = fills(&out.scene);
+    // Cells: one blue path, one red path (two cells); the value below the levels stays empty.
+    // Scale: a blue and a red band.
+    assert_eq!(f.iter().filter(|c| **c == (0, 0, 255)).count(), 2, "{f:?}");
+    assert_eq!(f.iter().filter(|c| **c == (255, 0, 0)).count(), 2, "{f:?}");
+    let red = plot_paths(&out.scene)
+        .into_iter()
+        .find(|c| c.len() >= 10)
+        .expect("a path with two cells");
+    assert_eq!(count(red, |x| matches!(x, PathCommand::Close)), 2);
 }
