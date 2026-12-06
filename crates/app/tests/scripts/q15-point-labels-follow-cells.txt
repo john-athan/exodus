@@ -1,0 +1,20 @@
+# file: corpus:15485514__Abs_Spectrum_of_LAB_in_c-hex_25.6_mM_3.2_mM_0.4_mM.opju
+# Q15: Graph5 labels points of Book1 A with $(x). A row inserted above them, or a cell they
+# show changed, moves what they show; Save writes the edit (it was refused as "the project
+# differs outside the column values") and the file reads back as the window.
+open corpus:15485514__Abs_Spectrum_of_LAB_in_c-hex_25.6_mM_3.2_mM_0.4_mM.opju
+click tree:Book1
+rclick rownum:0
+click "menu:Insert Row Above"
+click cell:1,0
+type 1190\r
+filesave
+expect flash: Saved 15485514__Abs_Spectrum_of_LAB_in_c-hex_25.6_mM_3.2_mM_0.4_mM.opju
+verify
+expect 0 differences
+reopen
+click tree:Book1
+cell 1 0
+expect A [X] row 1: Number(1.19e3
+verify
+expect 0 differences

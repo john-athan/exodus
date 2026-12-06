@@ -2024,7 +2024,15 @@ impl ProjectEdit {
     }
 
     fn verify_model(&self, out: &[u8]) -> Result<()> {
-        let got = crate::read_project(out)?;
+        // A point label shows its point's values, which an edit may change (the cell, or the
+        // rows before it). Its text and link are in records compared byte by byte above; here
+        // it is read with the values it showed before, so the label is compared by what it
+        // says and the values by the columns.
+        let got = if is_opju(out) {
+            crate::opju_project::project_with(&Opju::parse(out)?, Some(&self.before.point_values))?
+        } else {
+            crate::read_project(out)?
+        };
         let mut want = self.after.clone();
         let mut have = got.project.clone();
         // Columns: those an edit touched must hold the edited cells; the others the cells

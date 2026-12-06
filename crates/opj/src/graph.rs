@@ -1331,23 +1331,30 @@ impl Decoder<'_> {
                 .ok()
                 .and_then(|i| layer.curves.get(i))
                 .map(|r| Fields::new(&r.header, "curve header"));
-            let value = |id: Option<u16>| {
-                let i = usize::from(id?).checked_sub(1)?;
-                match self.ds_values.get(i)?.as_ref()? {
-                    ColumnData::Numeric(v) => {
+            let index = |id: Option<u16>| usize::from(id?).checked_sub(1);
+            let (xi, yi) = match &curve {
+                Some(h) => (index(h.u16(0x23).ok()), index(h.u16(0x04).ok())),
+                None => (None, None),
+            };
+            let mut value = |i: Option<usize>| {
+                let key = (i?, c.row);
+                if let Some(v) = self.point_override.as_ref().and_then(|o| o.get(&key)) {
+                    return *v;
+                }
+                let v = match self.ds_values.get(key.0).and_then(Option::as_ref) {
+                    Some(ColumnData::Numeric(v)) => {
                         v.get(c.row as usize).copied().filter(|v| v.is_finite())
                     }
-                    ColumnData::Mixed(v) => match v.get(c.row as usize) {
+                    Some(ColumnData::Mixed(v)) => match v.get(c.row as usize) {
                         Some(ordinate_model::Cell::Number(n)) if n.is_finite() => Some(*n),
                         _ => None,
                     },
-                    ColumnData::Text(_) => None,
-                }
+                    Some(ColumnData::Text(_)) | None => None,
+                };
+                self.point_values.insert(key, v);
+                v
             };
-            let (x, y) = match &curve {
-                Some(h) => (value(h.u16(0x23).ok()), value(h.u16(0x04).ok())),
-                None => (None, None),
-            };
+            let (x, y) = (value(xi), value(yi));
             if t.text.contains("$(") {
                 t.text = crate::graph_points::substitute_point(&t.text, x, y, &format_value);
             }

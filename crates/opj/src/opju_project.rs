@@ -14,7 +14,9 @@
 
 use crate::blob;
 use crate::codepage::CodePage;
-use crate::decode::{DS_NAME_OFF, DS_VALUESIZE_OFF, Decoded, Decoder, DsKind, Warning, ds_info};
+use crate::decode::{
+    DS_NAME_OFF, DS_VALUESIZE_OFF, Decoded, Decoder, DsKind, PointValues, Warning, ds_info,
+};
 use crate::error::Result;
 use crate::framing::OpjFraming;
 use crate::opju::Opju;
@@ -415,6 +417,12 @@ pub fn record_file(o: &Opju) -> RecordFile {
 
 /// Decodes an `.opju` file into a project.
 pub fn project(o: &Opju) -> Result<Decoded> {
+    project_with(o, None)
+}
+
+/// [`project`], with the point labels of graphs showing `point_values` where they name a
+/// dataset row (the writer's read-back, see [`Decoded`]).
+pub(crate) fn project_with(o: &Opju, point_values: Option<&PointValues>) -> Result<Decoded> {
     let mut warnings = Vec::new();
     let t = o.tree();
     if let Some(e) = &t.stopped {
@@ -462,6 +470,7 @@ pub fn project(o: &Opju) -> Result<Decoded> {
     }
     // Lent to the decoder for the point labels of graphs, then taken back.
     d.ds_values = std::mem::take(&mut vals);
+    d.point_override = point_values.cloned();
     let project = d.project();
     vals = std::mem::take(&mut d.ds_values);
     let mut project = project?;
@@ -502,5 +511,9 @@ pub fn project(o: &Opju) -> Result<Decoded> {
         });
     }
     warnings.sort_by_key(|w| w.offset);
-    Ok(Decoded { project, warnings })
+    Ok(Decoded {
+        project,
+        warnings,
+        point_values: d.point_values,
+    })
 }

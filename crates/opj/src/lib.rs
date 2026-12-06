@@ -87,6 +87,7 @@ impl Opj {
         Ok(Decoded {
             project,
             warnings: d.warnings,
+            point_values: d.point_values,
         })
     }
 

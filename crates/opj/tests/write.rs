@@ -71,6 +71,33 @@ fn columns(f: &Folder, out: &mut Vec<(ColumnRef, Column)>) {
     }
 }
 
+/// The names of the graphs with a plot of one of `books`.
+fn graphs_showing(f: &Folder, books: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for w in &f.windows {
+        if let Window::Graph(g) = w {
+            let shows = g.layers.iter().flat_map(|l| &l.plots).any(|p| {
+                [
+                    Some(&p.y),
+                    p.x.as_ref(),
+                    p.y_error.as_ref(),
+                    p.x_error.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|r| books.contains(&r.book))
+            });
+            if shows {
+                out.push(g.name.clone());
+            }
+        }
+    }
+    for s in &f.folders {
+        out.extend(graphs_showing(s, books));
+    }
+    out
+}
+
 fn all_columns(p: &Project) -> Vec<(ColumnRef, Column)> {
     let mut v = Vec::new();
     columns(&p.root, &mut v);
@@ -210,9 +237,12 @@ fn check(
     if let Some(k) = have.keys().find(|k| !want.contains_key(*k)) {
         return Err(format!("{k} appeared"));
     }
-    // An edited book's warnings, and its datasets' (`Book1_G`), may change with the edit.
+    // An edited book's warnings, and its datasets' (`Book1_G`), may change with the edit; so
+    // may those of a graph plotting it: its point labels show the edited cells.
+    let showing = graphs_showing(&before.root, &edited_books);
     let of_edited = |s: &str| {
         edited_books.iter().any(|b| b == s)
+            || showing.iter().any(|g| g == s)
             || s.rsplit_once('_')
                 .is_some_and(|(b, _)| edited_books.iter().any(|e| e == b))
     };
@@ -230,7 +260,11 @@ fn check(
     a.sort();
     b.sort();
     if a != b {
-        return Err("warnings differ".into());
+        let extra = b
+            .iter()
+            .find(|x| !a.contains(x))
+            .or_else(|| a.iter().find(|x| !b.contains(x)));
+        return Err(format!("warnings differ ({extra:?})"));
     }
     Ok(())
 }
@@ -1585,4 +1619,93 @@ fn a_new_column_stores_numbers_only_where_a_numeric_column_is_there() {
         };
         assert_eq!(stored, Ok(want), "{name} {r:?}");
     }
+}
+
+/// A file whose graph labels points with `$(x)` (see `graph_points`): Graph5 links 22 texts to
+/// rows of `Book1` A and other columns.
+const POINT_LABELS: &str = "15485514__Abs_Spectrum_of_LAB_in_c-hex_25.6_mM_3.2_mM_0.4_mM.opju";
+
+/// The texts of a graph, in order.
+fn graph_texts(p: &Project, name: &str) -> Vec<String> {
+    fn find<'a>(f: &'a Folder, name: &str) -> Option<&'a ordinate_model::Graph> {
+        f.windows
+            .iter()
+            .find_map(|w| match w {
+                Window::Graph(g) if g.name == name => Some(g),
+                _ => None,
+            })
+            .or_else(|| f.folders.iter().find_map(|s| find(s, name)))
+    }
+    find(&p.root, name)
+        .map(|g| {
+            g.layers
+                .iter()
+                .flat_map(|l| &l.texts)
+                .map(|t| t.text.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A point label shows the cell it is linked to. An edit of that cell, or of the rows before
+/// it, changes what the label shows; the label itself is not changed, so Save writes the edit
+/// (it was refused as "the project differs outside the column values") and the label read back
+/// shows the edited value.
+#[test]
+fn point_labels_follow_the_edited_cells() {
+    let Some(b) = base(POINT_LABELS) else { return };
+    let before = read_project(&b).unwrap().project;
+    let texts = graph_texts(&before, "Graph5");
+    // `Book1` A holds 190, 191, ...: Graph5's second and third texts show its rows 62 and 25.
+    assert_eq!(texts[1..3], ["252", "215"]);
+    let (r, c) = all_columns(&before)
+        .into_iter()
+        .find(|(r, _)| r.book == "Book1" && r.column == "A")
+        .unwrap();
+    let shown = |out: &[u8]| graph_texts(&read_project(out).unwrap().project, "Graph5");
+
+    // The labelled cells changed.
+    let plus = ColumnData::Mixed(
+        to_cells(&c.data)
+            .into_iter()
+            .map(|x| match x {
+                Cell::Number(v) => Cell::Number(v + 1000.0),
+                x => x,
+            })
+            .collect(),
+    );
+    let (r2, c2) = (r.clone(), c.clone());
+    let out = edit_and_check(&b, move |e| {
+        e.set_values(&r2, &plus).unwrap();
+        vec![Expect::Column(r2, Column { data: plus, ..c2 })]
+    });
+    let after = shown(&out);
+    assert_eq!(after[1..3], ["1252", "1215"]);
+    for (a, t) in after.iter().zip(&texts) {
+        let moved = t.parse::<f64>().ok().map(|v| format!("{}", v + 1000.0));
+        assert!(a == t || Some(a) == moved.as_ref(), "{t:?} became {a:?}");
+    }
+
+    // A row deleted before them: they show the next row's value.
+    let (r2, p) = (r.clone(), before.clone());
+    let out = edit_and_check(&b, move |e| {
+        e.delete_rows(r2.book_id, &r2.sheet, 0, 1).unwrap();
+        sheet_expect(&p, &r2, |mut v| {
+            v.remove(0);
+            v
+        })
+    });
+    assert_eq!(shown(&out)[1..3], ["253", "216"]);
+
+    // Text where they were: no number to show, the label keeps its variable.
+    let (r2, c2) = (r.clone(), c.clone());
+    let mut cells = to_cells(&c.data);
+    cells[25] = Cell::Text("x".into());
+    cells[62] = Cell::Text("x".into());
+    let out = edit_and_check(&b, move |e| {
+        let d = ColumnData::Mixed(cells);
+        e.set_values(&r2, &d).unwrap();
+        vec![Expect::Column(r2, Column { data: d, ..c2 })]
+    });
+    assert_eq!(shown(&out)[1..3], ["$(x)", "$(x)"]);
 }

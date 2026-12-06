@@ -30,7 +30,14 @@ pub struct Warning {
 pub struct Decoded {
     pub project: Project,
     pub warnings: Vec<Warning>,
+    /// The values the point labels of graphs showed (see [`crate::graph_points`]): the
+    /// writer reads its output with these, so a label that follows an edited cell is compared
+    /// by what it says, not by the value it shows.
+    pub(crate) point_values: PointValues,
 }
+
+/// A point label's value by its dataset index and row: `None` where the cell holds no number.
+pub(crate) type PointValues = HashMap<(usize, u32), Option<f64>>;
 
 /// Parses `CPYA 4.2878 724#` and `CPYA 4,3024 87 W64 #`: the build text is kept as written.
 pub fn parse_version_line(line: &[u8]) -> Result<FileVersion> {
@@ -317,6 +324,10 @@ pub(crate) struct Decoder<'a> {
     /// Values of each dataset decoded before the project (`.opju`: from the blobs), for the
     /// point labels of graphs; empty for `.opj`.
     pub ds_values: Vec<Option<ColumnData>>,
+    /// The values point labels showed, by dataset index and row; and values to show instead
+    /// of the dataset's, when the writer reads back its output (see [`Decoded`]).
+    pub point_values: PointValues,
+    pub point_override: Option<PointValues>,
     /// The version line writes its number with a comma (`CPYUA 4,3268`): the writer's locale
     /// had a decimal comma, and its tick labels have one too.
     pub decimal_comma: bool,
@@ -378,6 +389,8 @@ impl<'a> Decoder<'a> {
             window_connectors: Vec::new(),
             legend_samples: HashMap::new(),
             ds_values: Vec::new(),
+            point_values: HashMap::new(),
+            point_override: None,
             decimal_comma: version_has_comma(&rf.version_line),
         })
     }
