@@ -52,6 +52,7 @@ fn plot_kind(k: PlotKind) -> &'static str {
         PlotKind::Box => "Box",
         PlotKind::StackedColumn => "Stacked column",
         PlotKind::ColorMap => "Colour map",
+        PlotKind::StackedArea => "Stacked area",
     }
 }
 

@@ -428,10 +428,15 @@ pub fn project(o: &Opju) -> Result<Decoded> {
     let (rf, mut vals) = records(o, &mut warnings);
     let mut d = Decoder::new(&rf)?;
     d.cp = CodePage::Utf8;
+    let mut params_of_ds: HashMap<usize, Vec<String>> = HashMap::new();
     for (i, ds) in t.datasets.iter().enumerate() {
         let recs: Vec<&[u8]> = ds.extras.iter().map(|r| r.payload.as_slice()).collect();
         if let Some(l) = crate::opju_attrs::labels(&recs) {
             d.loose_labels.insert(i, l);
+        }
+        let p = crate::opju_attrs::user_params(&recs);
+        if !p.is_empty() {
+            params_of_ds.insert(i, p);
         }
     }
     d.ds = rf
@@ -468,7 +473,16 @@ pub fn project(o: &Opju) -> Result<Decoded> {
         }
     }
     fill(&mut project.root, &mut by_ref);
-    crate::cellformula::evaluate(&mut project, &mut warnings);
+    let mut params = HashMap::new();
+    for (cref, di) in &d.ds_of_col {
+        if let Some(p) = params_of_ds.remove(di) {
+            params.insert(
+                (cref.book.clone(), cref.sheet.clone(), cref.column.clone()),
+                p,
+            );
+        }
+    }
+    crate::cellformula::evaluate_with(&mut project, &params, &mut warnings);
     // graph.rs flags text with two bytes from 0xA1..=0xFE in a row as possibly East Asian;
     // in UTF-8 every non-ASCII character is such a pair, and the text decoded right.
     warnings.extend(d.warnings.into_iter().filter(|w| {

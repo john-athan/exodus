@@ -192,7 +192,7 @@ ce fa                                    right after the last item, nothing betw
 
 | Item | Cells |
 |---|---|
-| `ff ff <varint count> <u8 kind> <runs>` | a segment of `count` cells; kind 0 numbers, kind 1 text |
+| `ff ff <varint count> <u8 kind> <runs>` | a segment of `count` cells; kind 0 numbers, kind 1 text, kind 3 dates (numbers as in kind 0: Origin's day numbers) |
 | `00 00 <value code>` | one number |
 | `01 00 <varint len> <bytes>` | one text |
 
@@ -323,11 +323,22 @@ missing cells out. Anything else stays text, with one warning per book and reaso
 warnings in the public corpus, 502 of them for fit report links such as `cell://Parameters.xc.Value`, whose values live in the report
 tree, not read).
 
+Since 2026-12-06 also: a cell of another sheet (`"Calibration"!col(B)[5]`, `Sheet1!B3`), a
+column indexed by a user parameter row (`B[D2]`, `col(B)[D2]$`), `numberValue(...)`, `list(v,
+Col)`, `max` and `min`, and links to a cell of another book (`cell://[Book]Sheet!Col[row]`,
+resolved to that cell's stored value first). A user parameter row is a string of the column's
+SYSTEM attribute node, tag `0x132` (type 6, a counted list of strings, D1 first; 1 302 such
+nodes in the corpus): `22828403__Solubility Data.opju` `Book1BAAHN` B has "PBI-G M1" in D1 and
+`=max(B300:B1400)` in D2. A row that names itself (`B[D1]` in D1) is refused by a depth bound.
+Left: `if(...)` and an index that is itself a lookup (`B[(list(A[D3],round(A,1)),B)]`).
+
 | Rule | Proof (`tools/re/compare.sh`, Origin's thumbnail beside our render) |
 |---|---|
 | `=100*B1/0.0035` row by row | `17948755__Data_and_Graphs.opju` Figure8a: the three CV loops coincide with Origin's, -30 to 40 mA/g |
 | Links and `mean` leaving out `--` | `15300633__Carbon_Trends_Paper_Data.opju` Figure5: every bar of Origin's four panels appears with the same heights; bars whose average spans a `--` cell were missing while `--` was refused |
 | `=(9.9154*L1)+30.748` | `22106814__All_Data_and_Graphs.opju` Graph13: both fit lines lie where Origin draws them |
+| User parameter rows, other sheets | `22828403__Solubility Data.opju` Graph2AHN: the calibration points appear (Calibration C was `numberValue` text before) |
+| Links to other books | `20426478__Fig12-16.opju` `ErrorsFIGURE` B holds numbers, its error bars draw |
 
 **Text x columns.** A plot whose x column holds text (`C20`, `C25`, ... in
 `24713672__C-Yield.opju` Graph1) is categorical in Origin: the plot runs over the row numbers
@@ -393,6 +404,12 @@ Rules proven that way, with the bytes:
 | Integrated area | `RectIntegArea`, kind 0x33, block 2: record `12 11 11 11` at 0x34 whose data at 0x40 is the fill colour; record `14 11 11 11` at 0x90, u32 0xA0 the count n, then n `(x, y)` f64 pairs in axis values, the curve from the start of the range closed back to the baseline | `13959907` Graph21 to Graph61 (all 34 of the corpus): palette 18 light grey, 240 to 342 pairs, Graph33's first x 193.20383 as its Results box says, the last at y 0 |
 | Objects not decoded | kind 0x23 or 0x33 `EMF`, `TemplateEMF`, `BMP`, `CVIMG`, `DIB` (embedded pictures), `Table` (a worksheet table, 470 in the corpus), `LaTeX`, `Bracket`, `Polygon`, `Polyline`: warned, not drawn. The rest of kind 0x23 (`__BCO`, `3D`, `__FRAMESRCDATAINFOS`, `ZCOLORS`, ...) holds settings | `15110945` Graph4: the inset is an `EMF`, not a layer; `14016517` Graph3 `Table5`, a grid with its own token-coded cells |
 | Text escapes | `\c<n>(...)` indexed colour n - 1 (counted from 1: `19055200` SizeintPOPC `\c2` red, `\c4` blue; zero, negative or unknown indices keep the colour); from 2^24 to 2^25 an RGB colour, `n - 2^24` as `0xBBGGRR` (`19055200__SEC_Data_Figure_6_` Graph4 legend `\c20724987` red 251, 60, 60, `\c16833537` green 1, 220, 0; 799 corpus escapes in this range, none between 25 and 2^24); `\=(a,b)` subscript a and superscript b on one place (`18565723__Fig. 4d` C₂O₄²⁻, drawn one after the other); an escape around nothing (`\^()`, 16 384 in the legend of `19643025__Load Displacement` Graph1) draws nothing; `\f:Name(...)` a font, its family (serif, sans, mono) kept; `\q(...)` LaTeX; `\sep:N` and `\z(N)` layout only, drawn as nothing | `22643708` figure4a serif titles; `22106814` Graph24 legend lines `\sep:-20`; `13959907` Graph21 `\z(0)\z(12)` buttons |
+| Accents | `\ab(x)` a bar, `\ad(x)` a dot, `\at(x)` a tilde over the last character: U+0304, U+0307, U+0303 appended | `19343327__Figure 5 ...stepped leader` Graph1 `\ab(V)\-(L-cloud)`, a mean velocity; `20356360__DATA` fig7 (13 texts) |
+| Page long name | `%(page.longname$)` in a title, legend or text is the window's label up to its first line break | `22828403` Graph2AHN: "PBI-G Calibration" |
+| Tick label type | label record r2 or r4: low nibble of 0x25 the value type, 0 numeric, 1 text from a dataset, 2 time, 3 date, 6 column heading, 10 categorical; u16 0x23 the dataset. Type 1 or 10 with a dataset makes the axis categorical over that column and its plots lose their x (295 of 331 such corpus axes store half-row ranges like 0.5 to 13.5) | `17272468__all_statistics` Slitarea_figure: bars labelled 25 to 37 from `[Slitarea]Sheet1!A` |
+| Dates | value type 3; the low nibble of 0x26 the format: 0 `2023/7/27` (`24531040` doksuri and haikui, the author's short date), 3 `6/1`; others warned. A value is Origin's day number: 2451544 is 2000-01-01, the fraction the time of day. A stored step ticks from the axis start, not from multiples of the step | `24531040__09_doksuri` Graph1 axis 2460152 to 2460155.33, labelled 2023/7/27 ...; `23487298__FA_AA_FIRST_SECOND` TRHsummer from 2460096 in steps of 7, 6/1, 6/8, 6/15 |
+| Stacked area | curve type 214; fill at 0xC2 as type 213; each plot stacks on the sum of the stacked areas before it | `20907345__EDX_nano CuO` Graph1 to Graph5 (template StackArea), Graph4 the red filled spectrum; `23487298` winterTS |
+| Inside of open symbols | interior 1 to 7 (0x18) with an RGB colour at 0x12E fills the symbol inside its edge (0x132); `f7` or `fc` leaves it empty (674 of 735 open corpus curves) | `17272468` Graph21 blue circles with a black edge (`1e 3c ff 01`), Graph22 teal, light grey and dark grey symbols |
 
 Box whiskers are drawn at 1.5 IQR (the legend of `17853876` Graph1 says "Range within 1.5IQR");
 where a file stores another rule is not found. Box charts drawn as bars or points in Origin
@@ -422,7 +439,16 @@ there), the colour map of contours from XYZ columns (type 243), the scale labels
 (ours label every few levels with the fewest decimals that show them; levels below 1e-3 or
 from 1e6 are written as `2.1406E-09`, as `4012308` Graph1 shows), and the dark page of three thumbnails (`14016517` Fig8a and
 Fig8b, `14919799` Graph5), which Origin drew in its dark mode: the stored colours are black on
-white.
+white (`20907345__EDX_nano CuO` Graph4 is a fourth).
+
+Graph windows without curves (round nine, 50 in 239 files): some show an embedded picture, a
+`CVIMG` annotation whose block 2 holds a PNG in a `6e 11 11 11` record (`19114867__PL`
+Graph143) or a `BMP` whose block 2 is a 32 bpp DIB with a 40-byte header, 408 x 298
+(`19914117__dataset1` Graph34); not drawn. Others have layers with no curve record at all and
+a legend naming plots (`19114867` Graph37C and 532_rt, 37 entries and a QuickFit gadget;
+`10056580` Graph2): nothing in storage, extras or the layer points to the data, so the plots
+were deleted or never saved and only the thumbnail keeps them. Function datasets (`F33`,
+data type bit 0x80) are plotted by Origin from their formula; not plotted here (78 warnings).
 
 ## Axis breaks and loose columns
 

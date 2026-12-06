@@ -6,8 +6,9 @@
 //! order: `<varint tag> <u8 type> <value>`, ended by tag 0. Type 3 is a string (`<varint n>
 //! <n bytes>`, UTF-8), type 6 a list of strings (`<varint count>`, then each as type 3). Tags
 //! seen: 0x126 long name, 0x128 units, 0x12A comments, 0x130 short name, 0x148 book name,
-//! 0x14A book long name, 0x14C sheet name, 0x162 the user parameter rows, 0x132 a free text
-//! (type 6). Other types (4 after 0x162) end the reading.
+//! 0x14A book long name, 0x14C sheet name, 0x132 the user parameter rows `D1`, `D2`, ...
+//! (type 6; `22828403__Solubility Data.opju` `Book1BAAHN_B` "PBI-G M1", `=max(B300:B1400)`).
+//! Other types (4 after 0x162) end the reading.
 //!
 //! Over the public corpus, of the 2 432 windowed columns with labels in both places, 2 423
 //! agree and 9 differ (the node is a stale copy there: `22937353__AchE_docking.opju`
@@ -23,6 +24,9 @@ const NAME: &[u8] = b"\x0bSYSTEM\x03\x00\x8e\x02\x01";
 const LONG_NAME: u64 = 0x126;
 const UNITS: u64 = 0x128;
 const COMMENTS: u64 = 0x12A;
+const USER_PARAMS: u64 = 0x132;
+/// A column keeps at most this many user parameter rows from its node.
+const MAX_PARAMS: usize = 256;
 
 /// Long name, units and comments of a column, as its `SYSTEM` node stores them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +48,47 @@ pub(crate) fn labels(records: &[&[u8]]) -> Option<Labels> {
         .iter()
         .filter_map(|r| parse(r))
         .find(|l| !l.is_empty())
+}
+
+/// The user parameter rows of a column (Origin's `D1`, `D2`, ...: tag 0x132, a list of
+/// strings; the module header's "free text"), from the first record with a `SYSTEM` node that has them. A row may hold a
+/// formula: `22828403__Solubility Data.opju` `Book1BAAHN_B` stores "PBI-G M1" and
+/// `=max(B300:B1400)`, which the cell formulas of its `Calibration` sheet read as `B[D2]`.
+pub(crate) fn user_params(records: &[&[u8]]) -> Vec<String> {
+    records
+        .iter()
+        .find_map(|r| {
+            let mut i = r.windows(NAME.len()).position(|w| w == NAME)? + NAME.len();
+            loop {
+                let (tag, j) = varint(r, i)?;
+                if tag == 0 || tag > USER_PARAMS {
+                    return None;
+                }
+                match *r.get(j)? {
+                    3 => i = string(r, j + 1)?.1,
+                    6 => {
+                        let (count, mut q) = varint(r, j + 1)?;
+                        if count > (r.len() - q.min(r.len())) as u64 {
+                            return None;
+                        }
+                        let mut out = Vec::new();
+                        for _ in 0..count {
+                            let (s, next) = string(r, q)?;
+                            if out.len() < MAX_PARAMS {
+                                out.push(String::from_utf8_lossy(s).into_owned());
+                            }
+                            q = next;
+                        }
+                        if tag == USER_PARAMS {
+                            return Some(out);
+                        }
+                        i = q;
+                    }
+                    _ => return None,
+                }
+            }
+        })
+        .unwrap_or_default()
 }
 
 /// A string at `at`: its bytes and the position after it. The length must fit the record.
@@ -131,6 +176,27 @@ mod tests {
         let p = node(b"\xb0\x02\x03\x01B\xc8\x02\x03\x05Book1");
         assert_eq!(labels(&[&p]), None);
         assert_eq!(labels(&[b"\x01\x23_MSER_STRINGS_PSET"]), None);
+    }
+
+    #[test]
+    fn user_parameter_rows() {
+        // `22828403__Solubility Data.opju` Book1BAAHN_B: long name, then the parameter rows.
+        let p = node(
+            b"\xa6\x02\x03\x0aAbsorbance\x90\x02\x06\x01\x01x\xb2\x02\x06\x02\x08PBI-G M1\x10=max(B300:B1400)",
+        );
+        assert_eq!(user_params(&[&p]), ["PBI-G M1", "=max(B300:B1400)"]);
+        assert!(user_params(&[&node(b"\xa6\x02\x03\x01X")]).is_empty());
+        // a count past the record, a length past it: nothing
+        let mut e = b"\xb2\x02\x06".to_vec();
+        e.extend([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40]);
+        assert!(user_params(&[&node(&e)]).is_empty());
+        assert!(user_params(&[&node(b"\xb2\x02\x06\x01\xff\x0fX")]).is_empty());
+        // at most MAX_PARAMS rows are kept
+        let mut many = b"\xb2\x02\x06\xe8\x07".to_vec();
+        for _ in 0..1000 {
+            many.extend(b"\x01a");
+        }
+        assert_eq!(user_params(&[&node(&many)]).len(), MAX_PARAMS);
     }
 
     #[test]

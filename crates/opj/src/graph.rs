@@ -25,6 +25,10 @@ fn plot_kind(code: u8) -> Option<PlotKind> {
         204 => PlotKind::Area,
         206 => PlotKind::Box,
         213 => PlotKind::StackedColumn,
+        // `20907345__EDX_nano CuO.opju` Graph1 to Graph5 (template `StackArea`): one area
+        // each, filled red as 0xC2 says; `23487298__FA_AA_FIRST_SECOND.opju` winterTS stacks
+        // five in their 0xC2 colours.
+        214 => PlotKind::StackedArea,
         215 => PlotKind::Bar,
         220 | 226 => PlotKind::ColorMap,
         _ => return None,
@@ -502,6 +506,22 @@ fn label_notation(params: &[Record], side: AxisSide) -> std::result::Result<Nota
     let Some(b) = params.get(index).and_then(|r| r.payload.get(0x25)) else {
         return Ok(Notation::Decimal);
     };
+    // Tick label type 3 (low nibble, see `Decoder::categorical_column`) is a date; the low
+    // nibble of 0x26 its format. 0 is "2023/7/27" (`24531040__09_doksuri.opju` and
+    // `24531040__10_haikui.opju` Graph1, 2, 8: Windows' short date of the author), 3 "6/1"
+    // (`23487298__FA_AA_FIRST_SECOND.opju` TRHsummer and 10 more, weekly ticks 6/1, 6/8,
+    // ...); others are reported as 0x30 plus the format.
+    if b & 0x0F == 3 {
+        let format = params
+            .get(index)
+            .and_then(|r| r.payload.get(0x26))
+            .map_or(0, |f| f & 0x0F);
+        return match format {
+            0 => Ok(Notation::DateYearMonthDay),
+            3 => Ok(Notation::DateMonthDay),
+            f => Err(0x30 + f),
+        };
+    }
     match (b >> 4) & 7 {
         0 => Ok(Notation::Decimal),
         1 => Ok(Notation::Scientific),
@@ -1455,6 +1475,29 @@ impl Decoder<'_> {
         }
     }
 
+    /// The column of a categorical axis: the tick label record (2 near side, 4 far side)
+    /// stores Origin's tick label type in the low nibble of byte 0x25 (liborigin's
+    /// `ValueType`: 0 numeric, 1 text from a dataset, 3 date, 6 column heading, 10
+    /// categorical) and the dataset in u16 0x23. With 1 or 10 the ticks stand at 1, 2, 3 and
+    /// show the dataset's rows, and a plot whose x is that dataset is drawn at the row numbers
+    /// whatever its values. Proof: `17272468__all_statistics.opju` Slitarea_figure stores 1
+    /// and dataset 3 (`Slitarea_A`, the numbers 25, 28, 30, 32, 34, 37) with an x range of 0.5
+    /// to 6.5; its thumbnail shows six evenly spaced pairs of bars labelled 25 to 37. Of the
+    /// 331 such x axes of the corpus, 295 store a range of half rows (0.5 to n + 0.5) and the
+    /// rest one of rows too (`15300633` Figure5 1.1 to 6.9).
+    fn categorical_column(&self, params: &[Record], side: AxisSide) -> Option<ColumnRef> {
+        let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+            4
+        } else {
+            2
+        };
+        let f = Fields::new(params.get(index)?, "tick labels");
+        if !matches!(f.u8(0x25).ok()? & 0x0F, 1 | 10) {
+            return None;
+        }
+        self.column_ref(f.u16(0x23).ok()?)
+    }
+
     fn column_ref(&self, dataid: u16) -> Option<ColumnRef> {
         (dataid as usize)
             .checked_sub(1)
@@ -1550,6 +1593,22 @@ impl Decoder<'_> {
             }
         }
         let label = self.window_label_pub(w);
+        // `%(page.longname$)` is the window's long name: `22828403__Solubility Data.opju`
+        // titles 110 graphs so, Graph2AHN "PBI-G Calibration" as its thumbnail shows.
+        const LONG_NAME: &str = "%(page.longname$)";
+        let long_name = label.split("\r\n").next().unwrap_or_default();
+        for l in &mut layers {
+            for t in [&mut l.x.title, &mut l.y.title].into_iter().chain(
+                l.legend
+                    .iter_mut()
+                    .chain(l.texts.iter_mut())
+                    .map(|t| &mut t.text),
+            ) {
+                if t.contains(LONG_NAME) {
+                    *t = t.replace(LONG_NAME, long_name);
+                }
+            }
+        }
         Ok(Some(Graph {
             name: name.to_string(),
             label,
@@ -1643,6 +1702,8 @@ impl Decoder<'_> {
                 }
             };
         }
+        // The column a categorical axis is labelled from, per axis.
+        let mut category_cols: [Option<ColumnRef>; 2] = [None, None];
         for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
             axis.categories = self.tick_dataset(
                 &layer.axis_params[k],
@@ -1650,6 +1711,12 @@ impl Decoder<'_> {
                 texts.user_ticks[k].as_deref(),
                 gname,
             );
+            if axis.categories.is_none()
+                && let Some(r) = self.categorical_column(&layer.axis_params[k], axis.side)
+            {
+                axis.categories = Some(Categories::Column(r.clone()));
+                category_cols[k] = Some(r);
+            }
         }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
@@ -1891,6 +1958,14 @@ impl Decoder<'_> {
                 style,
                 rows,
             });
+        }
+        // A plot along a categorical axis whose x is the axis's column stands at the row
+        // numbers 1, 2, 3 (see [`Decoder::categorical_column`]).
+        for p in &mut plots {
+            let k = usize::from(p.kind == PlotKind::Bar);
+            if p.x.is_some() && p.x == category_cols[k] {
+                p.x = None;
+            }
         }
         // An error bar names the y dataset of its plot in its x field (0x23): true of all 49
         // error bars in the corpus, where only 20 follow their plot directly (the 8 of
@@ -2189,7 +2264,11 @@ impl Decoder<'_> {
         // olive stacks, the colours of Origin's thumbnail). Other encodings keep the plot colour.
         let fill = if matches!(
             kind,
-            PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn | PlotKind::Box
+            PlotKind::Column
+                | PlotKind::Bar
+                | PlotKind::StackedColumn
+                | PlotKind::Box
+                | PlotKind::StackedArea
         ) && ch.len() >= 0xC6
         {
             match colour(ch.bytes(0xC2, 4)?) {
@@ -2228,6 +2307,19 @@ impl Decoder<'_> {
             (PlotKind::LineSymbol, Some(Colour::Rgb(c))) if c != color => Some(c),
             _ => None,
         };
+        // The inside of an open symbol: the colour at 0x12E, the symbol's edge being 0x132.
+        // `17272468__all_statistics.opju` Graph21 stores interior 1 (open), blue (1e 3c ff 01)
+        // at 0x12E and black at 0x132, and its thumbnail shows blue circles with a dark edge;
+        // Graph22 teal squares, light grey circles and dark grey triangles the same way.
+        // Automatic (`f7`) leaves the inside empty.
+        let symbol_fill = if symbol_hollow && shows_symbols && ch.len() >= 0x132 {
+            match colour(ch.bytes(0x12E, 4)?) {
+                Colour::Rgb(c) => Some(c),
+                Colour::Unresolved(_) => None,
+            }
+        } else {
+            None
+        };
         let code = ch.u8(0x11)?;
         let lined = matches!(kind, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area);
         let connect = if !lined {
@@ -2252,6 +2344,7 @@ impl Decoder<'_> {
             dash,
             connect,
             symbol_color,
+            symbol_fill,
             points: Vec::new(),
             color_map: None,
         })

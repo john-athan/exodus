@@ -883,9 +883,8 @@ fn all_graphs(f: &Folder, out: &mut Vec<ordinate_model::Graph>) {
 /// the layout needs. Before the layouts without items, cell formulas and text x columns, 55
 /// plots in 13 files named text columns (`[PdMocompariso]Vergleich 160\u{b0}C_OhneWOx!A` in
 /// 19818494). A plot of a matrix names its sheet with an empty column. A column of formulas
-/// or links the reader cannot evaluate keeps their text with a warning (`numberValue(...)`
-/// in 22828403 `Calibration!C`, links to other books in 20426478 `ErrorsFIGURE`): it counts,
-/// as the text stands for numbers Origin computes.
+/// or links the reader cannot evaluate keeps their text with a warning (`if(...)` in a
+/// 22828403 book): it counts, as the text stands for numbers Origin computes.
 #[test]
 fn every_plot_names_a_column_of_numbers() {
     let Some(dir) = corpus_dir() else { return };
@@ -991,5 +990,96 @@ fn legend_numbers_as_origin_keeps_them() {
         d.warnings.iter().any(
             |w| w.subject == "Graph4" && w.message.starts_with("layer 1: legend names plot 18")
         )
+    );
+}
+
+fn graph(d: &ordinate_opj::Decoded, name: &str) -> ordinate_model::Graph {
+    let mut gs = Vec::new();
+    all_graphs(&d.project.root, &mut gs);
+    gs.into_iter()
+        .find(|g| g.name == name)
+        .unwrap_or_else(|| panic!("no graph {name}"))
+}
+
+/// The graph rules of 2026-12-06, each on the file that proves it (`docs/format/opju.md`,
+/// "Graphs"): user parameter rows in cell formulas, the page long name in texts, categorical
+/// axes from a text column, stacked areas, date axes and their date column, and the inside of
+/// open symbols.
+#[test]
+fn graphs_as_origin_draws_them() {
+    let Some(dir) = corpus_dir() else { return };
+    let col = |d: &ordinate_opj::Decoded, book: &str, sheet: &str, name: &str| {
+        let mut out = Vec::new();
+        all_columns(&d.project.root, &mut out);
+        out.into_iter()
+            .find(|(b, s, c)| b == book && s == sheet && c.name == name)
+            .unwrap_or_else(|| panic!("no column [{book}]{sheet}!{name}"))
+            .2
+            .data
+    };
+
+    // `=\"Calibration\"!col(B)[D2]`-style formulas read the user parameter rows (tag 0x132):
+    // Calibration C is numbers, and Graph2AHN's text names the page, "PBI-G Calibration".
+    let d = open(&dir, "22828403__Solubility Data.opju");
+    let c = col(&d, "Book1BAAHZ", "Calibration", "C");
+    assert_eq!(numbers(&c)[0], 0.2885278165);
+    let g = graph(&d, "Graph2AHN");
+    assert!(
+        g.layers[0]
+            .texts
+            .iter()
+            .any(|t| t.text == "PBI-G Calibration"),
+        "{:?}",
+        g.layers[0].texts
+    );
+
+    // Links to cells of other books: ErrorsFIGURE B holds the numbers.
+    let d = open(&dir, "20426478__Fig12-16.opju");
+    let b = col(&d, "ErrorsFIGURE", "Sheet1", "B");
+    assert_eq!(numbers(&b)[0], 3.425470578260131);
+
+    // Tick labels of type 1 name a text column: the x of Slitarea_figure is categorical, and
+    // its plots then have no x column.
+    let d = open(&dir, "17272468__all_statistics.opju");
+    let g = graph(&d, "Slitarea_figure");
+    let l = &g.layers[0];
+    assert!(matches!(&l.x.categories,
+        Some(ordinate_model::Categories::Column(r)) if r.book == "Slitarea" && r.column == "A"));
+    // An open symbol keeps the colour of its inside at 0x12E: blue circles in Graph21.
+    let g = graph(&d, "Graph21");
+    let s = &g.layers[0].plots[0].style;
+    assert!(s.symbol_hollow);
+    assert_eq!(
+        s.symbol_fill,
+        Some(ordinate_model::Rgba(0x1e, 0x3c, 0xff, 255))
+    );
+
+    // Plot type 214 is a stacked area.
+    let d = open(&dir, "20907345__EDX_nano CuO.opju");
+    let g = graph(&d, "Graph4");
+    assert!(
+        g.layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .any(|p| p.kind == ordinate_model::PlotKind::StackedArea)
+    );
+
+    // A date column (segment kind 3) holds Origin's day numbers, and tick label type 3 shows
+    // them as dates.
+    let d = open(&dir, "24531040__09_doksuri.opju");
+    let a = col(&d, "Book1", "Sheet1", "A");
+    let a = numbers(&a);
+    assert_eq!(a.len(), 4703);
+    assert!((a[0] - 2460152.0).abs() < 0.01, "{}", a[0]);
+    let g = graph(&d, "Graph1");
+    assert_eq!(
+        g.layers[0].x.format.notation,
+        ordinate_model::Notation::DateYearMonthDay
+    );
+    let d = open(&dir, "23487298__FA_AA_FIRST_SECOND.opju");
+    let g = graph(&d, "TRHsummer");
+    assert_eq!(
+        g.layers[0].x.format.notation,
+        ordinate_model::Notation::DateMonthDay
     );
 }

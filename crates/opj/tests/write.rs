@@ -688,12 +688,15 @@ fn encoders_reproduce_origin_bytes() {
     // one FPC piece of 19 801 values. From value 967 on Origin takes DFCM where both
     // predictors give the same residue, and at 983, 984, 987 and 989 where FCM's is smaller;
     // no rule over the stream's own state gives that, and every other FPC piece of the corpus
-    // follows "DFCM only when smaller". Both streams decode to the same doubles.
+    // follows "DFCM only when smaller". Both streams decode to the same doubles. The other two
+    // are the date columns `24531040__09_doksuri.opju` and `24531040__10_haikui.opju`
+    // `Book1_A`, read since 2026-12-06: their segments are kind 3 (dates), which the encoder
+    // writes as kind 0 (numbers), the same values.
     assert_eq!(
         c.get("blob re-encoded to other bytes, same cells")
             .copied()
             .unwrap_or(0),
-        1
+        3
     );
     assert_eq!(
         c.get("data record: checksum differs").copied().unwrap_or(0),

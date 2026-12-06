@@ -1017,7 +1017,7 @@ fn kind_glyph(p: &mut Painter<'_>, k: PlotKind, g: Rect, c: Color) {
             line(p);
             dots(p);
         }
-        PlotKind::Column | PlotKind::StackedColumn | PlotKind::Area => {
+        PlotKind::Column | PlotKind::StackedColumn | PlotKind::Area | PlotKind::StackedArea => {
             for (i, h) in [0.5, 0.9, 0.65].iter().enumerate() {
                 let x = g.x + 3.0 + i as f64 * 8.5;
                 p.fill(r(x, g.y + g.height * (1.0 - h), 6.0, g.height * h), c);

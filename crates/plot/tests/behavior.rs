@@ -205,6 +205,33 @@ fn column_substitution_in_titles() {
     assert!(out.warnings.is_empty());
 }
 
+/// A plot over a categorical axis has no x; `%(?X)` names the category column.
+#[test]
+fn x_substitution_names_the_category_column() {
+    let mut books = book(vec![
+        col("A", Designation::X, vec![0.0]),
+        col("B", Designation::Y, vec![1.0, 2.0]),
+    ]);
+    let a = &mut books[0].sheets[0].columns[0];
+    a.data = ordinate_model::ColumnData::Text(vec!["25".into(), "27".into()]);
+    a.long_name = "Slit".into();
+    let mut p = plot(PlotKind::Column, "A", "B", (0, 0, 0), Symbol::None);
+    p.x = None;
+    let mut x = axis(0.5, 2.5, "%(?X)");
+    x.categories = Some(ordinate_model::Categories::Column(cref("A")));
+    let l = layer((40.0, 20.0, 200.0, 150.0), x, axis(0.0, 5.0, ""), vec![p]);
+    let out = lay(&graph(l), &books);
+    assert!(
+        out.scene
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text { runs, .. } if runs[0].text == "Slit")),
+        "{:?}",
+        out.warnings
+    );
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
 #[test]
 fn unresolvable_substitution_stays_literal_and_warns() {
     let books = book(vec![col("B", Designation::Y, vec![1.0])]);

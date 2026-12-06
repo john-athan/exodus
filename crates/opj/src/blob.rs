@@ -574,9 +574,13 @@ fn segment(
     let kind = *blob.get(p).ok_or(Skip::Truncated)?;
     // A count that does not fit the rows left is refused before anything is allocated.
     let left = rows - cells.nums.len();
-    if count == 0 || count > left as u64 || kind > 1 {
+    if count == 0 || count > left as u64 || !matches!(kind, 0 | 1 | 3) {
         return Err(Skip::Segment);
     }
+    // Kind 3 holds numbers as kind 0 does: the dates of a date column (Origin's day numbers,
+    // `24531040__09_doksuri.opju` `Book1_A`: 4 703 times from 2460152, 2023-07-27, in one
+    // FPC piece; the x of Graph1 to Graph8).
+    let kind = if kind == 3 { 0 } else { kind };
     runs(blob, p + 1, count as usize, kind, cells, set, 1)
 }
 
@@ -703,6 +707,39 @@ mod tests {
         let mut want: Vec<u64> = v.iter().map(|x| x.to_bits()).collect();
         want.extend([MISSING.to_bits(); 4]);
         assert_eq!(nums(cells), want);
+    }
+
+    #[test]
+    fn date_segments_hold_numbers() {
+        // `24531040__09_doksuri.opju` `Book1_A`: `ff ff <count> 03`, then FPC as in kind 0
+        let days = [
+            2460152.0,
+            2460152.0 + 1.0 / 1440.0,
+            2460152.0 + 2.0 / 1440.0,
+        ];
+        let mut b = head(3);
+        seg(&mut b, 3, 3);
+        b.extend(varint_bytes(5));
+        b.push(12);
+        b.extend(fpc::encode(&days, 12));
+        b.extend([0xCE, 0xFA]);
+        let (c, used) = decode(&b, 3, MAX_FILE_BYTES).unwrap();
+        assert_eq!(used, b.len());
+        assert_eq!(
+            nums(c),
+            days.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+        // kinds 2 and 4 stay unknown
+        for k in [2, 4] {
+            // 05 03, ff ff, the count, then the kind at 5
+            let mut x = b.clone();
+            x[5] = k;
+            assert_eq!(
+                decode(&x, 3, MAX_FILE_BYTES),
+                Err(Skip::Segment),
+                "kind {k}"
+            );
+        }
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub fn kind_title(k: PlotKind) -> &'static str {
         PlotKind::Box => "Box",
         PlotKind::StackedColumn => "Stacked Column",
         PlotKind::ColorMap => "Colour Map",
+        PlotKind::StackedArea => "Stacked Area",
     }
 }
 
@@ -426,6 +427,7 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
         connect: ordinate_model::Connect::Straight,
         fill: None,
         symbol_color: None,
+        symbol_fill: None,
         points: Vec::new(),
         color_map: None,
     }

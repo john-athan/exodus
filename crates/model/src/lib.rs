@@ -406,6 +406,11 @@ pub enum Notation {
     DecimalThousands,
     /// A mantissa and a power of ten after `E`: `1.14E+9`, `2.5E-3`.
     ScientificE,
+    /// The value is a date, Origin's day number (2460152 is 2023-07-27; the fraction is the
+    /// time of day), written `2023/7/27`.
+    DateYearMonthDay,
+    /// A date written `7/27`.
+    DateMonthDay,
 }
 
 /// Where an axis line is drawn across the layer frame.
@@ -452,6 +457,10 @@ pub enum PlotKind {
     /// type 220, and the contour of a matrix, 226). [`Plot::y`] names the matrix sheet: its
     /// `book` and `sheet`, with an empty `column`.
     ColorMap,
+    /// Stacked area (curve type 214): the area between the plot's line and the line of the
+    /// stacked areas before it in the layer (the axis's zero for the first), filled with
+    /// [`PlotStyle::fill`].
+    StackedArea,
 }
 
 /// The colour levels of a [`PlotKind::ColorMap`] plot.
@@ -586,10 +595,12 @@ pub struct PlotStyle {
     pub dash: Vec<f64>,
     /// How the line runs from point to point.
     pub connect: Connect,
-    /// Fill of columns, bars and boxes when it differs from `color`.
+    /// Fill of columns, bars, boxes and stacked areas when it differs from `color`.
     pub fill: Option<Rgba>,
     /// Colour of a line-and-symbol plot's symbols when it differs from `color`, the line's.
     pub symbol_color: Option<Rgba>,
+    /// The inside of a hollow symbol ([`PlotStyle::symbol_hollow`]); `None` leaves it empty.
+    pub symbol_fill: Option<Rgba>,
     /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
     pub points: Vec<PointStyle>,
     /// The levels of a [`PlotKind::ColorMap`] plot.

@@ -583,6 +583,30 @@ impl Parser {
                     Some('q')
                         if self.chars.get(self.pos + 2) == Some(&'(')
                             && self.latex_group(&mut buf, style) => {}
+                    // Accents over the group's last character: `\ab(x)` a bar (x̄), `\ad(e)` a
+                    // dot (the strain rate ε̇ of `20426478__Fig12-16.opju` Graph12 and Graph16),
+                    // `\at(P)` a tilde (P̃ in the legend of `19550276__Figures_v19.opju`
+                    // Graph1A).
+                    Some('a')
+                        if matches!(self.chars.get(self.pos + 2), Some('b' | 'd' | 't'))
+                            && self.chars.get(self.pos + 3) == Some(&'(') =>
+                    {
+                        let mark = match self.chars[self.pos + 2] {
+                            'b' => '\u{304}',
+                            'd' => '\u{307}',
+                            _ => '\u{303}',
+                        };
+                        self.flush(&mut buf, style);
+                        self.pos += 4;
+                        let count = |p: &Self| p.runs.iter().map(|r| r.text.len()).sum::<usize>();
+                        let before = count(self);
+                        self.sequence(style, true);
+                        if count(self) > before
+                            && let Some(last) = self.runs.last_mut()
+                        {
+                            last.text.push(mark);
+                        }
+                    }
                     Some(k @ ('+' | '-' | 'g' | 'b' | 'i' | 'u'))
                         if self.chars.get(self.pos + 2) == Some(&'(') =>
                     {
@@ -963,6 +987,20 @@ mod tests {
         assert_eq!(all, "1 μm PRE x");
         assert!(r.warnings.is_empty());
         assert_eq!(parse("\\f(x)", &base()).warnings.len(), 1);
+    }
+
+    #[test]
+    fn accents_mark_the_last_character() {
+        let all = |t: &str| {
+            let r = parse(t, &base());
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            r.runs.iter().map(|x| x.text.clone()).collect::<String>()
+        };
+        assert_eq!(all("\\ad(\\g(e)) = 1"), "\u{3b5}\u{307} = 1");
+        assert_eq!(all("(b/M) \\ab(x)"), "(b/M) x\u{304}");
+        assert_eq!(all("\\at(\\i(P)) (fW)"), "P\u{303} (fW)");
+        // around nothing: no mark on the text before
+        assert_eq!(all("a\\ad()b"), "ab");
     }
 
     #[test]

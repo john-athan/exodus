@@ -385,7 +385,7 @@ fn symbol_commands(
 fn push_symbols(items: &mut Vec<Item>, style: &m::PlotStyle, col: Color, centers: &[Point]) {
     let size = effective_symbol_size(style);
     let (shape_stroke, shape_fill) = if style.symbol_hollow {
-        (Some(stroke(col, 1.0)), None)
+        (Some(stroke(col, 1.0)), style.symbol_fill.map(color))
     } else {
         (None, Some(col))
     };
@@ -492,6 +492,47 @@ fn draw_plot(
                 commands: cmds,
                 stroke: None,
                 fill: Some(Color { a: 110, ..col }),
+            });
+            items.push(Item::Path {
+                commands: line_commands(),
+                stroke: Some(line_stroke(style)),
+                fill: None,
+            });
+        }
+        m::PlotKind::StackedArea => {
+            // Between this plot's line and the top of the areas below it, run by run.
+            let floor: Vec<Option<Point>> = pd
+                .pts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    // the first area, or a zero a log axis cannot place, stands on the frame
+                    let b = pd.base.get(i).copied().unwrap_or(0.0);
+                    cell.place(pd.swap, p.x, b)
+                        .or_else(|| placed[i].map(|t| pt(t.x, cell.base_y())))
+                })
+                .collect();
+            let mut cmds = Vec::new();
+            let mut run: Vec<(Point, Point)> = Vec::new();
+            let pairs = placed.iter().zip(&floor).map(|(t, b)| t.zip(*b));
+            for p in pairs.map(Some).chain(std::iter::once(None)) {
+                match p {
+                    Some(Some(pair)) => run.push(pair),
+                    _ => {
+                        if let Some(first) = run.first() {
+                            cmds.push(PathCommand::MoveTo(first.0));
+                            cmds.extend(run.iter().skip(1).map(|p| PathCommand::LineTo(p.0)));
+                            cmds.extend(run.iter().rev().map(|p| PathCommand::LineTo(p.1)));
+                            cmds.push(PathCommand::Close);
+                        }
+                        run.clear();
+                    }
+                }
+            }
+            items.push(Item::Path {
+                commands: cmds,
+                stroke: None,
+                fill: Some(style.fill.map_or(col, color)),
             });
             items.push(Item::Path {
                 commands: line_commands(),
@@ -631,11 +672,17 @@ fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, sheet: &m::MatrixSheet, ma
 /// value adds nothing) as their base and the sum with their own value as their top. Box plots
 /// stand at 1, 2, 3 ... in their order in the layer.
 fn stack_and_place(layer: &m::Layer, prepared: &mut [PlotData]) {
-    let mut sum: Vec<f64> = Vec::new();
+    let mut column_sum: Vec<f64> = Vec::new();
+    let mut area_sum: Vec<f64> = Vec::new();
     let mut boxes = 0usize;
     for (plot, pd) in layer.plots.iter().zip(prepared.iter_mut()) {
         match plot.kind {
-            m::PlotKind::StackedColumn => {
+            m::PlotKind::StackedColumn | m::PlotKind::StackedArea => {
+                let sum = if plot.kind == m::PlotKind::StackedArea {
+                    &mut area_sum
+                } else {
+                    &mut column_sum
+                };
                 if sum.len() < pd.pts.len() {
                     sum.resize(pd.pts.len(), 0.0);
                 }
@@ -1011,7 +1058,9 @@ impl<'a> Ctx<'a> {
                 }
             });
             let name = r.as_ref().and_then(|r| {
-                self.data.values(r)?;
+                if self.data.values(r).is_none() {
+                    self.data.texts(r)?;
+                }
                 let mut n = self.data.label(r).unwrap_or_else(|| r.column.clone());
                 if let Some(u) = self.data.units(r) {
                     // Some files store the units with their parentheses or brackets already
@@ -1233,7 +1282,20 @@ impl<'a> Ctx<'a> {
         {
             return Err(PlotError::InvalidGeometry("layer frame"));
         }
-        self.first_plot = layer.plots.first().map(|p| (p.x.clone(), p.y.clone()));
+        // A plot over a categorical axis has no x column; its names are the column that was
+        // its x (`17272468__all_statistics.opju` Slitarea_figure, x title `%(?X)`).
+        self.first_plot = layer.plots.first().map(|p| {
+            let axis = if p.kind == m::PlotKind::Bar {
+                &layer.y
+            } else {
+                &layer.x
+            };
+            let x = p.x.clone().or_else(|| match &axis.categories {
+                Some(m::Categories::Column(r)) => Some(r.clone()),
+                _ => None,
+            });
+            (x, p.y.clone())
+        });
         let frame = Frame {
             x: f.x,
             y: f.y,
@@ -1853,6 +1915,11 @@ impl<'a> Ctx<'a> {
                 let col = color(own.and_then(|s| s.color).unwrap_or(plot.style.color));
                 let fill = own.and_then(|s| s.fill).or(plot.style.fill);
                 match plot.kind {
+                    m::PlotKind::StackedArea => self.items.push(Item::Path {
+                        commands: rect_commands(sx, cy - 4.0, sample_w, 8.0),
+                        stroke: None,
+                        fill: Some(fill.map_or(col, color)),
+                    }),
                     m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area => {
                         let mut stroke = line_stroke(&plot.style);
                         let half = if ends > 0.0 {
@@ -2316,15 +2383,37 @@ impl<'a> Ctx<'a> {
         let mut target = ((len / 60.0).round() as usize).clamp(2, 10);
         let mut step = major_step;
         let mut dropped = None;
+        // A date axis with a stored step is ticked from its start, not from multiples of the
+        // step: `23487298__FA_AA_FIRST_SECOND.opju` TRHsummer runs from 2460096 (2023-06-01)
+        // in steps of 7 days, and Origin labels 6/1, 6/8, 6/15.
+        let date = matches!(
+            axis.format.notation,
+            m::Notation::DateYearMonthDay | m::Notation::DateMonthDay
+        );
+        let lo = s.d0.min(s.d1);
         loop {
+            let shift = if date && step.is_some() && f.is_none() && lo.is_finite() {
+                lo
+            } else {
+                0.0
+            };
             let tried = ticks::ticks(
                 scale,
-                s.d0 / k,
-                s.d1 / k,
+                (s.d0 - shift) / k,
+                (s.d1 - shift) / k,
                 step.map(|st| st / k.abs()),
                 minor_count,
                 target,
-            );
+            )
+            .map(|mut set| {
+                for t in &mut set.majors {
+                    t.value += shift;
+                }
+                for v in &mut set.minors {
+                    *v += shift;
+                }
+                set
+            });
             let mut set = match (tried, step) {
                 (Err(PlotError::TooManyTicks { count }), Some(st)) => {
                     dropped = Some((st, count));

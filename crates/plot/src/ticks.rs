@@ -349,6 +349,29 @@ fn with_labels(values: &[f64]) -> Vec<Tick> {
 /// (`0.1 1 10 100 1000 10000`, as Origin labels the log axes of
 /// `19055200__All_Other_Data_All_Other_Figures_.opju` Graph6) and `Scientific` writes a power
 /// of ten as `10` with its exponent.
+/// Origin's day number as a date (year, month, day): day 2451544 is 2000-01-01, and the day
+/// runs from the whole number to the next (`24531040__09_doksuri.opju` Graph1 starts its axis
+/// at 2460152 and labels it "2023/7/27"; `23487298__FA_AA_FIRST_SECOND.opju` TRHsummer at
+/// 2460096, "6/1"). `None` for a value outside the years 1 to 9999.
+pub fn civil_date(v: f64) -> Option<(i64, u32, u32)> {
+    // a tick a hair below midnight is that midnight's day
+    let day = (v + 1e-6).floor();
+    if !day.is_finite() || !(1_721_425.0..=5_373_483.0).contains(&day) {
+        return None;
+    }
+    // days since 1970-01-01, then Howard Hinnant's civil_from_days
+    let z = day as i64 - 2_440_587 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    Some((y, m, d))
+}
+
 pub fn format_labels(
     ticks: &mut [Tick],
     scale_by: f64,
@@ -379,6 +402,18 @@ pub fn format_labels(
         s
     };
     match format.notation {
+        Notation::DateYearMonthDay | Notation::DateMonthDay => {
+            for (t, v) in ticks.iter_mut().zip(&values) {
+                t.label.exponent = None;
+                t.label.text = match civil_date(*v) {
+                    Some((y, m, d)) if format.notation == Notation::DateYearMonthDay => {
+                        format!("{y}/{m}/{d}")
+                    }
+                    Some((_, m, d)) => format!("{m}/{d}"),
+                    None => String::new(),
+                };
+            }
+        }
         Notation::Auto => {
             if let Some(d) = fixed {
                 for (t, v) in ticks.iter_mut().zip(&values) {
@@ -604,6 +639,51 @@ pub fn auto_labels(values: &[f64]) -> Vec<TickLabel> {
             TickLabel::plain(fix_minus(&s))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn day_numbers_are_dates() {
+        assert_eq!(civil_date(2451544.0), Some((2000, 1, 1)));
+        assert_eq!(civil_date(2460152.0), Some((2023, 7, 27)));
+        assert_eq!(civil_date(2460096.0), Some((2023, 6, 1)));
+        assert_eq!(civil_date(2460096.99), Some((2023, 6, 1)));
+        assert_eq!(civil_date(2451603.0), Some((2000, 2, 29)));
+        // the first and last days, and values no date has
+        assert_eq!(civil_date(1721425.0), Some((1, 1, 1)));
+        assert_eq!(civil_date(5373483.0), Some((9999, 12, 31)));
+        for v in [0.0, -1e300, 1e300, f64::NAN, f64::INFINITY, 5373484.0] {
+            assert_eq!(civil_date(v), None, "{v}");
+        }
+        let mut t = vec![Tick {
+            value: 2460103.0,
+            label: TickLabel {
+                text: String::new(),
+                exponent: None,
+            },
+        }];
+        let f = |n| ordinate_model::NumberFormat {
+            notation: n,
+            ..Default::default()
+        };
+        format_labels(
+            &mut t,
+            1.0,
+            &f(ordinate_model::Notation::DateMonthDay),
+            false,
+        );
+        assert_eq!(t[0].label.text, "6/8");
+        format_labels(
+            &mut t,
+            1.0,
+            &f(ordinate_model::Notation::DateYearMonthDay),
+            false,
+        );
+        assert_eq!(t[0].label.text, "2023/6/8");
+    }
 }
 
 #[cfg(test)]

@@ -141,6 +141,8 @@ names!(Notation, notation_name, parse_notation {
     Engineering => "engineering",
     DecimalThousands => "decimal-thousands",
     ScientificE => "scientific-e",
+    DateYearMonthDay => "date-ymd",
+    DateMonthDay => "date-md",
 });
 
 names!(PlotKind, kind_name, parse_kind {
@@ -153,6 +155,7 @@ names!(PlotKind, kind_name, parse_kind {
     Box => "box",
     StackedColumn => "stacked-column",
     ColorMap => "color-map",
+    StackedArea => "stacked-area",
 });
 
 names!(Symbol, symbol_name, parse_symbol {
@@ -561,6 +564,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         connect,
         fill,
         symbol_color,
+        symbol_fill,
         points,
         color_map,
     } = style;
@@ -579,6 +583,9 @@ fn write_plot(w: &mut W, p: &Plot) {
     let opt = |c: Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
     if symbol_color.is_some() {
         w.line(&format!("symbol-color {}", opt(*symbol_color)));
+    }
+    if symbol_fill.is_some() {
+        w.line(&format!("symbol-fill {}", opt(*symbol_fill)));
     }
     for PointStyle { row, color, fill } in points {
         w.line(&format!("point {row} {} {}", opt(*color), opt(*fill)));
@@ -1366,6 +1373,12 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    // Written only when hollow symbols are filled.
+    let symbol_fill = if p.peek() == Some("symbol-fill") {
+        one_opt_rgba(p, "symbol-fill")?
+    } else {
+        None
+    };
     let mut points = Vec::new();
     while p.peek() == Some("point") {
         if points.len() >= MAX_POINT_STYLES {
@@ -1443,6 +1456,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             connect,
             fill,
             symbol_color,
+            symbol_fill,
             points,
             color_map,
         },
@@ -1619,6 +1633,7 @@ mod tests {
                                 },
                             ],
                             symbol_color: Some(Rgba(0, 0, 255, 255)),
+                            symbol_fill: Some(Rgba(30, 60, 255, 255)),
                             color_map: Some(ColorMap {
                                 levels: vec![0.0, 0.5, 1.0],
                                 fills: vec![Some(Rgba(0, 0, 255, 255)), None],

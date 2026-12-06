@@ -33,6 +33,8 @@ const MAX_DEPTH: usize = 64;
 /// Formulas that refer to other formulas are evaluated in passes; a chain longer than this
 /// (or a cycle) is left as text.
 const MAX_PASSES: usize = 64;
+/// A row index computed by a formula (`B[D2]`) may be at most this.
+const MAX_ROW: f64 = 1e9;
 /// A statistics block may span at most this many cells.
 const MAX_BLOCK: usize = 1 << 20;
 
@@ -92,8 +94,13 @@ fn stored(d: &ColumnData, row: usize) -> Val {
     }
 }
 
+/// The user parameter rows (`D1`, `D2`, ...) of the columns that have them, by book, sheet
+/// and column name.
+pub(crate) type Params = HashMap<(String, String, String), Vec<String>>;
+
 struct Book<'a> {
     wb: &'a Workbook,
+    params: &'a Params,
     done: HashMap<At, Val>,
 }
 
@@ -128,6 +135,12 @@ impl Book<'_> {
     }
 
     fn eval(&self, sheet: usize, src: &str) -> Result<Val, Stop> {
+        self.eval_at(sheet, src, 0)
+    }
+
+    /// [`Book::eval`] from parser depth `depth`: a parameter row's formula is read inside the
+    /// formula that names it, and the nesting limit holds across both.
+    fn eval_at(&self, sheet: usize, src: &str, depth: usize) -> Result<Val, Stop> {
         if src.len() > MAX_FORMULA {
             return never("formula too long");
         }
@@ -148,7 +161,7 @@ impl Book<'_> {
         let mut p = Parser {
             s: body.as_bytes(),
             i: 0,
-            depth: 0,
+            depth,
             book: self,
             sheet,
         };
@@ -300,10 +313,44 @@ impl Parser<'_, '_> {
         if c.is_ascii_digit() || c == b'.' {
             return self.number(start);
         }
+        if c == b'"' || c.is_ascii_alphabetic() {
+            if let Some(sheet) = self.sheet_prefix() {
+                return self.qualified(&sheet);
+            }
+            if c == b'"' {
+                return never("unexpected '\"'");
+            }
+        }
         if c.is_ascii_alphabetic() || c == b'$' {
             let (word, at) = self.reference()?;
             if let Some(at) = at {
                 return self.book.number((self.sheet, at.0, at.1));
+            }
+            if self.eat(b'[') {
+                // `D[list(max(B300:B1400),B)]`: a cell of this sheet by a computed row.
+                let ci = self.book.column(self.sheet, &word)?;
+                return self.indexed(self.sheet, ci);
+            }
+            if word.eq_ignore_ascii_case("list") && self.eat(b'(') {
+                // `list(v, B)`: the first row of column B (from 1) that holds v.
+                let v = self.expr()?;
+                if !self.eat(b',') {
+                    return never("function arguments not read");
+                }
+                let (col, at) = self.reference()?;
+                if at.is_some() || !self.eat(b')') {
+                    return never("function arguments not read");
+                }
+                let ci = self.book.column(self.sheet, &col)?;
+                return self.find_row(ci, v);
+            }
+            if word.eq_ignore_ascii_case("numbervalue") && self.eat(b'(') {
+                // Origin's text-to-number: a cell read as text (`B[D2]$`) gives its number.
+                let v = self.expr()?;
+                if !self.eat(b')') {
+                    return never("function arguments not read");
+                }
+                return Ok(v);
             }
             if self.eat(b'(') {
                 let a = self.reference()?;
@@ -320,6 +367,180 @@ impl Parser<'_, '_> {
             return never(format!("unknown name {word:?}"));
         }
         never(format!("unexpected {:?}", char::from(c)))
+    }
+
+    /// A sheet name before `!` (`Output!E2`, `"Calibration"!col(B)[D2]`): the name, with the
+    /// parser after the `!`; `None` with the parser where it was otherwise.
+    fn sheet_prefix(&mut self) -> Option<String> {
+        let start = self.i;
+        let name = if self.s.get(self.i) == Some(&b'"') {
+            let rest = &self.s[self.i + 1..];
+            let end = rest.iter().position(|&b| b == b'"')?;
+            self.i += end + 2;
+            String::from_utf8_lossy(&rest[..end]).into_owned()
+        } else {
+            while self
+                .s
+                .get(self.i)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                self.i += 1;
+            }
+            String::from_utf8_lossy(&self.s[start..self.i]).into_owned()
+        };
+        if self.s.get(self.i) == Some(&b'!') && !name.is_empty() {
+            self.i += 1;
+            Some(name)
+        } else {
+            self.i = start;
+            None
+        }
+    }
+
+    /// A cell of another sheet of the book: `Col<row>`, `Col[<expr>]` (the row an expression
+    /// of this sheet gives, from 1) or `col(Col)[<expr>]`, a trailing `$` (the cell as text)
+    /// allowed. Proof: `22828403__Solubility Data.opju`, 55 books whose `Calibration` sheet
+    /// reads `=numberValue(Spectra!B[D2]$)` and `="Calibration"!col(B)[D2]`, and whose
+    /// `Solubility_Output` reads `=Output!E2`.
+    fn qualified(&mut self, sheet: &str) -> Result<f64, Stop> {
+        let Some(si) = self.book.wb.sheets.iter().position(|s| s.name == sheet) else {
+            return never(format!("no sheet {sheet:?}"));
+        };
+        let word_end = |p: &Self| {
+            let mut j = p.i;
+            while p.s.get(j).is_some_and(u8::is_ascii_alphabetic) {
+                j += 1;
+            }
+            j
+        };
+        let mut j = word_end(self);
+        let col_name =
+            if self.s[self.i..j].eq_ignore_ascii_case(b"col") && self.s.get(j) == Some(&b'(') {
+                let rest = &self.s[j + 1..];
+                let Some(end) = rest.iter().position(|&b| b == b')') else {
+                    return never("column name not closed");
+                };
+                let n = String::from_utf8_lossy(&rest[..end]).trim().to_string();
+                self.i = j + 1 + end + 1;
+                n
+            } else {
+                while self.s.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+                let w = &self.s[self.i..j];
+                let letters = w.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+                let n = String::from_utf8_lossy(&w[..letters]).into_owned();
+                let digits = String::from_utf8_lossy(&w[letters..]).into_owned();
+                self.i = j;
+                if !digits.is_empty() {
+                    let ci = self.book.column(si, &n)?;
+                    let row: usize = digits.parse().unwrap_or(0);
+                    if row == 0 {
+                        return never("row 0");
+                    }
+                    return self.lenient((si, ci, row - 1));
+                }
+                n
+            };
+        if col_name.is_empty() {
+            return never("a column was expected");
+        }
+        let ci = self.book.column(si, &col_name)?;
+        if !self.eat(b'[') {
+            return never("a row was expected");
+        }
+        self.indexed(si, ci)
+    }
+
+    /// After `Col[`: `D<n>]`, a user parameter row, or `<expr>]`, a row from 1; a trailing `$`
+    /// (the cell as text) is allowed.
+    fn indexed(&mut self, si: usize, ci: usize) -> Result<f64, Stop> {
+        self.ws();
+        if let Some(k) = self.param_row() {
+            self.eat(b'$');
+            return self.param(si, ci, k);
+        }
+        let r = self.expr()?;
+        if !self.eat(b']') {
+            return never("row index not closed");
+        }
+        self.eat(b'$');
+        if r == MISSING || !r.is_finite() || r < 1.0 || r > MAX_ROW {
+            return never("row index out of range");
+        }
+        self.lenient((si, ci, r.round() as usize - 1))
+    }
+
+    /// `D<n>]`, a user parameter row: `n` (from 1), with the parser after the `]`.
+    fn param_row(&mut self) -> Option<usize> {
+        let rest = &self.s[self.i..];
+        if !matches!(rest.first(), Some(b'D' | b'd')) {
+            return None;
+        }
+        let digits = rest[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || digits > 3 || rest.get(1 + digits) != Some(&b']') {
+            return None;
+        }
+        let k: usize = std::str::from_utf8(&rest[1..=digits]).ok()?.parse().ok()?;
+        self.i += digits + 2;
+        (k >= 1).then_some(k)
+    }
+
+    /// User parameter row `k` of a column as a number: its text read as one, or its formula
+    /// evaluated in the column's sheet.
+    fn param(&self, si: usize, ci: usize, k: usize) -> Result<f64, Stop> {
+        let wb = self.book.wb;
+        let key = (
+            wb.name.clone(),
+            wb.sheets[si].name.clone(),
+            wb.sheets[si].columns[ci].name.clone(),
+        );
+        let Some(text) = self.book.params.get(&key).and_then(|p| p.get(k - 1)) else {
+            return Ok(MISSING);
+        };
+        if self.depth + 1 > MAX_DEPTH {
+            return never("formula nests too deep");
+        }
+        let v = if is_computed(text) {
+            self.book.eval_at(si, text, self.depth + 1)?
+        } else {
+            Val::Text(text.clone())
+        };
+        match v {
+            Val::Num(x) => Ok(x),
+            Val::Empty => Ok(MISSING),
+            Val::Text(t) => t.trim().parse::<f64>().or_else(|_| never("a text operand")),
+        }
+    }
+
+    /// The first row (from 1) of column `ci` of this sheet that holds `v`; missing if none.
+    fn find_row(&self, ci: usize, v: f64) -> Result<f64, Stop> {
+        if v == MISSING {
+            return Ok(MISSING);
+        }
+        let n = match &self.book.wb.sheets[self.sheet].columns[ci].data {
+            ColumnData::Numeric(x) => x.len(),
+            ColumnData::Text(x) => x.len(),
+            ColumnData::Mixed(x) => x.len(),
+        };
+        for r in 0..n.min(MAX_BLOCK) {
+            match self.book.number((self.sheet, ci, r)) {
+                Ok(x) if x == v => return Ok((r + 1) as f64),
+                Err(Stop::Wait) => return Err(Stop::Wait),
+                _ => {}
+            }
+        }
+        Ok(MISSING)
+    }
+
+    /// A cell's number; a text that reads as a number gives that number.
+    fn lenient(&self, at: At) -> Result<f64, Stop> {
+        match self.book.get(at)? {
+            Val::Num(x) => Ok(x),
+            Val::Empty => Ok(MISSING),
+            Val::Text(t) if t == MISSING_TEXT => Ok(MISSING),
+            Val::Text(t) => t.trim().parse::<f64>().or_else(|_| never("a text operand")),
+        }
     }
 
     fn number(&mut self, start: usize) -> Result<f64, Stop> {
@@ -411,6 +632,8 @@ impl Parser<'_, '_> {
         let mean = xs.iter().sum::<f64>() / n;
         match name.to_ascii_lowercase().as_str() {
             "sum" => Ok(xs.iter().sum()),
+            "max" => Ok(xs.iter().copied().fold(f64::MIN, f64::max)),
+            "min" => Ok(xs.iter().copied().fold(f64::MAX, f64::min)),
             "mean" => Ok(mean),
             "stddev" if xs.len() >= 2 => {
                 Ok((xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt())
@@ -427,9 +650,10 @@ type ColumnResult = (Vec<(usize, Val)>, usize, Option<String>);
 
 /// Evaluates the formulas and links of one book; returns per column the new cells and the
 /// first reason a cell was left.
-fn book(wb: &Workbook) -> HashMap<(usize, usize), ColumnResult> {
+fn book(wb: &Workbook, params: &Params) -> HashMap<(usize, usize), ColumnResult> {
     let mut b = Book {
         wb,
+        params,
         done: HashMap::new(),
     };
     let mut pending: Vec<(At, &str)> = Vec::new();
@@ -528,10 +752,10 @@ fn rebuild(d: &ColumnData, vals: &[(usize, Val)]) -> ColumnData {
 
 /// One warning per book and reason: how many cells in how many columns were left as text,
 /// and the first column.
-fn books(f: &mut Folder, warnings: &mut Vec<Warning>) {
+fn books(f: &mut Folder, params: &Params, warnings: &mut Vec<Warning>) {
     for w in &mut f.windows {
         let Window::Workbook(wb) = w else { continue };
-        let results = book(wb);
+        let results = book(wb, params);
         let mut keys: Vec<_> = results.keys().copied().collect();
         keys.sort_unstable();
         // reason -> (cells, columns, first column)
@@ -565,14 +789,120 @@ fn books(f: &mut Folder, warnings: &mut Vec<Warning>) {
         }
     }
     for sub in &mut f.folders {
-        books(sub, warnings);
+        books(sub, params, warnings);
     }
+}
+
+fn workbooks<'a>(f: &'a Folder, out: &mut HashMap<&'a str, &'a Workbook>) {
+    for w in &f.windows {
+        if let Window::Workbook(b) = w {
+            out.entry(b.name.as_str()).or_insert(b);
+        }
+    }
+    for sub in &f.folders {
+        workbooks(sub, out);
+    }
+}
+
+/// `[Book]Sheet!Col[row]` (the sheet may be quoted): book, sheet, column, row from 1.
+fn other_book(link: &str) -> Option<(&str, &str, &str, usize)> {
+    let (book, rest) = link.strip_prefix('[')?.split_once(']')?;
+    let (sheet, cell) = match rest.strip_prefix('"') {
+        Some(q) => q.split_once("\"!")?,
+        None => rest.split_once('!')?,
+    };
+    let (col, row) = cell.strip_suffix(']')?.split_once('[')?;
+    let row: usize = row.parse().ok().filter(|r| *r >= 1)?;
+    Some((book, sheet, col, row))
+}
+
+/// The values found for links to other books: by book name, sheet and column index, the rows
+/// and their values.
+type Found = HashMap<(String, usize, usize), Vec<(usize, Val)>>;
+
+/// Links to a cell of another book (`cell://[v5Disp7BEnv1]Sheet1!Y[4]`) take that cell's
+/// stored value; a link to a formula or to a book, sheet or column that is not there stays for
+/// [`books`] to report. Proof: `20426478__Fig12-16.opju` `ErrorsFIGURE`, whose columns B to D
+/// link 30 cells of three other books and are the bars of Fig16.
+fn other_book_links(project: &mut Project) {
+    let mut found: Found = HashMap::new();
+    {
+        let mut by_name = HashMap::new();
+        workbooks(&project.root, &mut by_name);
+        for wb in by_name.values() {
+            for (si, s) in wb.sheets.iter().enumerate() {
+                for (ci, c) in s.columns.iter().enumerate() {
+                    let n = match &c.data {
+                        ColumnData::Text(v) => v.len(),
+                        ColumnData::Mixed(v) => v.len(),
+                        ColumnData::Numeric(_) => 0,
+                    };
+                    for r in 0..n {
+                        let Some(link) =
+                            cell_text(&c.data, r).and_then(|t| t.strip_prefix("cell://"))
+                        else {
+                            continue;
+                        };
+                        let Some((book, sheet, col, row)) = other_book(link) else {
+                            continue;
+                        };
+                        let Some(target) = by_name.get(book) else {
+                            continue;
+                        };
+                        let Some(ts) = target.sheets.iter().find(|t| t.name == sheet) else {
+                            continue;
+                        };
+                        let Some(tc) = ts.columns.iter().find(|t| t.name.eq_ignore_ascii_case(col))
+                        else {
+                            continue;
+                        };
+                        if cell_text(&tc.data, row - 1).is_some_and(is_computed) {
+                            continue;
+                        }
+                        found
+                            .entry((wb.name.clone(), si, ci))
+                            .or_default()
+                            .push((r, stored(&tc.data, row - 1)));
+                    }
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    // Only the first book of a name was read above (as `by_name` keeps it).
+    fn apply(f: &mut Folder, found: &Found, seen: &mut HashSet<String>) {
+        for w in &mut f.windows {
+            let Window::Workbook(wb) = w else { continue };
+            if !seen.insert(wb.name.clone()) {
+                continue;
+            }
+            for (si, s) in wb.sheets.iter_mut().enumerate() {
+                for (ci, c) in s.columns.iter_mut().enumerate() {
+                    if let Some(vals) = found.get(&(wb.name.clone(), si, ci)) {
+                        c.data = rebuild(&c.data, vals);
+                    }
+                }
+            }
+        }
+        for sub in &mut f.folders {
+            apply(sub, found, seen);
+        }
+    }
+    apply(&mut project.root, &found, &mut HashSet::new());
 }
 
 /// Evaluates every cell formula and cell link of the project in place, then lets plots of a
 /// text column read it the way Origin does ([`text_columns_in_plots`]).
 pub(crate) fn evaluate(project: &mut Project, warnings: &mut Vec<Warning>) {
-    books(&mut project.root, warnings);
+    evaluate_with(project, &HashMap::new(), warnings);
+}
+
+/// [`evaluate`] with the user parameter rows of the columns (`B[D2]`), as `.opju` stores them.
+pub(crate) fn evaluate_with(project: &mut Project, params: &Params, warnings: &mut Vec<Warning>) {
+    other_book_links(project);
+    books(&mut project.root, params, warnings);
     text_columns_in_plots(project, warnings);
 }
 
@@ -785,6 +1115,183 @@ mod tests {
         assert!(matches!(&b.sheets[0].columns[1].data, ColumnData::Text(v) if v[0] == "=A1*2"));
         assert_eq!(w.len(), 1);
         assert!(w[0].message.starts_with("7 cell formula"), "{w:?}");
+    }
+
+    /// The forms of `22828403__Solubility Data.opju`: a cell of another sheet by name or by a
+    /// computed row, and a user parameter row (`B[D2]`, `col(B)[D1]`) whose text is a number or
+    /// a formula of the column's sheet, read back as a number.
+    #[test]
+    fn other_sheets_and_parameter_rows() {
+        let mut p = Project::default();
+        let sheet = |name: &str, cols| Worksheet {
+            name: name.into(),
+            columns: cols,
+        };
+        p.root.windows.push(Window::Workbook(Workbook {
+            name: "Book1".into(),
+            label: String::new(),
+            sheets: vec![
+                sheet(
+                    "Spectra",
+                    vec![
+                        col("B", ColumnData::Numeric(vec![0.5, 0.25, 0.75, 0.125])),
+                        col("A", ColumnData::Numeric(vec![10.0, 20.0, 30.0, 40.0])),
+                    ],
+                ),
+                sheet(
+                    "Calibration",
+                    vec![
+                        col("B", ColumnData::Numeric(vec![1.0])),
+                        col(
+                            "C",
+                            text(&[
+                                "=numberValue(Spectra!B[D2]$)",
+                                "=numberValue(Spectra!B[D1]$)",
+                                "=Spectra!A[D2]",
+                            ]),
+                        ),
+                        col("D", ColumnData::Numeric(vec![3.0, 2.0])),
+                    ],
+                ),
+                sheet(
+                    "Output",
+                    vec![col(
+                        "E",
+                        text(&[
+                            "=Calibration!D1*2",
+                            "=\"Calibration\"!col(B)[D1]",
+                            "=Calibration!D[5]",
+                            "=Calibration!D[D9]",
+                            "=Calibration!C[1]+1",
+                        ]),
+                    )],
+                ),
+            ],
+        }));
+        let r = |sheet: &str, c: &str| ("Book1".to_string(), sheet.to_string(), c.to_string());
+        let mut params = Params::new();
+        params.insert(
+            r("Spectra", "B"),
+            vec!["PBI-G M1".into(), "=max(B2:B4)".into()],
+        );
+        // `Book1BAAHN_D`: the row of the maximum of B, read in A
+        params.insert(
+            r("Spectra", "A"),
+            vec![String::new(), "=A[list(max(B2:B4),B)]".into()],
+        );
+        params.insert(r("Calibration", "B"), vec!["506.43".into()]);
+        let mut w = Vec::new();
+        evaluate_with(&mut p, &params, &mut w);
+        let Window::Workbook(b) = &p.root.windows[0] else {
+            unreachable!()
+        };
+        // D2 is the maximum of rows 2 to 4; D1 is a text that is not a number
+        assert!(
+            matches!(&b.sheets[1].columns[1].data, ColumnData::Mixed(v) if v[0] == Cell::Number(0.75) && v[2] == Cell::Number(30.0)),
+            "{:?}",
+            b.sheets[1].columns[1].data
+        );
+        // a row or a parameter past the data is the missing value
+        assert_eq!(
+            b.sheets[2].columns[0].data,
+            ColumnData::Numeric(vec![6.0, 506.43, MISSING, MISSING, 1.75])
+        );
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].message.contains("a text operand"), "{w:?}");
+    }
+
+    /// A parameter row that names itself ends at the nesting limit, not in a loop.
+    #[test]
+    fn parameter_rows_that_name_themselves_are_bounded() {
+        let mut p = Project::default();
+        p.root.windows.push(Window::Workbook(Workbook {
+            name: "B".into(),
+            label: String::new(),
+            sheets: vec![Worksheet {
+                name: "S".into(),
+                columns: vec![col("A", text(&["=S!A[D1]"]))],
+            }],
+        }));
+        let mut params = Params::new();
+        params.insert(
+            ("B".into(), "S".into(), "A".into()),
+            vec!["=S!A[D1]+1".into()],
+        );
+        let mut w = Vec::new();
+        evaluate_with(&mut p, &params, &mut w);
+        assert!(w[0].message.contains("nests too deep"), "{w:?}");
+    }
+
+    #[test]
+    fn computed_rows_are_bounded() {
+        let (b, w) = run(vec![Worksheet {
+            name: "S".into(),
+            columns: vec![
+                col("A", ColumnData::Numeric(vec![1.0])),
+                col(
+                    "B",
+                    text(&[
+                        "=S!A[1e300]",
+                        "=S!A[-1]",
+                        "=S!A[A1",
+                        "=\"S!A1",
+                        "=Nope!A1",
+                        "=S!col(A[1]",
+                    ]),
+                ),
+            ],
+        }]);
+        assert!(matches!(&b.sheets[0].columns[1].data, ColumnData::Text(_)));
+        let left: usize = w
+            .iter()
+            .filter_map(|w| w.message.split(' ').next()?.parse::<usize>().ok())
+            .sum();
+        assert_eq!(left, 6, "{w:?}");
+    }
+
+    #[test]
+    fn links_to_other_books() {
+        let mut p = Project::default();
+        let sheet = |cols| Worksheet {
+            name: "Sheet1".into(),
+            columns: cols,
+        };
+        p.root.windows.push(Window::Workbook(Workbook {
+            name: "Errors".into(),
+            label: String::new(),
+            sheets: vec![sheet(vec![col(
+                "B",
+                text(&[
+                    "cell://[Env1]Sheet1!Y[2]",
+                    "cell://[Env1]Sheet1!Z[1]",
+                    "cell://[Nope]Sheet1!Y[1]",
+                ]),
+            )])],
+        }));
+        p.root.folders.push(Folder {
+            windows: vec![Window::Workbook(Workbook {
+                name: "Env1".into(),
+                label: String::new(),
+                sheets: vec![sheet(vec![
+                    col("Y", ColumnData::Numeric(vec![1.0, 2.5])),
+                    col("Z", text(&["=Y1"])),
+                ])],
+            })],
+            ..Folder::default()
+        });
+        let mut w = Vec::new();
+        evaluate(&mut p, &mut w);
+        let Window::Workbook(b) = &p.root.windows[0] else {
+            unreachable!()
+        };
+        let d = &b.sheets[0].columns[0].data;
+        // a link to a formula cell or to a missing book is reported, not guessed
+        assert!(
+            matches!(d, ColumnData::Mixed(v) if v[0] == Cell::Number(2.5)),
+            "{d:?}"
+        );
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].message.starts_with("2 cell formula"), "{w:?}");
     }
 
     #[test]

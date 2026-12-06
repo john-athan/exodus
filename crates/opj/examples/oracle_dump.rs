@@ -285,6 +285,7 @@ fn walk(f: &Folder, path: &str, full: bool, titles: &NearTitles) {
                             Area => 204,
                             Box => 206,
                             StackedColumn => 213,
+                            StackedArea => 214,
                             Bar => 215,
                             ColorMap => 226,
                         };
