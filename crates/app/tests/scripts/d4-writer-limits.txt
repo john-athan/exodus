@@ -1,0 +1,19 @@
+# file: corpus:10568822__NTR_OD_ratio_x_rnratio_y_smd_2023-09-27.opj
+# D4: what the .opj writer refuses is refused while typing, in its words.
+click tree:Table2
+click head:1
+click colfield:long
+type Long 長
+key return
+expect long name Long 長 has characters the file's code page cannot hold
+expect cell_edit: Long 長
+key esc
+click colfield:units
+type µm
+key return
+expect undo: Some(B units)
+click cell:0,1
+type 長
+key return
+key return
+expect has characters the file's code page cannot hold

@@ -776,6 +776,9 @@ impl Viewer {
             return;
         }
         let ch = self.chrome();
+        // The axis panel as the person saw it when the button went down: applying an open
+        // field below can take its refusal note away and move every field under it up.
+        let seen = self.refusal.clone();
         if self.context_menu.is_some() {
             self.press_menu(pos);
             return;
@@ -844,7 +847,13 @@ impl Viewer {
             && layout::contains(ins, pos)
         {
             if !self.press_fit_card(ins, pos) && !self.press_sheet_inspector(ins, pos) {
+                // Hit-test against what was drawn; what the commit decided about the note
+                // holds again unless the press itself changed it.
+                let now = std::mem::replace(&mut self.refusal, seen.clone());
                 self.press_inspector(ins, pos);
+                if self.refusal == seen {
+                    self.refusal = now;
+                }
             }
             return;
         }
@@ -1101,6 +1110,11 @@ impl Viewer {
                 let Some((pane, edge, _)) = self.drop_target(src, pos) else {
                     return;
                 };
+                let area = self.chrome().center;
+                if let Some(why) = self.ws.split_refusal(area, pane, edge) {
+                    self.sheet_warning = Some(why);
+                    return;
+                }
                 match src {
                     DragSrc::Tab { pane: from, idx } => {
                         self.ws.move_tab(from, idx, pane, edge);
@@ -1299,7 +1313,12 @@ impl Viewer {
                     } else {
                         Edge::Right
                     };
-                    self.ws.split(f, edge, t);
+                    match self.ws.split_refusal(center, f, edge) {
+                        Some(why) => self.sheet_warning = Some(why),
+                        None => {
+                            self.ws.split(f, edge, t);
+                        }
+                    }
                 }
             }
             KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if mods.cmd && mods.alt => {

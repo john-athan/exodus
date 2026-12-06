@@ -13,7 +13,7 @@ use crate::numfmt;
 use crate::paint::{Painter, inset, mono, sans};
 use crate::rows::Kind;
 use crate::selection::Selection;
-use crate::sheetedit::{self, Op, SheetChange, Verdict};
+use crate::sheetedit::{self, Op, SheetChange, Value, Verdict};
 use crate::stats::{self, Stats};
 use crate::table;
 use crate::textedit::{self, Outcome, TextEdit};
@@ -480,7 +480,7 @@ impl Viewer {
                         shape: Shape::Columns,
                     };
                 }
-                None if pos.x < g.body.x + layout::GRID_NUM => {
+                None if pos.x < g.body.x + g.num_w => {
                     // The corner: every cell.
                     let ext = self.extent(key.book, sheet);
                     if ext.cols > 0 && ext.rows > 0 {
@@ -930,10 +930,15 @@ impl Viewer {
                 .as_ref()
                 .and_then(|c| c.refusal.clone())
                 .unwrap_or_default();
-            let why = why.split(". Return again").next().unwrap_or("").to_string();
-            self.sheet_warning = Some(format!(
-                "{what} not changed: {why}. Type it again and press Return twice to store it as text."
-            ));
+            // Only text awaiting a second Return can be stored by typing it again.
+            let hint = if self.cell_edit.as_ref().is_some_and(|c| c.confirm.is_some()) {
+                " Type it again and press Return twice to store it as text."
+            } else {
+                ""
+            };
+            let why = why.split(". Return again").next().unwrap_or("");
+            let why = why.trim_end_matches(". Esc cancels.").trim_end_matches('.');
+            self.sheet_warning = Some(format!("{what} not changed: {why}.{hint}"));
             self.cell_edit = None;
         }
     }
@@ -962,6 +967,23 @@ impl Viewer {
                     MetaField::LongName => m.long_name = t,
                     MetaField::Units => m.units = t,
                     MetaField::Comments => m.comments = t,
+                }
+                // What the file could not hold stays in the field with the writer's reason.
+                if t_changed(&e)
+                    && let Some(why) = ordinate_opj::write::label_refusal(
+                        &m.long_name,
+                        &m.units,
+                        &m.comments,
+                        self.opju(),
+                    )
+                {
+                    // The column panel has no note under its fields: the status bar says it.
+                    let why = format!("Not stored, the file cannot hold it: {why}");
+                    if let Some(ce) = self.cell_edit.as_mut() {
+                        ce.refusal = Some(why.clone());
+                    }
+                    self.sheet_warning = Some(why);
+                    return false;
                 }
                 let label = format!("{} {}", c.name, field.label().to_lowercase());
                 let ops = sheetedit::set_meta(ws, col, m);
@@ -1006,6 +1028,18 @@ impl Viewer {
                 }
             }
         };
+        if let Value::Text(t) = &value
+            && let Some(why) = ordinate_opj::write::cell_text_refusal(t, self.opju())
+        {
+            if let Some(ce) = self.cell_edit.as_mut() {
+                ce.confirm = None;
+                ce.refusal = Some(format!("Not stored, the file cannot hold it: {why}"));
+            }
+            return false;
+        }
+        let Some(ws) = self.worksheet(e.book_row, e.sheet) else {
+            return true;
+        };
         let name = sheetedit::cell_name(ws, p.row, p.col);
         if sheetedit::holds(ws, p.col, p.row, &value) {
             self.cell_edit = None;
@@ -1033,6 +1067,12 @@ impl Viewer {
         }
     }
 
+    /// Whether the window's file is `.opju`, whose texts are UTF-8; an `.opj` holds them in its
+    /// code page ([`ordinate_opj::write::cell_text_refusal`]).
+    pub fn opju(&self) -> bool {
+        self.file.to_ascii_lowercase().ends_with(".opju")
+    }
+
     fn move_after(&mut self, b: usize, s: usize, p: Pos, mv: Option<Move>) {
         let Some(m) = mv else { return };
         let ext = self.extent(b, s);
@@ -1048,6 +1088,17 @@ impl Viewer {
     pub fn run_sheet(&mut self, book_row: usize, sheet: usize, ops: Vec<Op>, label: &str) -> bool {
         if ops.is_empty() {
             return false;
+        }
+        // What the file cannot hold is refused here, before anything changes, in the writer's
+        // words: a sheet already past the limit may still shrink.
+        if let Some(ws) = self.worksheet(book_row, sheet) {
+            let (now, after) = (sheetedit::rows(ws), sheetedit::rows_after(ws, &ops));
+            if after > now
+                && let Some(why) = sheetedit::rows_refusal(after)
+            {
+                self.sheet_warning = Some(format!("{label}: not done, {why}"));
+                return false;
+            }
         }
         let (book, sheet_name) = (self.book_name(book_row), self.sheet_name(book_row, sheet));
         let note = self.data_note(book_row, sheet, &ops);
@@ -1295,8 +1346,8 @@ impl Viewer {
                 Some("Nothing pasted: select one cell or one block of rows to paste into".into());
             return false;
         }
-        let block = sheetedit::parse_tsv(text);
-        let (h, w) = (block.len(), block.first().map_or(0, Vec::len));
+        let block = sheetedit::Tsv::parse(text);
+        let (h, w) = (block.height(), block.width());
         if h == 0 || w == 0 {
             self.sheet_warning = Some("Nothing pasted: the pasteboard holds no cells".into());
             return false;
@@ -1320,10 +1371,18 @@ impl Viewer {
             }
         };
         let taken = self.taken_names(t.book_row, t.sheet);
+        let opju = self.opju();
         let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
             return false;
         };
-        let ops = match sheetedit::paste(ws, target.rows.start, target.cols.start, &block, &taken) {
+        let ops = match sheetedit::paste(
+            ws,
+            target.rows.start,
+            target.cols.start,
+            &block,
+            &taken,
+            opju,
+        ) {
             Ok(ops) => ops,
             Err(e) => {
                 self.sheet_warning = Some(e);
@@ -2052,6 +2111,11 @@ impl Viewer {
             cell_text: sheetedit::edit_text(ws, cursor.col, cursor.row),
         })
     }
+}
+
+/// Whether a column field holds other text than it started with.
+fn t_changed(e: &CellEdit) -> bool {
+    e.edit.text != e.edit.original
 }
 
 #[cfg(test)]

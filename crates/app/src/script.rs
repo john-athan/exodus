@@ -1,0 +1,1394 @@
+//! Scripted interaction for checking by eye and for regression tests:
+//! `ordinate --script <file.opj|synth:RxC> <script.txt> <outdir>`.
+//!
+//! An offscreen window replays a small text script through the same event handler the real
+//! window uses and renders PNGs at `shot` lines. Nothing here touches the screen, the
+//! pasteboard or another application. Every line is timed into `<outdir>/log.txt`; a handler
+//! or frame over 16 ms is marked `SLOW`.
+//!
+//! The file may be `synth:ROWSxCOLS` for a generated sheet of that size.
+//!
+//! Lines (one command each, `#` starts a comment, tokens may be "quoted"):
+//!
+//! | Command | Does |
+//! |---|---|
+//! | `size W H` | resizes the window |
+//! | `theme dark\|light` | the system appearance |
+//! | `motion on\|off` | animations (off: targets at once); with on, `wait MS` moves the clock |
+//! | `click T [mods]`, `dclick T`, `rclick T`, `hover T` | a click, double click, right click, move |
+//! | `down T [mods]`, `move T`, `up T` | the parts of a drag |
+//! | `drag T T [mods]`, `dragheld T T [mods]` | a drag in eight steps, released or still held |
+//! | `scroll DX DY T [mods] [lines]` | a trackpad (or wheel with `lines`) scroll |
+//! | `pinch D T` | a magnify gesture |
+//! | `key NAME [mods]` | a key: a letter, digit, return, tab, esc, up, down, left, right, delete, backspace, fdelete, home, end, pageup, pagedown, backslash, equal, minus |
+//! | `type TEXT`, `text TEXT` | key presses per character, or text committed by an input method |
+//! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot (Save and Save As are left out: they would write the file opened) |
+//! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
+//! | `shot NAME` | renders `<outdir>/NAME.png` |
+//! | `state`, `tree`, `cell R C`, `col BOOKROW SHEET COL [N]`, `menus` | writes what is in the window to the log |
+//! | `repeat N` ... `end` | the lines between, N times |
+//! | `paintbench N` | paints N frames and logs mean and max |
+//! | `save PATH` | writes the worksheet edits through `ordinate_opj::ProjectEdit` to PATH (never under `~/Downloads`, never the file opened), reads it back and compares |
+//! | `expect TEXT` | fails the line unless TEXT is in what was logged since the last `expect` or in the window's state now (quotes ignored) |
+//! | `expectnot TEXT` | fails the line if TEXT is in the window's state now |
+//!
+//! Targets `T`: `X Y` in points, or one token: `tree:NAME` (first tree row whose text starts
+//! with NAME), `treerow:K`, `cell:R,C`, `head:C`, `rownum:R` (focused grid), `frame:FX,FY`
+//! (fractions of the focused graph's first layer frame), `axis:x|y`, `tab:P,I`, `pane:P,FX,FY`,
+//! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
+//! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
+//! `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
+//! `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`.
+//! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
+
+use crate::view::Viewer;
+use ordinate_model::{Cell, ColumnData, ColumnRef, Project, Window};
+use ordinate_platform_mac::{Action, App, Event, Modifiers, MouseButton, Size, render_frame_png};
+use ordinate_scene::{Point, Rect};
+use std::fmt::Write as _;
+use std::path::Path;
+use std::time::Instant;
+
+const SLOW_MS: f64 = 16.0;
+
+struct Run {
+    v: Viewer,
+    dir: std::path::PathBuf,
+    log: String,
+    file: String,
+    clock_ms: f64,
+    /// Where the log stood at the last `expect`.
+    mark: usize,
+}
+
+fn mid(r: Rect) -> Point {
+    Point {
+        x: r.x + r.width / 2.0,
+        y: r.y + r.height / 2.0,
+    }
+}
+
+fn tokens(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
+fn unescape(s: &str) -> String {
+    s.replace("\\t", "\t")
+        .replace("\\n", "\n")
+        .replace("\\r", "\r")
+}
+
+fn mods_of(toks: &[String]) -> Modifiers {
+    let mut m = Modifiers::default();
+    for t in toks {
+        match t.as_str() {
+            "cmd" => m.cmd = true,
+            "shift" => m.shift = true,
+            "alt" | "opt" => m.alt = true,
+            "ctrl" => m.ctrl = true,
+            _ => {}
+        }
+    }
+    m
+}
+
+fn key_code(name: &str) -> Option<(u16, String)> {
+    let letters = [
+        ('a', 0),
+        ('s', 1),
+        ('d', 2),
+        ('f', 3),
+        ('h', 4),
+        ('g', 5),
+        ('z', 6),
+        ('x', 7),
+        ('c', 8),
+        ('v', 9),
+        ('b', 11),
+        ('q', 12),
+        ('w', 13),
+        ('e', 14),
+        ('r', 15),
+        ('y', 16),
+        ('t', 17),
+        ('1', 18),
+        ('2', 19),
+        ('3', 20),
+        ('4', 21),
+        ('6', 22),
+        ('5', 23),
+        ('9', 25),
+        ('7', 26),
+        ('8', 28),
+        ('0', 29),
+        ('o', 31),
+        ('u', 32),
+        ('i', 34),
+        ('p', 35),
+        ('l', 37),
+        ('j', 38),
+        ('k', 40),
+        ('n', 45),
+        ('m', 46),
+    ];
+    let named = match name {
+        "return" => Some((36, "\r")),
+        "enter" => Some((76, "\u{3}")),
+        "tab" => Some((48, "\t")),
+        "esc" => Some((53, "\u{1b}")),
+        "backspace" | "delete" => Some((51, "\u{7f}")),
+        "fdelete" => Some((117, "")),
+        "home" => Some((115, "")),
+        "end" => Some((119, "")),
+        "pageup" => Some((116, "")),
+        "pagedown" => Some((121, "")),
+        "left" => Some((123, "")),
+        "right" => Some((124, "")),
+        "down" => Some((125, "")),
+        "up" => Some((126, "")),
+        "backslash" => Some((42, "\\")),
+        "equal" => Some((24, "=")),
+        "minus" => Some((27, "-")),
+        "space" => Some((49, " ")),
+        _ => None,
+    };
+    if let Some((k, t)) = named {
+        return Some((k, t.to_string()));
+    }
+    let mut cs = name.chars();
+    let c = cs.next()?;
+    if cs.next().is_some() {
+        return None;
+    }
+    letters
+        .iter()
+        .find(|(l, _)| *l == c)
+        .map(|&(_, k)| (k, c.to_string()))
+}
+
+fn action_of(name: &str) -> Option<Action> {
+    Some(match name {
+        "Undo" => Action::Undo,
+        "Redo" => Action::Redo,
+        "Cut" => Action::Cut,
+        "Copy" => Action::Copy,
+        "Paste" => Action::Paste,
+        "SelectAll" => Action::SelectAll,
+        "ToggleInspector" => Action::ToggleInspector,
+        "FitPage" => Action::FitPage,
+        "ZoomIn" => Action::ZoomIn,
+        "ZoomOut" => Action::ZoomOut,
+        "CloseTab" => Action::CloseTab,
+        "Plot" => Action::Plot,
+        _ => return None,
+    })
+}
+
+fn pair(s: &str) -> Option<(f64, f64)> {
+    let (a, b) = s.split_once(',')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+fn synth(spec: &str) -> Option<Project> {
+    use ordinate_model::{Column, Designation, Folder, Workbook, Worksheet};
+    let (r, c) = spec.split_once('x')?;
+    let (rows, cols): (usize, usize) = (r.parse().ok()?, c.parse().ok()?);
+    let mut taken = std::collections::BTreeSet::new();
+    let columns = (0..cols)
+        .map(|c| {
+            let name = crate::sheetedit::next_name(&taken);
+            taken.insert(name.clone());
+            Column {
+                name,
+                designation: if c == 0 {
+                    Designation::X
+                } else {
+                    Designation::Y
+                },
+                data: ColumnData::Numeric(
+                    (0..rows)
+                        .map(|r| {
+                            let x = r as f64 * 1e-3;
+                            if c == 0 {
+                                x
+                            } else {
+                                (x * c as f64).sin() + 0.1 * c as f64
+                            }
+                        })
+                        .collect(),
+                ),
+                ..Column::default()
+            }
+        })
+        .collect();
+    Some(Project {
+        root: Folder {
+            windows: vec![Window::Workbook(Workbook {
+                name: "Synth".into(),
+                label: String::new(),
+                sheets: vec![Worksheet {
+                    name: "Sheet1".into(),
+                    columns,
+                }],
+            })],
+            ..Folder::default()
+        },
+        ..Project::default()
+    })
+}
+
+impl Run {
+    fn note(&mut self, s: &str) {
+        let _ = writeln!(self.log, "{s}");
+    }
+
+    fn handle(&mut self, e: Event) {
+        let t0 = Instant::now();
+        let what = format!("{e:?}");
+        self.v.handle(e);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if ms > SLOW_MS {
+            let short: String = what.chars().take(90).collect();
+            self.note(&format!("  SLOW handle {ms:.1} ms: {short}"));
+        }
+    }
+
+    fn focused(&mut self) -> Option<crate::view::PaneView> {
+        let views = self.v.pane_views();
+        views.into_iter().find(|p| p.focused)
+    }
+
+    fn focused_grid(&mut self) -> Option<(usize, usize)> {
+        let pv = self.focused()?;
+        let (key, sheet, _) = pv.grid?;
+        Some((key.book, sheet))
+    }
+
+    fn frame_point(&mut self, fx: f64, fy: f64) -> Option<Point> {
+        let pv = self.focused()?;
+        let t = pv.tab?;
+        let pl = self.v.placement(pv.id, t, pv.parts.body)?;
+        let Some(Window::Graph(g)) = self.v.window(t) else {
+            return None;
+        };
+        let f = g.layers.first()?.frame;
+        Some(pl.to_screen(Point {
+            x: f.x + f.width * fx,
+            y: f.y + f.height * fy,
+        }))
+    }
+
+    fn card(&self) -> Option<crate::layout::FitCard> {
+        let ins = self.v.chrome().inspector?;
+        self.v.fit_card_rects(ins).map(|(_, c)| c)
+    }
+
+    /// The screen point of a target, consuming one or two tokens.
+    fn target(&mut self, toks: &[String]) -> Result<(Point, usize), String> {
+        let first = toks.first().ok_or("missing target")?;
+        if let Ok(x) = first.parse::<f64>() {
+            let y: f64 = toks
+                .get(1)
+                .and_then(|s| s.parse().ok())
+                .ok_or("missing y")?;
+            return Ok((Point { x, y }, 2));
+        }
+        let (kind, arg) = first.split_once(':').unwrap_or((first.as_str(), ""));
+        let p = self.named(kind, arg);
+        p.map(|p| (p, 1))
+            .ok_or_else(|| format!("target {first} not found"))
+    }
+
+    fn named(&mut self, kind: &str, arg: &str) -> Option<Point> {
+        match kind {
+            "tree" | "treerow" => {
+                let row = if kind == "treerow" {
+                    arg.parse().ok()?
+                } else {
+                    let vis = self.v.visible_rows();
+                    *vis.iter()
+                        .find(|&&i| self.v.rows[i].text == arg)
+                        .or_else(|| vis.iter().find(|&&i| self.v.rows[i].text.starts_with(arg)))?
+                };
+                let vis = self.v.visible_rows();
+                let k = vis.iter().position(|&i| i == row)?;
+                let r = crate::layout::tree_row(self.v.chrome().tree, k, self.v.tree_scroll);
+                // Right of any disclosure triangle, which only folds a folder.
+                Some(Point {
+                    x: r.x + r.width * 0.6,
+                    y: r.y + r.height / 2.0,
+                })
+            }
+            "cell" => {
+                let (r, c) = pair(arg)?;
+                let (b, s) = self.focused_grid()?;
+                self.v
+                    .cell_box(
+                        b,
+                        s,
+                        crate::gridsel::Pos {
+                            row: r as usize,
+                            col: c as usize,
+                        },
+                    )
+                    .map(mid)
+            }
+            "head" => {
+                let col: usize = arg.parse().ok()?;
+                let (b, s) = self.focused_grid()?;
+                let (key, g, _) = self.v.grid_of(b, s)?;
+                let sx = self.v.scroll.get(&key).map_or(0.0, |s| s.0);
+                let c = g.cell_rect(0, col, sx, 0.0);
+                Some(Point {
+                    x: c.x + c.width / 2.0,
+                    y: g.head.y + g.head.height / 2.0,
+                })
+            }
+            "rownum" => {
+                let row: usize = arg.parse().ok()?;
+                let (b, s) = self.focused_grid()?;
+                let (key, g, _) = self.v.grid_of(b, s)?;
+                let sy = self.v.scroll.get(&key).map_or(0.0, |s| s.1);
+                let c = g.cell_rect(row, 0, 0.0, sy);
+                Some(Point {
+                    x: g.body.x + 20.0,
+                    y: c.y + c.height / 2.0,
+                })
+            }
+            "frame" => {
+                let (fx, fy) = pair(arg)?;
+                self.frame_point(fx, fy)
+            }
+            "axis" => {
+                let pv = self.focused()?;
+                let t = pv.tab?;
+                let pl = self.v.placement(pv.id, t, pv.parts.body)?;
+                let want = if arg == "y" {
+                    crate::figure::AxisKind::Y
+                } else {
+                    crate::figure::AxisKind::X
+                };
+                let ax = self
+                    .v
+                    .graphs
+                    .get(&t)?
+                    .geom
+                    .axes
+                    .iter()
+                    .find(|a| a.kind == want)?;
+                Some(pl.to_screen(Point {
+                    x: (ax.a.x + ax.b.x) / 2.0,
+                    y: (ax.a.y + ax.b.y) / 2.0,
+                }))
+            }
+            "tab" => {
+                let (p, i) = pair(arg)?;
+                let views = self.v.pane_views();
+                let r = views.get(p as usize)?.tabs.get(i as usize)?.1;
+                Some(Point {
+                    x: r.x + 20.0_f64.min(r.width / 2.0),
+                    y: r.y + r.height / 2.0,
+                })
+            }
+            "pane" => {
+                let mut it = arg.split(',');
+                let p: usize = it.next()?.parse().ok()?;
+                let fx: f64 = it.next()?.parse().ok()?;
+                let fy: f64 = it.next()?.parse().ok()?;
+                let views = self.v.pane_views();
+                let b = views.get(p)?.parts.body;
+                Some(Point {
+                    x: b.x + b.width * fx,
+                    y: b.y + b.height * fy,
+                })
+            }
+            "center" => {
+                let (fx, fy) = pair(arg)?;
+                let c = self.v.chrome().center;
+                Some(Point {
+                    x: c.x + c.width * fx,
+                    y: c.y + c.height * fy,
+                })
+            }
+            "menu" => {
+                let m = self.v.context_menu.clone()?;
+                let (_, boxes) = m.rects(self.v.size.width, self.v.size.height);
+                m.items
+                    .iter()
+                    .zip(boxes)
+                    .find_map(|(i, b)| (i.as_ref()?.0 == arg).then_some(b?))
+                    .map(mid)
+            }
+            "field" => {
+                use crate::edit::Field;
+                let f = match arg {
+                    "from" => Field::From,
+                    "to" => Field::To,
+                    "step" => Field::MajorStep,
+                    "minor" => Field::MinorTicks,
+                    _ => Field::Title,
+                };
+                let ins = self.v.chrome().inspector?;
+                let id = self.v.selected_axis()?;
+                Some(mid(self.v.axis_panel_rects(ins, id).field(f)))
+            }
+            "colfield" | "desig" | "setvalues" => {
+                let ins = self.v.chrome().inspector?;
+                let panel = crate::sheetview::column_panel(ins);
+                match kind {
+                    "colfield" => {
+                        let k = match arg {
+                            "long" => 0,
+                            "units" => 1,
+                            _ => 2,
+                        };
+                        Some(mid(panel.fields[k]))
+                    }
+                    "desig" => {
+                        let k: f64 = arg.parse().ok()?;
+                        let w = panel.designation.width / 7.0;
+                        Some(Point {
+                            x: panel.designation.x + w * (k + 0.5),
+                            y: panel.designation.y + panel.designation.height / 2.0,
+                        })
+                    }
+                    _ => Some(mid(panel.set_values)),
+                }
+            }
+            "form" => {
+                let ins = self.v.chrome().inspector?;
+                let f = self.v.form_rects(ins)?;
+                Some(mid(match arg {
+                    "formula" => f.formula,
+                    "from" => f.from,
+                    "to" => f.to,
+                    "apply" => f.apply,
+                    _ => f.cancel,
+                }))
+            }
+            "chip" => {
+                let k: usize = arg.parse().ok()?;
+                self.card().and_then(|c| c.chips.get(k).copied()).map(mid)
+            }
+            "fitbtn" => {
+                let k: usize = arg.parse().ok()?;
+                self.card().and_then(|c| c.buttons.get(k).copied()).map(mid)
+            }
+            "param" | "lock" => {
+                let k: usize = arg.parse().ok()?;
+                let c = self.card()?;
+                let row = c.params.get(k)?;
+                Some(mid(if kind == "param" { row.value } else { row.lock }))
+            }
+            "fitrange" => self.card().map(|c| mid(c.range)),
+            "fitformula" => self.card().and_then(|c| c.formula).map(mid),
+            "weights" => {
+                let k: f64 = arg.parse().ok()?;
+                let w = self.card()?.weights;
+                Some(Point {
+                    x: w.x + w.width * (k + 0.5) / 2.0,
+                    y: w.y + w.height / 2.0,
+                })
+            }
+            "legend" => {
+                let k: usize = arg.parse().ok()?;
+                let pv = self.focused()?;
+                let t = pv.tab?;
+                let pl = self.v.placement(pv.id, t, pv.parts.body)?;
+                let (_, _, r) = self
+                    .v
+                    .graphs
+                    .get(&t)?
+                    .geom
+                    .legend
+                    .iter()
+                    .find(|(_, p, _)| *p == k)
+                    .copied()?;
+                Some(pl.to_screen(mid(r)))
+            }
+            "pt" => {
+                let f: f64 = arg.parse().ok()?;
+                let pv = self.focused()?;
+                let t = pv.tab?;
+                let pl = self.v.placement(pv.id, t, pv.parts.body)?;
+                let pts: Vec<_> = self
+                    .v
+                    .graphs
+                    .get(&t)?
+                    .geom
+                    .points
+                    .iter()
+                    .filter(|p| p.layer == 0 && p.plot == 0)
+                    .copied()
+                    .collect();
+                if pts.is_empty() {
+                    return None;
+                }
+                let k = ((pts.len() as f64 * f) as usize).min(pts.len() - 1);
+                Some(pl.to_screen(pts[k].at))
+            }
+            "badge" => {
+                let p: usize = arg.parse().ok()?;
+                let views = self.v.pane_views();
+                views.get(p)?.badge.map(mid)
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse(&mut self, pos: Point, mods: Modifiers, clicks: u32, right: bool) {
+        let button = if right {
+            MouseButton::Right
+        } else {
+            MouseButton::Left
+        };
+        self.handle(Event::MouseDown {
+            pos,
+            button,
+            mods,
+            clicks,
+        });
+        self.handle(Event::MouseUp { pos, button, mods });
+    }
+
+    fn drag(&mut self, from: Point, to: Point, mods: Modifiers, release: bool) {
+        self.handle(Event::MouseDown {
+            pos: from,
+            button: MouseButton::Left,
+            mods,
+            clicks: 1,
+        });
+        for i in 1..=8 {
+            let t = f64::from(i) / 8.0;
+            self.handle(Event::MouseDrag {
+                pos: Point {
+                    x: from.x + (to.x - from.x) * t,
+                    y: from.y + (to.y - from.y) * t,
+                },
+                button: MouseButton::Left,
+                mods,
+            });
+        }
+        if release {
+            self.handle(Event::MouseUp {
+                pos: to,
+                button: MouseButton::Left,
+                mods,
+            });
+        }
+    }
+
+    fn shot(&mut self, name: &str) -> Result<(), String> {
+        let t0 = Instant::now();
+        let frame = self.v.paint();
+        let build = t0.elapsed().as_secs_f64() * 1e3;
+        let t1 = Instant::now();
+        let png = render_frame_png(&frame, 2.0).map_err(|e| format!("{name}: {e}"))?;
+        let draw = t1.elapsed().as_secs_f64() * 1e3;
+        let path = self.dir.join(format!("{name}.png"));
+        std::fs::write(&path, png).map_err(|e| format!("{}: {e}", path.display()))?;
+        let slow = if build > SLOW_MS { " SLOW" } else { "" };
+        self.note(&format!(
+            "  shot {name}: frame built {build:.1} ms, drawn {draw:.1} ms{slow}"
+        ));
+        Ok(())
+    }
+
+    fn state(&mut self) {
+        let s = self.state_text();
+        self.log.push_str(&s);
+    }
+
+    fn state_text(&mut self) -> String {
+        let sel = format!("{:?}", self.v.sel);
+        let sel: String = sel.chars().take(300).collect();
+        let mut s = format!("  sel: {sel}\n");
+        let _ = writeln!(
+            s,
+            "  undo: {:?} redo: {:?}",
+            self.v.history.undo_label(),
+            self.v.history.redo_label()
+        );
+        for (what, x) in [
+            ("flash", &self.v.flash),
+            ("sheet_warning", &self.v.sheet_warning),
+            ("status_note", &self.v.status_note),
+            ("fit_refusal", &self.v.fit_refusal),
+        ] {
+            if let Some(x) = x {
+                let _ = writeln!(s, "  {what}: {x}");
+            }
+        }
+        if let Some(r) = &self.v.refusal {
+            let _ = writeln!(s, "  refusal: {}", r.text);
+        }
+        if let Some(m) = &self.v.context_menu {
+            let items: Vec<String> = m
+                .items
+                .iter()
+                .flatten()
+                .map(|(t, _, on)| format!("{t}{}", if *on { "" } else { " (off)" }))
+                .collect();
+            let _ = writeln!(s, "  context menu: {}", items.join(" | "));
+        }
+        if let Some(c) = &self.v.cell_edit {
+            let _ = writeln!(s, "  cell_edit: {:?}", c.edit.text);
+            if let Some(r) = &c.refusal {
+                let _ = writeln!(s, "  cell_edit refusal: {r}");
+            }
+        }
+        let views = self.v.pane_views();
+        for (k, p) in views.iter().enumerate() {
+            let tabs: Vec<String> = p
+                .tabs
+                .iter()
+                .map(|(r, _)| self.v.rows[*r].text.clone())
+                .collect();
+            let _ = writeln!(
+                s,
+                "  pane {k}{} at {:.0},{:.0} {:.0}x{:.0}: {:?}",
+                if p.focused { " (focus)" } else { "" },
+                p.rect.x,
+                p.rect.y,
+                p.rect.width,
+                p.rect.height,
+                tabs
+            );
+        }
+        s
+    }
+
+    fn cell_text(&self, b: usize, sh: usize, r: usize, c: usize) -> String {
+        let Some(Window::Workbook(wb)) = self.v.window(b) else {
+            return "no workbook".into();
+        };
+        let Some(col) = wb.sheets.get(sh).and_then(|s| s.columns.get(c)) else {
+            return "no column".into();
+        };
+        let v = match &col.data {
+            ColumnData::Numeric(v) => v
+                .get(r)
+                .map(|x| format!("Number({x:e} bits {:016x})", x.to_bits())),
+            ColumnData::Text(v) => v.get(r).map(|t| format!("Text({t:?})")),
+            ColumnData::Mixed(v) => v.get(r).map(|x| match x {
+                Cell::Number(n) => format!("Mixed Number({n:e} bits {:016x})", n.to_bits()),
+                other => format!("Mixed {other:?}"),
+            }),
+        };
+        format!(
+            "{} [{:?}] row {r}: {}",
+            col.name,
+            col.designation,
+            v.unwrap_or_else(|| "past end".into())
+        )
+    }
+
+    fn line(&mut self, toks: &[String]) -> Result<(), String> {
+        let cmd = toks[0].as_str();
+        let rest = &toks[1..];
+        match cmd {
+            "size" | "resize" => {
+                let w: f64 = rest
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("size W H")?;
+                let h: f64 = rest.get(1).and_then(|s| s.parse().ok()).ok_or("size W H")?;
+                self.handle(Event::Resize(Size {
+                    width: w,
+                    height: h,
+                }));
+            }
+            "theme" => {
+                self.v.system_dark = rest.first().is_some_and(|s| s == "dark");
+            }
+            "motion" => {
+                let on = rest.first().is_some_and(|s| s == "on");
+                self.v.motion.off = !on;
+                self.v.motion.fixed = on.then_some(self.clock_ms / 1000.0);
+            }
+            "wait" => {
+                let ms: f64 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                self.clock_ms += ms;
+                let t = self.clock_ms / 1000.0;
+                if !self.v.motion.off {
+                    self.v.motion.fixed = Some(t);
+                    self.v.advance(t);
+                }
+            }
+            "click" | "dclick" | "rclick" => {
+                let (p, n) = self.target(rest)?;
+                let m = mods_of(&rest[n..]);
+                let clicks = if cmd == "dclick" { 2 } else { 1 };
+                if clicks == 2 {
+                    // A real double click sends a single click first.
+                    self.mouse(p, m, 1, false);
+                }
+                self.mouse(p, m, clicks, cmd == "rclick");
+            }
+            "down" => {
+                let (p, n) = self.target(rest)?;
+                let m = mods_of(&rest[n..]);
+                self.handle(Event::MouseDown {
+                    pos: p,
+                    button: MouseButton::Left,
+                    mods: m,
+                    clicks: 1,
+                });
+            }
+            "move" => {
+                let (p, n) = self.target(rest)?;
+                let m = mods_of(&rest[n..]);
+                self.handle(Event::MouseDrag {
+                    pos: p,
+                    button: MouseButton::Left,
+                    mods: m,
+                });
+            }
+            "up" => {
+                let (p, n) = self.target(rest)?;
+                let m = mods_of(&rest[n..]);
+                self.handle(Event::MouseUp {
+                    pos: p,
+                    button: MouseButton::Left,
+                    mods: m,
+                });
+            }
+            "hover" => {
+                let (p, _) = self.target(rest)?;
+                self.v.paint();
+                self.handle(Event::MouseMove {
+                    pos: p,
+                    mods: Modifiers::default(),
+                });
+            }
+            "drag" | "dragheld" => {
+                let (a, n) = self.target(rest)?;
+                let (b, k) = self.target(&rest[n..])?;
+                let m = mods_of(&rest[n + k..]);
+                self.drag(a, b, m, cmd == "drag");
+            }
+            "scroll" => {
+                let dx: f64 = rest
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("scroll DX DY T")?;
+                let dy: f64 = rest
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("scroll DX DY T")?;
+                let (p, n) = self.target(&rest[2..])?;
+                let tail = &rest[2 + n..];
+                let m = mods_of(tail);
+                self.handle(Event::Scroll {
+                    pos: p,
+                    dx,
+                    dy,
+                    precise: !tail.iter().any(|s| s == "lines"),
+                    mods: m,
+                });
+            }
+            "pinch" => {
+                let d: f64 = rest
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("pinch D T")?;
+                let (p, _) = self.target(&rest[1..])?;
+                self.handle(Event::Magnify {
+                    pos: p,
+                    delta: d,
+                    mods: Modifiers::default(),
+                });
+            }
+            "key" => {
+                let name = rest.first().ok_or("key NAME")?;
+                let (k, text) = key_code(name).ok_or_else(|| format!("unknown key {name}"))?;
+                let m = mods_of(&rest[1..]);
+                let text = if m.cmd { String::new() } else { text };
+                let text = if m.shift { text.to_uppercase() } else { text };
+                self.handle(Event::KeyDown {
+                    text,
+                    key: k,
+                    mods: m,
+                    repeat: false,
+                });
+            }
+            "type" => {
+                let s = unescape(&rest.join(" "));
+                for c in s.chars() {
+                    let k = key_code(&c.to_ascii_lowercase().to_string()).map_or(18, |x| x.0);
+                    self.handle(Event::KeyDown {
+                        text: c.to_string(),
+                        key: k,
+                        mods: Modifiers::default(),
+                        repeat: false,
+                    });
+                }
+            }
+            "text" => {
+                let s = unescape(&rest.join(" "));
+                self.handle(Event::Text(s));
+            }
+            "menu" => {
+                let name = rest.first().ok_or("menu ACTION")?;
+                let a = action_of(name).ok_or_else(|| format!("unknown action {name}"))?;
+                let st = self.v.menu_state(a);
+                let t0 = Instant::now();
+                let done = self.v.perform(a, None);
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let copied = done.copied.as_ref().map(|c| {
+                    format!(
+                        " copied {} bytes: {:?}",
+                        c.len(),
+                        c.chars().take(120).collect::<String>()
+                    )
+                });
+                self.note(&format!(
+                    "  menu {name} ({st:?}) took {ms:.1} ms{}",
+                    copied.unwrap_or_default()
+                ));
+            }
+            "paste" | "pastefile" | "pastegen" => {
+                let text = match cmd {
+                    "paste" => unescape(&rest.join(" ")),
+                    "pastefile" => std::fs::read_to_string(rest.first().ok_or("pastefile PATH")?)
+                        .map_err(|e| e.to_string())?,
+                    _ => {
+                        let r: usize = rest
+                            .first()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or("pastegen R C")?;
+                        let c: usize = rest
+                            .get(1)
+                            .and_then(|s| s.parse().ok())
+                            .ok_or("pastegen R C")?;
+                        let mut s = String::with_capacity(r * c * 8);
+                        for i in 0..r {
+                            for j in 0..c {
+                                if j > 0 {
+                                    s.push('\t');
+                                }
+                                let _ = write!(s, "{}", (i * c + j) as f64 * 0.5);
+                            }
+                            s.push('\n');
+                        }
+                        s
+                    }
+                };
+                let st = self.v.menu_state(Action::Paste);
+                let t0 = Instant::now();
+                self.v.perform(Action::Paste, Some(&text));
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                self.note(&format!(
+                    "  paste {} bytes ({st:?}) took {ms:.1} ms",
+                    text.len()
+                ));
+            }
+            "shot" => {
+                let name = rest.first().ok_or("shot NAME")?.clone();
+                self.shot(&name)?;
+            }
+            "state" => self.state(),
+            "expectnot" => {
+                let want = unescape(&rest.join(" "));
+                if self.state_text().replace('"', "").contains(&want) {
+                    return Err(format!("did not expect {want:?}"));
+                }
+            }
+            "expect" => {
+                let want = unescape(&rest.join(" "));
+                let now = self.state_text();
+                // Tokens lose their quotes, so the comparison ignores quotes on both sides.
+                let seen = format!("{}{now}", &self.log[self.mark..]).replace('"', "");
+                self.mark = self.log.len();
+                if !seen.contains(&want) {
+                    return Err(format!("expected {want:?}"));
+                }
+            }
+            "dupes" => {
+                let mut seen = std::collections::BTreeMap::<String, usize>::new();
+                for r in 0..self.v.rows.len() {
+                    if let Some(w) = self.v.window(r) {
+                        let n = match w {
+                            Window::Workbook(b) => b.name.clone(),
+                            Window::Matrix(m) => m.name.clone(),
+                            Window::Graph(g) => g.name.clone(),
+                            Window::Note(n) => n.name.clone(),
+                        };
+                        *seen.entry(n).or_default() += 1;
+                    }
+                }
+                let d: Vec<String> = seen
+                    .into_iter()
+                    .filter(|(_, k)| *k > 1)
+                    .map(|(n, k)| format!("{n} x{k}"))
+                    .collect();
+                self.note(&format!("  DUPES {}", d.join(", ")));
+            }
+            "tree" => {
+                let mut s = String::new();
+                for (i, r) in self.v.rows.iter().enumerate() {
+                    let _ = writeln!(s, "  {i}: {}{:?} {}", "  ".repeat(r.depth), r.kind, r.text);
+                }
+                self.log.push_str(&s);
+            }
+            "menus" => {
+                let s = ordinate_platform_mac::menu_outline("ordinate", Some(&mut self.v));
+                self.note(&s);
+            }
+            "cell" => {
+                let r: usize = rest
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("cell R C")?;
+                let c: usize = rest.get(1).and_then(|s| s.parse().ok()).ok_or("cell R C")?;
+                let (b, s) = match self.v.cells_sel() {
+                    Some((b, s, _)) => (b, s),
+                    None => self.focused_grid().ok_or("no grid in focus")?,
+                };
+                let t = self.cell_text(b, s, r, c);
+                self.note(&format!("  {t}"));
+            }
+            "col" => {
+                let b: usize = rest
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("col B S C [N]")?;
+                let s: usize = rest
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("col B S C [N]")?;
+                let c: usize = rest
+                    .get(2)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("col B S C [N]")?;
+                let n: usize = rest.get(3).and_then(|s| s.parse().ok()).unwrap_or(5);
+                for r in 0..n {
+                    let t = self.cell_text(b, s, r, c);
+                    self.note(&format!("  {t}"));
+                }
+            }
+            "paintbench" => {
+                let n: usize = rest.first().and_then(|s| s.parse().ok()).unwrap_or(10);
+                let mut times = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let t0 = Instant::now();
+                    self.v.paint();
+                    times.push(t0.elapsed().as_secs_f64() * 1e3);
+                }
+                let mean = times.iter().sum::<f64>() / n.max(1) as f64;
+                let max = times.iter().copied().fold(0.0, f64::max);
+                self.note(&format!(
+                    "  paintbench {n}: mean {mean:.2} ms, max {max:.2} ms"
+                ));
+            }
+            "save" => {
+                let path = rest.first().ok_or("save PATH")?;
+                let r = self.save(path);
+                self.note(&format!(
+                    "  save: {}",
+                    r.unwrap_or_else(|e| format!("ERROR {e}"))
+                ));
+            }
+            _ => return Err(format!("unknown command {cmd}")),
+        }
+        Ok(())
+    }
+
+    /// Writes the worksheet edits of the window into a copy of the file at `path` through
+    /// `ProjectEdit`, then reads it back and compares every worksheet column with the window.
+    fn save(&mut self, path: &str) -> Result<String, String> {
+        let target = Path::new(path);
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let parent = parent
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", parent.display()))?;
+        if let Some(home) = std::env::var_os("HOME")
+            && parent.starts_with(Path::new(&home).join("Downloads"))
+        {
+            return Err("refusing to write under ~/Downloads".into());
+        }
+        if path.contains("/Downloads/") {
+            return Err("refusing to write under Downloads".into());
+        }
+        if Path::new(&self.file).canonicalize().ok()
+            == Some(parent.join(target.file_name().unwrap_or_default()))
+        {
+            return Err("refusing to write over the file opened".into());
+        }
+        let bytes = std::fs::read(&self.file).map_err(|e| e.to_string())?;
+        let mut edit = ordinate_opj::ProjectEdit::open(bytes).map_err(|e| e.to_string())?;
+        let before = edit.project().clone();
+        let mut log = Vec::new();
+        let mut refused = Vec::new();
+        let mut books = Vec::new();
+        collect_books(&self.v.project.root, &mut books);
+        let mut old_books = Vec::new();
+        collect_books(&before.root, &mut old_books);
+        // Books pair by position: names are not unique in every file.
+        for (wb, old) in books.iter().zip(&old_books) {
+            for (si, sh) in wb.sheets.iter().enumerate() {
+                let Some(osh) = old.sheets.get(si) else {
+                    continue;
+                };
+                for oc in &osh.columns {
+                    if !sh.columns.iter().any(|c| c.name == oc.name) {
+                        let r = ColumnRef {
+                            book: wb.name.clone(),
+                            sheet: sh.name.clone(),
+                            column: oc.name.clone(),
+                        };
+                        match edit.delete_column(&r) {
+                            Ok(()) => log.push(format!("deleted {}", oc.name)),
+                            Err(e) => refused.push(format!("delete {}: {e}", oc.name)),
+                        }
+                    }
+                }
+                for c in &sh.columns {
+                    let r = ColumnRef {
+                        book: wb.name.clone(),
+                        sheet: sh.name.clone(),
+                        column: c.name.clone(),
+                    };
+                    let Some(oc) = osh.columns.iter().find(|o| o.name == c.name) else {
+                        match edit.add_column(&wb.name, &sh.name, &c.name, c.designation, &c.data) {
+                            Ok(_) => log.push(format!("added {}", c.name)),
+                            Err(e) => refused.push(format!("add {}: {e}", c.name)),
+                        }
+                        continue;
+                    };
+                    if oc.data != c.data {
+                        match edit.set_values(&r, &c.data) {
+                            Ok(()) => log.push(format!("values {}", c.name)),
+                            Err(e) => refused.push(format!("values {}: {e}", c.name)),
+                        }
+                    }
+                    if oc.designation != c.designation {
+                        match edit.set_designation(&r, c.designation) {
+                            Ok(()) => log.push(format!("designation {}", c.name)),
+                            Err(e) => refused.push(format!("designation {}: {e}", c.name)),
+                        }
+                    }
+                    if (&oc.long_name, &oc.units, &oc.comments)
+                        != (&c.long_name, &c.units, &c.comments)
+                    {
+                        match edit.set_label(
+                            &r,
+                            Some(&c.long_name),
+                            Some(&c.units),
+                            Some(&c.comments),
+                        ) {
+                            Ok(()) => log.push(format!("label {}", c.name)),
+                            Err(e) => refused.push(format!("label {}: {e}", c.name)),
+                        }
+                    }
+                }
+            }
+        }
+        let t0 = Instant::now();
+        edit.save(Path::new(path))
+            .map_err(|e| format!("save refused: {e}"))?;
+        let save_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let back = std::fs::read(path).map_err(|e| e.to_string())?;
+        let dec = ordinate_opj::read_project(&back).map_err(|e| e.to_string())?;
+        let mut back_books = Vec::new();
+        collect_books(&dec.project.root, &mut back_books);
+        let mut diffs = Vec::new();
+        for (wb, bb) in books.iter().zip(&back_books) {
+            for (sh, bs) in wb.sheets.iter().zip(&bb.sheets) {
+                for c in &sh.columns {
+                    match bs.columns.iter().find(|x| x.name == c.name) {
+                        None => diffs.push(format!("{}!{} missing", wb.name, c.name)),
+                        Some(x) if !same_data(&x.data, &c.data) => {
+                            diffs.push(format!(
+                                "{}!{} data differs: {}",
+                                wb.name,
+                                c.name,
+                                first_diff(&c.data, &x.data)
+                            ));
+                        }
+                        Some(x) if x.designation != c.designation => {
+                            diffs.push(format!("{}!{} designation differs", wb.name, c.name));
+                        }
+                        Some(x) if x.long_name != c.long_name || x.units != c.units => {
+                            diffs.push(format!("{}!{} label differs", wb.name, c.name));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(format!(
+            "wrote {path} in {save_ms:.0} ms; applied [{}]; refused [{}]; read back differs [{}]",
+            log.join(", "),
+            refused.join(" | "),
+            diffs.join(", ")
+        ))
+    }
+}
+
+/// Bit-for-bit equality of column data (NaN and -0.0 included).
+fn same_data(a: &ColumnData, b: &ColumnData) -> bool {
+    match (a, b) {
+        (ColumnData::Numeric(x), ColumnData::Numeric(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())
+        }
+        _ => a == b,
+    }
+}
+
+/// Where two columns first differ, for the log.
+fn first_diff(a: &ColumnData, b: &ColumnData) -> String {
+    fn cells(d: &ColumnData) -> Vec<String> {
+        match d {
+            ColumnData::Numeric(v) => v.iter().map(|x| format!("N({x:e})")).collect(),
+            ColumnData::Text(v) => v.iter().map(|t| format!("T({t:?})")).collect(),
+            ColumnData::Mixed(v) => v.iter().map(|c| format!("M({c:?})")).collect(),
+        }
+    }
+    let (x, y) = (cells(a), cells(b));
+    let kind = |d: &ColumnData| match d {
+        ColumnData::Numeric(_) => "Numeric",
+        ColumnData::Text(_) => "Text",
+        ColumnData::Mixed(_) => "Mixed",
+    };
+    for i in 0..x.len().max(y.len()) {
+        if x.get(i) != y.get(i) {
+            return format!(
+                "window {} len {} vs file {} len {}; row {i}: {:?} vs {:?}",
+                kind(a),
+                x.len(),
+                kind(b),
+                y.len(),
+                x.get(i),
+                y.get(i)
+            );
+        }
+    }
+    format!("{} vs {} (same cells)", kind(a), kind(b))
+}
+
+fn collect_books<'a>(f: &'a ordinate_model::Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
+    for w in &f.windows {
+        if let Window::Workbook(b) = w {
+            out.push(b);
+        }
+    }
+    for s in &f.folders {
+        collect_books(s, out);
+    }
+}
+
+/// Runs `script` on `file` with output in `dir`; the number of lines that failed.
+fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
+    if let Ok(private) = std::env::var("ORDINATE_PRIVATE_OPJU")
+        && !private.is_empty()
+        && Path::new(file).file_name() == Path::new(&private).file_name()
+    {
+        return Err("refusing to open the private project".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
+    let t0 = Instant::now();
+    let mut v = match file.strip_prefix("synth:") {
+        Some(spec) => {
+            let p = synth(spec).ok_or("synth:ROWSxCOLS")?;
+            Viewer::from_project(p, "synth.opj")
+        }
+        None => Viewer::load(file)?,
+    };
+    let open_ms = t0.elapsed().as_secs_f64() * 1e3;
+    v.preview = true;
+    v.motion.off = true;
+    v.mode = crate::theme::Mode::System;
+    let mut run = Run {
+        v,
+        dir: dir.to_path_buf(),
+        log: String::new(),
+        file: file.to_string(),
+        clock_ms: 0.0,
+        mark: 0,
+    };
+    run.note(&format!(
+        "open {file}: {open_ms:.0} ms (read {:.0} ms)",
+        run.v.read_ms
+    ));
+    run.handle(Event::Resize(Size {
+        width: 1440.0,
+        height: 900.0,
+    }));
+    let t1 = Instant::now();
+    run.v.paint();
+    let first = t1.elapsed().as_secs_f64() * 1e3;
+    run.note(&format!("first frame built in {first:.1} ms"));
+    let lines: Vec<Vec<String>> = text
+        .lines()
+        .map(|l| l.split_once('#').map_or(l, |(a, _)| a))
+        .map(tokens)
+        .collect();
+    let mut errors = 0;
+    exec(&mut run, &lines, &mut errors);
+    let log_path = dir.join("log.txt");
+    std::fs::write(&log_path, &run.log).map_err(|e| e.to_string())?;
+    eprint!("{}", run.log);
+    if errors > 0 {
+        eprintln!("{errors} script lines failed");
+    }
+    Ok(errors)
+}
+
+fn exec(run: &mut Run, lines: &[Vec<String>], errors: &mut usize) {
+    let mut i = 0;
+    while i < lines.len() {
+        let toks = &lines[i];
+        i += 1;
+        if toks.is_empty() {
+            continue;
+        }
+        if toks[0] == "repeat" {
+            let n: usize = toks.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
+            let start = i;
+            let mut depth = 1;
+            while i < lines.len() {
+                match lines[i].first().map(String::as_str) {
+                    Some("repeat") => depth += 1,
+                    Some("end") => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let body = &lines[start..i.min(lines.len())];
+            i += 1;
+            let t0 = Instant::now();
+            for _ in 0..n {
+                exec(run, body, errors);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            run.note(&format!("repeat {n}: {ms:.1} ms total"));
+            continue;
+        }
+        let t0 = Instant::now();
+        let r = run.line(toks);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let shown = toks.join(" ");
+        let shown: String = shown.chars().take(100).collect();
+        match r {
+            Ok(()) => run.note(&format!("{shown}  [{ms:.1} ms]")),
+            Err(e) => {
+                *errors += 1;
+                run.note(&format!("{shown}  ERROR {e}"));
+            }
+        }
+    }
+}
+
+pub fn run(file: &str, script: &str, dir: &str) -> i32 {
+    match run_script(file, script, Path::new(dir)) {
+        Ok(0) => 0,
+        Ok(_) => 1,
+        Err(e) => {
+            eprintln!("ordinate: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// The project a regression script names on its first line: `# file: synth:RxC` or
+    /// `# file: corpus:NAME` (read only, from `ORDINATE_CORPUS` or `~/Downloads/opju-corpus`).
+    /// `None` when it is a corpus file that is not there.
+    fn source(script: &str) -> Option<String> {
+        let first = script.lines().next().unwrap_or("");
+        let spec = first
+            .strip_prefix("# file:")
+            .map(str::trim)
+            .expect("a regression script starts with `# file: ...`");
+        if spec.starts_with("synth:") {
+            return Some(spec.to_string());
+        }
+        let name = spec.strip_prefix("corpus:").expect("synth: or corpus:");
+        let dir = std::env::var_os("ORDINATE_CORPUS")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
+            })?;
+        let path = dir.join(name);
+        path.exists().then(|| path.to_string_lossy().into_owned())
+    }
+
+    /// Every script in `tests/scripts` replays without a failed line: each `expect` holds.
+    #[test]
+    fn regression_scripts_replay_as_expected() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scripts");
+        let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .expect("tests/scripts")
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+            .collect();
+        scripts.sort();
+        assert!(!scripts.is_empty());
+        let out = std::env::temp_dir().join(format!("ordinate-scripts-{}", std::process::id()));
+        let mut failed = Vec::new();
+        for path in &scripts {
+            let text = std::fs::read_to_string(path).unwrap();
+            let Some(file) = source(&text) else {
+                assert!(
+                    std::env::var_os("ORDINATE_REQUIRE_CORPUS").is_none(),
+                    "corpus file of {} absent",
+                    path.display()
+                );
+                eprintln!("corpus absent: skipping {}", path.display());
+                continue;
+            };
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            match run_script(&file, &path.to_string_lossy(), &out.join(&name)) {
+                Ok(0) => {}
+                Ok(n) => failed.push(format!(
+                    "{name}: {n} lines failed, see {}",
+                    out.join(&name).join("log.txt").display()
+                )),
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+        }
+        if failed.is_empty() {
+            let _ = std::fs::remove_dir_all(&out);
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+}

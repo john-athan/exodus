@@ -206,10 +206,9 @@ impl Status {
                 Termination::SingularJacobian => format!(
                     "Not determined after {iterations} iterations: a parameter has no effect or depends on others. Lock one or choose a simpler model."
                 ),
-                Termination::NonFiniteValues => {
-                    "The model gave NaN or infinity at these start values. Change a start value."
-                        .into()
-                }
+                Termination::NonFiniteValues => format!(
+                    "The model went to NaN or infinity after {iterations} iterations from these start values. Change a start value or fit a smaller range."
+                ),
                 Termination::Stalled => format!(
                     "Stalled after {iterations} iterations away from a minimum. Try other start values."
                 ),
@@ -482,6 +481,10 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
     let locked: Vec<bool> = (0..n)
         .map(|k| spec.locked.get(k).copied().unwrap_or(false))
         .collect();
+    let free = locked.iter().filter(|l| !**l).count();
+    if free > pts.x.len() {
+        return Err(underdetermined(free, pts.x.len()));
+    }
     if m.is_linear() && !locked.iter().any(|l| *l) {
         return run_linear(m, pts);
     }
@@ -491,6 +494,9 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
         (_, Ok(g)) => g.clone(),
         (_, Err(e)) => return Err(format!("No start values: {e}. Type them in")),
     };
+    if let Some(why) = non_finite_start(m, pts, &starts) {
+        return Err(why);
+    }
     let params: Vec<Param> = starts
         .iter()
         .zip(&locked)
@@ -523,6 +529,47 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
     o.x_extent = XExtent::of(&pts.x);
     o.poor = poor_reasons(m, &o);
     Ok(o)
+}
+
+/// More free parameters than points: no fit can tell them apart, so none is run.
+fn underdetermined(free: usize, points: usize) -> String {
+    format!(
+        "Cannot fit: {} cannot determine {free} free parameters. Lock {} of them, choose a simpler model or fit more points",
+        plural_points(points),
+        free - points
+    )
+}
+
+fn plural_points(n: usize) -> String {
+    if n == 1 {
+        "1 point".into()
+    } else {
+        format!("{n} points")
+    }
+}
+
+/// Why the model cannot start: it is NaN or infinite at a point at the start values. When it
+/// stays so at other parameter values too, the formula or the data is at fault (a division by
+/// zero, a log of a negative number), not the start values, and the reason says so.
+fn non_finite_start(m: &ModelKind, pts: &Points, starts: &[f64]) -> Option<String> {
+    let i = (0..pts.x.len()).find(|&i| !m.eval(pts.x[i], starts).is_finite())?;
+    let (x, row) = (pts.x[i], pts.rows.get(i).map_or(i + 1, |r| r + 1));
+    let shown = crate::table::number(x);
+    let others: [&dyn Fn(f64) -> f64; 3] =
+        [&|p| p * 0.5 + 0.37, &|p| p * 2.0 - 1.3, &|p| -p + 0.71];
+    let always = others.iter().all(|f| {
+        let q: Vec<f64> = starts.iter().map(|&p| f(p)).collect();
+        !m.eval(x, &q).is_finite()
+    });
+    Some(if always {
+        format!(
+            "Cannot fit: the formula is NaN or infinite at x = {shown} (row {row}) whatever the parameters, as from a division by zero or a log or root outside its range. Check the formula, or fit a range without that row"
+        )
+    } else {
+        format!(
+            "Cannot start: at these start values the model is NaN or infinite at x = {shown} (row {row}). Change a start value"
+        )
+    })
 }
 
 /// An error of `ordinate_fit` in plain words. A missing value reaching the fit is the one the
@@ -2138,6 +2185,53 @@ pub(crate) mod tests {
             Ok(o) => assert!(!o.status.usable(), "{:?}", o.status),
             Err(e) => assert!(!e.is_empty()),
         }
+    }
+
+    #[test]
+    fn a_division_by_zero_blames_the_formula_and_a_bad_start_the_start() {
+        let x = grid(20, 0.5, 2.0);
+        let y: Vec<f64> = x.iter().map(|&v| v + 1.0).collect();
+        let pts = Points {
+            rows: (0..x.len()).collect(),
+            x,
+            y,
+            sigma: None,
+        };
+        let e = run(
+            &Spec::new(custom("y = a*x + c*sin(x)/0"), Weights::None, None),
+            &pts,
+        )
+        .unwrap_err();
+        assert!(e.contains("formula") && e.contains("row 1"), "{e}");
+        assert!(!e.contains("start value"), "{e}");
+        let mut spec = Spec::new(custom("y = 1/(a - 5) + b*x"), Weights::None, None);
+        spec.starts = Some(vec![5.0, 1.0]);
+        let e = run(&spec, &pts).unwrap_err();
+        assert!(e.contains("Change a start value"), "{e}");
+    }
+
+    #[test]
+    fn more_free_parameters_than_points_are_refused_before_fitting() {
+        let x = grid(5, 0.5, 2.0);
+        let y: Vec<f64> = x.iter().map(|&v| v + 1.0).collect();
+        let pts = Points {
+            rows: (0..x.len()).collect(),
+            x,
+            y,
+            sigma: None,
+        };
+        let model = custom("y = a + b*x + c*x^2 + d*x^3 + e*x^4 + f*x^5 + g*x^6");
+        let e = run(&Spec::new(model.clone(), Weights::None, None), &pts).unwrap_err();
+        assert!(
+            e.contains("5 points cannot determine 7") && e.contains("Lock 2"),
+            "{e}"
+        );
+        // Locking two leaves five: determined.
+        let mut spec = Spec::new(model, Weights::None, None);
+        spec.locked = vec![false, false, false, false, false, true, true];
+        spec.starts = Some(vec![1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let r = run(&spec, &pts);
+        assert!(r.is_ok(), "{r:?}");
     }
 
     #[test]

@@ -1,0 +1,6 @@
+# file: synth:10x2
+# D4: a paste past the 2^22 rows the reader reads is refused and changes nothing.
+click cell:0,0
+pastegen 4194305 1
+expect Nothing pasted: 4194305 rows; the reader reads at most 4194304
+expect undo: None

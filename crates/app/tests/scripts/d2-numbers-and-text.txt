@@ -1,0 +1,22 @@
+# file: corpus:10715905__Fig2b.opju
+# D2, D5, V4: a number no double holds is refused, -0 keeps its sign, cell names keep the row apart.
+click tree:Book1
+click cell:2,1
+type peak
+key return
+key return
+expect Edit E.Y2[3] (E.Y2 now Text & Numeric)
+click cell:3,1
+type 1e309
+key return
+expect cell_edit refusal: 1e309 is beyond the largest number a cell holds
+key esc
+click cell:4,1
+type -0.0
+key return
+cell 4 1
+expect Mixed Number(-0e0 bits 8000000000000000)
+click cell:5,1
+type 1e-400
+key return
+expect cell_edit refusal: 1e-400 is below the smallest number

@@ -188,3 +188,10 @@ index, 9 new columns in old `.opj` sheets, 7 cell formulas, 6 sheets whose book 
 the file holds twice, 6 sheets the writer finds no columns for. On the 241 files of 2026-12-05,
 liborigin read all 81 saved `.opj` files, found the written long name in 81, and differs from our
 reader in exactly the columns it already differed in on the originals.
+
+## Refused before saving
+
+The rows limit, the code page and the label rules are also checked while the person types or
+pastes ([worksheet.md](worksheet.md)), through the writer's own `blob::MAX_ROWS`,
+`write::cell_text_refusal` and `write::label_refusal`, so the editor never holds what Save would
+refuse for those reasons.

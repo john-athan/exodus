@@ -1,0 +1,17 @@
+# file: corpus:10715905__Fig2b.opju
+# W2: a major step a log axis cannot draw is refused; W1: menu Undo leaves no stale status.
+click pane:1,0.5,0.5
+click axis:x
+click field:step
+key a cmd
+type 1e-300
+key return
+expect Major step 1e-300 on this log axis
+key esc
+click treerow:3
+click head:1
+rclick head:1
+click "menu:Delete Column"
+expect sheet_warning: Graph1 lost the data of B
+menu Undo
+expectnot sheet_warning

@@ -326,6 +326,7 @@ pub fn validate(axis: &Axis) -> Result<(), String> {
     if axis.minor_count > 100 {
         return Err("Minor ticks must be 100 or fewer".into());
     }
+
     // Whatever the plot crate still refuses (a break the new range leaves outside, a step
     // that makes too many ticks) is refused here too, in its words.
     AxisMap::new(axis, 100.0).map_err(|e| e.to_string())?;
@@ -383,6 +384,30 @@ pub fn with_field(axis: &Axis, f: Field, text: &str) -> Result<Axis, String> {
             } else {
                 Some(parse_number(t)?)
             };
+            // A log axis over two decades or more puts its majors on powers and passes the
+            // step by, so the plot crate's tick count limit never sees it. A typed step is held
+            // to that limit as on a linear axis, in the axis's units, as a shorter log axis
+            // uses it. Only a typed one: a file's own step is drawn as Origin left it.
+            if is_log(a.scale)
+                && let Some(s) = a.major_step
+                && s.is_finite()
+                && s > 0.0
+            {
+                ordinate_plot::ticks(Scale::Linear, a.from, a.to, Some(s), 0, 6).map_err(|e| {
+                    let why = match e {
+                        ordinate_plot::PlotError::TooManyTicks { count } => {
+                            format!("it would give about {} ticks", number(count))
+                        }
+                        e => e.to_string(),
+                    };
+                    format!(
+                        "Major step {} on this log axis from {} to {}: {why}. Type a larger step, or Auto",
+                        number(s),
+                        number(a.from),
+                        number(a.to)
+                    )
+                })?;
+            }
         }
         Field::MinorTicks => {
             let t = text.trim();
@@ -635,6 +660,18 @@ mod tests {
             to,
             ..Axis::default()
         }
+    }
+
+    #[test]
+    fn a_major_step_too_small_for_a_log_axis_is_refused() {
+        let log = Axis {
+            scale: Scale::Log10,
+            ..axis(0.01, 10.0)
+        };
+        let e = with_field(&log, Field::MajorStep, "1e-300").unwrap_err();
+        assert!(e.contains("ticks"), "{e}");
+        assert!(with_field(&log, Field::MajorStep, "1").is_ok());
+        assert!(with_field(&log, Field::MajorStep, "Auto").is_ok());
     }
 
     fn store() -> Map {

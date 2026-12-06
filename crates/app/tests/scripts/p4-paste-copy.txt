@@ -1,0 +1,11 @@
+# file: synth:50000x4
+# P4: a large paste lands whole as one step, a large copy has every row, undo takes the paste back.
+click cell:0,0
+menu SelectAll
+menu Copy
+expect copied
+click cell:0,3
+pastegen 60000 3
+expect Paste 60000 x 3 cells at D[1]
+menu Undo
+expect redo: Some(Paste 60000 x 3 cells at D[1])

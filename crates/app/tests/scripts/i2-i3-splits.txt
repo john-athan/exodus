@@ -1,0 +1,13 @@
+# file: corpus:22852285__Static_mechanical_tests.opju
+# I2: a split of a maximized folder splits what is on screen; I3: no pane below the least size.
+click tree:Compression_tests
+expect pane 0 (focus) at 241,40 898x834
+key backslash cmd
+expect pane 0 at 241,40 449x834
+expect pane 1 (focus) at 691,40 448x834
+expectnot pane 2
+dclick tab:0,0
+repeat 4
+key backslash cmd
+end
+expect sheet_warning: Not split: the halves would be

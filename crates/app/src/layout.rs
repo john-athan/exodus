@@ -23,6 +23,16 @@ pub const TREE_INDENT: f64 = 14.0;
 pub const GRID_HEAD: f64 = 28.0;
 pub const GRID_ROW: f64 = 22.0;
 pub const GRID_NUM: f64 = 52.0;
+/// Advance of a digit of the grid's 12 pt monospaced figures, and the padding beside them.
+const GRID_DIGIT: f64 = 7.3;
+const GRID_NUM_PAD: f64 = 24.0;
+
+/// Width of the row-number column of a grid of `rows` rows: room for the number of the empty
+/// row after the last, never narrower than [`GRID_NUM`].
+pub fn num_width(rows: usize) -> f64 {
+    let digits = (rows + 1).to_string().len() as f64;
+    (digits * GRID_DIGIT + GRID_NUM_PAD).ceil().max(GRID_NUM)
+}
 pub const GRID_MIN_COL: f64 = 132.0;
 
 /// Room around the page of a figure.
@@ -195,6 +205,8 @@ pub fn tab_rects(bar: Rect, label_widths: &[f64]) -> Vec<Rect> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub caption: Option<Rect>,
+    /// Width of the row-number column: [`GRID_NUM`], or wider for the largest row number.
+    pub num_w: f64,
     pub head: Rect,
     pub body: Rect,
     pub col_w: f64,
@@ -217,7 +229,8 @@ impl Grid {
         };
         // Columns share the width like the mockup's 100 % table, but never get narrower
         // than a number needs; past that the grid scrolls sideways.
-        let free = area.width - GRID_NUM;
+        let num_w = num_width(rows);
+        let free = area.width - num_w;
         let col_w = if cols == 0 {
             GRID_MIN_COL
         } else {
@@ -228,6 +241,7 @@ impl Grid {
                 height: CAPTION_H,
                 ..area
             }),
+            num_w,
             head,
             body,
             col_w,
@@ -238,7 +252,7 @@ impl Grid {
 
     pub fn max_scroll(&self) -> (f64, f64) {
         (
-            (GRID_NUM + self.cols as f64 * self.col_w - self.body.width).max(0.0),
+            (self.num_w + self.cols as f64 * self.col_w - self.body.width).max(0.0),
             (self.rows as f64 * GRID_ROW + 8.0 - self.body.height).max(0.0),
         )
     }
@@ -255,7 +269,7 @@ impl Grid {
     /// The column under `p` (in the header or the body), scrolled sideways by `sx`; `None` over
     /// the row numbers or past the last column.
     pub fn col_at(&self, p: Point, sx: f64) -> Option<usize> {
-        let x = p.x - self.body.x - GRID_NUM;
+        let x = p.x - self.body.x - self.num_w;
         if x < 0.0 || p.x >= self.body.x + self.body.width {
             return None;
         }
@@ -265,7 +279,7 @@ impl Grid {
 
     /// The column nearest to `p` sideways, even outside the grid (a drag past its edge).
     pub fn col_near(&self, p: Point, sx: f64) -> usize {
-        let c = ((p.x - self.body.x - GRID_NUM + sx) / self.col_w).floor();
+        let c = ((p.x - self.body.x - self.num_w + sx) / self.col_w).floor();
         (c.max(0.0) as usize).min(self.cols.saturating_sub(1))
     }
 
@@ -277,13 +291,13 @@ impl Grid {
 
     /// Whether `p` is over the row numbers of the body.
     pub fn in_numbers(&self, p: Point) -> bool {
-        contains(self.body, p) && p.x < self.body.x + GRID_NUM
+        contains(self.body, p) && p.x < self.body.x + self.num_w
     }
 
     /// Where cell `row`, `col` is on screen, scrolled by `sx`, `sy`.
     pub fn cell_rect(&self, row: usize, col: usize, sx: f64, sy: f64) -> Rect {
         Rect {
-            x: self.body.x + GRID_NUM + col as f64 * self.col_w - sx,
+            x: self.body.x + self.num_w + col as f64 * self.col_w - sx,
             y: self.body.y + row as f64 * GRID_ROW - sy,
             width: self.col_w,
             height: GRID_ROW,
@@ -301,7 +315,7 @@ impl Grid {
     pub fn reveal_col(&self, col: usize, sx: f64) -> f64 {
         let left = col as f64 * self.col_w;
         let right = left + self.col_w;
-        let view = self.body.width - GRID_NUM;
+        let view = self.body.width - self.num_w;
         if left < sx {
             left
         } else if right > sx + view {
@@ -879,5 +893,27 @@ mod tests {
         assert_eq!(t[0].width, 88.0);
         assert_eq!(t[1].x, 188.0);
         assert_eq!(t[1].width, 72.0);
+    }
+
+    #[test]
+    fn the_row_number_column_holds_the_largest_row_number() {
+        assert_eq!(num_width(30), GRID_NUM);
+        // 1 500 001 (the empty row after 1.5 million): seven digits and the padding.
+        let w = num_width(1_500_000);
+        assert!(w >= 7.0 * GRID_DIGIT + GRID_NUM_PAD, "{w}");
+        assert!(num_width(99_998) < num_width(99_999));
+        let g = Grid::new(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 600.0,
+                height: 400.0,
+            },
+            false,
+            3,
+            1_500_000,
+        );
+        assert_eq!(g.num_w, w);
+        assert_eq!(g.col_w, ((600.0 - w) / 3.0_f64).floor());
     }
 }

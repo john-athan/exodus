@@ -216,6 +216,9 @@ impl Viewer {
         if self.save.sheet.is_some() {
             return Performed::NOTHING;
         }
+        // As with a key: what the last worksheet command said is stale now (a menu Undo of a
+        // column delete must not keep saying "Cmd-Z brings it back").
+        self.sheet_warning = None;
         let mut done = Performed::redraw();
         // Another menu command closes the plot strip: the strip shows the data as they are.
         if action != Action::Plot {

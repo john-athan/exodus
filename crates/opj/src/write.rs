@@ -62,6 +62,65 @@ const INDEX_MAGIC: [u8; 8] = [0xDE, 0xFA, 0xBE, 0xFA, 0xDE, 0xFA, 0xBE, 0xFA];
 /// label needs a megabyte).
 const MAX_LABEL: usize = 1 << 20;
 
+/// Why the writer refuses a column label of these parts in a file of this format (`opju`), in
+/// the words [`ProjectEdit::set_label`] refuses it with; `None` when it can be written. The
+/// label's length in bytes is checked only when saving. Public so an editor refuses at the
+/// keyboard what saving would refuse later.
+pub fn label_refusal(long: &str, units: &str, comments: &str, opju: bool) -> Option<String> {
+    for (what, s, lines) in [
+        ("long name", long, false),
+        ("units", units, false),
+        ("comments", comments, true),
+    ] {
+        if s.contains('\0')
+            || s.contains("@${")
+            || (!lines && (s.contains('\n') || s.contains('\r')))
+            || s.ends_with('\r')
+        {
+            return Some(format!(
+                "{what} {s:?}: a NUL, `@${{`, a line break (outside comments) or a final CR cannot be stored"
+            ));
+        }
+    }
+    if opju {
+        return None;
+    }
+    [
+        ("long name", long),
+        ("units", units),
+        ("comments", comments),
+    ]
+    .into_iter()
+    .find(|(_, s)| CodePage::default().encode(s).is_none())
+    .map(|(what, s)| format!("{what} {s:?} has characters the file's code page cannot hold"))
+}
+
+/// The label as stored: long name, units and comments on lines of their own.
+fn label_text(long: &str, units: &str, comments: &str) -> String {
+    let mut text = long.to_string();
+    if !units.is_empty() || !comments.is_empty() {
+        text.push_str("\r\n");
+        text.push_str(units);
+    }
+    if !comments.is_empty() {
+        text.push_str("\r\n");
+        text.push_str(comments);
+    }
+    text
+}
+
+/// Why the writer refuses `t` as a text cell of a file of this format (`opju`), in the words
+/// [`ProjectEdit::set_values`] refuses it with; `None` when it can be written. The cell size of
+/// a `.opj` column is checked only when saving. Public for the same reason as
+/// [`label_refusal`].
+pub fn cell_text_refusal(t: &str, opju: bool) -> Option<String> {
+    if t.contains('\0') {
+        return Some("a text cell holds a NUL".into());
+    }
+    (!opju && CodePage::default().encode(t).is_none())
+        .then(|| format!("text {t:?} has characters the file's code page cannot hold"))
+}
+
 fn refuse(msg: impl Into<String>) -> Error {
     Error::new(0, ErrorKind::Edit(msg.into()))
 }
@@ -921,8 +980,9 @@ impl ProjectEdit {
     }
 
     fn check_cell_text(&self, col: &Col, t: &str) -> Result<()> {
-        if t.contains('\0') {
-            return Err(refuse("a text cell holds a NUL"));
+        let opj = matches!(col.kind, Kind::TextNumeric(_) | Kind::Texts(_));
+        if let Some(why) = cell_text_refusal(t, !opj) {
+            return Err(refuse(why));
         }
         match col.kind {
             Kind::TextNumeric(size) | Kind::Texts(size) => {
@@ -931,11 +991,9 @@ impl ProjectEdit {
                 } else {
                     size
                 };
-                let b = CodePage::default().encode(t).ok_or_else(|| {
-                    refuse(format!(
-                        "text {t:?} has characters the file's code page cannot hold"
-                    ))
-                })?;
+                let b = CodePage::default()
+                    .encode(t)
+                    .expect("checked by cell_text_refusal");
                 if b.len() > room {
                     return Err(refuse(format!(
                         "text {t:?} takes {} bytes; cells of column {:?} hold {room}",
@@ -1002,39 +1060,17 @@ impl ProjectEdit {
         let long = long_name.unwrap_or(&m.long_name).to_string();
         let units = units.unwrap_or(&m.units).to_string();
         let comments = comments.unwrap_or(&m.comments).to_string();
-        for (what, s, lines) in [
-            ("long name", &long, false),
-            ("units", &units, false),
-            ("comments", &comments, true),
-        ] {
-            if s.contains('\0')
-                || s.contains("@${")
-                || (!lines && (s.contains('\n') || s.contains('\r')))
-                || s.ends_with('\r')
-            {
-                return Err(refuse(format!(
-                    "{what} {s:?}: a NUL, `@${{`, a line break (outside comments) or a final CR cannot be stored"
-                )));
-            }
-        }
-        let mut text = long.clone();
-        if !units.is_empty() || !comments.is_empty() {
-            text.push_str("\r\n");
-            text.push_str(&units);
-        }
-        if !comments.is_empty() {
-            text.push_str("\r\n");
-            text.push_str(&comments);
-        }
         let opju = matches!(self.backend, Backend::Opju(..));
+        if let Some(why) = label_refusal(&long, &units, &comments, opju) {
+            return Err(refuse(why));
+        }
+        let text = label_text(&long, &units, &comments);
         let mut bytes = if opju {
             text.into_bytes()
         } else {
-            CodePage::default().encode(&text).ok_or_else(|| {
-                refuse(format!(
-                    "label {text:?} has characters the file's code page cannot hold"
-                ))
-            })?
+            CodePage::default()
+                .encode(&text)
+                .expect("checked by label_refusal")
         };
         let col = &self.cols[i];
         let old = &col.label;

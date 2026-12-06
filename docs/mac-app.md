@@ -25,6 +25,12 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 
 Cmd-W closed a tab before the menu bar existed, so it still does; the window has Shift-Cmd-W.
 
+A split refuses to make a view narrower than 220 pt or shorter than 160 pt and says so in the
+status bar. Splitting a maximized view splits only what is on screen: the new view shares the
+area with it while the rest stays hidden; a double click on either tab shows every view again.
+
+Scripted, offscreen checks of the window: [testing.md](testing.md).
+
 ## Documents
 
 Each file is its own window. More open from File > Open, Open Recent, the Finder, the Dock
@@ -76,7 +82,10 @@ Jacobian. A mistake shows under the field with its span underlined. The result, 
 the built-in models, because a typed model is the same kind of fit record. Rows with a missing
 x or y are left out before the fit; the fit crate's refusal of a missing value
 (`FitError::MissingInput`) is shown as a plain sentence if one ever got through. Editing the
-formula of a fitted typed model fits again as one undoable step.
+formula of a fitted typed model fits again as one undoable step. Before a fit starts, more free parameters than
+points are refused as underdetermined, and a model that is NaN or infinite at a point is refused
+with that point named: when it stays so at other parameter values too, the reason blames the
+formula (a division by zero, a log outside its range), else the start values.
 
 ## The bundle
 

@@ -13,7 +13,7 @@ use crate::table::{self, number};
 use crate::view::{Drag, DragSrc, GridKey, Hover, PaneView, Viewer, tab_label};
 use ordinate_model::{Designation, PlotKind, Window};
 use ordinate_platform_mac::Frame;
-use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect, Scene};
+use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextMetrics, TextRun};
 use std::collections::BTreeSet;
 
 const PAD: f64 = 16.0;
@@ -67,13 +67,13 @@ fn tag(d: Designation) -> &'static str {
     }
 }
 
+/// Where the title strip's text may start: right of the window buttons AppKit draws (three of
+/// 12 pt, 20 pt apart from x = 14) and a gap.
+const TITLE_BUTTONS: f64 = 80.0;
+
 /// A number as a person reads it in a field: the table's fixed format.
 fn num(v: f64) -> String {
     number(v)
-}
-
-fn is_number(s: &str) -> bool {
-    s == "--" || s.parse::<f64>().is_ok() || s == "NaN" || s.ends_with("Inf")
 }
 
 impl Viewer {
@@ -253,10 +253,31 @@ impl Viewer {
             title.push(sans("  Edited", 13.0, false, th.muted));
         }
         title.push(sans(&sub, 13.0, false, th.muted));
-        p.runs(a.x + a.width / 2.0, cy, title, HAlign::Center);
         // Zoom of the focused figure, as the page is shown now.
         let zoom = self.focused_zoom();
         self.zoom_pill = None;
+        // The title keeps clear of the window buttons on the left and the zoom pill on the
+        // right: centred on the window while it fits, else in the room between, shortened
+        // from its end (the view, then "Edited", then the file name with an ellipsis).
+        let pill_w = zoom.map_or(0.0, |z| {
+            p.text_width(&format!("{:.0} %", z * 100.0), 12.0, false) + 20.0 + 12.0
+        });
+        let left = a.x + TITLE_BUTTONS;
+        let right = a.x + a.width - 14.0 - pill_w;
+        let room = (right - left).max(0.0);
+        let width = |p: &Painter<'_>, t: &[TextRun]| t.iter().map(|r| p.width(r)).sum::<f64>();
+        while title.len() > 1 && width(p, &title) > room {
+            title.pop();
+        }
+        if width(p, &title) > room {
+            let first = title.remove(0);
+            title = vec![p.fit_run(first, room)];
+        }
+        let w = width(p, &title);
+        let x = (a.x + a.width / 2.0 - w / 2.0).clamp(left, (right - w).max(left));
+        if room > 0.0 {
+            p.runs(x, cy, title, HAlign::Left);
+        }
         if let Some(z) = zoom {
             let s = format!("{:.0} %", z * 100.0);
             let tw = p.text_width(&s, 12.0, false);
@@ -1077,7 +1098,7 @@ impl Viewer {
             p.hline(cap.x, cap.x + cap.width, cap.y + cap.height - 1.0, th.line);
         }
         let x0 = g.body.x;
-        let col_x = |c: usize| x0 + layout::GRID_NUM + c as f64 * g.col_w - sx;
+        let col_x = |c: usize| x0 + g.num_w + c as f64 * g.col_w - sx;
         let first_col = (sx / g.col_w).floor() as usize;
         let last_col = (((sx + g.body.width) / g.col_w).ceil() as usize + 1).min(g.cols);
 
@@ -1099,16 +1120,19 @@ impl Viewer {
             }
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
-                let s = table::cell(win, sheet, c, row);
+                let (s, text) = table::shown(win, sheet, c, row);
                 if s.is_empty() {
                     continue;
                 }
                 let cx = col_x(c);
-                let run = p.fit_run(mono(&s, 12.0, th.text), g.col_w - 24.0);
-                if is_number(&s) || t.right_align {
-                    p.runs(cx + g.col_w - 12.0, cy, vec![run], HAlign::Right);
-                } else {
+                // By what the cell holds, not by how its text looks: text in the proportional
+                // face on the left, numbers in figures on the right.
+                if text {
+                    let run = p.fit_run(sans(&s, 12.0, false, th.text), g.col_w - 24.0);
                     p.runs(cx + 12.0, cy, vec![run], HAlign::Left);
+                } else {
+                    let run = p.fit_run(mono(&s, 12.0, th.text), g.col_w - 24.0);
+                    p.runs(cx + g.col_w - 12.0, cy, vec![run], HAlign::Right);
                 }
             }
         }
@@ -1166,7 +1190,7 @@ impl Viewer {
             let in_block = block.as_ref().is_some_and(|b| b.rows.contains(&row))
                 && cells.is_some_and(|c| c.shape != crate::gridsel::Shape::Columns);
             p.fill(
-                r(x0, y, layout::GRID_NUM, layout::GRID_ROW),
+                r(x0, y, g.num_w, layout::GRID_ROW),
                 if marked(row) || in_block {
                     blend(th.panel, th.soft)
                 } else {
@@ -1176,7 +1200,7 @@ impl Viewer {
             if row >= t.rows {
                 // The empty row after the last, to type into.
                 p.runs(
-                    x0 + layout::GRID_NUM - 12.0,
+                    x0 + g.num_w - 12.0,
                     cy,
                     vec![mono("+", 12.0, with_alpha(th.muted, 0.6))],
                     HAlign::Right,
@@ -1184,7 +1208,7 @@ impl Viewer {
                 continue;
             }
             p.runs(
-                x0 + layout::GRID_NUM - 12.0,
+                x0 + g.num_w - 12.0,
                 cy,
                 vec![mono(
                     &(row + 1).to_string(),
@@ -1766,10 +1790,13 @@ impl Viewer {
         let th = p.th;
         p.fill(a, th.panel);
         let lines = self.warning_lines();
-        let cols = ((a.width - 48.0) / 6.4).max(8.0) as usize;
+        // Wrapped by the width the lines are drawn at, not by a count of characters.
+        let ui = self.ui;
+        let measure = |t: &str| ui.width(&mono(t, 11.0, th.text));
+        let room = (a.width - 48.0).max(60.0);
         let mut wrapped = Vec::new();
         for l in &lines {
-            wrapped.extend(paint::wrap(l, cols));
+            wrapped.extend(paint::wrap_width(l, room, &measure));
             wrapped.push(String::new());
         }
         let content = wrapped.len() as f64 * 17.0 + 64.0;

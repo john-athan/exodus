@@ -1,0 +1,15 @@
+# file: corpus:10715905__Fig2b.opju
+# I1: a click on a field while a refusal note shows hits the field that was seen.
+click pane:1,0.5,0.5
+click axis:x
+click field:minor
+key a cmd
+type 100000
+key return
+expect refusal: Minor ticks must be 100 or fewer
+menu Undo
+click field:title
+key a cmd
+type Hello
+key return
+expect undo: Some(X title)

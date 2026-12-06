@@ -52,6 +52,31 @@ pub fn locale_number(s: &str) -> bool {
             || t.replace(',', "").parse::<f64>().is_ok())
 }
 
+/// Why `s` cannot be a cell's number although it is written as one: beyond the largest
+/// double (`1e309`), or so small it would be stored as 0 (`1e-400`). `None` for anything
+/// else, numbers and text alike.
+pub fn out_of_range(s: &str) -> Option<String> {
+    let t = s.trim().replace('\u{2212}', "-");
+    let t = t.strip_prefix('+').unwrap_or(&t);
+    // Only what is written as a number: "inf" and "NaN" are words.
+    if !t.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let v: f64 = t.parse().ok()?;
+    let mantissa = t.split(['e', 'E']).next().unwrap_or("");
+    if v.is_infinite() {
+        Some(format!(
+            "\"{t}\" is beyond the largest number a cell holds (about 1.8e308)"
+        ))
+    } else if v == 0.0 && mantissa.chars().any(|c| ('1'..='9').contains(&c)) {
+        Some(format!(
+            "\"{t}\" is below the smallest number a cell holds (about 4.9e-324) and would be stored as 0"
+        ))
+    } else {
+        None
+    }
+}
+
 /// The kind of a column, as far as typing into it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -94,6 +119,11 @@ pub enum Verdict {
 pub fn decide(kind: Kind, name: &str, text: &str) -> Verdict {
     if kind == Kind::Text {
         return Verdict::Store(Value::Text(text.to_string()));
+    }
+    if let Some(why) = out_of_range(text) {
+        // Meant as a number, and no double holds it: storing it as text, or as 0, would hide
+        // that.
+        return Verdict::Refuse(format!("{why}. Esc cancels."));
     }
     let v = read(text);
     let Value::Text(t) = &v else {
@@ -397,7 +427,8 @@ pub fn set_cells(
         .ok_or_else(|| format!("There is no column {}", col + 1))?;
     let mut ops = Vec::new();
     let mut k = kind(&c.data);
-    let mut data = c.data.clone();
+    // The column is copied only when it changes kind.
+    let mut retyped: Option<ColumnData> = None;
     let has_text = values.iter().any(|v| matches!(v, Value::Text(_)));
     if k == Kind::Numeric && has_text {
         if !retype {
@@ -412,25 +443,12 @@ pub fn set_cells(
             old: c.data.clone(),
             new: new.clone(),
         });
-        data = new;
+        retyped = Some(new);
         k = Kind::Mixed;
     }
-    let n = len(&data);
+    let data = retyped.as_ref().unwrap_or(&c.data);
     let encoded = encode(k, values).ok_or_else(|| format!("{} holds numbers", c.name))?;
-    let (at, new) = if start > n {
-        let mut pad = blanks(k, start - n);
-        splice(&mut pad, start - n, 0, &encoded);
-        (n, pad)
-    } else {
-        (start, encoded)
-    };
-    let end = (start + values.len()).min(n);
-    ops.push(Op::Splice {
-        col,
-        start: at,
-        old: slice(&data, at.min(n)..end.max(at.min(n))),
-        new,
-    });
+    ops.push(splice_op(data, col, start, encoded));
     Ok(ops)
 }
 
@@ -563,114 +581,391 @@ pub fn set_meta(ws: &Worksheet, col: usize, new: Meta) -> Vec<Op> {
     }
 }
 
-/// Tab-separated text as rows of cells: lines end at `\n` (a `\r` before it is dropped), the
-/// last line break is not a row, short rows are filled with empty cells.
-pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    let body = body.strip_suffix('\r').unwrap_or(body);
-    if body.is_empty() {
-        return Vec::new();
-    }
-    let mut rows: Vec<Vec<String>> = body
-        .split('\n')
-        .map(|l| {
-            l.strip_suffix('\r')
-                .unwrap_or(l)
-                .split('\t')
-                .map(str::to_string)
-                .collect()
-        })
-        .collect();
-    let w = rows.iter().map(Vec::len).max().unwrap_or(0);
-    for r in &mut rows {
-        r.resize(w, String::new());
-    }
-    rows
+/// Tab-separated text as a block of cells, borrowed from the text: lines end at `\n` (a `\r`
+/// before it is dropped), the last line break is not a row, short rows end in empty cells.
+/// Nothing is copied: a pasted block of 178 MB is read in place.
+pub struct Tsv<'a> {
+    lines: Vec<&'a str>,
+    width: usize,
 }
 
-/// Spreadsheet-style name of a cell: column name and row number (`B7`).
+impl<'a> Tsv<'a> {
+    pub fn parse(text: &'a str) -> Tsv<'a> {
+        let body = text.strip_suffix('\n').unwrap_or(text);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        if body.is_empty() {
+            return Tsv {
+                lines: Vec::new(),
+                width: 0,
+            };
+        }
+        let lines: Vec<&str> = body
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        let width = lines
+            .iter()
+            .map(|l| l.bytes().filter(|&b| b == b'\t').count() + 1)
+            .max()
+            .unwrap_or(0);
+        Tsv { lines, width }
+    }
+
+    pub fn height(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Every row as owned cells, padded to the width (for tests and small blocks).
+    #[cfg(test)]
+    pub fn rows(&self) -> Vec<Vec<String>> {
+        self.lines
+            .iter()
+            .map(|l| {
+                let mut r: Vec<String> = l.split('\t').map(str::to_string).collect();
+                r.resize(self.width, String::new());
+                r
+            })
+            .collect()
+    }
+}
+
+/// Name of a cell: column name and row number in brackets (`B[7]`). Column names may end in
+/// digits (`Y2`, `E.Y2`), so the row is never written straight after the name.
 pub fn cell_name(ws: &Worksheet, row: usize, col: usize) -> String {
     let c = ws
         .columns
         .get(col)
         .map_or_else(|| letters(col), |c| c.name.clone());
-    format!("{c}{}", row + 1)
+    format!("{c}[{}]", row + 1)
+}
+
+/// Why a sheet of `rows` rows cannot be saved, in the writer's words, or `None`. The limit is
+/// the reader's ([`ordinate_opj::blob::MAX_ROWS`]): the writer refuses more, so the editor does
+/// too, before anything changes.
+pub fn rows_refusal(rows: usize) -> Option<String> {
+    let max = ordinate_opj::blob::MAX_ROWS;
+    (rows as u64 > max).then(|| format!("{rows} rows; the reader reads at most {max}"))
+}
+
+/// The rows each column of `ws` has after `ops` (columns inserted and removed included).
+pub fn rows_after(ws: &Worksheet, ops: &[Op]) -> usize {
+    let mut lens: Vec<usize> = ws.columns.iter().map(|c| len(&c.data)).collect();
+    for op in ops {
+        match op {
+            Op::Splice { col, old, new, .. } => {
+                if let Some(n) = lens.get_mut(*col) {
+                    *n = (*n + len(new)).saturating_sub(len(old));
+                }
+            }
+            Op::Retype { col, new, .. } => {
+                if let Some(n) = lens.get_mut(*col) {
+                    *n = len(new);
+                }
+            }
+            Op::InsertColumn { at, column } => {
+                lens.insert((*at).min(lens.len()), len(&column.data));
+            }
+            Op::RemoveColumn { at, .. } => {
+                if *at < lens.len() {
+                    lens.remove(*at);
+                }
+            }
+            Op::Meta { .. } => {}
+        }
+    }
+    lens.into_iter().max().unwrap_or(0)
+}
+
+/// One pasted column as it is read: the cells in the representation its column needs.
+enum Built {
+    Numbers(Vec<f64>),
+    Cells(Vec<Cell>),
+    Texts(Vec<String>),
+}
+
+/// Why a pasted cell cannot go where it would land: its row in the block, and the reason.
+type Bad = (usize, Why);
+
+enum Why {
+    /// Written as a number no double holds (`1e309`): the reason.
+    Range(String),
+    /// A number in another locale (`1,5`): the cell as pasted.
+    Locale(String),
+    /// Text for a numeric column: the cell as pasted.
+    Text(String),
+    /// Text the file cannot hold, in the writer's words.
+    Unwritable(String),
+    Thread,
+}
+
+/// Reads column `j` of rows `lines` (starting at block row `first`) for a column of `kind`;
+/// `grows` says a numeric column is new and may become Text & Numeric for text.
+fn read_column(
+    lines: &[&str],
+    first: usize,
+    j: usize,
+    kind: Option<Kind>,
+    opju: bool,
+) -> Result<Built, Bad> {
+    let writable = |i: usize, t: &str| match ordinate_opj::write::cell_text_refusal(t, opju) {
+        Some(why) => Err((first + i, Why::Unwritable(why))),
+        None => Ok(()),
+    };
+    fn field(l: &str, j: usize) -> &str {
+        l.split('\t').nth(j).unwrap_or("")
+    }
+    if kind == Some(Kind::Text) {
+        let mut out = Vec::with_capacity(lines.len());
+        for (i, l) in lines.iter().enumerate() {
+            let t = field(l, j);
+            writable(i, t)?;
+            out.push(t.to_string());
+        }
+        return Ok(Built::Texts(out));
+    }
+    let mut nums: Vec<f64> = Vec::with_capacity(lines.len());
+    let mut cells: Option<Vec<Cell>> = (kind == Some(Kind::Mixed)).then(Vec::new);
+    for (i, l) in lines.iter().enumerate() {
+        let s = field(l, j);
+        if let Some(why) = out_of_range(s) {
+            return Err((first + i, Why::Range(why)));
+        }
+        if locale_number(s) {
+            return Err((first + i, Why::Locale(s.trim().to_string())));
+        }
+        let v = read(s);
+        if let Value::Text(t) = &v {
+            writable(i, t)?;
+        }
+        if let Value::Text(t) = &v
+            && cells.is_none()
+        {
+            if kind == Some(Kind::Numeric) {
+                return Err((first + i, Why::Text(t.trim().to_string())));
+            }
+            // A new column with text: Text & Numeric, the numbers so far kept bit for bit.
+            cells = Some(
+                nums.drain(..)
+                    .map(|x| {
+                        if is_missing(x) {
+                            Cell::Empty
+                        } else {
+                            Cell::Number(x)
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        match (&mut cells, v) {
+            (Some(c), Value::Number(x)) => c.push(Cell::Number(x)),
+            (Some(c), Value::Missing) => c.push(Cell::Empty),
+            (Some(c), Value::Text(t)) => c.push(Cell::Text(t)),
+            (None, Value::Number(x)) => nums.push(x),
+            (None, _) => nums.push(MISSING),
+        }
+    }
+    Ok(match cells {
+        Some(c) => Built::Cells(c),
+        None => Built::Numbers(nums),
+    })
+}
+
+/// [`read_column`] over every row, the rows shared among threads for a large block; the
+/// first refusal by row wins, so the reason does not depend on the thread count.
+fn read_column_all(lines: &[&str], j: usize, kind: Option<Kind>, opju: bool) -> Result<Built, Bad> {
+    const PER_THREAD: usize = 50_000;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(lines.len() / PER_THREAD)
+        .max(1);
+    if threads == 1 {
+        return read_column(lines, 0, j, kind, opju);
+    }
+    let chunk = lines.len().div_ceil(threads);
+    let parts: Vec<Result<Built, Bad>> = std::thread::scope(|sc| {
+        let handles: Vec<_> = lines
+            .chunks(chunk)
+            .enumerate()
+            .map(|(k, part)| sc.spawn(move || read_column(part, k * chunk, j, kind, opju)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or(Err((0, Why::Thread))))
+            .collect()
+    });
+    let mut out: Option<Built> = None;
+    for p in parts {
+        let p = p?;
+        out = Some(match (out, p) {
+            (None, p) => p,
+            (Some(Built::Numbers(mut a)), Built::Numbers(b)) => {
+                a.extend(b);
+                Built::Numbers(a)
+            }
+            (Some(Built::Texts(mut a)), Built::Texts(b)) => {
+                a.extend(b);
+                Built::Texts(a)
+            }
+            (Some(a), b) => {
+                let mut c = into_cells(a);
+                c.extend(into_cells(b));
+                Built::Cells(c)
+            }
+        });
+    }
+    Ok(out.unwrap_or(Built::Numbers(Vec::new())))
+}
+
+fn into_cells(b: Built) -> Vec<Cell> {
+    match b {
+        Built::Cells(c) => c,
+        Built::Numbers(v) => v
+            .into_iter()
+            .map(|x| {
+                if is_missing(x) {
+                    Cell::Empty
+                } else {
+                    Cell::Number(x)
+                }
+            })
+            .collect(),
+        Built::Texts(t) => t
+            .into_iter()
+            .map(|s| {
+                if s.is_empty() {
+                    Cell::Empty
+                } else {
+                    Cell::Text(s)
+                }
+            })
+            .collect(),
+    }
 }
 
 /// The operations that paste `block` with its top-left cell at `top`, `left`. Columns past the
 /// last one are added (numeric when every pasted cell of theirs is a number or empty, else Text
 /// & Numeric), rows past the end grow the columns. Refused, with nothing changed, when a cell
-/// reads as a number in another locale (`1,5`) or text would land in a numeric column.
+/// reads as a number in another locale (`1,5`) or none can hold it (`1e309`), text would land
+/// in a numeric column, a text is one the file (`.opju` when `opju`) cannot hold, or the sheet
+/// would get more rows than the file can hold.
+///
+/// The block is read column by column straight from the pasted text, never as a grid of
+/// strings, and the sheet is not copied: memory goes to the new cells and what undo keeps.
 pub fn paste(
     ws: &Worksheet,
     top: usize,
     left: usize,
-    block: &[Vec<String>],
+    block: &Tsv<'_>,
     taken: &BTreeSet<String>,
+    opju: bool,
 ) -> Result<Vec<Op>, String> {
-    let width = block.first().map_or(0, Vec::len);
-    if block.is_empty() || width == 0 {
+    let (h, width) = (block.height(), block.width());
+    if h == 0 || width == 0 {
         return Err("The pasteboard holds no cells".into());
+    }
+    if let Some(why) = rows_refusal(top + h) {
+        return Err(format!("Nothing pasted: {why}"));
     }
     let mut ops = Vec::new();
     let mut taken = taken.clone();
-    let mut sheet = ws.clone();
+    let mut cols = ws.columns.len();
+    // Names of the columns this paste adds, for its messages.
+    let mut added: Vec<String> = Vec::new();
+    let name_of = |col: usize, added: &[String]| -> String {
+        ws.columns
+            .get(col)
+            .map(|c| c.name.clone())
+            .or_else(|| added.get(col - ws.columns.len()).cloned())
+            .unwrap_or_else(|| letters(col))
+    };
     for j in 0..width {
         let col = left + j;
-        let cells: Vec<&str> = block.iter().map(|r| r[j].as_str()).collect();
-        if let Some((i, s)) = cells.iter().enumerate().find(|(_, s)| locale_number(s)) {
-            return Err(format!(
-                "Nothing pasted: {} \"{}\" is not a number here (decimals take a point, no thousands separators)",
-                cell_name(&sheet, top + i, col),
-                s.trim()
-            ));
-        }
-        let k = match sheet.columns.get(col) {
-            Some(c) => kind(&c.data),
-            None => Kind::Numeric,
-        };
-        let values: Vec<Value> = cells
-            .iter()
-            .map(|s| match k {
-                Kind::Text => Value::Text((*s).to_string()),
-                _ => read(s),
-            })
-            .collect();
-        if col >= sheet.columns.len() {
-            // Columns past the last one: added, of the kind their cells need.
-            while sheet.columns.len() <= col {
-                let name = next_name(&taken);
-                taken.insert(name.clone());
-                let mut c = new_column(name);
-                if sheet.columns.len() == col && values.iter().any(|v| matches!(v, Value::Text(_)))
-                {
-                    c.data = ColumnData::Mixed(Vec::new());
+        let existing = ws.columns.get(col);
+        let kind = existing.map(|c| kind(&c.data));
+        let built = read_column_all(&block.lines, j, kind, opju).map_err(|(i, why)| {
+            let name = name_of(col, &added);
+            let cell = format!("{name}[{}]", top + i + 1);
+            match why {
+                Why::Range(r) => format!("Nothing pasted: {cell} {r}"),
+                Why::Locale(t) => format!(
+                    "Nothing pasted: {cell} \"{t}\" is not a number here (decimals take a point, no thousands separators)"
+                ),
+                Why::Text(t) => format!(
+                    "Nothing pasted: {cell} \"{t}\" is not a number, and {name} holds numbers. Type text into a cell to store it there."
+                ),
+                Why::Unwritable(w) => {
+                    format!("Nothing pasted: {cell} cannot be saved in this file: {w}")
                 }
-                let op = Op::InsertColumn {
-                    at: sheet.columns.len(),
-                    column: c,
-                };
-                apply_op(&mut sheet, &op, true)?;
-                ops.push(op);
+                Why::Thread => "Nothing pasted: reading the block failed".to_string(),
             }
-        } else if k == Kind::Numeric
-            && let Some((i, Value::Text(s))) = values
-                .iter()
-                .enumerate()
-                .find(|(_, v)| matches!(v, Value::Text(_)))
-        {
-            return Err(format!(
-                "Nothing pasted: {} \"{}\" is not a number, and {} holds numbers. Type text into a cell to store it there.",
-                cell_name(&sheet, top + i, col),
-                s.trim(),
-                sheet.columns[col].name
-            ));
+        })?;
+        if let Some(c) = existing {
+            let data = match built {
+                Built::Numbers(v) => ColumnData::Numeric(v),
+                Built::Cells(v) => ColumnData::Mixed(v),
+                Built::Texts(v) => ColumnData::Text(v),
+            };
+            ops.push(splice_op(&c.data, col, top, data));
+            continue;
         }
-        let col_ops = set_cells(&sheet, col, top, &values, false)?;
-        apply(&mut sheet, &col_ops, true)?;
-        ops.extend(col_ops);
+        // Columns past the last one: added, of the kind their cells need, with empty cells
+        // above the paste.
+        while cols < col {
+            let name = next_name(&taken);
+            taken.insert(name.clone());
+            added.push(name.clone());
+            ops.push(Op::InsertColumn {
+                at: cols,
+                column: new_column(name),
+            });
+            cols += 1;
+        }
+        let name = next_name(&taken);
+        taken.insert(name.clone());
+        added.push(name.clone());
+        let mut column = new_column(name);
+        column.data = match built {
+            Built::Numbers(v) => {
+                let mut d = vec![MISSING; top];
+                d.extend(v);
+                ColumnData::Numeric(d)
+            }
+            other => {
+                let mut d = vec![Cell::Empty; top];
+                d.extend(into_cells(other));
+                ColumnData::Mixed(d)
+            }
+        };
+        ops.push(Op::InsertColumn { at: cols, column });
+        cols += 1;
     }
     Ok(ops)
+}
+
+/// The operation that writes `new` (of the column's kind) into `data`, column `col`, from row
+/// `start` down; past the end the column grows, the rows between filled with empty cells.
+fn splice_op(data: &ColumnData, col: usize, start: usize, new: ColumnData) -> Op {
+    let n = len(data);
+    let k = kind(data);
+    let count = len(&new);
+    let (at, new) = if start > n {
+        let mut pad = blanks(k, start - n);
+        splice(&mut pad, start - n, 0, &new);
+        (n, pad)
+    } else {
+        (start, new)
+    };
+    let end = (start + count).min(n);
+    Op::Splice {
+        col,
+        start: at,
+        old: slice(data, at.min(n)..end.max(at.min(n))),
+        new,
+    }
 }
 
 #[cfg(test)]
@@ -919,14 +1214,17 @@ mod tests {
     #[test]
     fn tsv_parses_lines_and_ragged_rows() {
         assert_eq!(
-            parse_tsv("1\t2\r\n3\n"),
+            Tsv::parse("1\t2\r\n3\n").rows(),
             vec![
                 vec!["1".to_string(), "2".into()],
                 vec!["3".into(), String::new()]
             ]
         );
-        assert!(parse_tsv("").is_empty());
-        assert_eq!(parse_tsv("\t\n"), vec![vec![String::new(), String::new()]]);
+        assert_eq!(Tsv::parse("").height(), 0);
+        assert_eq!(
+            Tsv::parse("\t\n").rows(),
+            vec![vec![String::new(), String::new()]]
+        );
     }
 
     #[test]
@@ -937,7 +1235,7 @@ mod tests {
         // What Copy puts on the pasteboard for columns A and B.
         let text = "1\t0.30000000000000004\n2\t0.3333333333333333\n\t\n4\t\n";
         let mut pasted = ws.clone();
-        let ops = paste(&ws, 0, 0, &parse_tsv(text), &taken).unwrap();
+        let ops = paste(&ws, 0, 0, &Tsv::parse(text), &taken, true).unwrap();
         apply(&mut pasted, &ops, true).unwrap();
         assert_eq!(nums(&pasted, 0), nums(&ws, 0));
         // B grows by two missing values (the pasted empty cells), its numbers unchanged.
@@ -946,12 +1244,100 @@ mod tests {
     }
 
     #[test]
+    fn a_number_no_double_holds_is_refused_not_stored_as_text() {
+        for kind in [Kind::Numeric, Kind::Mixed] {
+            match decide(kind, "B", "1e309") {
+                Verdict::Refuse(r) => assert!(r.contains("largest number"), "{r}"),
+                v => panic!("{v:?}"),
+            }
+            match decide(kind, "B", "-1e-400") {
+                Verdict::Refuse(r) => assert!(r.contains("stored as 0"), "{r}"),
+                v => panic!("{v:?}"),
+            }
+        }
+        // A Text column holds whatever is typed; words are not numbers written out.
+        assert_eq!(
+            decide(Kind::Text, "B", "1e309"),
+            Verdict::Store(Value::Text("1e309".into()))
+        );
+        assert_eq!(out_of_range("inf"), None);
+        assert_eq!(out_of_range("0e-999"), None);
+        let ws = sheet();
+        let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
+        let e = paste(&ws, 0, 3, &Tsv::parse("1\n1e309\n"), &taken, true).unwrap_err();
+        assert!(e.contains("D[2]") && e.contains("largest"), "{e}");
+    }
+
+    #[test]
+    fn cell_names_keep_the_row_apart_from_a_name_ending_in_a_digit() {
+        let mut ws = sheet();
+        ws.columns[1].name = "E.Y2".into();
+        assert_eq!(cell_name(&ws, 0, 1), "E.Y2[1]");
+        assert_eq!(cell_name(&ws, 20, 0), "A[21]");
+    }
+
+    #[test]
+    fn what_the_writer_refuses_is_refused_at_paste() {
+        let ws = sheet();
+        let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
+        // Past the rows the reader reads: refused before a cell is read.
+        let max = ordinate_opj::blob::MAX_ROWS as usize;
+        let e = paste(&ws, max, 0, &Tsv::parse("1\n"), &taken, true).unwrap_err();
+        assert!(e.contains(&max.to_string()), "{e}");
+        assert!(paste(&ws, max - 1, 0, &Tsv::parse("1\n"), &taken, true).is_ok());
+        // Text an .opj cannot hold; an .opju holds it.
+        let e = paste(&ws, 0, 2, &Tsv::parse("\u{9577}\n"), &taken, false).unwrap_err();
+        assert!(e.contains("code page"), "{e}");
+        assert!(paste(&ws, 0, 2, &Tsv::parse("\u{9577}\n"), &taken, true).is_ok());
+        // What a set of operations leaves as the sheet's height.
+        let ops = paste(&ws, 9, 0, &Tsv::parse("1\n2\n"), &taken, true).unwrap();
+        assert_eq!(rows_after(&ws, &ops), 11);
+        assert_eq!(rows_refusal(max), None);
+        assert!(rows_refusal(max + 1).is_some());
+    }
+
+    #[test]
+    fn a_large_paste_read_on_threads_matches_one_read_in_order() {
+        let ws = sheet();
+        let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
+        let n = 120_000;
+        let mut text = String::new();
+        for i in 0..n {
+            text.push_str(&format!(
+                "{}\t{}\n",
+                i as f64 * 0.5,
+                if i == 99_999 { "x" } else { "" }
+            ));
+        }
+        let ops = paste(&ws, 0, 3, &Tsv::parse(&text), &taken, true).unwrap();
+        let mut out = ws.clone();
+        apply(&mut out, &ops, true).unwrap();
+        let ColumnData::Numeric(d) = &out.columns[3].data else {
+            panic!("D is numeric");
+        };
+        assert_eq!(d.len(), n);
+        assert!(d.iter().enumerate().all(|(i, &x)| x == i as f64 * 0.5));
+        // E has one text far down: Text & Numeric, the empty cells empty.
+        let ColumnData::Mixed(e) = &out.columns[4].data else {
+            panic!("E is Text & Numeric");
+        };
+        assert_eq!(e[99_999], Cell::Text("x".into()));
+        assert_eq!(e[0], Cell::Empty);
+        // The first bad cell by row is named, whichever thread read it.
+        text.replace_range(0..1, "1,5");
+        let mut bad = text.clone();
+        bad.push_str("2,5\t\n");
+        let e = paste(&ws, 0, 3, &Tsv::parse(&bad), &taken, true).unwrap_err();
+        assert!(e.contains("D[1]"), "{e}");
+    }
+
+    #[test]
     fn paste_grows_the_sheet_and_refuses_what_would_corrupt_it() {
         let ws = sheet();
         let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
         // Two columns starting at C: C is text and keeps "5" as text, D is added as numeric.
         let mut out = ws.clone();
-        let ops = paste(&ws, 3, 2, &parse_tsv("5\t6\n7\t8\n"), &taken).unwrap();
+        let ops = paste(&ws, 3, 2, &Tsv::parse("5\t6\n7\t8\n"), &taken, true).unwrap();
         apply(&mut out, &ops, true).unwrap();
         assert_eq!(out.columns.len(), 4);
         assert_eq!(out.columns[3].name, "D");
@@ -975,13 +1361,13 @@ mod tests {
         apply(&mut back, &ops, false).unwrap();
         assert_eq!(back, ws);
         // A German decimal is refused, naming the cell.
-        let e = paste(&ws, 0, 0, &parse_tsv("1\n1,5\n"), &taken).unwrap_err();
-        assert!(e.contains("A2") && e.contains("1,5"), "{e}");
+        let e = paste(&ws, 0, 0, &Tsv::parse("1\n1,5\n"), &taken, true).unwrap_err();
+        assert!(e.contains("A[2]") && e.contains("1,5"), "{e}");
         // Text into a numeric column is refused; nothing is half done.
-        let e = paste(&ws, 0, 1, &parse_tsv("2\nx\n"), &taken).unwrap_err();
-        assert!(e.contains("B2") && e.contains("holds numbers"), "{e}");
+        let e = paste(&ws, 0, 1, &Tsv::parse("2\nx\n"), &taken, true).unwrap_err();
+        assert!(e.contains("B[2]") && e.contains("holds numbers"), "{e}");
         // A new column with text becomes Text & Numeric.
-        let ops = paste(&ws, 0, 3, &parse_tsv("1\nx\n"), &taken).unwrap();
+        let ops = paste(&ws, 0, 3, &Tsv::parse("1\nx\n"), &taken, true).unwrap();
         let mut out = ws.clone();
         apply(&mut out, &ops, true).unwrap();
         assert!(matches!(out.columns[3].data, ColumnData::Mixed(_)));

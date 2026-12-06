@@ -17,6 +17,7 @@ menu, drawing.
 | `1.5`, `-2`, `1e-3` | that number, read without locale |
 | `--` or nothing | missing (`MISSING`) |
 | `1,5`, `1,000.5` | refused: "decimals take a point (1.5), no thousands separators" |
+| `1e309`, `-1e-400` | refused in numeric and Text & Numeric columns: no double holds it, and storing it as text (or as 0) would hide that |
 | `peak` in a numeric column | asked first, see below |
 | `peak` in a Text & Numeric column | text |
 | anything in a Text column | the text as typed |
@@ -29,9 +30,24 @@ or past the end of a shorter column, pads with missing values.
 
 **Text in a numeric column needs intent.** The first Return shows the reason under the cell;
 a second Return with the same text stores it and makes the column Text & Numeric, as one
-undoable step labelled "Edit B4 (B now Text & Numeric)". Changing the text drops the question.
+undoable step labelled "Edit B[4] (B now Text & Numeric)". Changing the text drops the question.
 Clicking elsewhere while a question or refusal is open drops the typed text and says so in the
 status bar. Origin's own columns are mostly Text & Numeric already; those take text directly.
+
+**What the file cannot hold is refused while typing**, in the writer's words, with the field left
+open: a sheet over the 2^22 rows the reader reads (`ordinate_opj::blob::MAX_ROWS`; typing, paste,
+inserted rows and formulas alike), and in an `.opj` a text cell or a long name, units or comments
+with characters outside its code page (`ordinate_opj::write::cell_text_refusal`,
+`label_refusal`). An `.opju` holds UTF-8. The cell size of a particular `.opj` column is still
+checked only when saving.
+
+**Cell names** are the column name and the row in brackets, `B[4]`, `E.Y2[1]`: column names may
+end in digits, so `E.Y21` could be either.
+
+**How a cell is drawn follows what it holds**, never how its text looks: numbers in figures on the
+right, text in the proportional face on the left, so the text `1.5` and the number 1.5 never look
+alike. Numbers show seven significant digits; -0 shows as `-0` (it differs from 0 bit for bit).
+The row-number column widens to the largest row number.
 
 Each stored edit is one undoable command. Graphs that plot from the sheet lay out again at once;
 a fit whose data changed is marked stale in the status bar.
@@ -109,6 +125,13 @@ recalculates by itself. The formula last applied to a column is kept in the app 
 again. Code: `formula.rs` (pure, tested), `valuesview.rs` (form, keys, drawing).
 
 ## Speed
+
+A paste is read column by column straight from the pasted text (`sheetedit::Tsv`), on several
+threads for a large block, without copying the sheet; a copy writes the rows on several threads.
+Measured with `ordinate --script` (release, Apple silicon): pasting 1,000,000 x 20 cells (178 MB)
+takes 0.33 s and 0.54 GB peak for the whole run (was 2.7 s and 1.6 GB; QA saw 3.4 s and 4.9 GB
+with the old binary under its harness), copying 1,000,000 x 20 cells 0.15 s (was 1.9 s). Both are
+below a second, so no progress is shown; either applies whole or not at all.
 
 Only the rows and columns on screen are drawn, however long the sheet. Measured with
 `ORDINATE_UI_ONLY=sheet ordinate --ui <file> <dir>` (release build, Apple silicon, 1440 x 900

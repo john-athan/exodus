@@ -8,7 +8,7 @@
 //! ratios, dividers and drops work the same, in the scrolled coordinates.
 
 use ordinate_scene::{Point, Rect};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type PaneId = u32;
 
@@ -18,6 +18,10 @@ pub const DIVIDER: f64 = 1.0;
 pub const DIVIDER_GRAB: f64 = 4.0;
 /// Smallest share of a split either side keeps when a divider is dragged.
 pub const MIN_RATIO: f64 = 0.12;
+/// The narrowest and the shortest pane a split may make, in points: room for a tab bar, a few
+/// grid columns or rows, a readable graph.
+pub const MIN_PANE_W: f64 = 220.0;
+pub const MIN_PANE_H: f64 = 160.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dir {
@@ -79,6 +83,9 @@ pub struct Workspace {
     pub panes: BTreeMap<PaneId, Pane>,
     pub focus: PaneId,
     pub maximized: Option<PaneId>,
+    /// Panes split off the maximized one while it was maximized: shown with it, in their own
+    /// part of the tree, while the rest stays hidden.
+    pub max_group: BTreeSet<PaneId>,
     /// The least height of one row of panes, in points. `None` (the usual case) fits the tree
     /// into the area; with a value the tree gets at least this much per pane in its deepest
     /// stack and the workspace scrolls.
@@ -166,6 +173,30 @@ fn walk(
             });
         }
     }
+}
+
+/// The smallest subtree of `n` whose leaves include every pane of `want`, and the path to it.
+fn least_holding<'a>(
+    n: &'a Node,
+    want: &BTreeSet<PaneId>,
+    path: &mut Vec<bool>,
+) -> Option<(&'a Node, Vec<bool>)> {
+    let mut ids = Vec::new();
+    leaf_ids(n, &mut ids);
+    if !want.iter().all(|w| ids.contains(w)) {
+        return None;
+    }
+    if let Node::Split { a, b, .. } = n {
+        for (side, child) in [(false, a), (true, b)] {
+            path.push(side);
+            let found = least_holding(child, want, path);
+            path.pop();
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    Some((n, path.clone()))
 }
 
 fn leaf_ids(n: &Node, out: &mut Vec<PaneId>) {
@@ -272,6 +303,7 @@ impl Workspace {
             panes,
             focus: 1,
             maximized: None,
+            max_group: BTreeSet::new(),
             row_min: None,
             scroll: 0.0,
             rearranged: false,
@@ -305,6 +337,7 @@ impl Workspace {
             root,
             next: sorted.last().copied().unwrap_or(0) + 1,
             maximized: maximized.filter(|m| panes.contains_key(m) && panes.len() > 1),
+            max_group: BTreeSet::new(),
             panes,
             focus,
             row_min: None,
@@ -380,12 +413,22 @@ impl Workspace {
 
     /// Pane rectangles in tree order, and the dividers between them, in screen coordinates: a
     /// scrolled workspace's panes may lie partly or wholly outside `area`. A maximized pane
-    /// takes the whole area alone.
+    /// takes the whole area alone, or shares it with the panes split off it since
+    /// ([`Workspace::max_group`]): the part of the tree that holds them is laid out in it.
     pub fn layout(&self, area: Rect) -> (Vec<(PaneId, Rect)>, Vec<Divider>) {
+        let (mut panes, mut divs) = (Vec::new(), Vec::new());
         if let Some(m) = self.maximized {
+            if self.max_group.is_empty() {
+                return (vec![(m, area)], Vec::new());
+            }
+            let mut want = self.max_group.clone();
+            want.insert(m);
+            if let Some((node, mut path)) = least_holding(&self.root, &want, &mut Vec::new()) {
+                walk(node, area, &mut path, &mut panes, &mut divs);
+                return (panes, divs);
+            }
             return (vec![(m, area)], Vec::new());
         }
-        let (mut panes, mut divs) = (Vec::new(), Vec::new());
         walk(
             &self.root,
             self.content(area),
@@ -394,6 +437,58 @@ impl Workspace {
             &mut divs,
         );
         (panes, divs)
+    }
+
+    /// The panes on screen: all, or the maximized one and those split off it.
+    pub fn shown(&self) -> BTreeSet<PaneId> {
+        match self.maximized {
+            Some(m) => {
+                let mut s = self.max_group.clone();
+                s.insert(m);
+                s
+            }
+            None => self.panes.keys().copied().collect(),
+        }
+    }
+
+    /// Maximizes `id` (or nothing), forgetting the panes split off the one maximized before.
+    fn set_maximized(&mut self, id: Option<PaneId>) {
+        self.maximized = id;
+        self.max_group.clear();
+    }
+
+    /// Brings `id` on screen while a pane is maximized: it already is when it is one of the
+    /// maximized group, else it becomes the one maximized.
+    fn show_maximized(&mut self, id: PaneId) {
+        if self.maximized.is_some() && !self.shown().contains(&id) {
+            self.set_maximized(Some(id));
+        }
+    }
+
+    /// Why `pane` cannot be split at `edge` in `area`, or `None`: each half must keep at least
+    /// [`MIN_PANE_W`] by [`MIN_PANE_H`]. A workspace with a least row height grows downwards,
+    /// so only its widths are checked.
+    pub fn split_refusal(&self, area: Rect, pane: PaneId, edge: Edge) -> Option<String> {
+        if edge == Edge::Center {
+            return None;
+        }
+        let (panes, _) = self.layout(area);
+        let r = panes.iter().find(|(id, _)| *id == pane)?.1;
+        let wide = matches!(edge, Edge::Left | Edge::Right);
+        let (have, least, what) = if wide {
+            (r.width, MIN_PANE_W, "wide")
+        } else {
+            (r.height, MIN_PANE_H, "tall")
+        };
+        if !wide && self.row_min.is_some() && self.maximized.is_none() {
+            return None;
+        }
+        let half = ((have - DIVIDER) / 2.0).floor();
+        (half < least).then(|| {
+            format!(
+                "Not split: the halves would be {half:.0} pt {what}, a view needs at least {least:.0} pt. Close a view or widen the window."
+            )
+        })
     }
 
     /// The divider within grabbing reach of `p`; where two meet, the nearer line wins.
@@ -434,9 +529,7 @@ impl Workspace {
         if let Some((id, i)) = self.find(tab) {
             self.focus = id;
             self.panes.get_mut(&id).expect("found").active = i;
-            if self.maximized.is_some() {
-                self.maximized = Some(id);
-            }
+            self.show_maximized(id);
             return;
         }
         self.rearranged = true;
@@ -502,7 +595,13 @@ impl Workspace {
             },
         );
         self.focus = id;
-        self.maximized = None;
+        // Splitting what is maximized splits only what is on screen; elsewhere it shows all.
+        match self.maximized {
+            Some(_) if self.shown().contains(&pane) => {
+                self.max_group.insert(id);
+            }
+            _ => self.set_maximized(None),
+        }
         id
     }
 
@@ -529,8 +628,9 @@ impl Workspace {
             return;
         }
         self.panes.remove(&pane);
+        self.max_group.remove(&pane);
         if self.maximized == Some(pane) {
-            self.maximized = None;
+            self.maximized = self.max_group.pop_first();
         }
         if self.focus == pane {
             self.focus = *self.panes.keys().next().expect("one pane left");
@@ -619,9 +719,7 @@ impl Workspace {
         match best {
             Some((id, _, _)) => {
                 self.focus = id;
-                if self.maximized.is_some() {
-                    self.maximized = Some(id);
-                }
+                self.show_maximized(id);
                 self.reveal(area, id);
                 true
             }
@@ -631,14 +729,12 @@ impl Workspace {
 
     pub fn toggle_maximize(&mut self, pane: PaneId) {
         if self.panes.len() < 2 {
-            self.maximized = None;
+            self.set_maximized(None);
             return;
         }
-        self.maximized = if self.maximized == Some(pane) {
-            None
-        } else {
-            Some(pane)
-        };
+        // A double click in the maximized group shows every pane again.
+        let again = self.maximized.is_some() && self.shown().contains(&pane);
+        self.set_maximized(if again { None } else { Some(pane) });
         self.focus = pane;
         self.rearranged = true;
     }
@@ -648,6 +744,7 @@ impl Workspace {
         if self.maximized.take().is_some() {
             self.rearranged = true;
         }
+        self.max_group.clear();
     }
 
     /// Closes tab `idx` of `pane`.
@@ -810,6 +907,43 @@ mod tests {
         let mut one = Workspace::new(Some(1));
         one.toggle_maximize(1);
         assert_eq!(one.maximized, None);
+    }
+
+    #[test]
+    fn a_split_of_a_maximized_pane_shows_only_its_halves() {
+        let mut ws = grid();
+        ws.toggle_maximize(2);
+        let new = ws.split(2, Edge::Right, 9);
+        let (panes, divs) = ws.layout(AREA);
+        let ids: Vec<PaneId> = panes.iter().map(|p| p.0).collect();
+        assert_eq!(ids, vec![2, new], "the other panes stay hidden");
+        assert_eq!(divs.len(), 1);
+        // The divider drags the split it draws, found from the root.
+        let before = ws.layout(AREA).0[0].1.width;
+        ws.set_ratio(&divs[0].path.clone(), 0.3);
+        assert!(ws.layout(AREA).0[0].1.width < before);
+        // Closing the new pane leaves the maximized one alone again; a double click shows all.
+        ws.close_tab(new, 0);
+        assert_eq!(ws.layout(AREA).0.len(), 1);
+        ws.toggle_maximize(2);
+        assert_eq!(ws.layout(AREA).0.len(), 4);
+    }
+
+    #[test]
+    fn a_split_that_would_make_a_pane_too_small_is_refused() {
+        let ws = Workspace::new(Some(1));
+        let narrow = Rect {
+            width: 2.0 * MIN_PANE_W,
+            ..AREA
+        };
+        assert!(ws.split_refusal(narrow, 1, Edge::Right).is_some());
+        assert!(ws.split_refusal(AREA, 1, Edge::Right).is_none());
+        let short = Rect {
+            height: 2.0 * MIN_PANE_H,
+            ..AREA
+        };
+        assert!(ws.split_refusal(short, 1, Edge::Bottom).is_some());
+        assert!(ws.split_refusal(short, 1, Edge::Center).is_none());
     }
 
     #[test]

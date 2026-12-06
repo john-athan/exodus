@@ -375,10 +375,67 @@ pub fn wrap(s: &str, cols: usize) -> Vec<String> {
     lines
 }
 
+/// `s` in lines no wider than `max` points as `width` measures them (the scene's text metrics
+/// for the run the lines are drawn in): words wrap, a word wider than a line is cut, a line
+/// break in `s` stays. Each paragraph that fits is measured once.
+pub fn wrap_width(s: &str, max: f64, width: &dyn Fn(&str) -> f64) -> Vec<String> {
+    let mut lines = Vec::new();
+    for para in s.split('\n') {
+        if width(para) <= max {
+            lines.push(para.to_string());
+            continue;
+        }
+        let mut cur = String::new();
+        for word in para.split(' ') {
+            let joined = if cur.is_empty() {
+                word.to_string()
+            } else {
+                format!("{cur} {word}")
+            };
+            if cur.is_empty() || width(&joined) <= max {
+                cur = joined;
+            } else {
+                lines.push(std::mem::replace(&mut cur, word.to_string()));
+            }
+            // A word wider than a line: cut where it stops fitting, at least one character.
+            while width(&cur) > max && cur.chars().count() > 1 {
+                let chars: Vec<char> = cur.chars().collect();
+                let mut n = 1;
+                while n < chars.len() && width(&chars[..=n].iter().collect::<String>()) <= max {
+                    n += 1;
+                }
+                lines.push(chars[..n].iter().collect());
+                cur = chars[n..].iter().collect();
+            }
+        }
+        lines.push(cur);
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ordinate_scene::ApproxMetrics;
+
+    #[test]
+    fn measured_wrap_keeps_every_line_inside_the_width() {
+        // Wide letters: a count of characters would let these lines run over.
+        let w = |t: &str| {
+            t.chars()
+                .map(|c| if c == 'W' { 12.0 } else { 5.0 })
+                .sum::<f64>()
+        };
+        let text = "WWWW WWWW WWWW abc de WWWWWWWWWWWWWWWWWWWW fin\nnext";
+        let lines = wrap_width(text, 60.0, &w);
+        assert!(lines.iter().all(|l| w(l) <= 60.0), "{lines:?}");
+        assert_eq!(
+            lines.join(" ").replace(' ', ""),
+            text.replace(['\n', ' '], "")
+        );
+        assert_eq!(lines.last().map(String::as_str), Some("next"));
+        assert_eq!(wrap_width("short", 60.0, &w), vec!["short"]);
+    }
 
     #[test]
     fn long_text_is_cut_to_fit() {

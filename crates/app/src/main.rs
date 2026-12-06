@@ -6,6 +6,8 @@
 //!   ordinate --png <file.opj> <outdir>  every graph as PNG at scale 2
 //!   ordinate --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking),
 //!                                       and the menu bar as text
+//!   ordinate --script <file.opj|synth:RxC> <script.txt> <outdir>
+//!                                       events replayed from a script, PNGs at its shots
 //!   ordinate --icon <dir.iconset>       the application icon at every size, for iconutil
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -70,6 +72,8 @@ mod rows;
 mod save;
 #[cfg(target_os = "macos")]
 mod saveview;
+#[cfg(target_os = "macos")]
+mod script;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod selection;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -103,6 +107,7 @@ fn main() {
         ["--svg", file, dir] => export::run(file, dir, export::Format::Svg),
         ["--png", file, dir] => export::run(file, dir, export::Format::Png),
         ["--ui", file, dir] => preview::run(file, dir),
+        ["--script", file, script, dir] => script::run(file, script, dir),
         ["--icon", dir] => icon::run(dir),
         [] if view::bundled() => view::open_files(&[]),
         files if !files.is_empty() && files.iter().all(|f| !f.starts_with("--")) => {
@@ -110,7 +115,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: ordinate <file.opj> [more.opj ...]\n       ordinate --svg <file.opj> <outdir>\n       ordinate --png <file.opj> <outdir>\n       ordinate --ui <file.opj> <outdir>\n       ordinate --icon <dir.iconset>"
+                "usage: ordinate <file.opj> [more.opj ...]\n       ordinate --svg <file.opj> <outdir>\n       ordinate --png <file.opj> <outdir>\n       ordinate --ui <file.opj> <outdir>\n       ordinate --script <file.opj|synth:RxC> <script.txt> <outdir>\n       ordinate --icon <dir.iconset>"
             );
             2
         }

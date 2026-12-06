@@ -9,7 +9,6 @@ pub struct Table {
     /// Up to three header lines per column: short name, long name, units.
     pub heads: Vec<[String; 3]>,
     pub rows: usize,
-    pub right_align: bool,
     /// A worksheet: its cells can be typed into, with an empty row after the last to add one.
     pub editable: bool,
 }
@@ -27,7 +26,9 @@ pub fn number(v: f64) -> String {
         return if v > 0.0 { "Inf" } else { "-Inf" }.to_string();
     }
     if v == 0.0 {
-        return "0".to_string();
+        // -0.0 differs from 0 bit for bit (1/x, atan2, a copy into another program): the sign
+        // stays visible.
+        return if v.is_sign_negative() { "-0" } else { "0" }.to_string();
     }
     let a = v.abs();
     if (1e-4..1e9).contains(&a) {
@@ -81,18 +82,16 @@ fn matrix_table(book: &str, m: &MatrixSheet) -> Table {
             .map(|c| [(c + 1).to_string(), String::new(), String::new()])
             .collect(),
         rows: m.rows,
-        right_align: true,
         editable: false,
     }
 }
 
-fn empty(book: &str, right_align: bool) -> Table {
+fn empty(book: &str) -> Table {
     Table {
         book: book.to_string(),
         sheet: String::new(),
         heads: Vec::new(),
         rows: 0,
-        right_align,
         editable: false,
     }
 }
@@ -103,7 +102,7 @@ pub fn of_window(w: &Window, sheet: usize) -> Option<Table> {
     match w {
         Window::Workbook(b) => {
             let Some(s) = b.sheets.get(sheet).or(b.sheets.first()) else {
-                return Some(empty(&b.name, false));
+                return Some(empty(&b.name));
             };
             let rows = s.columns.iter().map(column_len).max().unwrap_or(0);
             Some(Table {
@@ -121,13 +120,12 @@ pub fn of_window(w: &Window, sheet: usize) -> Option<Table> {
                     })
                     .collect(),
                 rows,
-                right_align: false,
                 editable: true,
             })
         }
         Window::Matrix(m) => Some(match m.sheets.get(sheet).or(m.sheets.first()) {
             Some(s) => matrix_table(&m.name, s),
-            None => empty(&m.name, true),
+            None => empty(&m.name),
         }),
         _ => None,
     }
@@ -146,6 +144,13 @@ pub fn sheet_index(w: &Window, name: &str) -> usize {
 /// Text of one cell of the table `of_window` made for `w` and `sheet`; empty past the end of
 /// a column.
 pub fn cell(w: &Window, sheet: usize, col: usize, row: usize) -> String {
+    shown(w, sheet, col, row).0
+}
+
+/// [`cell`], and whether the cell holds text. The grid draws by this, never by what the shown
+/// string looks like: a text cell "1.5" must not pass for the number 1.5.
+pub fn shown(w: &Window, sheet: usize, col: usize, row: usize) -> (String, bool) {
+    let num = |x: f64| (number(x), false);
     match w {
         Window::Workbook(b) => {
             let Some(c) = b
@@ -154,32 +159,32 @@ pub fn cell(w: &Window, sheet: usize, col: usize, row: usize) -> String {
                 .or(b.sheets.first())
                 .and_then(|s| s.columns.get(col))
             else {
-                return String::new();
+                return (String::new(), false);
             };
             match &c.data {
-                ColumnData::Numeric(v) => v.get(row).map(|&x| number(x)).unwrap_or_default(),
-                ColumnData::Text(v) => v.get(row).cloned().unwrap_or_default(),
+                ColumnData::Numeric(v) => v.get(row).map(|&x| num(x)).unwrap_or_default(),
+                ColumnData::Text(v) => (v.get(row).cloned().unwrap_or_default(), true),
                 ColumnData::Mixed(v) => match v.get(row) {
-                    Some(Cell::Number(x)) => number(*x),
-                    Some(Cell::Text(s)) => s.clone(),
-                    Some(Cell::Empty) => "--".to_string(),
-                    None => String::new(),
+                    Some(Cell::Number(x)) => num(*x),
+                    Some(Cell::Text(s)) => (s.clone(), true),
+                    Some(Cell::Empty) => ("--".to_string(), false),
+                    None => (String::new(), false),
                 },
             }
         }
         Window::Matrix(m) => {
             let Some(s) = m.sheets.get(sheet).or(m.sheets.first()) else {
-                return String::new();
+                return (String::new(), false);
             };
             if col >= s.columns || row >= s.rows {
-                return String::new();
+                return (String::new(), false);
             }
             s.values
                 .get(row * s.columns + col)
-                .map(|&x| number(x))
+                .map(|&x| num(x))
                 .unwrap_or_default()
         }
-        _ => String::new(),
+        _ => (String::new(), false),
     }
 }
 
@@ -267,20 +272,111 @@ pub fn tsv(w: &Window, sheet: usize, rows: impl IntoIterator<Item = usize>) -> S
     out
 }
 
-/// Cells `rows` x `cols` of sheet `sheet` as tab-separated values, one line per row.
+/// Cells `rows` x `cols` of sheet `sheet` as tab-separated values, one line per row, the same
+/// text [`cell_exact`] gives per cell. Written straight into one string, a large block in row
+/// chunks on several threads (10^6 x 20 cells: 2.2 s cell by cell before).
 pub fn tsv_block(
     w: &Window,
     sheet: usize,
     rows: std::ops::Range<usize>,
     cols: std::ops::Range<usize>,
 ) -> String {
+    let Window::Workbook(b) = w else {
+        let mut out = String::new();
+        for r in rows {
+            let line: Vec<String> = cols.clone().map(|c| cell_exact(w, sheet, c, r)).collect();
+            out.push_str(&line.join("\t"));
+            out.push('\n');
+        }
+        return out;
+    };
+    let columns: Vec<Option<&ColumnData>> = {
+        let s = b.sheets.get(sheet).or(b.sheets.first());
+        cols.clone()
+            .map(|c| s.and_then(|s| s.columns.get(c)).map(|c| &c.data))
+            .collect()
+    };
+    let write_rows = |rows: std::ops::Range<usize>| {
+        let mut out = String::with_capacity(rows.len() * columns.len() * 12);
+        for r in rows {
+            for (k, d) in columns.iter().enumerate() {
+                if k > 0 {
+                    out.push('\t');
+                }
+                if let Some(d) = d {
+                    push_exact(&mut out, d, r);
+                }
+            }
+            out.push('\n');
+        }
+        out
+    };
+    // Rounds of one chunk of rows per thread, each round appended to the text and dropped
+    // before the next: the text is held about once, plus a round.
+    const CHUNK: usize = 20_000;
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    if threads == 1 || rows.len() <= CHUNK {
+        return write_rows(rows);
+    }
+    let starts: Vec<usize> = rows.clone().step_by(CHUNK).collect();
     let mut out = String::new();
-    for r in rows {
-        let line: Vec<String> = cols.clone().map(|c| cell_exact(w, sheet, c, r)).collect();
-        out.push_str(&line.join("\t"));
-        out.push('\n');
+    for round in starts.chunks(threads) {
+        let parts: Vec<String> = std::thread::scope(|sc| {
+            let handles: Vec<_> = round
+                .iter()
+                .map(|&a| {
+                    let z = (a + CHUNK).min(rows.end);
+                    let f = &write_rows;
+                    sc.spawn(move || f(a..z))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+        for p in parts {
+            out.push_str(&p);
+        }
     }
     out
+}
+
+/// Appends cell `r` of a column as [`cell_exact`] writes it.
+fn push_exact(out: &mut String, d: &ColumnData, r: usize) {
+    use std::fmt::Write as _;
+    let num = |out: &mut String, v: f64| {
+        if is_missing(v) {
+        } else if v.is_nan() {
+            out.push_str("NaN");
+        } else if v.is_infinite() {
+            out.push_str(if v > 0.0 { "Inf" } else { "-Inf" });
+        } else {
+            let a = v.abs();
+            let _ = if a == 0.0 || (1e-5..1e16).contains(&a) {
+                write!(out, "{v}")
+            } else {
+                write!(out, "{v:e}")
+            };
+        }
+    };
+    match d {
+        ColumnData::Numeric(v) => {
+            if let Some(&x) = v.get(r) {
+                num(out, x);
+            }
+        }
+        ColumnData::Text(v) => {
+            if let Some(t) = v.get(r) {
+                out.push_str(&tsv_text(t));
+            }
+        }
+        ColumnData::Mixed(v) => match v.get(r) {
+            Some(Cell::Number(x)) => num(out, *x),
+            Some(Cell::Text(t)) => out.push_str(&tsv_text(t)),
+            Some(Cell::Empty) | None => {}
+        },
+    }
 }
 
 #[cfg(test)]
@@ -331,9 +427,62 @@ mod tests {
     }
 
     #[test]
+    fn a_block_copies_as_cell_by_cell() {
+        use ordinate_model::{Workbook, Worksheet};
+        let n = 50_000;
+        let col = |name: &str, data| Column {
+            name: name.into(),
+            data,
+            ..Column::default()
+        };
+        let w = Window::Workbook(Workbook {
+            name: "Book1".into(),
+            sheets: vec![Worksheet {
+                name: "Sheet1".into(),
+                columns: vec![
+                    col(
+                        "A",
+                        ColumnData::Numeric(
+                            (0..n)
+                                .map(|i| match i % 5 {
+                                    0 => ordinate_model::MISSING,
+                                    1 => -0.0,
+                                    2 => 1e-9 * i as f64,
+                                    _ => i as f64 / 7.0,
+                                })
+                                .collect(),
+                        ),
+                    ),
+                    col(
+                        "B",
+                        ColumnData::Mixed(
+                            (0..n)
+                                .map(|i| match i % 3 {
+                                    0 => Cell::Empty,
+                                    1 => Cell::Text(format!("t\t{i}")),
+                                    _ => Cell::Number(f64::NAN),
+                                })
+                                .collect(),
+                        ),
+                    ),
+                ],
+            }],
+            ..Workbook::default()
+        });
+        let slow: String = (3..n + 2)
+            .map(|r| {
+                let l: Vec<String> = (0..3).map(|c| cell_exact(&w, 0, c, r)).collect();
+                l.join("\t") + "\n"
+            })
+            .collect();
+        assert_eq!(tsv_block(&w, 0, 3..n + 2, 0..3), slow);
+    }
+
+    #[test]
     fn numbers_are_fixed_format() {
         assert_eq!(number(ordinate_model::MISSING), "--");
         assert_eq!(number(0.0), "0");
+        assert_eq!(number(-0.0), "-0");
         assert_eq!(number(1.5), "1.5");
         assert_eq!(number(100.0), "100");
         assert_eq!(number(0.1 + 0.2), "0.3");

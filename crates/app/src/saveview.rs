@@ -514,11 +514,13 @@ impl Viewer {
     pub fn sheet_geom(&self) -> Option<SheetGeom> {
         let sheet = self.save.sheet.as_ref()?;
         let name = self.doc_name();
-        let cols = ((WIDTH - 48.0) / 6.2) as usize;
         let mut text: Vec<(String, bool, bool)> = Vec::new();
+        // Wrapped by the width each line is drawn at (13 pt bold, 12 pt), measured.
+        let ui = self.ui;
         let para = |s: &str, bold: bool, muted: bool, text: &mut Vec<(String, bool, bool)>| {
-            let c = if bold { cols * 6 / 7 } else { cols };
-            for l in crate::paint::wrap(s, c) {
+            let size = if bold { 13.0 } else { 12.0 };
+            let measure = |t: &str| ui.width(&sans(t, size, bold, Color::BLACK));
+            for l in crate::paint::wrap_width(s, WIDTH - 48.0, &measure) {
                 text.push((l, bold, muted));
             }
         };
