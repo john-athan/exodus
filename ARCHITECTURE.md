@@ -49,3 +49,5 @@ knows which OS it runs on, so adding one touches no other crate.
   `ORDINATE_CORPUS`, default `~/Downloads/opju-corpus`. Corpus tests skip with a printed notice
   when it is absent; `tools/validate.sh --corpus` makes its absence a failure.
 - The format notes are in `docs/format/`. A claim there names the corpus file it was seen in.
+- `docs/features.md` lists every feature against Origin with its status; a change that adds or
+  refuses a feature updates its row in the same commit.

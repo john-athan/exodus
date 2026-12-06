@@ -1,0 +1,496 @@
+# Features: what ordinate does, half does, and lacks
+
+One list of every feature, small and large, measured against Origin Pro. The areas follow
+Origin's own menus and windows. Statuses:
+
+| Status | Means |
+|---|---|
+| done | works in the app; "where" names the code, doc or test that proves it |
+| partial | some of it works; the note says what is lacking |
+| read-only | read from the file and drawn, but cannot be changed in the app |
+| missing | not there at all |
+
+Rows in **bold** matter most for the person this is built for: figures for papers, made from
+`.opju` projects, where editing a graph and saving it back into the project is the centre.
+
+## How this list is kept
+
+- Every change that adds, extends or refuses a feature updates its row in the same commit:
+  status, note, and where it is proven. A new gap seen while using the app becomes a new row.
+- Each QA round checks a sample of rows against the app (`ordinate --script`, see
+  [testing.md](testing.md)) and corrects the ones that drifted.
+- "Next" below is re-ranked whenever one of its items is done.
+
+## Next
+
+The 15 missing or partial items worth most, in order.
+
+1. **Save graph edits into the `.opju`/`.opj`**: today every change to a file's own graph (ranges, titles, fits) is lost on close; the figure is the deliverable.
+2. **Insert, edit, move and delete text labels on a graph**: annotations and panel letters (a), (b) are in every paper figure; texts are only read and drawn.
+3. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; the plot inspector shows data only.
+4. **Change the plot type of an existing plot**: line to scatter, scatter to line + symbol, without making a new graph.
+5. **Legend editing (entries, text, position, frame, font size)**: the legend is read and drawn, nothing in it can be changed.
+6. **Export a graph from the window (PNG, SVG, PDF via the system, copy as image)**: export exists only as the command line `--svg` / `--png`; papers need a file or a paste.
+7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
+8. **Axis formatting in the inspector (tick label size, font, number format, decimals, tick direction, axis colour, opposite axes)**: read from the file and drawn, not editable; only range, step, minor ticks, scale and title are.
+9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: a graph's plots are fixed to what the file or the plot strip gave.
+10. **Context menu on the graph, the tree and tabs**: right-click does nothing outside the worksheet; no Delete, Rename, Duplicate, Copy Page, Export.
+11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
+12. **Write fit results into the project (curve, report, parameters table)**: fits last for the session; a paper needs them saved with the data.
+13. **Scroll the grid of panes in a folder with many views** (being fixed now): in a folder of 23 views the panes cannot all be reached by scrolling the area.
+14. **Sort, normalize, and simple column math (Data, Column menus)**: everyday preparation before plotting; only Set Column Values exists.
+15. **Multi-peak and baseline fitting (peak analyzer)**: spectra in this field are fitted with several peaks on a baseline; one-model fits only today.
+
+## Project files (File menu)
+
+| Feature | Status | Note |
+|---|---|---|
+| Open `.opj` | done | `crates/opj`; 124 of 124 real files byte-identical round trip ([saving.md](saving.md)) |
+| Open `.opju` | done | `crates/opj/src/opju_project.rs`; [format/opju.md](format/opju.md) |
+| **Save into `.opj` / `.opju`** | partial | worksheet changes only (cells, rows, columns, labels, designation); graph, fit, note and matrix changes are never written ([saving.md](saving.md) "In the app") |
+| Save As (same format) | done | `saveview.rs`; extension kept, companion files copied ([saving.md](saving.md)) |
+| Save as the other format (`.opj` to `.opju` and back) | missing | refused by design today: no conversion |
+| Save a copy without refused changes | done | `saveview.rs`, script `q9-copy-without-count` |
+| Refusal sheet that lists what cannot be written and why | done | [saving.md](saving.md) table "Refused" |
+| Backup before first overwrite | done | `<file>.ordinate-backup`, script `q12-backup-note` |
+| File changed on disk behind the window: refuse to overwrite | done | [saving.md](saving.md) rule table |
+| Ask before closing with unsaved changes | done | [mac-app.md](mac-app.md) "Documents" |
+| Edited dot and "Edited" in the title | done | `App::edited`, [mac-app.md](mac-app.md) |
+| Open Recent | done | the system's list ([mac-app.md](mac-app.md)) |
+| Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
+| One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
+| New empty project | missing | no File > New; the app only opens files |
+| New workbook, matrix, graph, note in a project | partial | only a new graph from columns (Plot strip); no empty book, matrix or note |
+| Append another project into this one | missing | Origin File > Append |
+| Revert to saved | missing | only Undo back past the save |
+| Project-level undo after reopen | missing | the history lasts for the session |
+| Graphs made in ordinate kept beside the project | done | `<file>.ordinate-graphs` ([companion-graphs.md](companion-graphs.md)) |
+| **Graphs made in ordinate written into the `.opju`** | missing | only in the companion file ([companion-graphs.md](companion-graphs.md) "Not yet") |
+| Window layout of each folder kept between sessions | done | layout file ([layout-file.md](layout-file.md)) |
+| Project properties / description | missing | `Project::description` is read, not shown |
+| Print, Page Setup, Print Preview | missing | no print path |
+| Windows and Linux builds | missing | macOS only; `platform-*` per OS planned (ARCHITECTURE.md) |
+
+## Import and export
+
+| Feature | Status | Note |
+|---|---|---|
+| Import CSV / ASCII / TSV file into a book | missing | only paste from the clipboard |
+| Paste tab-separated values into a sheet | done | [worksheet.md](worksheet.md) "Copy and paste"; script `p4-paste-copy` |
+| Import Excel (`.xlsx`) | missing | |
+| Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | missing | |
+| Import images into a matrix | missing | Origin File > Import > Image |
+| Re-import / data connectors | missing | |
+| Export a book or sheet as CSV / ASCII | missing | Copy gives TSV, no file |
+| **Export a graph as PNG from the window** | missing | command line only: `ordinate --png <file> <dir>` (`export.rs`) |
+| **Export a graph as SVG from the window** | missing | command line only: `ordinate --svg` (`export.rs`, `crates/plot/src/svg.rs`) |
+| **Export a graph as PDF / EPS** | missing | no PDF or EPS writer |
+| Export at a chosen size, DPI, transparent background | missing | |
+| Batch export of every graph | partial | `--svg` / `--png` export every graph of a project from the shell, no UI |
+| **Copy a graph as an image (Copy Page)** | missing | Copy acts on fields and worksheets only (`menus.rs`) |
+| Copy a graph as an object to paste into Word or PowerPoint | missing | |
+| Export a matrix as image or data | missing | |
+
+## Edit menu, undo, clipboard
+
+| Feature | Status | Note |
+|---|---|---|
+| Undo / Redo with named steps | done | `edit.rs` `History`; menu shows "Undo X range of 2 linked graphs" |
+| Undo of graph, sheet and fit steps on one stack | done | `edit.rs` `Command` (sheet, graph, fit parts) |
+| Undo highlight of what changed | done | 400 ms tint ([motion.md](motion.md)) |
+| Cut / Copy / Paste in text fields | done | `menus.rs` |
+| Cut / Copy / Paste of worksheet cells, rows, columns | done | [worksheet.md](worksheet.md) |
+| Copy with full precision, no locale | done | [worksheet.md](worksheet.md) |
+| Select All in a worksheet | done | `menus.rs` `Action::SelectAll` |
+| Select All objects in a graph | missing | Cmd-A is disabled in a graph |
+| Delete key on a selected graph object | missing | Backspace / Delete do nothing in a graph (`view.rs` `key`) |
+| Duplicate a window | missing | Origin Window > Duplicate |
+| Paste data onto a graph as a new plot | missing | |
+| Paste an image into a graph | missing | |
+| Find in project / Find in sheet | missing | no search anywhere |
+| Replace in sheet | missing | |
+| Go to row | missing | |
+
+## View and window management
+
+| Feature | Status | Note |
+|---|---|---|
+| Panes: split right / below (Cmd-\\, Shift-Cmd-\\) | done | `split.rs`; [mac-app.md](mac-app.md) |
+| Tabs per pane, drag tabs between panes | done | `split.rs`, `view.rs` `Drag::Tab` |
+| Maximize a pane by double-clicking its tab | done | [folders.md](folders.md) |
+| Least pane size refused with a reason | done | script `i2-i3-splits` |
+| Move focus between panes (Cmd-Opt-arrows, Tab, Ctrl-Tab) | done | `view.rs` `key` |
+| Close tab (Cmd-W), close window | done | `menus.rs` |
+| Folders as workspaces | done | [folders.md](folders.md) |
+| First arrangement from Origin's window placement | done | `folders.rs` `arrange` |
+| **Scroll the grid of panes in a folder of many views** | partial | Option-scroll and scrolling over chrome exist ([folders.md](folders.md)); in a folder of 23 views the panes could not be reached in use. Being fixed now |
+| Overview of all views in a folder ("23 views" in the title) | missing | the title counts views; nothing shows or navigates them except the tree |
+| Show / hide inspector (Cmd-Opt-I) | done | `menus.rs` |
+| Resize the project tree (sidebar width) | missing | fixed 240 pt (`layout.rs` `TREE_W`) |
+| Hide the project tree | missing | |
+| Resize the inspector | missing | |
+| Full screen | partial | the system's green button only |
+| Light and dark appearance | done | `theme.rs` |
+| Reduce Motion respected | done | [motion.md](motion.md) |
+| Zoom a graph page: Fit Page, Zoom In / Out, pinch, Cmd-scroll | done | `menus.rs`, `interact.rs` |
+| Zoom percentage shown | done | title bar (109 %) |
+| Type a zoom percentage | missing | the percentage is a label only |
+| Zoom to 100 % (actual size) | missing | |
+| Pan a page | done | scroll over a graph |
+| Status bar notes | partial | notes stay until the next action; a stale layout note ("Layout: Fit report 2 no longer in the project, left out") cannot be dismissed or explained |
+| Dismiss a status note | missing | no close button, no click |
+| Warnings panel (`w`) | done | `view.rs`; lists every reader warning with offset |
+| Warnings: jump to the window they name | missing | text only |
+| Warnings: copy or filter | missing | |
+| Window menu lists the open files | done | system Window menu |
+| Keyboard shortcut list / help | missing | Help has only the system search |
+| Status bar hints for the shortcuts | done | "Cmd-\\ split · Cmd-Opt-arrows ..." |
+
+## Tooltips and discoverability
+
+| Feature | Status | Note |
+|---|---|---|
+| **Hover tooltips on controls** | partial | only on fit numbers, statistics and the companion-graph ring (`fitview.rs` `draw_fit_tooltip`, `sheetview.rs` `draw_stat_tooltip`, `plotstrip.rs` `marker_tooltip`); no control has one |
+| **"Link X" in a graph pane header** | partial | works (`draw.rs` badge, `layoutfile.rs` `link-x`), but hovering shows only a tint: nothing says it links the X range of every graph with it switched on |
+| Designation chips X, Y, Z, xEr, yEr, L, N | partial | work; "L" (Label) and "N" (Disregard) are not explained |
+| Blue dot on tree rows | partial | means "open in another view" (`draw.rs`); no tooltip says so |
+| Scale segment (Linear, Log10, Ln) | partial | rarer scales (Probability, Reciprocal, Log2) appear only when the axis already has one |
+| Fit chips (Exp 1, Exp 2, Sigmoid, Power) | partial | the formula of each model is not shown on hover |
+| Weights segment ("1/σ²: no yEr column") | done | says why it is disabled |
+| Long tree names truncated with "..." | missing | no tooltip with the full name, and the tree cannot be widened |
+| Truncated tab titles | missing | no tooltip |
+| Truncated cell text | partial | statistics have every digit on hover; grid cells do not |
+| Inspector hints ("Click a value to change it ...") | done | `draw.rs` `inspect_axis` |
+| Menu items explain why they are disabled | missing | e.g. Plot is grey with no reason |
+
+## Project Explorer (tree)
+
+| Feature | Status | Note |
+|---|---|---|
+| Tree of folders and windows, kind marks B / G / M / N | done | `rows.rs`, `draw.rs` |
+| Window long name beside its short name | done | tree row label |
+| Windows of one name told apart (`Book1 #2`) | done | script `v1-names-alike` |
+| Fold folders | done | disclosure triangle |
+| Open in this pane, Cmd-click new tab, drag into a pane | done | `view.rs` `Drag::Tree` |
+| Graph made in ordinate marked | done | ring, tooltip ([companion-graphs.md](companion-graphs.md)) |
+| **Rename a window or folder** | missing | short name, long name |
+| **Delete a window or folder** | missing | a graph made here only goes by Undo |
+| New folder | missing | |
+| Move windows between folders (drag) | missing | |
+| Reorder windows | missing | |
+| Duplicate a window | missing | |
+| Search / filter the tree | missing | |
+| Sort the tree (name, kind, date) | missing | |
+| Show hidden windows / hide a window | partial | hidden windows are listed in the tree only; no hide or show command |
+| Window properties (created, modified, size, comments) | missing | |
+| Right-click menu in the tree | missing | right-click does nothing there |
+| Keyboard navigation of the tree | partial | Up / Down step through windows (`view.rs` `step`); no Left / Right fold, no type-to-find |
+
+## Worksheet (Worksheet and Column menus)
+
+| Feature | Status | Note |
+|---|---|---|
+| Show books, every sheet, sheet tabs | done | `sheettabs.rs`; script `q4-sheet-tabs` |
+| Type into cells, number rules, missing value | done | [worksheet.md](worksheet.md) "Typing into a cell" |
+| Text in a numeric column needs a second Return | done | [worksheet.md](worksheet.md) |
+| Dates: show, type, paste, copy | done | `dates.rs`; scripts `a4-date-cells`, `a5-date-display` |
+| Cell formulas and links: read, recomputed | done | `links.rs`; scripts `a3-*` |
+| Cell formulas and links: edit | missing | refused at edit time: the writer cannot change them |
+| Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
+| Set designation | done | context menu, inspector |
+| Long name, units, comments | done | inspector |
+| Column parameter rows (user-defined, sparklines) | missing | `B[D2]` rows are not in the model |
+| Sparklines in headers | missing | |
+| Set Column Values (formula) | done | `formula.rs`, `valuesview.rs` |
+| Set Column Values kept in the file / auto recalculate | missing | session only; nothing recalculates by itself |
+| Column statistics in the inspector | done | `stats.rs` |
+| Selection by click, drag, header, row number, keys | done | [worksheet.md](worksheet.md) "Selection" |
+| Selected rows mark their points in graphs | done | `selection.rs` |
+| Add a sheet | missing | |
+| Rename a sheet | missing | |
+| Delete / move / duplicate a sheet | missing | |
+| Rename a column (short name) | missing | |
+| Move a column (drag, Move Left / Right) | missing | refused at save too ([saving.md](saving.md)) |
+| Swap columns | missing | |
+| Resize column width | partial | date columns are widened to fit; no drag to resize |
+| Column display format (decimals, scientific, engineering) | missing | cells show seven significant digits |
+| Column data type (Text & Numeric, Numeric, Text, Date, Time) | partial | Numeric becomes Text & Numeric on intent; no explicit choice |
+| Sort column / sort worksheet | missing | |
+| Fill with row numbers, uniform or normal random numbers | missing | doable through Set Column Values `i` only |
+| Normalize, transpose, unstack, stack, split | missing | |
+| Mask cells | missing | |
+| Hide columns | missing | |
+| Freeze panes | missing | |
+| Worksheet query, filter rows | missing | |
+| Matrix: show its values | read-only | `table.rs` (matrix grid not editable) |
+| Matrix: edit cells, set values, dimensions, XY mapping | missing | |
+| Matrix: convert to worksheet and back | missing | |
+| Matrix with values not decoded | partial | left empty with a warning (`17879999__TiO2 DHQ 457nm_final.opj`) |
+| Fit curve books from a fit | done | `fitting.rs`; not written into the file |
+
+## Plotting (Plot menu)
+
+| Feature | Status | Note |
+|---|---|---|
+| Plot strip from selected columns: Line, Scatter, Line + Symbol, Column, Bar, Box | done | `plotstrip.rs`, `newgraph.rs` ([companion-graphs.md](companion-graphs.md)) |
+| Origin's default template values (page, frame, colours, symbols) | done | measured over the corpus ([companion-graphs.md](companion-graphs.md) "Defaults") |
+| Error bars from yEr / xEr | done | `newgraph.rs`, plot crate |
+| Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
+| **Change the plot type of an existing plot** | missing | `PlotKind` is fixed once made; the plot inspector has no type control |
+| Plot into an existing graph / layer | missing | every plot strip makes a new graph |
+| Plot each Y in its own layer / stacked panels | missing | |
+| Plot templates: save and apply "like this graph" | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
+| Plot setup dialog (pick X, Y, error columns by hand) | missing | the strip takes the selection's designations |
+| Line | done | read, drawn, made |
+| Scatter | done | read, drawn, made |
+| Line + Symbol | done | read, drawn, made |
+| Column / Bar | done | read, drawn, made |
+| Stacked column | read-only | curve type 213 (`crates/opj/src/graph.rs` `plot_kind`) |
+| Area / stacked area | read-only | curve types 204, 214 |
+| Floating column, grouped bar, 100 % stacked | missing | |
+| Box chart | partial | read and made; data points over the box not drawn, whisker rule fixed at 1.5 IQR ([format/opju.md](format/opju.md)) |
+| Histogram, distribution, probability plot | missing | |
+| Violin, half box, raincloud | missing | |
+| Pie, doughnut | missing | warned "not decoded" |
+| Heatmap / image plot of a matrix | read-only | curve types 220 and 226 as `ColorMap` |
+| Contour of a matrix | partial | drawn as colour bands; contour lines and labels not drawn |
+| Contour from XYZ columns | missing | curve type 243 warned |
+| Colour scale | read-only | `ColorScale` read and drawn |
+| 3D surface, 3D scatter, 3D bars, wireframe | missing | warned, not decoded |
+| Polar | read-only | `Polar` in the model; radius axis drawn along a spoke, not as Origin's side axis |
+| Ternary | missing | warned "ternary graph; not decoded" |
+| Smith chart | missing | |
+| Waterfall, offset Y | partial | `Plot::y_offset` read; no waterfall plot type |
+| Vector XYAM / XYXY | missing | warned (`21872405` Graph2) |
+| Statistical charts (QQ, Pareto, scatter matrix) | missing | |
+| Function plot (`y = f(x)`) | read-only | `FunctionCurve`: formula computed and drawn; cannot be made or edited |
+| Hidden plots (Show unticked) | read-only | kept, not drawn |
+| Multi-panel / multi-layer graph from a template | missing | |
+| Plot a selected row range only | partial | `Plot::rows` read; strip takes whole columns |
+
+## Graph: plots and layers
+
+| Feature | Status | Note |
+|---|---|---|
+| Multi-layer graphs | read-only | layers read and drawn; layer inspector lists them |
+| Select a plot (click curve or legend) | done | `view.rs` `select_plot` |
+| **Plot style: colour** | missing | read and drawn, not editable |
+| **Plot style: line width, dash** | missing | read and drawn, not editable |
+| **Plot style: symbol shape, size, fill, edge** | missing | read and drawn, not editable |
+| Plot style: area fill, hatch | read-only | |
+| Per-point colours (`PointStyle`) | read-only | |
+| Colour increment / plot group | missing | |
+| **Delete a plot from a graph** | missing | Backspace does nothing |
+| **Add a plot to a graph (Layer Contents, drag a column)** | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
+| Reorder plots | missing | |
+| Show / hide a plot | missing | hidden plots are read, never shown or toggled |
+| Change a plot's data columns | missing | |
+| Add / remove / move / resize a layer | missing | |
+| Layer frame size and position | read-only | |
+| Insets (small layers) | read-only | drawn as their layers |
+| Merge graphs, extract layers | missing | |
+| Linked layers (Origin's layer linking) | missing | only ordinate's own Link X across graphs |
+| **Link X ranges across graphs** | done | `layoutfile.rs` `link-x`; undo as one step |
+| Selected plot highlight | done | `draw.rs` wash along the line |
+| Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
+| Data reader / screen reader (read a point's values) | partial | selected points show in the inspector; no crosshair readout or hover value |
+| Point labels | read-only | [format/opju.md](format/opju.md) "Point labels"; script `q15-point-labels-follow-cells` |
+| Mask points from a graph | missing | |
+| Remove bad points from a graph | missing | |
+
+## Graph: axes
+
+| Feature | Status | Note |
+|---|---|---|
+| Axis From / To | done | `edit.rs` `Field::From/To`; session only for file graphs |
+| Drag an axis end | done | `interact.rs` handles |
+| Option-drag zoom rectangle, double-click reset | done | [mac-app.md](mac-app.md) "Zoom to a rectangle" |
+| Major step, minor tick count | done | `edit.rs` |
+| Scale: Linear, Log10, Ln | done | inspector segment |
+| Scale: Log2, Probability, Reciprocal | partial | read and drawn; offered only when already set |
+| Scale: logit, offset reciprocal, custom formula | missing | |
+| **Axis title: edit text** | done | inspector field or double-click on the page; session only for file graphs |
+| Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
+| **Tick label font, size, colour** | read-only | `Axis::label_size`, `label_color` |
+| **Axis title size, colour, offset** | read-only | |
+| **Number format: decimals, scientific, engineering, comma** | read-only | `NumberFormat` |
+| Tick direction (in, out, both, none) | read-only | `AxisLine::major/minor` |
+| Axis line colour and width | read-only | |
+| Opposite axes (top, right) on / off | read-only | |
+| Axis position (at zero, offset) | read-only | `AxisPosition` |
+| Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula |
+| Axis breaks | read-only | listed in the inspector as text |
+| Add / edit an axis break | missing | |
+| Categorical axis labels | read-only | |
+| Date axis ticks | done | `date_step`, [worksheet.md](worksheet.md) "Dates" |
+| Grid lines (major, minor) | missing | not in the model |
+| Reverse an axis (From > To) | partial | accepted when typed; no toggle |
+| Rescale to data (Origin's Rescale, Ctrl-R) | partial | double-click resets to the file's ranges, not to the data extent |
+| Edit the Y axis of a second layer / right axis | partial | each layer's X and Y; right and top axes are not selectable |
+| Axis dialog keyboard flow (Return, Tab, Esc) | done | inspector hints |
+
+## Graph: text, legend, drawing objects
+
+| Feature | Status | Note |
+|---|---|---|
+| **Text labels: drawn** | read-only | `TextLabel`, rich text escapes ([format/opju.md](format/opju.md) "Text escapes") |
+| **Insert a text label** | missing | |
+| **Edit a text label's text** | missing | double-click edits axis titles only |
+| **Move a text label** | missing | |
+| **Delete a text label** | missing | |
+| Text font, size, colour, rotation, frame | read-only | |
+| Rich text: sub-, superscript, Greek, bold, italic | read-only | `ordinate_plot::parse_rich_text`; typed escapes work in axis titles |
+| Rich text toolbar (buttons for sub/super/Greek) | missing | |
+| Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
+| LaTeX labels (`\[...\]`, LaTeX objects) | partial | `\q(...)` drawn; LaTeX objects warned, not drawn |
+| **Legend: drawn** | read-only | `Layer::legend`, samples ([format/opju.md](format/opju.md) "Legends") |
+| **Legend: edit text, move, resize, frame** | missing | |
+| Legend: rebuild / update from plots | partial | made automatically for new graphs; not for file graphs |
+| Second legend in a layer | missing | warned "second legend not drawn" |
+| Lines, arrows, rectangles, ellipses: drawn | read-only | `Shape` |
+| Draw lines, arrows, rectangles, circles | missing | |
+| Move / resize / delete a drawn object | missing | |
+| Brackets, polygons, polylines | missing | warned, not drawn |
+| Embedded PNG pictures | read-only | [format/opju.md](format/opju.md) "Embedded PNG pictures" |
+| Embedded EMF, BMP, DIB pictures | missing | warned, not drawn |
+| Embedded worksheet tables on a graph | missing | warned, not drawn |
+| Insert an image into a graph | missing | |
+| Panel letters, date/time stamp, page title | missing | |
+| Object grouping, alignment, z-order | missing | |
+| Object properties dialog | missing | |
+| Select an object on the page | missing | only axes, plots and points can be selected (`selection.rs`) |
+
+## Graph: page, themes, templates
+
+| Feature | Status | Note |
+|---|---|---|
+| Page size | read-only | shown in the inspector |
+| Change page size / orientation | missing | |
+| Page background colour | missing | page is drawn white |
+| Graph themes (apply a look to many graphs) | missing | |
+| Copy Format / Paste Format | missing | Origin's Edit > Copy Format |
+| Save as template / apply template | missing | |
+| Rename a graph, edit its long name | missing | |
+| Duplicate a graph | missing | |
+| **Graph edits persist for graphs made in ordinate** | done | written to the companion file ([companion-graphs.md](companion-graphs.md) "Load, merge, write") |
+| **Graph edits persist for the file's own graphs** | missing | session only; the close question warns ([mac-app.md](mac-app.md)) |
+
+## Analysis: mathematics and data manipulation
+
+| Feature | Status | Note |
+|---|---|---|
+| Column formula (Set Column Values) | done | `formula.rs` |
+| Simple column math (add, subtract, multiply two columns) | partial | through a formula only |
+| Normalize | missing | |
+| Interpolate / extrapolate | missing | |
+| Differentiate | missing | |
+| Integrate (area under curve) | missing | integrated area objects warned, not drawn |
+| Average multiple curves | missing | |
+| Subtract reference / straight line | missing | |
+| Translate, rescale, reduce points | missing | |
+| Data manipulation: sort, frequency count, remove duplicates | missing | |
+
+## Analysis: signal processing, peaks, baseline
+
+| Feature | Status | Note |
+|---|---|---|
+| Smoothing (Savitzky-Golay, adjacent average, FFT filter) | missing | |
+| FFT, IFFT | missing | |
+| Filtering, convolution, correlation | missing | |
+| Peak finding | missing | |
+| Baseline creation and subtraction | missing | |
+| **Peak analyzer, multi-peak fit** | missing | |
+| Peak integration | missing | |
+
+## Fitting
+
+| Feature | Status | Note |
+|---|---|---|
+| Fit a selected plot | done | fit card in the inspector (`fitview.rs`) |
+| Linear fit | done | `fitmodel.rs`; NIST StRD checked (README) |
+| Polynomial fit, chosen order | done | `ModelKind::Poly` |
+| Exponential decay 1 and 2, Gaussian, Lorentzian, Boltzmann, Power | done | `fitmodel.rs` |
+| Custom formula model with analytic Jacobian | done | `customfit.rs`, [mac-app.md](mac-app.md) "Custom fit model" |
+| Built-in function library (Origin's 200+ functions) | missing | eight models plus Custom |
+| Start values, lock a parameter | done | `fitview.rs` lock, param fields |
+| Parameter bounds (min / max) | missing | |
+| Weights: none, 1/σ² from yEr | done | weights segment |
+| Weights: statistical, direct, other | partial | in `crates/fit` (`Weighting`), not offered in the card |
+| Fit on selected points (range) | done | `fitview.rs` "Refit ... on selected points" |
+| Fit on an X range typed in | missing | |
+| Residuals graph | done | "Residuals" button |
+| Fit report | done | "Report" button; a note drawn as a report |
+| Remove a fit | done | "Remove" button, undoable |
+| Convergence badge, honest failures | done | `fitting.rs` `Status` |
+| Tooltips with every digit of a fit number | done | `fitview.rs` `draw_fit_tooltip` |
+| Confidence and prediction bands | missing | |
+| Global / shared-parameter fit over several datasets | missing | |
+| Fit several plots in one go (batch) | missing | |
+| Fit with X errors (orthogonal distance) | missing | |
+| Implicit fit, surface fit (XYZ) | missing | |
+| Fit compare (models, datasets), AIC / F-test | missing | |
+| Recalculate fit when data change | partial | marked stale; refit by hand |
+| **Fit results saved into the project** | missing | session only ([saving.md](saving.md) "What is unsaved") |
+| Fits stored in the `.opju` read back (Origin's fit reports) | missing | report link cells warned ([format/opju.md](format/opju.md)) |
+| Fitting function builder / organizer | missing | the Custom chip takes one formula |
+
+## Statistics
+
+| Feature | Status | Note |
+|---|---|---|
+| Descriptive statistics of a column or range | done | inspector ([worksheet.md](worksheet.md) "Statistics") |
+| Descriptive statistics written to a sheet | missing | |
+| Statistics on rows | missing | |
+| Frequency counts, histogram data | missing | |
+| t-tests (one, two sample, paired) | missing | |
+| ANOVA (one-way, two-way, repeated) | missing | |
+| Nonparametric tests | missing | |
+| Correlation coefficients | missing | |
+| Normality tests | missing | |
+| Linear regression with stats table | partial | the linear fit report; no ANOVA table output |
+| Principal component analysis, clustering | missing | |
+| Survival analysis, ROC | missing | |
+
+## Image, gadgets, notes
+
+| Feature | Status | Note |
+|---|---|---|
+| Image windows / image processing | missing | |
+| Gadgets: Quick Fit, Integrate, Statistics, Cluster, Rise Time | missing | a QuickFit gadget in a file is not drawn |
+| Region of interest on a graph | partial | a drag box selects points; no persistent ROI |
+| Notes windows: show text | read-only | `draw.rs` `note` |
+| **Notes: edit text** | missing | |
+| Notes: scroll a long note | missing | text past the pane bottom is cut (`draw.rs` `note`) |
+| Notes: create, rename, delete | missing | |
+| Notes: rich text / HTML | missing | plain text, wrapped |
+| Layout pages (Origin's layout windows) | missing | warned and skipped (`crates/opj/src/graph.rs`) |
+
+## Scripting, batch, preferences
+
+| Feature | Status | Note |
+|---|---|---|
+| LabTalk | missing | |
+| Python / Origin C | missing | |
+| Command window | missing | |
+| Scripted offscreen UI driving (`--script`) | done | [testing.md](testing.md) (a test tool, not for users) |
+| Batch processing with templates | missing | |
+| Analysis templates / recalculate | missing | |
+| Preferences window (fonts, defaults, units) | missing | |
+| System-wide default fonts / page | missing | defaults fixed in code ([companion-graphs.md](companion-graphs.md)) |
+| Number display preferences | missing | seven significant digits fixed |
+| Input methods, dead keys, emoji in fields | done | [mac-app.md](mac-app.md) "Text input" |
+| Keyboard shortcuts customisable | missing | |
+
+## Reading fidelity (what the file shows that ordinate does not)
+
+| Feature | Status | Note |
+|---|---|---|
+| Thumbnails of every window | done | `opju_thumbs.rs` (used for checks, not shown in the app) |
+| Show Origin's thumbnail beside our drawing | missing | `tools/re/compare.sh` only |
+| Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
+| Per-text font families | partial | only by `\f:Name(...)` |
+| Origin's dark-mode thumbnails | missing | stored colours used |
+| Imported `.dat` books not saved with the project | missing | warned, not drawn |
+| Sheets of old `.opj` with two sheets of one name: edit | missing | refused ([saving.md](saving.md)) |
+| Search index of `.opju`: text edits | missing | refused ([saving.md](saving.md)) |
+| String-set columns: edit | missing | refused ([saving.md](saving.md)) |

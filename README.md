@@ -6,14 +6,22 @@ frameworks. Work in progress; macOS first.
 
 ## What works
 
-- Reading and writing `.opj`, byte-identical for unchanged projects (124 of 124 real files).
-- Fitting and statistics checked against the full NIST StRD reference suite.
-- Graph layout and SVG export; a native macOS drawing layer.
-- `.opju`: the format is being worked out in [`docs/format/opju.md`](docs/format/opju.md).
+- A macOS app that opens `.opj` and `.opju` projects: folders with every window side by side,
+  worksheets, matrices, notes and graphs drawn from the file.
+- Editing worksheets (cells, rows, columns, labels, Set Column Values, live cell formulas and
+  links, dates) and saving back into the same file. Every save is read back and compared with
+  the window before the original is replaced; what cannot be written is refused with a reason
+  ([`docs/saving.md`](docs/saving.md)).
+- New graphs from selected columns (Cmd-P), fits with built-in and typed models, checked
+  against the full NIST StRD reference suite.
+- Unchanged projects are written back byte for byte.
 
 ## What it does not do yet
 
-- Open `.opju` files, edit in a window, or run on Windows and Linux.
+- Save edits to the file's own graphs (they last for the session), edit graph texts, styles
+  and plot types, export from the window, or run on Windows and Linux.
+
+Every feature against Origin, done, partial or missing: [`docs/features.md`](docs/features.md).
 
 ## Develop
 
