@@ -336,6 +336,11 @@ pub trait App {
     fn cursor(&self) -> Cursor {
         Cursor::Arrow
     }
+    /// The tooltip for the point `at` of the window, in points from its top left corner; asked
+    /// when the pointer rests there.
+    fn tooltip(&mut self, _at: ordinate_scene::Point) -> Option<String> {
+        None
+    }
     fn title(&self) -> String {
         "ordinate".to_string()
     }

@@ -1,0 +1,20 @@
+# file: corpus:17948755__Material_characterization.opju
+# UI fix 1 and 2. The sheet tab bar no longer covers the last grid row: the body ends on a whole
+# row above the tabs, and every tab stays inside the bar (long names end in an ellipsis). A column
+# is wide enough for the widest header (within a sane maximum), and when more columns wait to the
+# right the grid says so (a fade at the edge and a bar under the header).
+size 1400 900
+open "corpus:17948755__Material_characterization.opju"
+click treerow:4
+expect "grid: sheet Survey Spectra (1 of 4) with tabs"
+expect "body 10.00 rows (whole, above the tabs)"
+expect "fits the widest header"
+expect "grid tabs: 4 of 4 inside the bar"
+size 700 900
+expect "grid tabs: 4 of 4 inside the bar"
+expect "columns continue right (scroll hint shown)"
+shot u1-narrow-tabs
+# A grid without sheet tabs keeps its partial last row: only the tab bar needs a whole one.
+click treerow:2
+expect "fits the widest header"
+expectnot "is narrower than"

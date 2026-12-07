@@ -512,6 +512,13 @@ stored). Any other position is used as stored, with the stored step and minor co
 (`6623361` Graph7b at 30 % with step 25 after a step of 1, `22304099` Graph2 at 75 %,
 `22937353` Localdocking at 25 %). Origin draws no tick or label at the inner edges of a break.
 
+A zero-length break (from equal to) has no span to be proportional to, so its stored percent,
+50 included, is its place, with the stored step after it, and the two segments touch (no gap, no
+break marks). Origin's tutorial "Column and Bar Charts - Zero Length Break to Change Axis Scale"
+stores 0..0 at 50 % with step 10 on a -180000..80 axis; Origin's thumbnail draws the positive
+bars above the break and the negative ones below it. Stacked columns stack positive values up
+and negative ones down from zero, which is why that graph's second plot stands on zero.
+
 A break the axis cannot show (its range not strictly inside the axis range, overlapping the
 previous one, or a position outside 0 to 100 %) is dropped with a warning instead of failing
 the graph; the 9 breaks of the public corpus are all inside their axes.

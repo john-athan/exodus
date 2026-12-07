@@ -354,3 +354,152 @@ fn stacked_columns_stand_on_each_other() {
     assert!((upper[0].1 - to_y(2.0)).abs() < 1e-6, "{upper:?}");
     assert!((upper[0].0 - to_y(5.0)).abs() < 1e-6, "{upper:?}");
 }
+
+#[test]
+fn stacked_columns_stack_positive_up_and_negative_down() {
+    // Origin stacks the positive values of a row upward and the negative ones downward, each
+    // from zero: a temperature of 60 over an energy of -1000 stands on zero, not on -1000.
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0]),
+        col("B", Designation::Y, vec![-5.0]),
+        col("C", Designation::Y, vec![3.0]),
+        col("D", Designation::Y, vec![-2.0]),
+    ]);
+    let mut a = plot(PlotKind::StackedColumn, "A", "B", (1, 1, 1), Symbol::None);
+    let mut b = plot(PlotKind::StackedColumn, "A", "C", (2, 2, 2), Symbol::None);
+    let mut c = plot(PlotKind::StackedColumn, "A", "D", (3, 3, 3), Symbol::None);
+    a.style.fill = Some(Rgba(1, 1, 1, 255));
+    b.style.fill = Some(Rgba(2, 2, 2, 255));
+    c.style.fill = Some(Rgba(3, 3, 3, 255));
+    let (fy, fh) = (20.0, 160.0);
+    let g = graph(vec![layer(
+        (40.0, fy, 220.0, fh),
+        axis(0.0, 2.0, ""),
+        axis(-10.0, 10.0, ""),
+        vec![a, b, c],
+    )]);
+    let s = lay(&g, &books).scene;
+    let to_y = |v: f64| fy + fh / 2.0 - v / 20.0 * fh;
+    let near = |r: &[(f64, f64)], top: f64, bottom: f64| {
+        (r[0].0 - to_y(top)).abs() < 1e-6 && (r[0].1 - to_y(bottom)).abs() < 1e-6
+    };
+    let (ra, rb, rc) = (
+        filled_rects(&s, (1, 1, 1)),
+        filled_rects(&s, (2, 2, 2)),
+        filled_rects(&s, (3, 3, 3)),
+    );
+    assert!(near(&ra, 0.0, -5.0), "{ra:?}");
+    assert!(near(&rb, 3.0, 0.0), "{rb:?}");
+    assert!(near(&rc, -5.0, -7.0), "{rc:?}");
+}
+
+#[test]
+fn a_zero_length_break_gives_each_side_its_own_scale_and_step() {
+    // Graph "Y Axis Break with Zero Gap & Different Scale Before/After the Break": 0..0 at 50 %
+    // with a step of 10 after it on a -1000..80 axis.
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0]),
+        col("B", Designation::Y, vec![-800.0, -400.0]),
+        col("C", Designation::Y, vec![60.0, 30.0]),
+    ]);
+    let mut a = plot(PlotKind::Column, "A", "B", (1, 1, 1), Symbol::None);
+    let mut b = plot(PlotKind::Column, "A", "C", (2, 2, 2), Symbol::None);
+    a.style.fill = Some(Rgba(1, 1, 1, 255));
+    b.style.fill = Some(Rgba(2, 2, 2, 255));
+    let mut y = axis(-1000.0, 80.0, "");
+    y.major_step = Some(500.0);
+    y.breaks = vec![AxisBreak {
+        from: 0.0,
+        to: 0.0,
+        position: 0.5,
+        step_after: Some(20.0),
+        ..AxisBreak::default()
+    }];
+    let (fy, fh) = (20.0, 160.0);
+    let g = graph(vec![layer(
+        (40.0, fy, 220.0, fh),
+        axis(0.0, 3.0, ""),
+        y,
+        vec![a, b],
+    )]);
+    let out = lay(&g, &books);
+    assert!(out.warnings.iter().all(|w| !w.message.contains("break")));
+    let mid = fy + fh / 2.0;
+    let low = filled_rects(&out.scene, (1, 1, 1));
+    let high = filled_rects(&out.scene, (2, 2, 2));
+    // Each segment draws every bar under its own clip. The positive bar rises from the break
+    // line over the upper half (60 of 80 is 3/4 of it), the negative one hangs from it over the
+    // lower half (-800 of -1000 is 4/5 of it).
+    let has = |r: &[(f64, f64)], top: f64, bottom: f64| {
+        r.iter()
+            .any(|p| (p.0 - top).abs() < 1e-6 && (p.1 - bottom).abs() < 1e-6)
+    };
+    assert!(has(&high, mid - 0.75 * fh / 2.0, mid), "{high:?}");
+    assert!(has(&low, mid, mid + 0.8 * fh / 2.0), "{low:?}");
+    let t = texts(&out.scene);
+    assert!(t.iter().any(|s| s == "60"), "{t:?}");
+    assert!(t.iter().any(|s| s == "-500" || s == "\u{2212}500"), "{t:?}");
+}
+
+#[test]
+fn tight_tick_labels_of_a_segment_are_thinned_with_a_gap() {
+    // A fixed step of 100 over 300 units in 120 pt: the labels would touch. Every n-th one is
+    // shown, so no two are closer than a gap.
+    let books = book(vec![
+        col("X", Designation::X, vec![0.0, 300.0]),
+        col("Y", Designation::Y, vec![1.0, 2.0]),
+    ]);
+    let mut x = axis(0.0, 3000.0, "");
+    x.major_step = Some(100.0);
+    let l = layer(
+        (40.0, 20.0, 120.0, 100.0),
+        x,
+        axis(0.0, 3.0, ""),
+        vec![plot(PlotKind::Line, "X", "Y", (0, 0, 0), Symbol::None)],
+    );
+    let out = lay(&graph(vec![l]), &books);
+    let mut at: Vec<(f64, f64)> = out
+        .scene
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Text { at, runs, .. } if at.y > 120.0 && runs[0].text.parse::<f64>().is_ok() => {
+                Some((at.x, runs[0].text.len() as f64))
+            }
+            _ => None,
+        })
+        .collect();
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(at.len() >= 2, "{at:?}");
+    // equal steps, and a gap of at least 4 pt between the label boxes (the approximate font is
+    // 0.55 em wide)
+    let step = at[1].0 - at[0].0;
+    assert!(step > 100.0 / 3000.0 * 120.0 * 1.5, "{at:?}");
+    for w in at.windows(2) {
+        assert!((w[1].0 - w[0].0 - step).abs() < 1e-6, "{at:?}");
+    }
+}
+
+#[test]
+fn a_legend_hanging_over_the_page_edge_grows_the_scene_to_hold_it() {
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 0), Symbol::None)],
+    );
+    // x = 1.1 of the frame is 260 on a page 300 wide; a 20 pt legend line is wider than 40 pt.
+    l.legend = Some(TextLabel {
+        x: 1.1,
+        y: 0.1,
+        size: 20.0,
+        ..TextLabel::default()
+    });
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0]),
+        col("C", Designation::Y, vec![1.0, 2.0]),
+    ]);
+    let out = lay(&graph(vec![l]), &books);
+    assert!(out.scene.width > 300.0, "{}", out.scene.width);
+    assert_eq!(out.scene.height, 220.0);
+}

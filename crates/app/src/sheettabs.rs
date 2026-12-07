@@ -17,6 +17,9 @@ const KEY_PAGE_DOWN: u16 = 121;
 /// Room left and right of a tab's name, and the narrowest tab.
 const TAB_PAD: f64 = 14.0;
 const TAB_MIN: f64 = 56.0;
+const TAB_MAX: f64 = 240.0;
+/// The key column of the book inspector's sheet rows.
+pub(crate) const SHEET_KEY_W: f64 = 138.0;
 /// Room before the first tab and after the last.
 const BAR_INSET: f64 = 8.0;
 
@@ -34,14 +37,37 @@ impl Viewer {
     /// first; when they do not all fit, moved left so the shown sheet's tab is whole.
     pub fn sheet_tabs(&self, book: usize, shown: usize, bar: Rect) -> Vec<(usize, Rect)> {
         let th = self.theme();
-        let mut x = bar.x + BAR_INSET;
-        let mut out: Vec<(usize, Rect)> = sheet_names(self.window(book))
+        let names = sheet_names(self.window(book));
+        // A name's own width, at most TAB_MAX (longer ends in an ellipsis).
+        let natural: Vec<f64> = names
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                let w = (self.ui.width(&sans(n, 12.0, i == shown, th.text)) + 2.0 * TAB_PAD)
-                    .max(TAB_MIN)
-                    .ceil();
+                (self.ui.width(&sans(n, 12.0, i == shown, th.text)) + 2.0 * TAB_PAD)
+                    .clamp(TAB_MIN, TAB_MAX)
+                    .ceil()
+            })
+            .collect();
+        // When the tabs do not all fit, the shown one keeps its width and the others share
+        // what is left (down to TAB_MIN), so every sheet stays in reach.
+        let room_all = bar.width - 2.0 * BAR_INSET;
+        let mut widths = natural.clone();
+        if natural.iter().sum::<f64>() > room_all && names.len() > 1 {
+            let kept = natural.get(shown).copied().unwrap_or(0.0);
+            let share = ((room_all - kept) / (names.len() - 1) as f64)
+                .floor()
+                .max(TAB_MIN);
+            for (i, w) in widths.iter_mut().enumerate() {
+                if i != shown {
+                    *w = w.min(share);
+                }
+            }
+        }
+        let mut x = bar.x + BAR_INSET;
+        let mut out: Vec<(usize, Rect)> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| {
                 let r = Rect {
                     x,
                     y: bar.y,
@@ -66,6 +92,18 @@ impl Viewer {
     pub(crate) fn draw_sheet_bar(&self, p: &mut Painter<'_>, book: usize, shown: usize, g: &Grid) {
         let Some(bar) = g.sheet_bar else { return };
         let th = p.th;
+        // The blank strip the whole-row body leaves above the bar.
+        let gap = bar.y - (g.body.y + g.body.height);
+        if gap > 0.0 {
+            p.fill(
+                Rect {
+                    y: g.body.y + g.body.height,
+                    height: gap,
+                    ..bar
+                },
+                th.panel,
+            );
+        }
         p.fill(bar, th.side);
         p.clip(bar);
         let names = sheet_names(self.window(book));
@@ -156,18 +194,64 @@ impl Viewer {
             return Vec::new();
         }
         let pad = layout::INSPECTOR_PAD;
-        // Below the heading (48), one 21-high row per sheet (`draw::kv`).
-        (0..n)
-            .map(|k| {
+        let geo = self.sheet_row_geometry(book, ins.width - 2.0 * pad);
+        geo.into_iter()
+            .enumerate()
+            .map(|(k, (off, h))| {
                 (
                     k,
                     Rect {
                         x: ins.x + pad - 6.0,
-                        y: ins.y + pad + 48.0 + 21.0 * k as f64 - 2.0,
+                        y: ins.y + pad + off - 2.0,
                         width: ins.width - 2.0 * pad + 12.0,
-                        height: 21.0,
+                        height: h,
                     },
                 )
+            })
+            .collect()
+    }
+
+    /// Where the sheet rows of `book`'s inspector are for a content width `w`: each one's top
+    /// below the panel's padding and its height. Names and counts wrap, so rows differ in
+    /// height; `inspect_window` draws them with the same sums (`draw::kv_wrap`).
+    pub(crate) fn sheet_row_geometry(&self, book: usize, w: f64) -> Vec<(f64, f64)> {
+        let th = self.theme();
+        let measure = |t: &str, size: f64, bold: bool| self.ui.width(&sans(t, size, bold, th.text));
+        let Some(Window::Workbook(b)) = self.window(book) else {
+            // A matrix: one-line rows below a one-line heading.
+            let n = sheet_names(self.window(book)).len();
+            return (0..n).map(|k| (48.0 + 21.0 * k as f64, 21.0)).collect();
+        };
+        let title = crate::rows::display_name(&b.name, &b.label);
+        let lines = crate::paint::wrap_width(&title, w, &|t| measure(t, 15.0, true)).len();
+        let mut y = 48.0 + 19.0 * lines.saturating_sub(1) as f64;
+        b.sheets
+            .iter()
+            .map(|s| {
+                let rows_n = s
+                    .columns
+                    .iter()
+                    .map(|c| match &c.data {
+                        ordinate_model::ColumnData::Numeric(v) => v.len(),
+                        ordinate_model::ColumnData::Text(v) => v.len(),
+                        ordinate_model::ColumnData::Mixed(v) => v.len(),
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let value = format!(
+                    "{} x {}",
+                    crate::draw::plural(rows_n, "row", "rows"),
+                    crate::draw::plural(s.columns.len(), "column", "columns")
+                );
+                let kl = crate::paint::wrap_width(&s.name, SHEET_KEY_W - 6.0, &|t| {
+                    measure(t, 12.0, false)
+                });
+                let vl =
+                    crate::paint::wrap_width(&value, w - SHEET_KEY_W, &|t| measure(t, 12.0, false));
+                let h = crate::draw::wrap_rows_height(kl.len().max(vl.len()));
+                let row = (y, h);
+                y += h;
+                row
             })
             .collect()
     }

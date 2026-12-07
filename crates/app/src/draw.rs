@@ -13,7 +13,7 @@ use crate::table::{self, number};
 use crate::view::{Drag, DragSrc, GridKey, Hover, PaneView, Viewer, tab_label};
 use ordinate_model::{Designation, PlotKind, Window};
 use ordinate_platform_mac::Frame;
-use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextMetrics, TextRun};
+use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextRun};
 use std::collections::BTreeSet;
 
 const PAD: f64 = 16.0;
@@ -523,7 +523,17 @@ impl Viewer {
                 );
             }
             let tx = glyph.x + 26.0;
-            let max_w = rr.x + rr.width - 8.0 - tx;
+            // The dot (open in another view) and the ring (not in the file yet) own the right
+            // edge: a name ends in an ellipsis before them.
+            let dot = !active && row.is_window && open.contains(&i);
+            let reserve = if self.made_here(i) {
+                layout::TREE_DOT_ZONE + layout::TREE_RING_ZONE
+            } else if dot {
+                layout::TREE_DOT_ZONE
+            } else {
+                8.0
+            };
+            let max_w = rr.x + rr.width - reserve - tx;
             // Name strong, long name muted after it, as in the mockup's "Book1  Decay".
             let (name, label) = match rows::window(&self.project, row) {
                 Some(Window::Workbook(b)) => (b.name.clone(), b.label.clone()),
@@ -713,16 +723,27 @@ impl Viewer {
                 if !on && hovered > 0.0 {
                     p.fill(b, with_alpha(th.text, 0.05 * hovered));
                 }
+                if on {
+                    p.round(
+                        Rect {
+                            x: b.x + 3.0,
+                            y: b.y + 5.0,
+                            width: b.width - 6.0,
+                            height: b.height - 10.0,
+                        },
+                        5.0,
+                        Some(with_alpha(th.accent, 0.14)),
+                        None,
+                    );
+                }
                 link_icon(
                     p,
                     Point {
-                        x: b.x + 19.0,
+                        x: b.x + b.width / 2.0,
                         y: cy,
                     },
                     col,
                 );
-                let label = if on { "X linked" } else { "Link X" };
-                p.text(b.x + 32.0, cy, label, 11.0, true, col, HAlign::Left);
                 b.x
             }
             _ => bar.x + bar.width - 12.0,
@@ -1094,8 +1115,8 @@ impl Viewer {
         let Some(Window::Note(n)) = self.window(t) else {
             return;
         };
-        let cols = ((b.width - 2.0 * 24.0) / 7.0).max(8.0) as usize;
-        let lines = paint::wrap(&n.text, cols);
+        let room = (b.width - 2.0 * 24.0).max(40.0);
+        let lines = note_wrap(&n.text, room, &|t| p.text_width(t, 13.0, false));
         // Text from 28 below the top, 19 a line, and a line's room below the last.
         let max = (28.0 + lines.len() as f64 * 19.0 - b.height).max(0.0);
         self.note_max.insert(pane, max);
@@ -1326,21 +1347,36 @@ impl Viewer {
                     },
                 );
             }
-            let mut s = h[0].clone();
-            if !h[1].is_empty() {
-                s.push(' ');
-                s.push_str(&h[1]);
-            }
-            if !h[2].is_empty() {
-                s.push_str(" \u{b7} ");
-                s.push_str(&h[2]);
-            }
+            let s = crate::table::head_label(h);
             let col = if picked { th.text } else { th.muted };
             let run = p.fit_run(sans(&s, 12.0, false, col), g.col_w - 24.0);
-            p.runs(col_x(c) + g.col_w - 12.0, cy, vec![run], HAlign::Right);
+            // The header sits over its cells: text left, numbers right.
+            if self.column_is_text(key.book, win, sheet, c, t.rows) {
+                p.runs(col_x(c) + 12.0, cy, vec![run], HAlign::Left);
+            } else {
+                p.runs(col_x(c) + g.col_w - 12.0, cy, vec![run], HAlign::Right);
+            }
         }
         p.unclip();
         p.hline(hd.x, hd.x + hd.width, hd.y + hd.height - 1.0, th.line);
+        // More columns to the right: a fade at the edge and a thin bar under the header say so.
+        if sx < mx - 0.5 {
+            let edge = g.body.x + g.body.width;
+            for i in 0..6 {
+                let w = 4.0 * (6 - i) as f64;
+                let a = 0.035 * (i + 1) as f64;
+                let top = g.head.y;
+                let h = g.body.y + g.body.height - top;
+                p.fill(r(edge - w, top, 4.0, h), with_alpha(th.text, a));
+            }
+            let track = g.body.width - g.num_w;
+            let thumb = (track * track / (track + mx)).max(24.0);
+            let tx = g.body.x + g.num_w + (track - thumb) * (sx / mx);
+            p.fill(
+                r(tx, g.head.y + g.head.height - 4.0, thumb, 3.0),
+                with_alpha(th.text, 0.35),
+            );
+        }
         self.draw_sheet_bar(p, key.book, sheet, &g);
         // A cell being typed into, over everything of the grid.
         self.draw_cell_edit(p, key, sheet, &g);
@@ -1725,7 +1761,7 @@ impl Viewer {
         let th = p.th;
         match self.window(t) {
             Some(Window::Graph(g)) => {
-                heading(p, x, y, "GRAPH", &rows::display_name(&g.name, &g.label));
+                heading_wrapped(p, x, y, w, "GRAPH", &rows::display_name(&g.name, &g.label));
                 kv(
                     p,
                     x,
@@ -1749,39 +1785,32 @@ impl Viewer {
                         HAlign::Left,
                     );
                     *y += 18.0;
-                    kv(
-                        p,
-                        x,
-                        y,
-                        w,
-                        "X",
-                        &format!(
-                            "{} to {} \u{b7} {}",
-                            num(l.x.from),
-                            num(l.x.to),
-                            scale_name(l.x.scale)
-                        ),
-                    );
-                    kv(
-                        p,
-                        x,
-                        y,
-                        w,
-                        "Y",
-                        &format!(
-                            "{} to {} \u{b7} {}",
-                            num(l.y.from),
-                            num(l.y.to),
-                            scale_name(l.y.scale)
-                        ),
-                    );
+                    kv_wrap(p, x, y, w, 92.0, "X", &range_text(&l.x));
+                    kv_wrap(p, x, y, w, 92.0, "Y", &range_text(&l.y));
+                    let data = ordinate_plot::ProjectData::from_project(&self.project);
                     for pl in l.plots.iter().take(8) {
                         let book = self.ref_label(&pl.y);
                         let src = match &pl.x {
                             Some(xr) => format!("{} vs {} \u{b7} {book}", pl.y.column, xr.column),
                             None => format!("{} \u{b7} {book}", pl.y.column),
                         };
-                        kv(p, x, y, w, plot_kind(pl.kind), &src);
+                        kv_wrap(p, x, y, w, 92.0, plot_kind(pl.kind), &src);
+                        let (note, ok) = plot_points(&data, pl);
+                        let ink = if ok { th.muted } else { th.warn };
+                        let nl =
+                            paint::wrap_width(&note, w - 92.0, &|t| p.text_width(t, 11.0, false));
+                        for (i, l) in nl.iter().enumerate() {
+                            p.text(
+                                x + 92.0,
+                                *y + 2.0 + i as f64 * 15.0,
+                                l,
+                                11.0,
+                                false,
+                                ink,
+                                HAlign::Left,
+                            );
+                        }
+                        *y += 15.0 * nl.len() as f64 + 4.0;
                     }
                     if l.plots.len() > 8 {
                         kv(
@@ -1809,13 +1838,26 @@ impl Viewer {
                 );
             }
             Some(Window::Workbook(b)) => {
-                heading(p, x, y, "WORKBOOK", &rows::display_name(&b.name, &b.label));
+                heading_wrapped(
+                    p,
+                    x,
+                    y,
+                    w,
+                    "WORKBOOK",
+                    &rows::display_name(&b.name, &b.label),
+                );
                 // Of several sheets, the one shown is marked; a click on another shows it.
                 let shown = self.sheet_for(t);
+                let geo = self.sheet_row_geometry(t, w);
                 for (k, s) in b.sheets.iter().enumerate() {
                     if b.sheets.len() > 1 && k == shown {
                         p.round(
-                            r(x - 6.0, *y - 2.0, w + 12.0, 21.0),
+                            r(
+                                x - 6.0,
+                                *y - 2.0,
+                                w + 12.0,
+                                geo.get(k).map_or(21.0, |g| g.1),
+                            ),
                             4.0,
                             Some(th.soft),
                             None,
@@ -1831,11 +1873,12 @@ impl Viewer {
                         })
                         .max()
                         .unwrap_or(0);
-                    kv(
+                    kv_wrap(
                         p,
                         x,
                         y,
                         w,
+                        crate::sheettabs::SHEET_KEY_W,
                         &s.name,
                         &format!(
                             "{} x {}",
@@ -1860,11 +1903,12 @@ impl Viewer {
                         if !c.units.is_empty() {
                             d = format!("{d} \u{b7} {}", c.units);
                         }
-                        kv(
+                        kv_wrap(
                             p,
                             x,
                             y,
                             w,
+                            92.0,
                             &format!("{} ({})", c.name, tag(c.designation)),
                             &d,
                         );
@@ -1906,24 +1950,20 @@ impl Viewer {
     fn warnings_panel(&mut self, p: &mut Painter<'_>, a: Rect) {
         let th = p.th;
         p.fill(a, th.panel);
-        let lines = self.warning_lines();
-        // Wrapped by the width the lines are drawn at, not by a count of characters.
-        let ui = self.ui;
-        let measure = |t: &str| ui.width(&mono(t, 11.0, th.text));
         let room = (a.width - 48.0).max(60.0);
-        let mut wrapped = Vec::new();
-        for l in &lines {
-            wrapped.extend(paint::wrap_width(l, room, &measure));
-            wrapped.push(String::new());
-        }
-        let content = wrapped.len() as f64 * 17.0 + 64.0;
+        let entries = self.warning_entries(room);
+        let content = entries
+            .iter()
+            .map(crate::view::WarnEntry::height)
+            .sum::<f64>()
+            + 64.0;
         self.warn_scroll = self.warn_scroll.clamp(0.0, (content - a.height).max(0.0));
         p.clip(a);
         let y0 = a.y + 28.0 - self.warn_scroll;
-        let head = if lines.is_empty() {
+        let head = if entries.is_empty() {
             "No warnings".to_string()
         } else {
-            plural(lines.len(), "warning", "warnings")
+            plural(entries.len(), "warning", "warnings")
         };
         p.text(a.x + 24.0, y0, &head, 15.0, true, th.text, HAlign::Left);
         p.text(
@@ -1935,13 +1975,45 @@ impl Viewer {
             th.muted,
             HAlign::Right,
         );
-        for (i, l) in wrapped.iter().enumerate() {
-            p.runs(
-                a.x + 24.0,
-                y0 + 32.0 + i as f64 * 17.0,
-                vec![mono(l, 11.0, th.text)],
-                HAlign::Left,
-            );
+        let mut y = y0 + 32.0;
+        let pitch = crate::view::WARN_LINE;
+        for e in &entries {
+            if y > a.y + a.height {
+                break;
+            }
+            let mut ly = y;
+            if !e.subject.is_empty() {
+                // A name that is a window is a link: accent, and a click shows it.
+                let ink = if e.target.is_some() {
+                    th.accent
+                } else {
+                    th.text
+                };
+                p.runs(
+                    a.x + 24.0,
+                    ly,
+                    vec![mono(&e.subject, 11.0, ink)],
+                    HAlign::Left,
+                );
+                if e.target.is_some() {
+                    let w = p.width(&mono(&e.subject, 11.0, ink));
+                    p.hline(a.x + 24.0, a.x + 24.0 + w, ly + 7.0, with_alpha(ink, 0.6));
+                }
+                ly += pitch;
+            }
+            for l in &e.body {
+                p.runs(a.x + 24.0, ly, vec![mono(l, 11.0, th.text)], HAlign::Left);
+                ly += pitch;
+            }
+            if let Some(o) = &e.offset {
+                p.runs(
+                    a.x + 24.0,
+                    ly,
+                    vec![mono(&format!("offset {o}"), 10.0, th.muted)],
+                    HAlign::Left,
+                );
+            }
+            y += e.height();
         }
         p.unclip();
     }
@@ -2153,6 +2225,160 @@ pub(crate) fn heading(p: &mut Painter<'_>, x: f64, y: &mut f64, caption: &str, t
     let run = p.fit_run(sans(title, 15.0, true, th.text), 268.0);
     p.runs(x, *y + 25.0, vec![run], HAlign::Left);
     *y += 48.0;
+}
+
+/// Caption and a title that wraps to the inspector's width instead of ending in an ellipsis.
+fn heading_wrapped(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, caption: &str, title: &str) {
+    let th = p.th;
+    p.text(x, *y + 6.0, caption, 11.0, true, th.muted, HAlign::Left);
+    let lines = paint::wrap_width(title, w, &|t| p.text_width(t, 15.0, true));
+    for (i, l) in lines.iter().enumerate() {
+        p.text(
+            x,
+            *y + 25.0 + i as f64 * 19.0,
+            l,
+            15.0,
+            true,
+            th.text,
+            HAlign::Left,
+        );
+    }
+    *y += 48.0 + 19.0 * lines.len().saturating_sub(1) as f64;
+}
+
+/// A note's text in lines no wider than `room` as `measure` (13 pt) says: wrapped by measured
+/// width, not by a count of characters; tabs become spaces and a stored carriage return is no
+/// character.
+pub(crate) fn note_wrap(text: &str, room: f64, measure: &dyn Fn(&str) -> f64) -> Vec<String> {
+    let text = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ");
+    paint::wrap_width(&text, room, measure)
+}
+
+/// A key and value that wrap inside their columns (`kw` wide for the key) instead of being cut.
+fn kv_wrap(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, kw: f64, k: &str, v: &str) {
+    let th = p.th;
+    let kl = paint::wrap_width(k, kw - 6.0, &|t| p.text_width(t, 12.0, false));
+    let vl = paint::wrap_width(v, w - kw, &|t| p.text_width(t, 12.0, false));
+    for (i, l) in kl.iter().enumerate() {
+        p.text(
+            x,
+            *y + 8.0 + i as f64 * 16.0,
+            l,
+            12.0,
+            false,
+            th.muted,
+            HAlign::Left,
+        );
+    }
+    for (i, l) in vl.iter().enumerate() {
+        p.text(
+            x + kw,
+            *y + 8.0 + i as f64 * 16.0,
+            l,
+            12.0,
+            false,
+            th.text,
+            HAlign::Left,
+        );
+    }
+    *y += wrap_rows_height(kl.len().max(vl.len()));
+}
+
+/// The height of a key and value row of `lines` lines.
+pub(crate) fn wrap_rows_height(lines: usize) -> f64 {
+    16.0 * lines.max(1) as f64 + 5.0
+}
+
+/// A line of a graph's range: low to high, with "reversed" when the axis stores it high to low.
+pub(crate) fn range_text(a: &ordinate_model::Axis) -> String {
+    let (lo, hi) = if a.from <= a.to {
+        (a.from, a.to)
+    } else {
+        (a.to, a.from)
+    };
+    let rev = if a.from > a.to {
+        " \u{b7} reversed"
+    } else {
+        ""
+    };
+    format!(
+        "{} to {} \u{b7} {}{rev}",
+        num(lo),
+        num(hi),
+        scale_name(a.scale)
+    )
+}
+
+/// How many points a plot draws, or why it draws none; the bool is false for the latter.
+pub(crate) fn plot_points(
+    data: &ordinate_plot::ProjectData<'_>,
+    pl: &ordinate_model::Plot,
+) -> (String, bool) {
+    use ordinate_model::is_missing;
+    use ordinate_plot::DataSource;
+    if let Some(f) = &pl.function {
+        let n =
+            f.x.iter()
+                .zip(&f.y)
+                .filter(|(a, b)| !is_missing(**a) && !is_missing(**b))
+                .count();
+        return (
+            format!("{} drawn (function)", plural(n, "point", "points")),
+            n > 0,
+        );
+    }
+    let range = |v: &[f64]| -> Vec<f64> {
+        match pl.rows {
+            Some((a, b)) => v
+                .iter()
+                .skip(a)
+                .take(b.saturating_sub(a))
+                .copied()
+                .collect(),
+            None => v.to_vec(),
+        }
+    };
+    let why = |c: &ordinate_model::ColumnRef, what: &str| -> String {
+        if data.texts(c).is_some() {
+            format!("{what} column {} is text", c.column)
+        } else {
+            format!(
+                "{what} column {} cannot be found: unresolved link",
+                c.column
+            )
+        }
+    };
+    let Some(yv) = data.values(&pl.y) else {
+        return (format!("nothing drawn: {}", why(&pl.y, "Y")), false);
+    };
+    let ys = range(&yv);
+    let xs = match &pl.x {
+        Some(xr) => match data.values(xr) {
+            Some(v) => Some(range(&v)),
+            None => return (format!("nothing drawn: {}", why(xr, "X")), false),
+        },
+        None => None,
+    };
+    let ok = |v: f64| !is_missing(v) && v.is_finite();
+    if yv.is_empty() || ys.is_empty() {
+        return ("nothing drawn: the column is empty".to_string(), false);
+    }
+    let n = match &xs {
+        Some(x) => ys.iter().zip(x).filter(|(y, x)| ok(**y) && ok(**x)).count(),
+        None => ys.iter().filter(|y| ok(**y)).count(),
+    };
+    if n == 0 {
+        let reason = if ys.iter().all(|y| !ok(*y)) {
+            "every Y value is missing"
+        } else {
+            "no row has both X and Y"
+        };
+        return (format!("nothing drawn: {reason}"), false);
+    }
+    (format!("{} drawn", plural(n, "point", "points")), true)
 }
 
 /// Two chain links on a diagonal, the mockup's link glyph, centred on `c`.

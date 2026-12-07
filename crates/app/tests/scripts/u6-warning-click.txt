@@ -1,0 +1,14 @@
+# file: corpus:17948755__Material_characterization.opju
+# UI fix 7. A warning that names a window is a link: a click shows that window through the tree's
+# own path (its folder comes on screen); the offset stays as a muted detail.
+size 1400 900
+open "corpus:17948755__Material_characterization.opju"
+# The root folder is on screen: Figure3a lives in Folder1.
+click 100 62
+expect pane 0 (focus) at 241,40 858x834: []
+key w
+warnings
+expect warning 0: Figure3a (18 windows of this name) -> row 9 | plot colour not resolved (automatic colour); black used | offset -
+shot u6-warnings
+click warning:0
+expect pane 1 (focus) at 671,40 428x321: [Figure3a]

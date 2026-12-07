@@ -87,6 +87,9 @@ impl AxisMap {
         // (data start, data end, position fraction of the gap after it)
         let mut pieces: Vec<(f64, f64)> = Vec::new();
         let mut gaps: Vec<f64> = Vec::new();
+        // The gap in points each break leaves: none for a zero-length break (from == to), whose
+        // two segments touch and only change scale.
+        let mut widths: Vec<f64> = Vec::new();
         let mut start = from;
         let mut last_pos = 0.0;
         for (i, b) in breaks.iter().enumerate() {
@@ -100,11 +103,16 @@ impl AxisMap {
             let (lo, hi) = (b.from.min(b.to), b.from.max(b.to));
             let (end, next) = if sign > 0.0 { (lo, hi) } else { (hi, lo) };
             let key = |v: f64| v * sign;
-            if !(key(start) < key(end) && key(end) < key(next) && key(next) < key(to)) {
+            let zero = b.from == b.to;
+            let ordered = key(start) < key(end)
+                && (key(end) < key(next) || zero && key(end) == key(next))
+                && key(next) < key(to);
+            if !ordered {
                 return Err(bad);
             }
             pieces.push((start, end));
             gaps.push(b.position);
+            widths.push(if zero { 0.0 } else { BREAK_GAP });
             start = next;
             last_pos = b.position;
         }
@@ -114,12 +122,12 @@ impl AxisMap {
             let a0 = if i == 0 {
                 0.0
             } else {
-                gaps[i - 1] * length + BREAK_GAP / 2.0
+                gaps[i - 1] * length + widths[i - 1] / 2.0
             };
             let a1 = if i + 1 == pieces.len() {
                 length
             } else {
-                gaps[i] * length - BREAK_GAP / 2.0
+                gaps[i] * length - widths[i] / 2.0
             };
             if a1 <= a0 {
                 return Err(PlotError::InvalidBreak {
@@ -234,6 +242,28 @@ mod tests {
         let m = AxisMap::new(&a, 100.0).unwrap();
         assert_eq!(m.segs[0].a1, 27.0);
         assert_eq!(m.segs[1].a0, 33.0);
+    }
+
+    #[test]
+    fn a_zero_length_break_splits_the_axis_without_a_gap() {
+        let a = Axis {
+            from: -100.0,
+            to: 50.0,
+            breaks: vec![AxisBreak {
+                from: 0.0,
+                to: 0.0,
+                position: 0.5,
+                ..AxisBreak::default()
+            }],
+            ..Axis::default()
+        };
+        let m = AxisMap::new(&a, 200.0).unwrap();
+        assert_eq!(m.segs.len(), 2);
+        assert_eq!((m.segs[0].a1, m.segs[1].a0), (100.0, 100.0));
+        // each side has its own scale: 100 units over 100 pt, then 50 units over 100 pt
+        assert_eq!(m.locate(-100.0), Some(0.0));
+        assert_eq!(m.locate(50.0), Some(200.0));
+        assert_eq!(m.locate(25.0), Some(150.0));
     }
 
     #[test]

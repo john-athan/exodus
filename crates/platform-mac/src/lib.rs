@@ -123,6 +123,9 @@ impl ffi::Host for Adapter {
     fn text_field(&mut self) -> Option<ordinate_scene::Rect> {
         self.app.text_field()
     }
+    fn tooltip(&mut self, at: ordinate_scene::Point) -> Option<String> {
+        self.app.tooltip(at)
+    }
     fn animating(&self) -> bool {
         self.app.animating()
     }

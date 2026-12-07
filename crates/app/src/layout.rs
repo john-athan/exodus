@@ -36,6 +36,16 @@ pub fn num_width(rows: usize) -> f64 {
 pub const GRID_MIN_COL: f64 = 132.0;
 /// The row of sheet tabs along the bottom of the grid of a book with several sheets.
 pub const SHEET_BAR_H: f64 = 26.0;
+/// Width of the Link X icon's button in a graph pane's tab bar.
+pub const LINK_BADGE_W: f64 = 34.0;
+/// Room a tree row keeps at its right edge for the dot of a window open in another view, and
+/// for the ring of a graph not yet in the file.
+pub const TREE_DOT_ZONE: f64 = 20.0;
+pub const TREE_RING_ZONE: f64 = 16.0;
+pub const TREE_DOT_TIP: &str =
+    "Open in another view: this window is shown in a view other than the focused one.";
+/// The widest a column grows to show its header whole; longer headers end in an ellipsis.
+pub const GRID_MAX_HEAD_COL: f64 = 260.0;
 
 /// Room around the page of a figure.
 pub const PAGE_MARGIN: f64 = 8.0;
@@ -258,9 +268,13 @@ impl Grid {
     /// The grid with the row of sheet tabs taken from the bottom of its body.
     pub fn with_sheet_bar(mut self) -> Grid {
         let h = SHEET_BAR_H.min(self.body.height);
-        self.body.height -= h;
+        let bottom = self.body.y + self.body.height;
+        // The body ends on a whole row above the bar, so no row is cut in half at rest; the
+        // leftover is blank space between the two.
+        let rows = ((self.body.height - h) / GRID_ROW).floor().max(1.0);
+        self.body.height = (rows * GRID_ROW).min(self.body.height - h).max(0.0);
         self.sheet_bar = Some(Rect {
-            y: self.body.y + self.body.height,
+            y: bottom - h,
             height: h,
             ..self.body
         });

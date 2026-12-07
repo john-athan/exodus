@@ -140,7 +140,7 @@ The 15 missing or partial items worth most, in order.
 | Pan a page | done | only after zooming in past the fit; at the fit scroll moves the folder grid (or nothing when it fits); zooming back to the fit or Cmd-0 centres it |
 | Status bar notes | partial | notes stay until the next action; a stale layout note ("Layout: Fit report 2 no longer in the project, left out") cannot be dismissed or explained |
 | Dismiss a status note | missing | no close button, no click |
-| Warnings panel (`w`) | done | `view.rs`; lists every reader warning with offset |
+| Warnings panel (`w`) | done | `view.rs` `warning_entries`; every warning is the window name, the message and a muted offset; a name that is a window is a link: a click shows it through the tree's path (`open_row`, folder switch); script `u6-warning-click` |
 | Warnings: jump to the window they name | missing | text only |
 | Warnings: copy or filter | missing | |
 | Window menu lists the open files | done | system Window menu |
@@ -152,10 +152,10 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| **Hover tooltips on controls** | partial | only on fit numbers, statistics and the companion-graph ring (`fitview.rs` `draw_fit_tooltip`, `sheetview.rs` `draw_stat_tooltip`, `plotstrip.rs` `marker_tooltip`); no control has one |
-| **"Link X" in a graph pane header** | partial | works (`draw.rs` badge, `layoutfile.rs` `link-x`), but hovering shows only a tint: nothing says it links the X range of every graph with it switched on |
+| **Hover tooltips on controls** | partial | the platform layer has native tooltips (`App::tooltip`, an `NSToolTipOwner` rect over the view, `ffi.rs`); the Link X icon and the tree dot use them (`view.rs` `tooltip_at`, scripts `u3-link-x-and-tree-dot-tips`); fit numbers, statistics and the companion-graph ring keep their drawn ones (`fitview.rs` `draw_fit_tooltip`, `sheetview.rs` `draw_stat_tooltip`, `plotstrip.rs` `marker_tooltip`); L / N chips, scale segments and fit chips have none yet |
+| **"Link X" in a graph pane header** | done | the link icon alone, accent tint when on, tooltip names what it does and its state (`draw.rs` badge, `view.rs` `tooltip_at`, `layoutfile.rs` `link-x`); script `u3-link-x-and-tree-dot-tips` |
 | Designation chips X, Y, Z, xEr, yEr, L, N | partial | work; "L" (Label) and "N" (Disregard) are not explained |
-| Blue dot on tree rows | partial | means "open in another view" (`draw.rs`); no tooltip says so |
+| Blue dot on tree rows | done | means "open in another view"; its tooltip says so, and a name ends in an ellipsis before it (`draw.rs` `tree`, `layout.rs` `TREE_DOT_ZONE`); script `u3-link-x-and-tree-dot-tips` |
 | Scale segment (Linear, Log10, Ln) | partial | rarer scales (Probability, Reciprocal, Log2) appear only when the axis already has one |
 | Fit chips (Exp 1, Exp 2, Sigmoid, Power) | partial | the formula of each model is not shown on hover |
 | Weights segment ("1/σ²: no yEr column") | done | says why it is disabled |
@@ -193,7 +193,7 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Show books, every sheet, sheet tabs | done | `sheettabs.rs`; script `q4-sheet-tabs` |
+| Show books, every sheet, sheet tabs | done | `sheettabs.rs`; scripts `q4-sheet-tabs`, `u1-sheet-tabs-and-headers`: the grid body ends on a whole row above the tabs; when the tabs do not fit, the shown one keeps its name and the others share the rest, with an ellipsis |
 | Type into cells, number rules, missing value | done | [worksheet.md](worksheet.md) "Typing into a cell" |
 | Text in a numeric column needs a second Return | done | [worksheet.md](worksheet.md) |
 | Dates: show, type, paste, copy | done | `dates.rs`; scripts `a4-date-cells`, `a5-date-display` |
@@ -249,7 +249,7 @@ The 15 missing or partial items worth most, in order.
 | Scatter | done | read, drawn, made |
 | Line + Symbol | done | read, drawn, made |
 | Column / Bar | done | read, drawn, made |
-| Stacked column | read-only | curve type 213 (`crates/opj/src/graph.rs` `plot_kind`) |
+| Stacked column | read-only | curve type 213 (`crates/opj/src/graph.rs` `plot_kind`); positive values stack up and negative ones down, each from zero (`layout.rs` `stack_and_place`, test `stacked_columns_stack_positive_up_and_negative_down`) |
 | Area / stacked area | read-only | curve types 204, 214 |
 | Floating column, grouped bar, 100 % stacked | missing | |
 | Box chart | partial | read and made; data points over the box not drawn, whisker rule fixed at 1.5 IQR ([format/opju.md](format/opju.md)) |
@@ -323,7 +323,7 @@ The 15 missing or partial items worth most, in order.
 | Opposite axes (top, right) on / off | read-only | |
 | Axis position (at zero, offset) | read-only | `AxisPosition` |
 | Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula |
-| Axis breaks | read-only | listed in the inspector as text |
+| Axis breaks | read-only | listed in the inspector as text; drawn, with a zero-length break (from = to) as two touching segments with their own range and step, at its stored percent (`axis.rs` `AxisMap::new`, test `a_zero_length_break_gives_each_side_its_own_scale_and_step`); labels of a segment are thinned to every n-th with a gap when they would touch |
 | Add / edit an axis break | missing | |
 | Categorical axis labels | read-only | |
 | Date axis ticks | done | `date_step`, [worksheet.md](worksheet.md) "Dates" |
@@ -347,7 +347,7 @@ The 15 missing or partial items worth most, in order.
 | Rich text toolbar (buttons for sub/super/Greek) | missing | |
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
 | LaTeX labels (`\[...\]`, LaTeX objects) | partial | `\q(...)` drawn; LaTeX objects warned, not drawn |
-| **Legend: drawn** | read-only | `Layer::legend`, samples ([format/opju.md](format/opju.md) "Legends") |
+| **Legend: drawn** | read-only | `Layer::legend`, samples ([format/opju.md](format/opju.md) "Legends"); one stored partly past the page edge is shown whole (the scene grows to it, test `a_legend_hanging_over_the_page_edge_grows_the_scene_to_hold_it`) |
 | **Legend: edit text, move, resize, frame** | missing | the writer saves a new legend text (`set_legend_text`); no editor in the app |
 | Legend: rebuild / update from plots | partial | made automatically for new graphs; not for file graphs |
 | Second legend in a layer | missing | warned "second legend not drawn" |
@@ -369,6 +369,8 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Page size | read-only | shown in the inspector |
+| Graph inspector: wrapped titles, ranges low to high ("reversed" when stored high to low), and per plot the points drawn or why none (empty column, every value missing, text column, unresolved link) | done | `draw.rs` `inspect_window`, `range_text`, `plot_points`; script `u4-inspector-graph` |
+| Worksheet grid: column wide enough for its header (up to 260 pt), header aligned with its cells, a fade and a bar when columns wait to the right | done | `view.rs` `grid_for`, `draw.rs` `grid`; scripts `u1-sheet-tabs-and-headers`, `u2-header-alignment` |
 | Change page size / orientation | missing | |
 | Page background colour | missing | page is drawn white |
 | Graph themes (apply a look to many graphs) | missing | |
@@ -466,7 +468,7 @@ The 15 missing or partial items worth most, in order.
 | **Notes: edit text** | missing | |
 | Notes: scroll a long note | missing | text past the pane bottom is cut (`draw.rs` `note`) |
 | Notes: create, rename, delete | missing | |
-| Notes: rich text / HTML | missing | plain text, wrapped |
+| Notes: rich text / HTML | missing | plain text, wrapped by measured width to the pane (`draw.rs` `note_wrap`; script `u5-note-wrap`) |
 | Layout pages (Origin's layout windows) | missing | warned and skipped (`crates/opj/src/graph.rs`) |
 
 ## Scripting, batch, preferences

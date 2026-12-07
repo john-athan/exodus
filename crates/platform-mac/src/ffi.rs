@@ -879,6 +879,8 @@ pub trait Host {
     fn menu_state(&mut self, action: Action) -> MenuState;
     fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed;
     fn text_field(&mut self) -> Option<Rect>;
+    /// The tooltip for the point `at` (the view's y-down points), if the application has one.
+    fn tooltip(&mut self, at: Point) -> Option<String>;
     /// Whether the window wants display frames now. Asked after every event, menu action,
     /// frame tick and draw; the clock runs while this answers true and stops when it does not.
     fn animating(&self) -> bool;
@@ -1646,6 +1648,32 @@ extern "C" fn first_rect(this: Id, _sel: Sel, range: NSRange, actual: *mut NSRan
     }
 }
 
+/// AppKit asks the view's tooltip rect for the text under the pointer (`NSToolTipOwner`): the
+/// application's answer for that point, or nil for none.
+extern "C" fn tool_tip(
+    this: Id,
+    _sel: Sel,
+    _view: Id,
+    _tag: isize,
+    at: CGPoint,
+    _data: *mut c_void,
+) -> Id {
+    let h = view_size(this).height;
+    let text = with_win(this, |w| {
+        w.host.tooltip(Point {
+            x: at.x,
+            y: h - at.y,
+        })
+    })
+    .flatten();
+    let Some(t) = text.and_then(|t| std::ffi::CString::new(t.replace('\0', "")).ok()) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: NSString's convenience constructor takes a nul-terminated UTF-8 string and
+    // returns an autoreleased string, which is what AppKit expects from this callback.
+    unsafe { msg!(Id, class("NSString\0"), "stringWithUTF8String:", *const c_char => t.as_ptr()) }
+}
+
 /// A key the input system did not turn into text (Return, Tab, an arrow, Delete, Escape): it
 /// goes to the application as the key it was.
 extern "C" fn do_command(this: Id, _sel: Sel, _command: Sel) {
@@ -2313,6 +2341,13 @@ fn make_view_class() -> Class {
         add_method!(cls, "otherMouseUp:", "v@:@", other_up, EvFn);
         add_method!(cls, "otherMouseDragged:", "v@:@", other_dragged, EvFn);
         add_method!(cls, "mouseMoved:", "v@:@", mouse_moved, EvFn);
+        add_method!(
+            cls,
+            "view:stringForToolTip:point:userData:",
+            "@@:@q{CGPoint=dd}^v",
+            tool_tip,
+            extern "C" fn(Id, Sel, Id, isize, CGPoint, *mut c_void) -> Id
+        );
         add_method!(cls, "scrollWheel:", "v@:@", scroll_wheel, EvFn);
         add_method!(cls, "magnifyWithEvent:", "v@:@", magnify, EvFn);
         add_method!(cls, "keyDown:", "v@:@", key_down, EvFn);
@@ -2617,6 +2652,22 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> 
         // NSWindowTitleHidden: the title stays for the Window menu and Mission Control.
         msg!((), window, "setTitleVisibility:", isize => 1);
         msg!((), window, "setContentView:", Id => view);
+        // One tooltip rect over the whole view; the application answers per point.
+        let all = CGRect {
+            origin: CGPoint { x: 0.0, y: 0.0 },
+            size: CGSize {
+                width: 100_000.0,
+                height: 100_000.0,
+            },
+        };
+        msg!(
+            isize,
+            view,
+            "addToolTipRect:owner:userData:",
+            CGRect => all,
+            Id => view,
+            *mut c_void => ptr::null_mut()
+        );
         msg!((), view, "release");
         msg!((), window, "setDelegate:", Id => delegate);
         msg!((), window, "setAcceptsMouseMovedEvents:", bool => true);

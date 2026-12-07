@@ -23,6 +23,8 @@ use ordinate_scene::{Point, Rect, Scene, TextMetrics};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
+/// Columns whose headers are measured to size a grid's columns.
+const HEAD_SCAN_COLS: usize = 200;
 const KEY_W: u16 = 13;
 pub const KEY_Z: u16 = 6;
 const KEY_0: u16 = 29;
@@ -622,11 +624,11 @@ impl Viewer {
                         .iter()
                         .map(|w| format!("{}: {}: {}", g.name, w.context, w.message))
                         .collect(),
+                    width: l.scene.width,
+                    height: l.scene.height,
                     scene: Some(l.scene),
                     error: None,
                     geom,
-                    width: g.width,
-                    height: g.height,
                     linked,
                 }
             }
@@ -708,6 +710,22 @@ impl Viewer {
                 .width(&crate::paint::mono(&s, 12.0, self.theme().text));
             g = g.widened(text + 24.0 + 4.0);
         }
+        // And wide enough for the widest header, up to a sane maximum.
+        let th = self.theme();
+        let head = t
+            .heads
+            .iter()
+            .take(HEAD_SCAN_COLS)
+            .map(|h| {
+                self.ui.width(&crate::paint::sans(
+                    &crate::table::head_label(h),
+                    12.0,
+                    false,
+                    th.text,
+                ))
+            })
+            .fold(0.0_f64, f64::max);
+        g = g.widened((head + 24.0 + 4.0).min(layout::GRID_MAX_HEAD_COL));
         Some(g)
     }
 
@@ -822,20 +840,14 @@ impl Viewer {
             };
             let badge = match (kind, parts.bar) {
                 (Some(Kind::Graph), Some(bar)) => {
-                    let w = self.ui.width(&crate::paint::sans(
-                        "X linked",
-                        11.0,
-                        true,
-                        self.theme().text,
-                    )) + 14.0
-                        + 6.0
-                        + 24.0;
+                    // The icon alone, in a square as tall as the bar.
+                    let w = layout::LINK_BADGE_W;
                     let end = tabs
                         .last()
                         .map_or(bar.x, |(_, r): &(usize, Rect)| r.x + r.width);
                     let r = Rect {
-                        x: bar.x + bar.width - w.ceil(),
-                        width: w.ceil(),
+                        x: bar.x + bar.width - w - 6.0,
+                        width: w,
                         height: bar.height - 1.0,
                         ..bar
                     };
@@ -1147,6 +1159,10 @@ impl Viewer {
                     };
                 }
             }
+            return;
+        }
+        if self.show_warnings && layout::contains(ch.center, pos) {
+            self.press_warning(ch.center, pos);
             return;
         }
         if !layout::contains(ch.center, pos) || self.show_warnings {
@@ -1924,6 +1940,10 @@ impl App for Viewer {
         self.cursor
     }
 
+    fn tooltip(&mut self, at: Point) -> Option<String> {
+        self.tooltip_at(at)
+    }
+
     fn title(&self) -> String {
         self.file.clone()
     }
@@ -2057,6 +2077,129 @@ pub fn warning_lines<'a>(
             n => format!("{subject} ({n} windows of this name): {message}"),
         })
         .collect()
+}
+
+impl Viewer {
+    /// The hover text under `pos`: the Link X icon of a graph pane, or the dot of a tree row
+    /// whose window is open in another view.
+    pub fn tooltip_at(&mut self, pos: Point) -> Option<String> {
+        let chrome = self.chrome();
+        if layout::contains(chrome.tree, pos) {
+            let vis = self.visible_rows();
+            let k = layout::tree_hit(chrome.tree, pos, self.tree_scroll, vis.len())?;
+            let i = vis[k];
+            let rr = layout::tree_row(chrome.tree, k, self.tree_scroll);
+            let current = self.ws.focused().current();
+            let in_other = current != Some(i)
+                && self.rows[i].is_window
+                && self.ws.panes.values().any(|p| p.tabs.contains(&i));
+            if in_other && pos.x >= rr.x + rr.width - layout::TREE_DOT_ZONE {
+                return Some(layout::TREE_DOT_TIP.to_string());
+            }
+            return None;
+        }
+        let views = self.pane_views();
+        let v = views.into_iter().find(|v| layout::contains(v.rect, pos))?;
+        let b = v.badge?;
+        let t = v.tab?;
+        if !layout::contains(b, pos) {
+            return None;
+        }
+        let on = self.linked_x.contains(&t);
+        Some(format!(
+            "Link X, {}: while on, zooming or typing this graph's X range sets the X range of every other graph with the link on. Click to turn {}.",
+            if on { "on" } else { "off" },
+            if on { "off" } else { "on" },
+        ))
+    }
+}
+
+/// One entry of the warnings panel: the window it names, what it says, and where in the file.
+pub struct WarnEntry {
+    /// The window name the line starts with (with a count when copies share it), or empty.
+    pub subject: String,
+    /// The tree row of that window, when the project has one by that name.
+    pub target: Option<usize>,
+    /// The message, wrapped to the panel.
+    pub body: Vec<String>,
+    /// The record's file offset, secondary detail (`0x1f2`).
+    pub offset: Option<String>,
+}
+
+impl WarnEntry {
+    /// Lines the entry draws: subject, message, offset.
+    pub fn lines(&self) -> usize {
+        usize::from(!self.subject.is_empty()) + self.body.len() + usize::from(self.offset.is_some())
+    }
+
+    /// Height of the entry with the gap after it.
+    pub fn height(&self) -> f64 {
+        (self.lines() + 1) as f64 * WARN_LINE
+    }
+}
+
+/// Line pitch of the warnings panel.
+pub const WARN_LINE: f64 = 17.0;
+
+/// Splits a warning line into its subject, message and offset text.
+fn split_warning(line: &str) -> (String, String, Option<String>) {
+    let (rest, offset) = match line.rsplit_once(" (offset ") {
+        Some((a, b)) if b.ends_with(')') => (a, Some(b.trim_end_matches(')').to_string())),
+        _ => (line, None),
+    };
+    match rest.split_once(": ") {
+        Some((subject, msg)) if !subject.contains(" made in ordinate") && subject.len() < 80 => {
+            (subject.to_string(), msg.to_string(), offset)
+        }
+        _ => (String::new(), rest.to_string(), offset),
+    }
+}
+
+impl Viewer {
+    /// The warnings as the panel lists them, wrapped to `room` points of 11 pt mono.
+    pub fn warning_entries(&self, room: f64) -> Vec<WarnEntry> {
+        let th = self.theme();
+        let measure = |t: &str| self.ui.width(&crate::paint::mono(t, 11.0, th.text));
+        self.warning_lines()
+            .iter()
+            .map(|l| {
+                let (subject, msg, offset) = split_warning(l);
+                // "Graph1 (3 windows of this name)" names Graph1.
+                let name = subject.split(" (").next().unwrap_or("").trim();
+                let target = (!name.is_empty())
+                    .then(|| {
+                        (0..self.rows.len()).find(|&i| {
+                            self.rows[i].is_window
+                                && self.window(i).is_some_and(|w| w.name() == name)
+                        })
+                    })
+                    .flatten();
+                WarnEntry {
+                    subject,
+                    target,
+                    body: crate::paint::wrap_width(&msg, room, &measure),
+                    offset,
+                }
+            })
+            .collect()
+    }
+
+    /// A press on the warnings panel: an entry naming a window shows that window, through the
+    /// same path as a click on its tree row (another folder comes on screen with it).
+    fn press_warning(&mut self, area: Rect, pos: Point) {
+        let room = (area.width - 48.0).max(60.0);
+        let mut y = area.y + 28.0 - self.warn_scroll + 32.0 - WARN_LINE / 2.0;
+        for e in self.warning_entries(room) {
+            let h = e.height();
+            if pos.y >= y && pos.y < y + h - WARN_LINE / 2.0 {
+                if let Some(row) = e.target {
+                    self.open_row(row, false);
+                }
+                return;
+            }
+            y += h;
+        }
+    }
 }
 
 #[cfg(test)]

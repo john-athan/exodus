@@ -1332,6 +1332,31 @@ impl Viewer {
         (s, text, computed, false)
     }
 
+    /// Whether a column shows text rather than numbers: of its first rows that hold anything,
+    /// more text than numbers. The header aligns the way the cells do.
+    pub(crate) fn column_is_text(
+        &self,
+        book_row: usize,
+        win: &Window,
+        sheet: usize,
+        col: usize,
+        rows: usize,
+    ) -> bool {
+        let (mut text, mut num) = (0usize, 0usize);
+        for row in 0..rows.min(200) {
+            let (s, is_text, _, _) = self.shown_cell(book_row, win, sheet, col, row);
+            if s.is_empty() || s == "--" {
+                continue;
+            }
+            if is_text {
+                text += 1;
+            } else {
+                num += 1;
+            }
+        }
+        text > num
+    }
+
     /// What a link into an analysis report shows (`docs/worksheet.md`, "Report links"): the
     /// value from the report tree stored in the file, or, when the file holds no such value,
     /// a short muted form (`FitLinear1 \u{b7} Intercept`). The bool says which: true for a

@@ -55,6 +55,22 @@ underlined, the clause being converted underlined heavily; committed text arrive
 `Event::Text`. Return, Tab, arrows and Escape still arrive as keys. Command and Control keys
 never go to the input methods.
 
+## Tooltips
+
+The view has one native tooltip rect (`addToolTipRect:owner:userData:` in `ffi.rs`); AppKit asks
+the view for the text under the resting pointer, and `App::tooltip` answers per point (`None`:
+no tooltip). Today two controls answer (`Viewer::tooltip_at`):
+
+- **The Link X icon** in a graph pane's tab bar. The tooltip says what it does (while on,
+  zooming or typing this graph's X range sets the X range of every other graph with the link
+  on) and whether it is on; the icon takes an accent tint when on. A click flips it.
+- **The dot at the right of a tree row.** It means the window is open in a view other than the
+  focused one. A name ends in an ellipsis before the dot (and before the ring of a graph made in
+  ordinate that the file does not hold yet).
+
+`tooltip T` in a script logs what the pointer at T would show. Offscreen runs cannot show the
+native tooltip itself.
+
 ## Zoom to a rectangle
 
 Option-drag over a plot draws a rectangle; on release it becomes the X and Y range of the layer

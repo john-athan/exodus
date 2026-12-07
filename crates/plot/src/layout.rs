@@ -72,14 +72,17 @@ pub fn layout_with_warnings(
         warnings: Vec::new(),
         first_plot: None,
         page: (graph.width, graph.height),
+        extent: (graph.width, graph.height),
     };
     for (i, layer) in graph.layers.iter().enumerate() {
         cx.layer(i, layer)?;
     }
     Ok(Layout {
+        // A legend stored partly past the page's right or bottom edge is shown whole, as in
+        // Origin's window (its export and thumbnail cut it at the page): the scene grows to it.
         scene: Scene {
-            width: graph.width,
-            height: graph.height,
+            width: cx.extent.0,
+            height: cx.extent.1,
             background: Some(Color::WHITE),
             items: cx.items,
         },
@@ -98,6 +101,8 @@ struct Ctx<'a> {
     first_plot: Option<(Option<m::ColumnRef>, m::ColumnRef)>,
     /// Page width and height: a legend stored off the page is not drawn.
     page: (f64, f64),
+    /// The page grown to the legends that hang over its right or bottom edge.
+    extent: (f64, f64),
 }
 
 fn color(c: m::Rgba) -> Color {
@@ -735,6 +740,7 @@ fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, sheet: &m::MatrixSheet, ma
 fn stack_and_place(layer: &m::Layer, prepared: &mut [PlotData]) {
     let mut column_sum: Vec<f64> = Vec::new();
     let mut area_sum: Vec<f64> = Vec::new();
+    let mut down_sum: Vec<f64> = Vec::new();
     let mut boxes = 0usize;
     for (plot, pd) in layer.plots.iter().zip(prepared.iter_mut()) {
         match plot.kind {
@@ -746,6 +752,35 @@ fn stack_and_place(layer: &m::Layer, prepared: &mut [PlotData]) {
                 };
                 if sum.len() < pd.pts.len() {
                     sum.resize(pd.pts.len(), 0.0);
+                }
+                if plot.kind == m::PlotKind::StackedColumn {
+                    // Origin stacks the positive values of a row upward and the negative ones
+                    // downward, each from zero.
+                    if down_sum.len() < pd.pts.len() {
+                        down_sum.resize(pd.pts.len(), 0.0);
+                    }
+                    pd.base = (0..pd.pts.len())
+                        .map(|i| {
+                            if pd.pts[i].y < 0.0 {
+                                down_sum[i]
+                            } else {
+                                sum[i]
+                            }
+                        })
+                        .collect();
+                    for ((p, up), down) in pd
+                        .pts
+                        .iter_mut()
+                        .zip(sum.iter_mut())
+                        .zip(down_sum.iter_mut())
+                    {
+                        if p.y.is_finite() {
+                            let s = if p.y < 0.0 { down } else { up };
+                            p.y += *s;
+                            *s = p.y;
+                        }
+                    }
+                    continue;
                 }
                 pd.base = sum[..pd.pts.len()].to_vec();
                 for (p, s) in pd.pts.iter_mut().zip(sum.iter_mut()) {
@@ -2250,6 +2285,17 @@ impl<'a> Ctx<'a> {
             );
             return;
         }
+        if boxed {
+            // At most to twice the page, so a crafted legend cannot make a huge scene.
+            self.extent.0 = self
+                .extent
+                .0
+                .max((x0 + w + 2.0).ceil().min(2.0 * self.page.0));
+            self.extent.1 = self
+                .extent
+                .1
+                .max((y0 + h + 2.0).ceil().min(2.0 * self.page.1));
+        }
         // The stored box when there is one, else a legend's usual box.
         match l.frame {
             Some(f) => {
@@ -2597,8 +2643,12 @@ impl<'a> Ctx<'a> {
             // (19114867 Graph187, 22304099 SULT4A1_PFF, 19818494 Inductionperiod).
             let last = map.segs.len() - 1;
             let tol = (s.d1 - s.d0).abs() * 1e-9;
+            // A zero-length break has no gap: its tick stays, once, at the end of the segment
+            // before it.
+            let touches = si < last && (map.segs[si + 1].a0 - s.a1).abs() < 1e-9;
             let at_gap = |v: f64| {
-                (si > 0 && (v - s.d0).abs() <= tol) || (si < last && (v - s.d1).abs() <= tol)
+                (si > 0 && (v - s.d0).abs() <= tol)
+                    || (si < last && !touches && (v - s.d1).abs() <= tol)
             };
             set.majors.retain(|t| !at_gap(t.value));
             set.minors.retain(|v| !at_gap(*v));
@@ -2630,7 +2680,7 @@ impl<'a> Ctx<'a> {
             if own.shown {
                 cmds.extend(line(side.at(s.a0, 0.0), side.at(s.a1, 0.0)));
             }
-            if own.shown && si + 1 < map.segs.len() {
+            if own.shown && si + 1 < map.segs.len() && map.segs[si + 1].a0 > s.a1 {
                 // Break marks at both ends of the gap.
                 let sg = if side.horizontal { 1.0 } else { -1.0 };
                 for e in [s.a1, map.segs[si + 1].a0] {
@@ -3010,17 +3060,41 @@ impl<'a> Ctx<'a> {
         axis: &m::Axis,
     ) -> Vec<(usize, usize)> {
         let mut boxes: Vec<(usize, usize, f64, f64)> = Vec::new();
+        // The gap Origin keeps between two labels along a horizontal axis.
+        let margin = if horizontal {
+            (0.3 * label_size(axis)).max(4.0)
+        } else {
+            0.0
+        };
         for (si, (set, s)) in sets.iter().zip(&map.segs).enumerate() {
+            let mut seg: Vec<(usize, f64, f64)> = Vec::new();
             for (i, t) in set.majors.iter().enumerate() {
                 let Some(a) = s.along(map.scale, t.value) else {
                     continue;
                 };
                 let runs = label_runs(axis, &t.label, label_size(axis));
                 let extent = if horizontal {
-                    runs_width(self.metrics, &runs) + 2.0
+                    runs_width(self.metrics, &runs) + margin
                 } else {
                     runs_height(self.metrics, &runs)
                 };
+                seg.push((i, a, extent));
+            }
+            // A segment whose labels would touch shows every n-th one, the smallest n that
+            // clears them all (2800, 3000, 3200 for a step of 100 that is too tight), counted
+            // from the segment's first tick. Log and categorical axes keep the greedy pass below.
+            let clear = |n: usize| {
+                let kept: Vec<&(usize, f64, f64)> = seg.iter().step_by(n).collect();
+                kept.windows(2)
+                    .all(|w| (w[1].1 - w[0].1).abs() >= (w[0].2 + w[1].2) / 2.0)
+            };
+            let regular = map.scale == m::Scale::Linear && axis.categories.is_none();
+            let n = if regular {
+                (1..=seg.len().max(1)).find(|&n| clear(n)).unwrap_or(1)
+            } else {
+                1
+            };
+            for &(i, a, extent) in seg.iter().step_by(n) {
                 boxes.push((si, i, a, extent));
             }
         }

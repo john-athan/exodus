@@ -1,0 +1,19 @@
+# file: corpus:17948755__Material_characterization.opju
+# UI fix 3 and 4. The graph inspector shows an axis range low to high and says "reversed" when
+# the axis stores it high to low; each plot says how many points it draws, or why none.
+size 1400 900
+open "corpus:17948755__Material_characterization.opju"
+click treerow:8
+graphinfo
+expect "layer 0 X: 527 to 539 · Linear · reversed | Y: 1000 to 37000 · Linear"
+graphinfo
+expect "plot O: 241 points drawn"
+click treerow:9
+graphinfo
+graphinfo
+expect "plot J: 6 points drawn"
+graphinfo
+expect "plot H: nothing drawn: every Y value is missing"
+shot u4-inspector-plots
+click treerow:10
+shot u4-inspector-book

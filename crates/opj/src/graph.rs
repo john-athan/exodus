@@ -1893,7 +1893,11 @@ impl Decoder<'_> {
                 }
             };
             let percent = bh.f64(0x23)?;
-            let (step_after, minor_after) = if percent == AUTO_BREAK_PERCENT {
+            // A zero-length break (from == to) has no share to be proportional to: its
+            // position is the stored percent, 50 included (0..0 at 50 %
+            // with step 10 after it, a -180000..80 axis whose proportional place would be 99.96 %).
+            let auto = percent == AUTO_BREAK_PERCENT && bh.f64(0x0B)? != bh.f64(0x13)?;
+            let (step_after, minor_after) = if auto {
                 (None, None)
             } else {
                 let step = bh.f64(0x1B)?;
@@ -1919,7 +1923,7 @@ impl Decoder<'_> {
             target.breaks.push(AxisBreak {
                 from: bh.f64(0x0B)?,
                 to: bh.f64(0x13)?,
-                position: if percent == AUTO_BREAK_PERCENT {
+                position: if auto {
                     f64::NAN
                 } else {
                     break_fraction(percent)
@@ -2728,7 +2732,10 @@ fn drop_unusable_breaks(axis: &mut ordinate_model::Axis) -> Vec<String> {
         let finite = b.from.is_finite() && b.to.is_finite() && b.position.is_finite();
         let why = if !finite {
             Some("is not a finite number")
-        } else if !(key(start) < key(end) && key(end) < key(next) && key(next) < key(to)) {
+        } else if !(key(start) < key(end)
+            && (key(end) < key(next) || b.from == b.to && key(end) == key(next))
+            && key(next) < key(to))
+        {
             Some("lies outside the axis range or overlaps the previous break")
         } else if b.position <= last_pos || b.position >= 1.0 {
             Some("sits outside the axis or before the previous break")
@@ -3033,6 +3040,34 @@ mod break_tests {
         assert!(looks_double_byte(b"(\xa1\xe6)"));
         assert!(!looks_double_byte(b"25 \xb0C"));
         assert!(!looks_double_byte(b""));
+    }
+
+    #[test]
+    fn a_zero_length_break_is_kept_inside_the_axis_and_dropped_outside() {
+        use ordinate_model::{Axis, AxisBreak};
+        let zero = |at: f64| AxisBreak {
+            from: at,
+            to: at,
+            position: 0.5,
+            step_after: Some(10.0),
+            ..AxisBreak::default()
+        };
+        let mut a = Axis {
+            from: -180_000.0,
+            to: 80.0,
+            breaks: vec![zero(0.0)],
+            ..Axis::default()
+        };
+        assert!(super::drop_unusable_breaks(&mut a).is_empty());
+        assert_eq!(a.breaks, vec![zero(0.0)]);
+        // at the axis end it divides nothing
+        let mut a = Axis {
+            from: 0.0,
+            to: 80.0,
+            breaks: vec![zero(0.0), zero(80.0), zero(200.0)],
+            ..Axis::default()
+        };
+        assert_eq!(super::drop_unusable_breaks(&mut a).len(), 3);
     }
 
     #[test]

@@ -26,6 +26,10 @@
 //! | `type TEXT`, `text TEXT` | key presses per character, or text committed by an input method |
 //! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
+//! | `noteinfo` | logs the focused note's wrapped lines, the widest, and the pane's room |
+//! | `graphinfo` | logs the focused graph's layer ranges and, per plot, its points drawn or why none |
+//! | `warnings` | logs each warning of the panel: subject, the tree row it opens, message, offset |
+//! | `tooltip T` | logs `tooltip: TEXT` the pointer at T would show (`(none)` when nothing) |
 //! | `shot NAME` | renders `<outdir>/NAME.png` |
 //! | `fitcheck` | fails unless every unzoomed graph pane, as drawn now (animated rectangles) and at its target, shows its page whole, centred, with the page touching the pane's drawing area on its width or height 8 pt inside (within 1 pt); logs each page against its pane |
 //! | `shown R C` | logs the text the grid draws in that cell, with `(muted)` for a report link the file holds no value for |
@@ -45,12 +49,12 @@
 //!
 //! Targets `T`: `X Y` in points, or one token: `tree:NAME` (first tree row whose text starts
 //! with NAME), `treerow:K`, `cell:R,C`, `head:C`, `rownum:R` (focused grid), `frame:FX,FY`
-//! (fractions of the focused graph's first layer frame), `axis:x|y`, `tab:P,I`, `pane:P,FX,FY`,
+//! (fractions of the focused graph's first layer frame), `axis:x|y`, `treedot:K` (where tree row K's dot sits), `tab:P,I`, `pane:P,FX,FY`,
 //! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
-//! `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`, `sheettab:K` (sheet
+//! `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -355,8 +359,8 @@ impl Run {
 
     fn named(&mut self, kind: &str, arg: &str) -> Option<Point> {
         match kind {
-            "tree" | "treerow" => {
-                let row = if kind == "treerow" {
+            "tree" | "treerow" | "treedot" => {
+                let row = if kind == "treerow" || kind == "treedot" {
                     arg.parse().ok()?
                 } else {
                     let vis = self.v.visible_rows();
@@ -367,6 +371,13 @@ impl Run {
                 let vis = self.v.visible_rows();
                 let k = vis.iter().position(|&i| i == row)?;
                 let r = crate::layout::tree_row(self.v.chrome().tree, k, self.v.tree_scroll);
+                if kind == "treedot" {
+                    // Where the dot of a window open in another view sits.
+                    return Some(Point {
+                        x: r.x + r.width - 10.0,
+                        y: r.y + r.height / 2.0,
+                    });
+                }
                 // Right of any disclosure triangle, which only folds a folder.
                 Some(Point {
                     x: r.x + r.width * 0.6,
@@ -641,12 +652,109 @@ impl Run {
                     .find(|(b, _)| format!("{b:?}") == arg)
                     .map(|(_, r)| mid(*r))
             }
+            "warning" => {
+                // Entry K of the open warnings panel.
+                let k: usize = arg.parse().ok()?;
+                let area = self.v.chrome().center;
+                let mut y = area.y + 28.0 - self.v.warn_scroll + 32.0;
+                for (i, e) in self
+                    .v
+                    .warning_entries((area.width - 48.0).max(60.0))
+                    .iter()
+                    .enumerate()
+                {
+                    if i == k {
+                        return Some(Point {
+                            x: area.x + 40.0,
+                            y,
+                        });
+                    }
+                    y += e.height();
+                }
+                None
+            }
             "badge" => {
                 let p: usize = arg.parse().ok()?;
                 let views = self.v.pane_views();
                 views.get(p)?.badge.map(mid)
             }
             _ => None,
+        }
+    }
+
+    /// What `state` says about a grid's layout: where its body ends, whether the column fits
+    /// its header, how headers align, and whether more columns wait to the right.
+    fn grid_facts(
+        &mut self,
+        s: &mut String,
+        k: usize,
+        key: &crate::view::GridKey,
+        sheet: usize,
+        g: &crate::layout::Grid,
+    ) {
+        let Some(win) = self.v.window(key.book) else {
+            return;
+        };
+        let Some(t) = crate::table::of_window(win, sheet) else {
+            return;
+        };
+        let th = self.v.theme();
+        let widest = t
+            .heads
+            .iter()
+            .map(|h| {
+                ordinate_scene::TextMetrics::width(
+                    &self.v.ui,
+                    &crate::paint::sans(&crate::table::head_label(h), 12.0, false, th.text),
+                )
+            })
+            .fold(0.0_f64, f64::max);
+        let need = (widest + 28.0).min(crate::layout::GRID_MAX_HEAD_COL);
+        let rows = g.body.height / crate::layout::GRID_ROW;
+        let aligns: String = (0..t.heads.len())
+            .take(40)
+            .map(|c| {
+                if self.v.column_is_text(key.book, win, sheet, c, t.rows) {
+                    'L'
+                } else {
+                    'R'
+                }
+            })
+            .collect();
+        let (sx, _) = self.v.scroll.get(key).copied().unwrap_or((0.0, 0.0));
+        let (mx, _) = g.max_scroll();
+        let _ = writeln!(
+            s,
+            "  pane {k} grid layout: body {rows:.2} rows{}, column {:.0} pt {} the widest header ({:.0} pt), heads align {aligns}, columns {}",
+            if g.sheet_bar.is_some() && rows.fract() == 0.0 {
+                " (whole, above the tabs)"
+            } else {
+                ""
+            },
+            g.col_w,
+            if g.col_w + 0.5 >= need {
+                "fits"
+            } else {
+                "is narrower than"
+            },
+            need,
+            if sx < mx - 0.5 {
+                "continue right (scroll hint shown)"
+            } else {
+                "end in view"
+            },
+        );
+        if let Some(bar) = g.sheet_bar {
+            let tabs = self.v.sheet_tabs(key.book, sheet, bar);
+            let inside = tabs
+                .iter()
+                .filter(|(_, r)| r.x >= bar.x && r.x + r.width <= bar.x + bar.width)
+                .count();
+            let _ = writeln!(
+                s,
+                "  pane {k} grid tabs: {inside} of {} inside the bar",
+                tabs.len()
+            );
         }
     }
 
@@ -848,6 +956,7 @@ impl Run {
                         ""
                     }
                 );
+                self.grid_facts(&mut s, k, key, *sheet, g);
                 let (sx, sy) = self.v.scroll.get(key).copied().unwrap_or((0.0, 0.0));
                 let (mx, my) = g.max_scroll();
                 let _ = writeln!(
@@ -1052,6 +1161,86 @@ impl Run {
                     pos: p,
                     mods: Modifiers::default(),
                 });
+            }
+            "noteinfo" => {
+                // The focused note's wrapping at its pane's width: lines, the widest, the room.
+                let pv = self.focused().ok_or("no pane")?;
+                let t = pv.tab.ok_or("no window")?;
+                let Some(Window::Note(n)) = self.v.window(t) else {
+                    return Err("the focused window is no note".into());
+                };
+                let room = (pv.parts.body.width - 48.0).max(40.0);
+                let th = self.v.theme();
+                let ui = self.v.ui;
+                let w = |s: &str| {
+                    ordinate_scene::TextMetrics::width(
+                        &ui,
+                        &crate::paint::sans(s, 13.0, false, th.text),
+                    )
+                };
+                let lines = crate::draw::note_wrap(&n.text, room, &w);
+                let widest = lines.iter().map(|l| w(l)).fold(0.0_f64, f64::max);
+                let _ = writeln!(
+                    self.log,
+                    "  note: {} lines, widest {widest:.0} pt, {} the pane's room of {room:.0} pt",
+                    lines.len(),
+                    if widest <= room + 0.5 {
+                        "within"
+                    } else {
+                        "past"
+                    }
+                );
+            }
+            "graphinfo" => {
+                // What the graph inspector says of the focused graph: each layer's ranges and
+                // each plot's points or the reason it draws none.
+                let t = self.v.ws.focused().current().ok_or("no window")?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return Err("the focused window is no graph".into());
+                };
+                let data = ordinate_plot::ProjectData::from_project(&self.v.project);
+                for (li, l) in g.layers.iter().enumerate() {
+                    let _ = writeln!(
+                        self.log,
+                        "  layer {li} X: {} | Y: {}",
+                        crate::draw::range_text(&l.x),
+                        crate::draw::range_text(&l.y)
+                    );
+                    for pl in &l.plots {
+                        let _ = writeln!(
+                            self.log,
+                            "  plot {}: {}",
+                            pl.y.column,
+                            crate::draw::plot_points(&data, pl).0
+                        );
+                    }
+                }
+            }
+            "warnings" => {
+                // Each warning's subject, the tree row it opens, and its offset.
+                let area = self.v.chrome().center;
+                for (i, e) in self
+                    .v
+                    .warning_entries((area.width - 48.0).max(60.0))
+                    .iter()
+                    .enumerate()
+                {
+                    let _ = writeln!(
+                        self.log,
+                        "  warning {i}: {} -> {} | {} | offset {}",
+                        e.subject,
+                        e.target.map_or("none".to_string(), |t| format!("row {t}")),
+                        e.body.join(" "),
+                        e.offset.as_deref().unwrap_or("-"),
+                    );
+                }
+            }
+            "tooltip" => {
+                // What the platform layer would show after the pointer rests at T.
+                let (p, _) = self.target(rest)?;
+                self.v.paint();
+                let t = self.v.tooltip_at(p);
+                let _ = writeln!(self.log, "  tooltip: {}", t.as_deref().unwrap_or("(none)"));
             }
             "drag" | "dragheld" => {
                 let (a, n) = self.target(rest)?;

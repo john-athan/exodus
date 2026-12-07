@@ -1,0 +1,24 @@
+# file: corpus:17948755__Material_characterization.opju
+# UI fix 5 and the Link X icon. The icon alone sits in a graph pane's tab bar; what it does and
+# its state are its tooltip, and a click flips it. The dot of a tree row is a window open in
+# another view, and says so. A tree name ends before the dot (an ellipsis), never under it.
+size 1400 900
+open "corpus:17948755__Material_characterization.opju"
+click tree:Figure3a
+tooltip badge:1
+expect "tooltip: Link X, off: while on, zooming or typing this graph's X range sets the X range of every other graph with the link on. Click to turn on."
+click badge:1
+tooltip badge:1
+expect "tooltip: Link X, on:"
+expect "X linked with"
+shot u3-linked
+click badge:1
+tooltip badge:1
+expect "tooltip: Link X, off:"
+# Folder1's windows share the grid, so each row but the focused one carries the dot.
+tooltip treedot:8
+expect "tooltip: Open in another view: this window is shown in a view other than the focused one."
+# A folder row has no dot, so no tooltip.
+tooltip treedot:1
+expect "tooltip: (none)"
+shot u3-tree-dots

@@ -57,6 +57,20 @@ pub fn number(v: f64) -> String {
     }
 }
 
+/// A column header as the grid draws it: short name, long name, units.
+pub fn head_label(h: &[String; 3]) -> String {
+    let mut s = h[0].clone();
+    if !h[1].is_empty() {
+        s.push(' ');
+        s.push_str(&h[1]);
+    }
+    if !h[2].is_empty() {
+        s.push_str(" \u{b7} ");
+        s.push_str(&h[2]);
+    }
+    s
+}
+
 fn column_len(c: &Column) -> usize {
     match &c.data {
         ColumnData::Numeric(v) => v.len(),

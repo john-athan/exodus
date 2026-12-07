@@ -1,0 +1,15 @@
+# file: synth:12x3
+# UI fix 2. A column's header sits over its cells: numbers right, text left. Typing text into
+# most rows of column A makes it a text column.
+size 1000 700
+expect "heads align RRR"
+click cell:0,0
+type abc\r\r
+type def\r\r
+type ghi\r\r
+type jkl\r\r
+type mno\r\r
+type pqr\r\r
+type stu\r\r
+expect heads align LRR
+shot u2-header-alignment

@@ -1,0 +1,11 @@
+# file: corpus:16985475__2025_MCODCl2_RadDam_Data.opju
+# UI fix 6. A note's text wraps to its pane's width, however narrow.
+size 1400 900
+open "corpus:16985475__2025_MCODCl2_RadDam_Data.opju"
+click tree:IrCODCl2_26MGy_CIF
+noteinfo
+expect "within the pane's room"
+size 600 900
+noteinfo
+expect "within the pane's room"
+shot u5-note-wrap
