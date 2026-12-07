@@ -296,6 +296,7 @@ impl Viewer {
                         start,
                         old,
                         new,
+                        ..
                     } => {
                         let n = len(if forward { new } else { old });
                         if n == 0 {

@@ -8,10 +8,11 @@
 use crate::codepage::CodePage;
 use crate::error::{Error, ErrorKind, Result};
 use crate::fields::Fields;
+use crate::mask;
 use crate::records::{AnnotationRec, DatasetRec, NoteRec, RecordFile, WindowRec};
 use ordinate_model::{
-    Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, MatrixBook, MatrixSheet,
-    Note, Project, Window, WindowId, Workbook, Worksheet,
+    Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, Mask, MatrixBook,
+    MatrixSheet, Note, Project, Window, WindowId, Workbook, Worksheet,
 };
 use std::collections::HashMap;
 
@@ -239,6 +240,49 @@ pub(crate) fn column_values(
         .map(|i| decode_text_cstr(cp, &p[i * vs..(i + 1) * vs]))
         .collect();
     Ok(ColumnData::Text(v))
+}
+
+/// The masked rows of a column, from its dataset's mask block. A block of a form this reader
+/// does not know leaves the mask unreadable and says so in a warning: the points stay drawn and
+/// fitted as ordinary ones, and the window tells the person.
+fn column_mask(info: &DsInfo<'_>, data: &ColumnData, warnings: &mut Vec<Warning>) -> Mask {
+    let cells = match data {
+        ColumnData::Numeric(v) => v.len(),
+        ColumnData::Text(v) => v.len(),
+        ColumnData::Mixed(v) => v.len(),
+    };
+    let block = &info.rec.mask;
+    // The block has a byte for each row of the header; an `.opju` column's cells are put in
+    // after this (its data record is empty here), so the header says how far to read.
+    let rows = info
+        .rec
+        .header
+        .payload
+        .get(0x19..0x1D)
+        .map_or(cells, |b| {
+            u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize
+        })
+        .max(cells);
+    match mask::read(&block.payload, rows) {
+        Ok(masked) => {
+            let mut m = Mask::new(masked);
+            if cells > 0 {
+                m.truncate(cells);
+            }
+            m
+        }
+        Err(why) => {
+            warnings.push(Warning {
+                offset: block.offset,
+                subject: info.book.clone(),
+                message: format!(
+                    "{}: the mask block is not understood ({why}); masked points, if any, are drawn and fitted as ordinary points",
+                    info.name
+                ),
+            });
+            Mask::unreadable()
+        }
+    }
 }
 
 fn designation(code: u8) -> Option<Designation> {
@@ -526,6 +570,7 @@ impl<'a> Decoder<'a> {
             let mut notes = Vec::new();
             let data = column_values(info, false, self.cp, &mut notes)?;
             self.warnings.extend(notes);
+            let mask = column_mask(info, &data, &mut self.warnings);
             first_offset.get_or_insert(info.rec.header.offset);
             let book = info.book.clone();
             let wb = match out.iter().position(|w| lower(&w.name) == lower(&book)) {
@@ -565,6 +610,7 @@ impl<'a> Decoder<'a> {
                 units: labels.units,
                 comments: labels.comments,
                 data,
+                mask,
                 ..Column::default()
             });
         }
@@ -645,6 +691,7 @@ impl<'a> Decoder<'a> {
                 let mut notes = Vec::new();
                 let data = column_values(info, text_numeric, self.cp, &mut notes)?;
                 self.warnings.extend(notes);
+                let mask = column_mask(info, &data, &mut self.warnings);
                 let (long_name, units, comments) = column_label(&curve.data.payload, self.cp);
                 let cref = ColumnRef {
                     book: name.to_string(),
@@ -666,6 +713,7 @@ impl<'a> Decoder<'a> {
                     comments,
                     designation,
                     data,
+                    mask,
                 });
             }
             sheets.push((

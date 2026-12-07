@@ -60,6 +60,8 @@ pub struct Theme {
     pub ok_bg: Color,
     pub ok_fg: Color,
     pub warn: Color,
+    /// Masked points: the cells' text of masked rows (Origin draws them red).
+    pub masked: Color,
     /// The page: white in both palettes.
     pub page: Color,
 }
@@ -100,6 +102,7 @@ impl Theme {
         ok_bg: rgba(30, 140, 60, 0.12),
         ok_fg: hex(0x1B6B34),
         warn: hex(0xA35200),
+        masked: hex(0xD32F2F),
         page: Color::WHITE,
     };
 
@@ -120,6 +123,7 @@ impl Theme {
         ok_bg: rgba(52, 199, 89, 0.16),
         ok_fg: hex(0x7BE08F),
         warn: hex(0xF0B43C),
+        masked: hex(0xFF6B6B),
         page: Color::WHITE,
     };
 

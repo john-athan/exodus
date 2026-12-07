@@ -1295,6 +1295,60 @@ impl Viewer {
         n
     }
 
+    /// Whether the cell is in a masked row of its column (Origin shows its text red).
+    pub fn cell_masked(win: &Window, sheet: usize, col: usize, row: usize) -> bool {
+        let Window::Workbook(b) = win else {
+            return false;
+        };
+        b.sheets
+            .get(sheet)
+            .and_then(|s| s.columns.get(col))
+            .is_some_and(|c| c.mask.contains(row))
+    }
+
+    /// What the inspector says about masks in the selected columns: how many rows are masked
+    /// and what that means, and that a mask in the file is not understood (the points of such
+    /// a column are drawn and fitted as ordinary ones).
+    fn mask_lines(&self, book_row: usize, sheet: usize, cols: Range<usize>, w: f64) -> Vec<String> {
+        let Some(ws) = self.worksheet(book_row, sheet) else {
+            return Vec::new();
+        };
+        let (mut masked, mut with, mut unreadable) = (0, 0, 0);
+        for c in cols.filter_map(|c| ws.columns.get(c)) {
+            masked += c.mask.count();
+            with += usize::from(!c.mask.is_empty());
+            unreadable += usize::from(c.mask.is_unreadable());
+        }
+        let mut lines = Vec::new();
+        if masked > 0 {
+            let text = if with == 1 {
+                format!(
+                    "{} masked, shown red. Fits and statistics leave them out.",
+                    plural(masked, "row", "rows")
+                )
+            } else {
+                format!(
+                    "{} masked in {}, shown red. Fits and statistics leave them out.",
+                    plural(masked, "cell", "cells"),
+                    plural(with, "column", "columns")
+                )
+            };
+            lines.extend(self.note_lines(&text, w));
+        }
+        if unreadable > 0 {
+            let text = format!(
+                "{} a mask this file stores in a form not understood: points it masks are drawn and fitted as ordinary points.",
+                if unreadable == 1 {
+                    "This column has"
+                } else {
+                    "Some columns have"
+                }
+            );
+            lines.extend(self.note_lines(&text, w));
+        }
+        lines
+    }
+
     /// A cell as the grid draws it: its text, whether it holds text, whether it is computed
     /// (a cell formula or link, marked in its corner), and whether the text is a muted stand-in
     /// for a report link whose value the file does not hold. A date column shows its numbers
@@ -1507,6 +1561,7 @@ impl Viewer {
             fit: None,
             sheet: Some(Box::new(change)),
             graph: None,
+            style: None,
         };
         let mut store = ProjectAxes {
             project: &mut self.project,
@@ -2127,7 +2182,7 @@ impl Viewer {
                 let col = ws.columns.get(c)?;
                 Some((
                     col.name.clone(),
-                    stats::of_column(&col.data, block.rows.clone()),
+                    stats::of_column(&col.data, block.rows.clone(), &col.mask),
                 ))
             })
             .collect();
@@ -2315,6 +2370,10 @@ impl Viewer {
         }
         p.hline(x, x + w, y, th.line);
         y += 14.0;
+        for line in self.mask_lines(b, s, block.cols.clone(), w) {
+            p.text(x, y, &line, 11.0, false, th.masked, HAlign::Left);
+            y += 15.0;
+        }
         let st = self.selection_stats();
         let dates: Vec<Option<bool>> = block
             .cols
@@ -2365,7 +2424,7 @@ impl Viewer {
         }
         // The label column is as wide as its longest label, so the columns of numbers get the
         // rest (a fixed 84 pt cut "0.8078..." with room to spare).
-        let kw = ["Missing", "SE of mean", "Minimum", "Maximum"]
+        let kw = ["Missing", "Masked", "SE of mean", "Minimum", "Maximum"]
             .iter()
             .map(|k| p.text_width(k, 12.0, false))
             .fold(0.0_f64, f64::max)
@@ -2403,6 +2462,9 @@ impl Viewer {
         };
         count_row(p, y, "N", &|s| s.n);
         count_row(p, y, "Missing", &|s| s.missing);
+        if st.iter().any(|(_, s)| s.masked > 0) {
+            count_row(p, y, "Masked", &|s| s.masked);
+        }
         if any_text {
             count_row(p, y, "Text", &|s| s.text);
         }

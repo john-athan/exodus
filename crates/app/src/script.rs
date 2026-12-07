@@ -26,13 +26,14 @@
 //! | `type TEXT`, `text TEXT` | key presses per character, or text committed by an input method |
 //! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
-//! | `noteinfo` | logs the focused note's wrapped lines, the widest, and the pane's room |
+//! | `noteinfo` | logs the focused note's wrapped lines (`note line: TEXT` each), the widest, and the pane's room |
 //! | `graphinfo` | logs the focused graph's layer ranges and, per plot, its points drawn or why none |
+//! | `plotstyle` | logs every plot of the focused graph with its colour, width, line, symbol, size, symbol colour and hollowness, and the style editor's note |
 //! | `warnings` | logs each warning of the panel: subject, the tree row it opens, message, offset |
 //! | `tooltip T` | logs `tooltip: TEXT` the pointer at T would show (`(none)` when nothing) |
 //! | `shot NAME` | renders `<outdir>/NAME.png` |
 //! | `fitcheck` | fails unless every unzoomed graph pane, as drawn now (animated rectangles) and at its target, shows its page whole, centred, with the page touching the pane's drawing area on its width or height 8 pt inside (within 1 pt); logs each page against its pane |
-//! | `shown R C` | logs the text the grid draws in that cell, with `(muted)` for a report link the file holds no value for |
+//! | `shown R C` | logs the text the grid draws in that cell, with `(muted)` for a report link the file holds no value for and `(masked)` for a cell in a masked row |
 //! | `texts` | logs every text of the focused graph's scene (tick labels, titles, legend) |
 //! | `selsheet B K` | selects cell A1 of sheet K of the book at tree row B (as its sheet tab does) |
 //! | `sweep [raster [SCALE]]` | opens every window in turn and logs the slowest frame; `raster` also draws each into a bitmap at SCALE |
@@ -54,7 +55,7 @@
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
-//! `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
+//! `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P` and `axisrow:L,x\|y` (rows of the graph inspector), `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -232,6 +233,8 @@ fn action_of(name: &str) -> Option<Action> {
         "Paste" => Action::Paste,
         "SelectAll" => Action::SelectAll,
         "ToggleInspector" => Action::ToggleInspector,
+        "ExportGraph" => Action::ExportGraph,
+        "CopyGraph" => Action::CopyGraph,
         "FitPage" => Action::FitPage,
         "ZoomIn" => Action::ZoomIn,
         "ZoomOut" => Action::ZoomOut,
@@ -524,6 +527,28 @@ impl Run {
                     .find_map(|(i, b)| (i.as_ref()?.0 == arg).then_some(b?))
                     .map(mid)
             }
+            "exp" => {
+                // The export sheet's chips: pdf svg png tiff, w85 w114 w174, custom, d300 d600 d1200.
+                use crate::exportview::Chip;
+                let want = match arg {
+                    "custom" => Chip::Custom,
+                    a if a.starts_with('w') => {
+                        let mm: f64 = a[1..].parse().ok()?;
+                        Chip::Preset(
+                            crate::figexport::PRESETS
+                                .iter()
+                                .position(|(_, w)| (*w - mm).abs() < 1e-9)?,
+                        )
+                    }
+                    a if a.starts_with('d') => Chip::Dpi(a[1..].parse().ok()?),
+                    a => Chip::Format(crate::figexport::FigFormat::parse(a)?),
+                };
+                let g = self.v.export_geom()?;
+                g.chips
+                    .iter()
+                    .find(|(c, _, _)| *c == want)
+                    .map(|(_, _, r)| mid(*r))
+            }
             "field" => {
                 use crate::edit::Field;
                 let f = match arg {
@@ -574,6 +599,36 @@ impl Run {
             "chip" => {
                 let k: usize = arg.parse().ok()?;
                 self.card().and_then(|c| c.chips.get(k).copied()).map(mid)
+            }
+            "style" => {
+                let ctl = crate::plotstyleview::Ctl::named(arg)?;
+                let ins = self.v.chrome().inspector?;
+                let pn = self.v.style_panel(ins)?;
+                self.v
+                    .style_controls(&pn)
+                    .into_iter()
+                    .find(|(c, _)| *c == ctl)
+                    .map(|(_, b)| mid(b))
+            }
+            "plotrow" | "axisrow" => {
+                // The graph inspector's row of plot P in layer L, or of axis x or y.
+                use crate::plotstyleview::InsHit;
+                let (a, b) = arg.split_once(',')?;
+                let layer: usize = a.parse().ok()?;
+                let want = if kind == "plotrow" {
+                    InsHit::Plot(layer, b.parse().ok()?)
+                } else if b == "y" {
+                    InsHit::Axis(layer, crate::figure::AxisKind::Y)
+                } else {
+                    InsHit::Axis(layer, crate::figure::AxisKind::X)
+                };
+                self.v
+                    .style
+                    .hits
+                    .borrow()
+                    .iter()
+                    .find(|(_, h)| *h == want)
+                    .map(|(b, _)| mid(*b))
             }
             "fitbtn" => {
                 let k: usize = arg.parse().ok()?;
@@ -854,6 +909,10 @@ impl Run {
             let text: Vec<&str> = g.lines.iter().map(|l| l.0.as_str()).collect();
             let b: Vec<String> = g.buttons.iter().map(|(b, _)| format!("{b:?}")).collect();
             let _ = writeln!(s, "  save sheet: {} [{}]", text.join(" "), b.join(","));
+        }
+        if let Some(g) = self.v.export_geom() {
+            let text: Vec<&str> = g.lines.iter().map(|l| l.0.as_str()).collect();
+            let _ = writeln!(s, "  export sheet: {}", text.join(" | "));
         }
         if let Some(f) = &self.v.set_values {
             let check = self
@@ -1190,6 +1249,9 @@ impl Run {
                         "past"
                     }
                 );
+                for l in &lines {
+                    let _ = writeln!(self.log, "  note line: {l}");
+                }
             }
             "graphinfo" => {
                 // What the graph inspector says of the focused graph: each layer's ranges and
@@ -1214,6 +1276,37 @@ impl Run {
                             crate::draw::plot_points(&data, pl).0
                         );
                     }
+                }
+            }
+            "plotstyle" => {
+                // The style of every plot of the focused graph as the window has it, and the
+                // note the style editor shows.
+                let t = self.v.ws.focused().current().ok_or("no window")?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return Err("the focused window is no graph".into());
+                };
+                for (li, l) in g.layers.iter().enumerate() {
+                    for (pi, pl) in l.plots.iter().enumerate() {
+                        let s = &pl.style;
+                        let line = crate::plotstyle::line_kind(s)
+                            .map_or("other".to_string(), |k| k.name().to_lowercase());
+                        let _ = writeln!(
+                            self.log,
+                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {}",
+                            pl.y.column,
+                            pl.kind,
+                            crate::plotstyle::hex(s.color),
+                            crate::plotstyleview::shown_points(s.line_width),
+                            s.symbol,
+                            crate::plotstyleview::shown_points(s.symbol_size),
+                            s.symbol_color
+                                .map_or("follows".to_string(), crate::plotstyle::hex),
+                            if s.symbol_hollow { "yes" } else { "no" },
+                        );
+                    }
+                }
+                if let Some(n) = &self.v.style.note {
+                    let _ = writeln!(self.log, "  style note: {n}");
                 }
             }
             "warnings" => {
@@ -1506,7 +1599,12 @@ impl Run {
                 };
                 let (t, _, _, muted) = self.v.shown_cell(b, &win, sh, c, r);
                 let m = if muted { " (muted)" } else { "" };
-                self.note(&format!("  shown {r},{c}: {t}{m}"));
+                let k = if Viewer::cell_masked(&win, sh, c, r) {
+                    " (masked)"
+                } else {
+                    ""
+                };
+                self.note(&format!("  shown {r},{c}: {t}{m}{k}"));
             }
             "cell" => {
                 let r: usize = rest
@@ -1666,6 +1764,31 @@ impl Run {
                 self.note(&format!("  menu {a:?} ({st:?}) took {ms:.1} ms"));
                 self.requests();
             }
+            "export" => {
+                // export pdf|svg|png|tiff MM [DPI] PATH
+                let usage = "export pdf|svg|png|tiff MM [DPI] PATH";
+                let format = rest
+                    .first()
+                    .and_then(|f| crate::figexport::FigFormat::parse(f))
+                    .ok_or(usage)?;
+                let width_mm: f64 = rest.get(1).and_then(|w| w.parse().ok()).ok_or(usage)?;
+                let (dpi, path) = match rest.len() {
+                    3 => (300, &rest[2]),
+                    4 => (rest[2].parse().map_err(|_| usage)?, &rest[3]),
+                    _ => return Err(usage.into()),
+                };
+                let target = writable(path)?;
+                let spec = crate::figexport::Spec {
+                    format,
+                    width_mm,
+                    dpi,
+                };
+                let t0 = Instant::now();
+                let note = self.v.export_focused(&spec, &target)?;
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                let bytes = std::fs::metadata(&target).map_or(0, |m| m.len());
+                self.note(&format!("  export: {note}; {bytes} bytes, {ms:.0} ms"));
+            }
             "panel" => {
                 let chosen = match rest.first().map(String::as_str) {
                     None | Some("cancel") => None,
@@ -1679,6 +1802,18 @@ impl Run {
             "close" => {
                 let ok = self.v.request_close();
                 self.note(&format!("  close: {}", if ok { "closes" } else { "asks" }));
+                self.requests();
+            }
+            "button" if self.v.export_open() => {
+                let name = rest.join(" ");
+                let g = self.v.export_geom().ok_or("no export sheet")?;
+                let (_, r) = g
+                    .buttons
+                    .iter()
+                    .find(|(b, _)| format!("{b:?}") == name)
+                    .copied()
+                    .ok_or_else(|| format!("no button {name}"))?;
+                self.mouse(mid(r), Modifiers::default(), 1, false);
                 self.requests();
             }
             "button" => {

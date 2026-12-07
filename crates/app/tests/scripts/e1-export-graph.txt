@@ -1,0 +1,47 @@
+# file: corpus:17948755__Material_characterization.opju
+# Export Graph at a journal width: the sheet's chips, the typed custom width, the save panel,
+# and the `export` command for each format. Files are checked by the unit tests of figexport.rs
+# (sizes, page size in points, well-formed SVG); here the window side: what the sheet says and
+# what it asks of the platform.
+size 1400 900
+open "corpus:17948755__Material_characterization.opju"
+click treerow:8
+menu ExportGraph
+expect "export sheet: Export Graph"
+click exp:png
+click exp:w114
+click exp:d600
+expect "114 x"
+expect "pixels at 600 dpi"
+expect "Smallest text"
+click exp:custom
+key backspace
+key backspace
+key backspace
+type 90
+expect "90 x"
+shot e1-export-sheet
+click exp:pdf
+expect "Vector: text stays text"
+click exp:custom
+key backspace
+key backspace
+key backspace
+type 5
+expect "Type a width from 20 to 1000 mm"
+key return
+expect "Type a width from 20 to 1000 mm"
+key backspace
+type 120
+button Export
+expect "requests: [SavePanel"
+panel "$DIR/e1-sheet.pdf"
+expect "Exported PDF (120 x"
+export pdf 85 "$DIR/e1.pdf"
+expect "export: Exported PDF (85 x"
+export svg 85 "$DIR/e1.svg"
+export png 85 300 "$DIR/e1.png"
+expect "pixels at 300 dpi"
+export tiff 174 600 "$DIR/e1.tiff"
+menu CopyGraph
+expect "Copied the graph as PDF and PNG"

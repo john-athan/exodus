@@ -1,0 +1,48 @@
+# file: corpus:10715905__Fig2b.opju
+# X1: a plot's colour, line width, symbol and size are changed in the inspector, one undo step
+# each; Save writes them into the file and a reopened file reads them back.
+open corpus:10715905__Fig2b.opju
+click tree:Graph1
+shot x1-before
+plotstyle
+expect "plotstyle L0 P1 E LineSymbol: colour #12A0C2 width 1.5 line other symbol Circle size 9"
+click plotrow:0,1
+shot x1-selected
+# Colour: the third swatch of Origin's palette is blue.
+click style:swatch:2
+plotstyle
+expect "colour #1A6FDF"
+# Width: typed.
+click style:w
+key a cmd
+type 2.5
+key return
+plotstyle
+expect width 2.5
+# Symbol: the diamond.
+click style:sym:7
+plotstyle
+expect symbol Diamond
+# Size: two steps up, then one undone.
+click style:s+
+click style:s+
+plotstyle
+expect size 10
+menu Undo
+plotstyle
+expect size 9.5
+state
+expect edited true
+shot x1-after
+filesave
+state
+expect edited false
+reopen
+click tree:Graph1
+plotstyle
+expect "plotstyle L0 P1 E LineSymbol: colour #1A6FDF width 2.5 line other symbol Diamond size 9.5"
+# The other plots are as they were.
+plotstyle
+expect "plotstyle L0 P0 B LineSymbol: colour #103982 width 1.5"
+plotstyle
+expect "plotstyle L0 P2 H LineSymbol: colour #18D6B6 width 1.5"

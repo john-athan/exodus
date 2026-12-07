@@ -1,0 +1,29 @@
+# file: corpus:20360734__.opju
+# M1: points Origin masked are drawn red, counted apart, and left out of a fit, which says so.
+# Graph2 layer 5 plots Book3 B (79 points, 8 masked rows) against A.
+size 1400 900
+click treerow:7
+graphinfo
+expect "plot B: 79 points drawn, 8 masked (red)"
+graphinfo
+expect "plot D: 91 points drawn, 5 masked (red)"
+graphinfo
+expect "plot F: 98 points drawn"
+shot m1-masked-graph
+click plotrow:4,0
+click style:tab:fit
+click chip:0
+click fitbtn:0
+shot m1-masked-fit
+click tree:Fit report
+click pane:2,0.5,0.5
+noteinfo
+expect "8 points masked, excluded"
+# The worksheet: the cells of a masked row are red (row 9 of column B is masked, row 10 is not).
+click tree:Book3
+selsheet 6 0
+shown 8 1
+expect "(masked)"
+shown 9 1
+expectnot "(masked)"
+shot m1-masked-sheet

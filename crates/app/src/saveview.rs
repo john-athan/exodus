@@ -96,6 +96,8 @@ pub enum Purpose {
     SaveAs { close_after: bool },
     /// A copy without the refused changes; the window keeps its file.
     CopyWithout,
+    /// Export Graph: a figure file, nothing to do with the document.
+    Export,
 }
 
 /// The saving state of a window.
@@ -162,8 +164,10 @@ impl Viewer {
     /// sheet the file holds, or an axis step of a graph the file holds, since it was opened or
     /// saved, or graphs made here whose companion file could not be written.
     pub fn edited(&self) -> bool {
-        let file_axes =
-            |c: &crate::edit::Command| c.changes.iter().any(|a| !self.made_here(a.axis.graph));
+        let file_axes = |c: &crate::edit::Command| {
+            c.changes.iter().any(|a| !self.made_here(a.axis.graph))
+                || c.style.as_ref().is_some_and(|s| !self.made_here(s.graph))
+        };
         self.save.doc.is_some() && (self.history.dirty_with(&file_axes) || self.newgraph.failed)
     }
 
@@ -331,6 +335,9 @@ impl Viewer {
     /// windows show, which a Save As never replaces.
     pub fn panel_done(&mut self, chosen: Option<PathBuf>, open: &[PathBuf]) {
         let purpose = self.save.panel.take();
+        if purpose == Some(Purpose::Export) {
+            return self.export_panel_done(chosen);
+        }
         let (Some(purpose), Some(chosen), Some(doc)) = (purpose, chosen, &self.save.doc) else {
             if matches!(purpose, Some(Purpose::SaveAs { close_after: true })) {
                 self.save.requests.push(Request::KeepOpen);
@@ -359,6 +366,7 @@ impl Viewer {
                 ),
             }),
             Purpose::CopyWithout => self.copy_without(&target),
+            Purpose::Export => {}
         }
     }
 
@@ -1567,6 +1575,7 @@ mod tests {
                 }],
             })),
             graph: None,
+            style: None,
         });
         v.save_document(false);
         assert!(v.save.sheet.is_none(), "{:?}", v.save.sheet);

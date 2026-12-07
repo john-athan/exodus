@@ -26,7 +26,7 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 The 15 missing or partial items worth most, in order.
 
 1. **Insert, edit, move and delete text labels on a graph**: annotations and panel letters (a), (b) are in every paper figure; texts are only read and drawn. The writer already saves a text's new text (`ProjectEdit::set_text`); the app has no editor for it.
-2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; the plot inspector shows data only. The writer already saves colour, width, dash, symbol, size and symbol colour ([saving.md](saving.md) "Graphs"); the app needs the inspector and the Save plan for them.
+2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, symbol shape and size (inspector Style tab, saved); open: hollow symbols and edge in files, switching a line off in files.
 3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: value edits of a file's graphs are saved; adding or deleting an object is refused until Origin's lists of objects are understood ([saving.md](saving.md) "Structural edits").
 4. **Change the plot type of an existing plot**: line to scatter, scatter to line + symbol, without making a new graph.
 5. **Legend editing (entries, text, position, frame, font size)**: the legend is read and drawn, nothing in it can be changed.
@@ -48,7 +48,7 @@ The 15 missing or partial items worth most, in order.
 | Open `.opj` | done | `crates/opj`; 124 of 124 real files byte-identical round trip ([saving.md](saving.md)) |
 | Open `.opju` | done | `crates/opj/src/opju_project.rs`; [format/opju.md](format/opju.md) |
 | **Save into `.opj` / `.opju`** | partial | worksheet changes (cells, rows, columns, labels, designation) and the axes of the file's own graphs (range, scale, major step, minor ticks, title); fit, note and matrix changes and new or deleted graph objects are not written ([saving.md](saving.md) "In the app", "Graphs") |
-| **Save graph edits into the file** | partial | the app saves axis range, scale, step, minor ticks and title of the file's graphs (`save.rs` `graph_steps`, test `axis_edits_of_the_files_graphs_are_saved`); the writer also saves plot colour, line width and style, symbol shape, size and colour, a plot hidden, a text's and a legend's text, which the app cannot edit yet. Refused with a reason: ranges and scales of axes with breaks, a title where the file has no title object, texts the reader shows otherwise than stored, adding or deleting objects ([saving.md](saving.md) "Graphs") |
+| **Save graph edits into the file** | partial | the app saves axis range, scale, step, minor ticks and title of the file's graphs (`save.rs` `graph_steps`, test `axis_edits_of_the_files_graphs_are_saved`); the app also saves plot colour, line width and style, symbol shape, size and colour and a plot hidden (`save.rs` `plot_steps`); the writer saves a text's and a legend's text, which the app cannot edit yet. Refused with a reason: ranges and scales of axes with breaks, a title where the file has no title object, texts the reader shows otherwise than stored, adding or deleting objects ([saving.md](saving.md) "Graphs") |
 | Save As (same format) | done | `saveview.rs`; extension kept, companion files copied ([saving.md](saving.md)) |
 | Save as the other format (`.opj` to `.opju` and back) | missing | refused by design today: no conversion |
 | Save a copy without refused changes | done | `saveview.rs`, script `q9-copy-without-count` |
@@ -79,14 +79,17 @@ The 15 missing or partial items worth most, in order.
 | Import CSV / ASCII / TSV file into a book | missing | only paste from the clipboard |
 | Paste tab-separated values into a sheet | done | [worksheet.md](worksheet.md) "Copy and paste"; script `p4-paste-copy` |
 | Import Excel (`.xlsx`) | missing | |
+| Excel workbook windows inside a project | missing | not handled by the reader: such a window is not shown as a workbook |
+| Origin column data filters stored in files | missing | not decoded; a filtered column shows all its rows |
 | Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | missing | |
 | Import images into a matrix | missing | Origin File > Import > Image |
 | Re-import / data connectors | missing | |
 | Export a book or sheet as CSV / ASCII | missing | Copy gives TSV, no file |
-| **Export a graph as PNG from the window** | missing | command line only: `ordinate --png <file> <dir>` (`export.rs`) |
-| **Export a graph as SVG from the window** | missing | command line only: `ordinate --svg` (`export.rs`, `crates/plot/src/svg.rs`) |
-| **Export a graph as PDF / EPS** | missing | no PDF or EPS writer |
-| Export at a chosen size, DPI, transparent background | missing | |
+| **Export a graph as PNG from the window** | done | File > Export Graph (Cmd-E), PNG at a journal width and 300, 600 or 1200 dpi (`exportview.rs`, `figexport.rs`); the live save panel is not driven by a script |
+| **Export a graph as SVG from the window** | done | same sheet; width and height in mm, text stays text (`crates/plot/src/svg.rs`) |
+| **Export a graph as PDF / EPS** | partial | PDF and TIFF through CoreGraphics and ImageIO, fonts embedded; no EPS (skip) |
+| Export at a chosen size, DPI, transparent background | partial | journal widths 85, 114, 174 mm or custom, with pixel size and smallest text in pt; the page is always white, no transparent background; TIFF is uncompressed |
+| Copy Graph to the pasteboard | done | Edit > Copy Graph (Cmd-Shift-C): PDF and PNG |
 | Batch export of every graph | partial | `--svg` / `--png` export every graph of a project from the shell, no UI |
 | **Copy a graph as an image (Copy Page)** | missing | Copy acts on fields and worksheets only (`menus.rs`) |
 | Copy a graph as an object to paste into Word or PowerPoint | missing | |
@@ -126,7 +129,7 @@ The 15 missing or partial items worth most, in order.
 | First arrangement from Origin's window placement | done | `folders.rs` `arrange` |
 | Overview of all views in a folder ("23 views" in the title) | missing | the title counts views; nothing shows or navigates them except the tree |
 | Show / hide inspector (Cmd-Opt-I) | done | `menus.rs` |
-| Resize the project tree (sidebar width) | missing | fixed 240 pt (`layout.rs` `TREE_W`) |
+| Resize the project tree (sidebar width) | missing | not adjustable: `TREE_W.min(width * 0.3)`, 240 pt at most (`layout.rs`) |
 | Hide the project tree | missing | |
 | Resize the inspector | missing | |
 | Full screen | partial | the system's green button only |
@@ -222,7 +225,7 @@ The 15 missing or partial items worth most, in order.
 | Sort column / sort worksheet | missing | |
 | Fill with row numbers, uniform or normal random numbers | missing | doable through Set Column Values `i` only |
 | Normalize, transpose, unstack, stack, split | missing | |
-| Mask cells | missing | |
+| Mask cells | partial | read from `.opj` and `.opju` (17 of 571 corpus files), shown red in the sheet, left out of the inspector statistics (counted as "Masked"), kept byte for byte on save; a mask in a form not understood is a warning and an inspector note; cannot be set or cleared in the app; rows inserted or deleted in a column with masked cells are refused at save ([format/mask.md](format/mask.md), script `m1-masked-points`) |
 | Hide columns | missing | |
 | Freeze panes | missing | |
 | Worksheet query, filter rows | missing | |
@@ -252,7 +255,7 @@ The 15 missing or partial items worth most, in order.
 | Stacked column | read-only | curve type 213 (`crates/opj/src/graph.rs` `plot_kind`); positive values stack up and negative ones down, each from zero (`layout.rs` `stack_and_place`, test `stacked_columns_stack_positive_up_and_negative_down`) |
 | Area / stacked area | read-only | curve types 204, 214 |
 | Floating column, grouped bar, 100 % stacked | missing | |
-| Box chart | partial | read and made; data points over the box not drawn, whisker rule fixed at 1.5 IQR ([format/opju.md](format/opju.md)) |
+| Box chart | partial | read and made; outliers beyond the whiskers are drawn as symbols, the full data points over the box are not; whisker rule fixed at 1.5 IQR ([format/opju.md](format/opju.md)) |
 | Histogram, distribution, probability plot | missing | |
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |
@@ -278,9 +281,12 @@ The 15 missing or partial items worth most, in order.
 |---|---|---|
 | Multi-layer graphs | read-only | layers read and drawn; layer inspector lists them |
 | Select a plot (click curve or legend) | done | `view.rs` `select_plot` |
-| **Plot style: colour** | missing | read and drawn, not editable |
-| **Plot style: line width, dash** | missing | read and drawn, not editable in the app; the writer saves them (`set_plot_line_width`, `set_plot_line_style`) |
-| **Plot style: symbol shape, size, fill, edge** | missing | read and drawn, not editable |
+| **Plot style: colour** | done | inspector Style tab: Origin's 12 default colours, the colours the graph uses, a hex field; line and symbol colour apart for line + symbol plots; one undo step, saved through `set_plot_color` (`plotstyleview.rs`, `plotstyle.rs`; script `x1-plot-style`) |
+| Line connection types: straight, spline, B-spline, Bezier, steps, segments | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
+| **Plot style: line width, dash** | done | stepper and typed width, solid, dash, dot, dash dot as drawn previews; saved. "No line" only in graphs made in ordinate (a file stores 8 codes) |
+| **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, saved. Hollow or filled only in graphs made in ordinate (the writer does not store the interior); edge width not editable |
+| Plot style: several plots at once, match | done | Shift-click plots (page or inspector rows), one choice reaches all; "Match others" copies style fields from the selected plot; what the file cannot hold is named, not dropped |
+| Plot: hide | partial | "Hide plot" saved through `hide_plot`; refused (control off with the reason) for the first plot, plots with error bars, graphs whose legend names plots by number, graphs with fits. A hidden plot comes back by Undo only |
 | Plot style: area fill, hatch | read-only | |
 | Per-point colours (`PointStyle`) | read-only | |
 | Colour increment / plot group | missing | |
@@ -299,7 +305,7 @@ The 15 missing or partial items worth most, in order.
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
 | Data reader / screen reader (read a point's values) | partial | selected points show in the inspector; no crosshair readout or hover value |
 | Point labels | read-only | [format/opju.md](format/opju.md) "Point labels"; script `q15-point-labels-follow-cells` |
-| Mask points from a graph | missing | |
+| Mask points from a graph | partial | the masked points of a file are drawn red, symbols only, and left out of lines; no tool to mask or unmask a point; no "hide masked points" setting found in the files |
 | Remove bad points from a graph | missing | |
 
 ## Graph: axes
@@ -322,12 +328,12 @@ The 15 missing or partial items worth most, in order.
 | Axis line colour and width | read-only | |
 | Opposite axes (top, right) on / off | read-only | |
 | Axis position (at zero, offset) | read-only | `AxisPosition` |
-| Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula |
+| Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula; the formulas of the opposite axis' tick labels are read and drawn too (`OppositeLabels`, `crates/model/src/formula.rs`) |
 | Axis breaks | read-only | listed in the inspector as text; drawn, with a zero-length break (from = to) as two touching segments with their own range and step, at its stored percent (`axis.rs` `AxisMap::new`, test `a_zero_length_break_gives_each_side_its_own_scale_and_step`); labels of a segment are thinned to every n-th with a gap when they would touch |
 | Add / edit an axis break | missing | |
 | Categorical axis labels | read-only | |
 | Date axis ticks | done | `date_step`, [worksheet.md](worksheet.md) "Dates" |
-| Grid lines (major, minor) | missing | not in the model |
+| Grid lines (major, minor) | partial | none on Cartesian axes (not in the model); polar layers draw rings and spokes (`layout.rs` "Grid: rings and spokes") |
 | Reverse an axis (From > To) | partial | accepted when typed; no toggle |
 | Rescale to data (Origin's Rescale, Ctrl-R) | partial | double-click resets to the file's ranges, not to the data extent |
 | Edit the Y axis of a second layer / right axis | partial | each layer's X and Y; right and top axes are not selectable |
@@ -419,18 +425,20 @@ The 15 missing or partial items worth most, in order.
 | Custom formula model with analytic Jacobian | done | `customfit.rs`, [mac-app.md](mac-app.md) "Custom fit model" |
 | Built-in function library (Origin's 200+ functions) | missing | eight models plus Custom |
 | Start values, lock a parameter | done | `fitview.rs` lock, param fields |
-| Parameter bounds (min / max) | missing | |
+| Parameter bounds (min / max) | partial | the engine has them (`Param::lower` and `upper`, `crates/fit/src/model.rs`); the fit card has no fields for them |
 | Weights: none, 1/σ² from yEr | done | weights segment |
 | Weights: statistical, direct, other | partial | in `crates/fit` (`Weighting`), not offered in the card |
 | Fit on selected points (range) | done | `fitview.rs` "Refit ... on selected points" |
 | Fit on an X range typed in | missing | |
 | Residuals graph | done | "Residuals" button |
-| Fit report | done | "Report" button; a note drawn as a report |
+| Fit report | done | "Report" button; a note drawn as a report; says how many points were masked and left out |
+| Parameter confidence intervals, covariance and correlation matrices | done | in the fit report and its tooltips (`fitview.rs`) |
+| Masked points excluded from fits | done | rows masked in the x, y or (weighted) error column are left out; the report says "N points masked, excluded" (`fitting.rs` `points`, test `a_masked_point_is_left_out_of_the_fit_and_counted`) |
 | Remove a fit | done | "Remove" button, undoable |
 | Convergence badge, honest failures | done | `fitting.rs` `Status` |
 | Tooltips with every digit of a fit number | done | `fitview.rs` `draw_fit_tooltip` |
 | Confidence and prediction bands | missing | |
-| Global / shared-parameter fit over several datasets | missing | |
+| Global / shared-parameter fit over several datasets | partial | `fit_global` in `crates/fit/src/fit.rs`; the app does not use it |
 | Fit several plots in one go (batch) | missing | |
 | Fit with X errors (orthogonal distance) | missing | |
 | Implicit fit, surface fit (XYZ) | missing | |
@@ -454,6 +462,8 @@ The 15 missing or partial items worth most, in order.
 | Correlation coefficients | missing | |
 | Normality tests | missing | |
 | Linear regression with stats table | partial | the linear fit report; no ANOVA table output |
+| Linear fit with a fixed intercept (through the origin) | partial | `LinearOptions::intercept` in `crates/fit/src/linear.rs`; the app's linear and polynomial models always fit the intercept |
+| Multiple linear regression (several X columns) | partial | `linear_fit` takes several columns; the app fits one X column |
 | Principal component analysis, clustering | missing | |
 | Survival analysis, ROC | missing | |
 

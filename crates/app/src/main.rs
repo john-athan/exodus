@@ -26,6 +26,10 @@ mod draw;
 mod edit;
 #[cfg(target_os = "macos")]
 mod export;
+#[cfg(target_os = "macos")]
+mod exportview;
+#[cfg(target_os = "macos")]
+mod figexport;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod figure;
 #[cfg(target_os = "macos")]
@@ -70,6 +74,10 @@ mod numfmt;
 mod paint;
 #[cfg(target_os = "macos")]
 mod plotstrip;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod plotstyle;
+#[cfg(target_os = "macos")]
+mod plotstyleview;
 #[cfg(target_os = "macos")]
 mod preview;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

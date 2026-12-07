@@ -135,6 +135,7 @@ unsafe extern "C" {
         string: *const c_void,
         attributes: *const c_void,
     ) -> *const c_void;
+    fn CFNumberCreate(alloc: *const c_void, kind: isize, value: *const c_void) -> *const c_void;
     fn CFDataCreateMutable(alloc: *const c_void, capacity: isize) -> *mut c_void;
     fn CFDataGetLength(data: *const c_void) -> isize;
     fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
@@ -159,6 +160,15 @@ unsafe extern "C" {
     fn CGBitmapContextGetData(ctx: *mut c_void) -> *mut c_void;
     fn CGBitmapContextGetBytesPerRow(ctx: *mut c_void) -> usize;
     fn CGBitmapContextCreateImage(ctx: *mut c_void) -> *const c_void;
+    fn CGDataConsumerCreateWithCFData(data: *mut c_void) -> *const c_void;
+    fn CGPDFContextCreate(
+        consumer: *const c_void,
+        media_box: *const CGRect,
+        aux: *const c_void,
+    ) -> *mut c_void;
+    fn CGPDFContextBeginPage(ctx: *mut c_void, page_info: *const c_void);
+    fn CGPDFContextEndPage(ctx: *mut c_void);
+    fn CGPDFContextClose(ctx: *mut c_void);
     fn CGContextSaveGState(ctx: *mut c_void);
     fn CGContextRestoreGState(ctx: *mut c_void);
     fn CGContextTranslateCTM(ctx: *mut c_void, tx: f64, ty: f64);
@@ -228,6 +238,8 @@ unsafe extern "C" {
 
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C" {
+    static kCGImagePropertyDPIWidth: *const c_void;
+    static kCGImagePropertyDPIHeight: *const c_void;
     fn CGImageDestinationCreateWithData(
         data: *mut c_void,
         uti: *const c_void,
@@ -575,13 +587,19 @@ impl Bitmap {
     }
 
     pub fn png(&self) -> Result<Vec<u8>, Error> {
+        self.encode("public.png", None)
+    }
+
+    /// The pixels as a file of type `uti` (`public.png`, `public.tiff`), with the resolution
+    /// `dpi` recorded in it when given.
+    pub fn encode(&self, uti: &str, dpi: Option<f64>) -> Result<Vec<u8>, Error> {
         let image = self.image()?.0;
         // SAFETY: a mutable CFData with default allocator and unlimited capacity.
         let data = Cf::own(
             unsafe { CFDataCreateMutable(ptr::null(), 0) }.cast_const(),
             "CFDataCreateMutable",
         )?;
-        let uti = cf_string("public.png")?;
+        let uti = cf_string(uti)?;
         // SAFETY: all three objects are live; the destination retains `data`.
         let dest = Cf::own(
             unsafe {
@@ -590,21 +608,108 @@ impl Bitmap {
             },
             "CGImageDestinationCreateWithData",
         )?;
-        // SAFETY: `dest` and `image` are live; Finalize completes the single image.
+        let props = match dpi {
+            Some(d) => Some(dpi_properties(d)?),
+            None => None,
+        };
+        // SAFETY: `dest` and `image` are live (so is `props` when given); Finalize completes
+        // the single image.
         let ok = unsafe {
-            CGImageDestinationAddImage(dest.mut_ptr(), image.ptr(), ptr::null());
+            CGImageDestinationAddImage(
+                dest.mut_ptr(),
+                image.ptr(),
+                props.as_ref().map_or(ptr::null(), Cf::ptr),
+            );
             CGImageDestinationFinalize(dest.mut_ptr())
         };
         if !ok {
             return Err(Error::Platform("CGImageDestinationFinalize"));
         }
-        // SAFETY: `data` is live; the slice is copied before `data` can drop.
-        let bytes = unsafe {
-            let len = CFDataGetLength(data.ptr()).max(0) as usize;
-            std::slice::from_raw_parts(CFDataGetBytePtr(data.ptr()), len).to_vec()
-        };
-        Ok(bytes)
+        Ok(cf_data_bytes(&data))
     }
+}
+
+/// The image properties that record a resolution of `dpi` in both directions.
+fn dpi_properties(dpi: f64) -> Result<Cf, Error> {
+    // kCFNumberFloat64Type.
+    const FLOAT64: isize = 6;
+    // SAFETY: the value pointer refers to a live f64 that CFNumberCreate copies.
+    let n = Cf::own(
+        unsafe { CFNumberCreate(ptr::null(), FLOAT64, (&raw const dpi).cast()) },
+        "CFNumberCreate",
+    )?;
+    // SAFETY: the keys are constants of ImageIO; the dictionary retains keys and values.
+    let (keys, values) = unsafe {
+        (
+            [kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight],
+            [n.ptr(), n.ptr()],
+        )
+    };
+    // SAFETY: both arrays hold two live objects; the callbacks are the standard CF ones.
+    Cf::own(
+        unsafe {
+            CFDictionaryCreate(
+                ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                2,
+                (&raw const kCFTypeDictionaryKeyCallBacks).cast(),
+                (&raw const kCFTypeDictionaryValueCallBacks).cast(),
+            )
+        },
+        "CFDictionaryCreate",
+    )
+}
+
+/// A copy of the bytes of a CFData.
+fn cf_data_bytes(data: &Cf) -> Vec<u8> {
+    // SAFETY: `data` is a live CFData; the slice is copied before it can drop.
+    unsafe {
+        let len = CFDataGetLength(data.ptr()).max(0) as usize;
+        std::slice::from_raw_parts(CFDataGetBytePtr(data.ptr()), len).to_vec()
+    }
+}
+
+/// Draws one page of `width` by `height` points into a PDF document and returns the file.
+/// `draw` gets a context whose origin is the page's bottom-left corner, y up (PDF's own).
+/// Text drawn with CoreText stays text, with the fonts it uses embedded.
+pub fn pdf_page(
+    width: f64,
+    height: f64,
+    draw: impl FnOnce(&Context<'_>) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
+    // SAFETY: a mutable CFData with default allocator and unlimited capacity.
+    let data = Cf::own(
+        unsafe { CFDataCreateMutable(ptr::null(), 0) }.cast_const(),
+        "CFDataCreateMutable",
+    )?;
+    // SAFETY: `data` is live; the consumer retains it.
+    let consumer = Cf::own(
+        unsafe { CGDataConsumerCreateWithCFData(data.mut_ptr()) },
+        "CGDataConsumerCreateWithCFData",
+    )?;
+    let media = CGRect {
+        origin: CGPoint { x: 0.0, y: 0.0 },
+        size: CGSize { width, height },
+    };
+    // SAFETY: the consumer is live and `media` outlives the call, which copies it.
+    let ctx = Cf::own(
+        unsafe { CGPDFContextCreate(consumer.ptr(), &raw const media, ptr::null()) }.cast_const(),
+        "CGPDFContextCreate",
+    )?;
+    // SAFETY: `ctx` is a live PDF context; a page is begun once and ended once, then the
+    // document is closed, which flushes everything into `data`.
+    unsafe { CGPDFContextBeginPage(ctx.mut_ptr(), ptr::null()) };
+    let drawn = draw(&Context::borrowed(ctx.mut_ptr()));
+    // SAFETY: as above.
+    unsafe {
+        CGPDFContextEndPage(ctx.mut_ptr());
+        CGPDFContextClose(ctx.mut_ptr());
+    }
+    drop(ctx);
+    drop(consumer);
+    drawn?;
+    Ok(cf_data_bytes(&data))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1759,6 +1864,33 @@ fn set_pasteboard_text(text: &str) {
     }
 }
 
+/// Replaces the general pasteboard's contents with `items`: a type identifier and its bytes
+/// each, for an application that reads the best of them.
+fn set_pasteboard_items(items: &[(&str, Vec<u8>)]) {
+    let pb = pasteboard();
+    if pb.is_null() || items.is_empty() {
+        return;
+    }
+    // SAFETY: `pb` is an NSPasteboard; the strings are live CFStrings (NSStrings) and the
+    // NSData is autoreleased from bytes that are copied; the pasteboard retains what it keeps.
+    unsafe {
+        msg!(isize, pb, "clearContents");
+        for (uti, bytes) in items {
+            let Ok(ty) = cf_string(uti) else { continue };
+            let d = msg!(
+                Id,
+                class("NSData\0"),
+                "dataWithBytes:length:",
+                *const c_void => bytes.as_ptr().cast(),
+                usize => bytes.len()
+            );
+            if !d.is_null() {
+                msg!(bool, pb, "setData:forType:", Id => d, *const c_void => ty.ptr());
+            }
+        }
+    }
+}
+
 /// Every application item of the menu bar sends this to the key window's view.
 extern "C" fn menu_action(this: Id, selector: Sel, _sender: Id) {
     let Some(action) = action_of(selector) else {
@@ -1774,6 +1906,9 @@ extern "C" fn menu_action(this: Id, selector: Sel, _sender: Id) {
     };
     if let Some(t) = &done.copied {
         set_pasteboard_text(t);
+    }
+    if !done.copied_data.is_empty() {
+        set_pasteboard_items(&done.copied_data);
     }
     if done.redraw == Redraw::Yes {
         redraw(this);

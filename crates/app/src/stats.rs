@@ -1,12 +1,12 @@
 //! Statistics of worksheet cells for the inspector: count, missing, mean, standard deviation,
 //! standard error, minimum, maximum, sum, median. Pure and tested against hand-computed values.
 //!
-//! The rules: only numbers count. Missing values (Origin's `--`, an empty cell) are counted
+//! The rules: only numbers count, and cells Origin masked are left out and counted apart. Missing values (Origin's `--`, an empty cell) are counted
 //! apart, and so is text in a Text & Numeric column. A value that is not a number (NaN) counts
 //! as missing. Sums are compensated (Neumaier), the variance is the two-pass sample variance
 //! (divided by N - 1), so a column of large, close values keeps its digits.
 
-use ordinate_model::{Cell, ColumnData, is_missing};
+use ordinate_model::{Cell, ColumnData, Mask, is_missing};
 use std::ops::Range;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,6 +17,8 @@ pub struct Stats {
     pub missing: usize,
     /// Text cells, not counted.
     pub text: usize,
+    /// Cells Origin masked: left out of everything below, as Origin does.
+    pub masked: usize,
     pub mean: Option<f64>,
     /// Sample standard deviation; needs two numbers.
     pub sd: Option<f64>,
@@ -79,9 +81,19 @@ pub fn of(mut values: Vec<f64>, missing: usize, text: usize) -> Stats {
 }
 
 /// The statistics of rows `rows` of a column. Rows past its end are not cells and not counted.
-pub fn of_column(data: &ColumnData, rows: Range<usize>) -> Stats {
+/// A masked cell is left out of every figure (a masked number, a masked missing cell and a
+/// masked text alike) and counted in [`Stats::masked`].
+pub fn of_column(data: &ColumnData, rows: Range<usize>, mask: &Mask) -> Stats {
     let mut values = Vec::new();
     let (mut missing, mut text) = (0, 0);
+    let top = match data {
+        ColumnData::Numeric(v) => v.len(),
+        ColumnData::Text(v) => v.len(),
+        ColumnData::Mixed(v) => v.len(),
+    };
+    let shown = rows.start.min(top)..rows.end.min(top);
+    let masked = mask.count_in(shown.clone());
+    let keep = |row: usize| !mask.contains(row);
     let number = |x: f64, values: &mut Vec<f64>, missing: &mut usize| {
         if is_missing(x) || x.is_nan() {
             *missing += 1;
@@ -92,13 +104,18 @@ pub fn of_column(data: &ColumnData, rows: Range<usize>) -> Stats {
     match data {
         ColumnData::Numeric(v) => {
             let r = rows.start.min(v.len())..rows.end.min(v.len());
-            for &x in &v[r] {
-                number(x, &mut values, &mut missing);
+            for (i, &x) in v[r.clone()].iter().enumerate() {
+                if keep(r.start + i) {
+                    number(x, &mut values, &mut missing);
+                }
             }
         }
         ColumnData::Mixed(v) => {
             let r = rows.start.min(v.len())..rows.end.min(v.len());
-            for c in &v[r] {
+            for (i, c) in v[r.clone()].iter().enumerate() {
+                if !keep(r.start + i) {
+                    continue;
+                }
                 match c {
                     Cell::Number(x) => number(*x, &mut values, &mut missing),
                     Cell::Text(_) => text += 1,
@@ -108,11 +125,18 @@ pub fn of_column(data: &ColumnData, rows: Range<usize>) -> Stats {
         }
         ColumnData::Text(v) => {
             let r = rows.start.min(v.len())..rows.end.min(v.len());
-            text = v[r].iter().filter(|s| !s.is_empty()).count();
-            missing = rows.end.min(v.len()) - rows.start.min(v.len()) - text;
+            text = v[r.clone()]
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| keep(r.start + i) && !s.is_empty())
+                .count();
+            missing = (r.end - r.start - masked) - text;
         }
     }
-    of(values, missing, text)
+    Stats {
+        masked,
+        ..of(values, missing, text)
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +146,26 @@ mod tests {
 
     fn close(a: Option<f64>, b: f64) -> bool {
         a.is_some_and(|a| (a - b).abs() <= 1e-12 * b.abs().max(1.0))
+    }
+
+    #[test]
+    fn masked_cells_are_left_out_and_counted_apart() {
+        // 1 2 3 4 100: with the 100 (row 5) and the missing cell (row 3) masked, the rest is
+        // 1 2 4: mean 7/3; the missing cell is not counted as missing but as masked.
+        let d = ColumnData::Numeric(vec![1.0, 2.0, ordinate_model::MISSING, 4.0, 100.0]);
+        let m = Mask::new(vec![2, 4]);
+        let s = of_column(&d, 0..5, &m);
+        assert_eq!((s.n, s.missing, s.masked), (3, 0, 2));
+        assert_eq!(s.sum, Some(7.0));
+        assert_eq!(s.max, Some(4.0));
+        // Only the rows asked for count: rows 0 to 3 hold the masked missing cell.
+        assert_eq!(of_column(&d, 0..3, &m).masked, 1);
+        let all = of_column(&d, 0..5, &Mask::default());
+        assert_eq!((all.n, all.missing, all.masked), (4, 1, 0));
+        assert_eq!(all.max, Some(100.0));
+        let t = ColumnData::Text(vec!["a".into(), "".into(), "b".into()]);
+        let s = of_column(&t, 0..3, &Mask::new(vec![0]));
+        assert_eq!((s.text, s.missing, s.masked), (1, 1, 1));
     }
 
     #[test]
@@ -146,7 +190,7 @@ mod tests {
     #[test]
     fn missing_and_text_are_counted_apart() {
         let d = ColumnData::Numeric(vec![1.0, MISSING, 3.0, f64::NAN]);
-        let s = of_column(&d, 0..10);
+        let s = of_column(&d, 0..10, &Mask::default());
         assert_eq!((s.n, s.missing, s.text), (2, 2, 0));
         assert_eq!(s.mean, Some(2.0));
         let d = ColumnData::Mixed(vec![
@@ -156,15 +200,15 @@ mod tests {
             Cell::Number(MISSING),
             Cell::Number(6.0),
         ]);
-        let s = of_column(&d, 0..5);
+        let s = of_column(&d, 0..5, &Mask::default());
         assert_eq!((s.n, s.missing, s.text), (2, 2, 1));
         assert_eq!(s.median, Some(4.0));
         // A range: rows 2 to 3 only.
-        let s = of_column(&d, 1..3);
+        let s = of_column(&d, 1..3, &Mask::default());
         assert_eq!((s.n, s.missing, s.text), (0, 1, 1));
         assert_eq!(s.mean, None);
         let d = ColumnData::Text(vec!["a".into(), String::new()]);
-        let s = of_column(&d, 0..2);
+        let s = of_column(&d, 0..2, &Mask::default());
         assert_eq!((s.n, s.missing, s.text), (0, 1, 1));
     }
 

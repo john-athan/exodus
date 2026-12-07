@@ -915,3 +915,48 @@ fn hatched_columns_draw_lines_inside_the_column() {
     let (_, cross) = lines_for(true);
     assert!(plain > 4 && cross == 2 * plain, "{plain} {cross}");
 }
+
+/// Symbol paths drawn in Origin's masked red (filled or stroked).
+fn red_paths(s: &Scene) -> usize {
+    s.items
+        .iter()
+        .filter(|it| match it {
+            Item::Path { stroke, fill, .. } => {
+                let red = |c: &ordinate_scene::Color| (c.r, c.g, c.b) == (255, 0, 0);
+                fill.as_ref().is_some_and(red) || stroke.as_ref().is_some_and(|s| red(&s.color))
+            }
+            _ => false,
+        })
+        .count()
+}
+
+#[test]
+fn masked_points_are_drawn_red_and_left_out_of_the_line() {
+    let mut books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0, 3.0, 4.0, 5.0]),
+        col("B", Designation::Y, vec![1.0, 2.0, 30.0, 4.0, 5.0]),
+    ]);
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 6.0, "x"),
+        axis(0.0, 40.0, "y"),
+        vec![plot(
+            PlotKind::LineSymbol,
+            "A",
+            "B",
+            (0, 0, 255),
+            Symbol::Square,
+        )],
+    );
+    let unmasked = lay(&graph(l.clone()), &books);
+    assert_eq!(red_paths(&unmasked.scene), 0);
+    // Row 3 (index 2) is masked in the y column.
+    books[0].sheets[0].columns[1].mask = Mask::new(vec![2]);
+    let out = lay(&graph(l), &books);
+    // One red symbol, four blue ones, and the line has a gap where the point was.
+    assert_eq!(red_paths(&out.scene), 1);
+    // The first path inside the clip is the line.
+    let line = |s: &Scene| count(plot_paths(s)[0], |c| matches!(c, PathCommand::LineTo(_)));
+    assert_eq!(line(&unmasked.scene), 4);
+    assert_eq!(line(&out.scene), 2, "(1,2) and (4,5) are the two runs left");
+}

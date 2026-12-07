@@ -95,6 +95,8 @@ pub fn selector(action: Action) -> &'static str {
         Action::Paste => "paste:\0",
         Action::SelectAll => "selectAll:\0",
         Action::ToggleInspector => "ordinateToggleInspector:\0",
+        Action::ExportGraph => "ordinateExportGraph:\0",
+        Action::CopyGraph => "ordinateCopyGraph:\0",
         Action::FitPage => "ordinateFitPage:\0",
         Action::ZoomIn => "ordinateZoomIn:\0",
         Action::ZoomOut => "ordinateZoomOut:\0",
@@ -142,6 +144,11 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     action: Action::SaveAs,
                     key: cmd_shift("s"),
                 },
+                Item::App {
+                    title: "Export Graph...",
+                    action: Action::ExportGraph,
+                    key: cmd("e"),
+                },
                 Item::Separator,
                 Item::App {
                     title: "Close Tab",
@@ -185,6 +192,12 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     title: "Select All",
                     action: Action::SelectAll,
                     key: cmd("a"),
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Copy Graph",
+                    action: Action::CopyGraph,
+                    key: cmd_shift("c"),
                 },
             ],
         },

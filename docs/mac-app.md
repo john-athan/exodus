@@ -19,6 +19,8 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 | Close Window | Shift-Cmd-W | Closes the window |
 | Undo, Redo | Cmd-Z, Shift-Cmd-Z | The history, titled with the step ("Undo X range of 2 linked graphs"); in a field, "Undo Typing" |
 | Cut, Copy, Paste, Select All | Cmd-X, C, V, A | The open field; else, in a worksheet, Copy puts the selected cells, rows or columns on the pasteboard as tab-separated values (numbers as the shortest text that reads back as the same double, no locale, missing values empty), Cut copies and clears them as one undoable step, Paste writes a tab-separated block at the selection as one undoable step (rules in [worksheet.md](worksheet.md)), and Select All takes every cell of the focused grid |
+| Export Graph... | Cmd-E | A sheet over the window for the focused graph, then the native save panel; see "Export" below |
+| Copy Graph | Shift-Cmd-C | The graph as PDF (the page's own size) and PNG (3 pixels per point) on the pasteboard |
 | Show/Hide Inspector | Cmd-Opt-I | |
 | Plot > Plot Selected Columns... | Cmd-P | Opens the plot strip for the selected worksheet columns; the graph it makes is kept beside the project ([companion-graphs.md](companion-graphs.md)) |
 | Fit Page, Zoom In, Zoom Out | Cmd-0, Cmd-=, Cmd-- | The focused graph's page (plain `0` still fits too) |
@@ -30,6 +32,20 @@ status bar. Splitting a maximized view splits only what is on screen: the new vi
 area with it while the rest stays hidden; a double click on either tab shows every view again.
 
 Scripted, offscreen checks of the window: [testing.md](testing.md).
+
+## Export
+
+Export Graph opens a sheet drawn by us (`exportview.rs`): format (PDF, SVG, PNG, TIFF), width
+(single column 85 mm, 1.5 column 114 mm, double column 174 mm, or a typed width of 20 to 1000
+mm) and, for PNG and TIFF, 300, 600 or 1200 dpi. The height follows the page's aspect. The sheet
+says the size in mm and pixels and the size of the smallest text at that width ("Smallest text
+6.2 pt"); under 6 pt it warns. Export... asks for the file in the native save panel, named after
+the graph's long name, else its short name. The file is the page as laid out, on white, light
+theme, no window chrome. PDF is written through a CoreGraphics PDF context (text stays text, fonts
+embedded), SVG by the scene's own writer, PNG and TIFF through ImageIO with the dpi recorded.
+Scripts: `export pdf|svg|png|tiff MM [DPI] PATH`, `menu ExportGraph`, `click exp:png|w114|d600|custom`
+(`crates/app/tests/scripts/e1-export-graph.txt`). The live save panel has not been driven in a real
+window yet.
 
 ## Documents
 
@@ -70,6 +86,19 @@ no tooltip). Today two controls answer (`Viewer::tooltip_at`):
 
 `tooltip T` in a script logs what the pointer at T would show. Offscreen runs cannot show the
 native tooltip itself.
+
+## Plot styles
+
+Selecting a plot (click its line or legend entry, double-click a point, or click its row in the
+graph inspector) shows the inspector's Style and Fit tabs. Style holds colour (default palette,
+the graph's own colours, a hex field, line or symbols for line + symbol plots), line width and
+style, symbol shape, size and fill, Hide plot and Match others. Each choice applies at once, is
+one undo step and marks the project edited; Save writes it (`save.rs` `plot_steps`). Shift-click
+more plots and one choice reaches all of them. A control the file writer cannot honour is dimmed
+and its tooltip says why (`plotstyle.rs` `refusal`); a match or multi-plot choice names what it
+left out under the controls. The rows of the graph inspector also select axes, whose fields
+(range, step, minor ticks, scale, title) are then editable. Script targets: `style:CTL`,
+`plotrow:L,P`, `axisrow:L,x|y`; `plotstyle` logs the styles.
 
 ## Zoom to a rectangle
 

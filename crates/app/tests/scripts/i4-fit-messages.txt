@@ -2,6 +2,7 @@
 # I4: a division by zero blames the formula; more parameters than points are refused first.
 click pane:1,0.5,0.5
 dclick pt:0.5
+click style:tab:fit
 click chip:8
 click fitformula
 key a cmd

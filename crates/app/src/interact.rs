@@ -84,6 +84,16 @@ impl AxisStore for ProjectAxes<'_> {
         state.restore(self.project, self.fits);
     }
 
+    fn apply_style(&mut self, change: &crate::plotstyle::StyleChange, forward: bool) {
+        if let Some(Window::Graph(g)) = self
+            .rows
+            .get(change.graph)
+            .and_then(|r| rows::window_mut(self.project, r))
+        {
+            crate::plotstyle::apply(g, change, forward);
+        }
+    }
+
     fn apply_graph(&mut self, change: &crate::newgraph::GraphChange, forward: bool) {
         // Steps are made from the tree they apply to, so this is a bug if it happens: say so.
         if let Err(e) = change.apply(self.project, forward) {
@@ -408,6 +418,9 @@ impl Viewer {
                 }
                 if let Some(g) = &cmd.graph {
                     self.graph_changed(g, redo);
+                }
+                if cmd.style.is_some() {
+                    self.style_undone();
                 }
                 if let Some(s) = &cmd.sheet {
                     self.sheet_changed(s.book_row);

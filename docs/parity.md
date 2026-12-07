@@ -224,7 +224,7 @@ lines and XYZ contours, the digitizer.
 | Data Filter on columns (header filter, Origin 9.1+) | missing | file-only | filtered rows are left out of plots and analyses in Origin; must be read and honoured, then edited (row below) |
 | Data Filter: create and edit | missing | need | a live, non-destructive row filter stored in the file |
 | Worksheet Query (`wxt`), Extract Worksheet Data | missing | rethink | a row filter plus "copy visible rows to a new sheet" covers it |
-| Masking cells and rows (Mask, Unmask, Swap Mask) | missing | file-only | masked values show red and are left out of fits in Origin; ordinate must read and honour them before anything else |
+| Masking cells and rows (Mask, Unmask, Swap Mask) | partial | file-only | masks in files are read, shown red, left out of statistics and fits, kept on save ([format/mask.md](format/mask.md)); setting and clearing them is still missing |
 | Masking: set and clear | missing | need | |
 | Pivot Table | missing | skip | spreadsheet BI; grouped statistics cover the science case |
 | Cross tabulation | missing | skip | survey statistics; see Statistics |
@@ -647,7 +647,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Weights: statistical, direct, arbitrary column | partial | need | engine has them; card offers two |
 | Fit on selected points | done | have | |
 | Fit on a typed X range | missing | need | small |
-| Masked points excluded from fits | missing | need | requires masking |
+| Masked points excluded from fits | done | need | the report says how many were left out |
 | Residual plot | done | have | |
 | Residual analysis plots (histogram, normal probability, vs order, lag) | missing | need | low priority |
 | Fit report (parameters, SE, t, p, CI, covariance, correlation, R^2, adj R^2, RSS) | done | have | rounding by the error's second digit; every digit on hover |
@@ -1011,10 +1011,9 @@ features.md does not list. features.md is not edited here.
    data overlay is missing.
 8. **Resize the project tree** ("fixed 240 pt"): the width is `TREE_W.min(width * 0.3)`
    (`layout.rs` line 66), so it shrinks in narrow windows; it still cannot be dragged.
-9. **Masks in files**: the reader keeps each dataset's mask block as bytes
-   (`records.rs` `DatasetRec::mask`) but never decodes it, so points Origin masked are drawn and
-   fitted as ordinary points. No row says this; it belongs under "Reading fidelity" as missing,
-   and it can change a fit result silently.
+9. **Masks in files** (done): the mask block of each dataset is decoded
+   ([format/mask.md](format/mask.md)); masked points are drawn red, left out of statistics and
+   fits, and kept byte for byte on save.
 10. **Excel workbooks inside a project**: nothing in `crates/opj` handles Origin's embedded Excel
     windows and no row mentions them. Add one under "Reading fidelity".
 11. **Data filters in files** (Origin 9.1+ column filters that hide rows from plots): not decoded

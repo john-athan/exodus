@@ -96,6 +96,9 @@ pub struct Points {
     pub y: Vec<f64>,
     /// Standard deviations from the Y error column, with instrumental weights.
     pub sigma: Option<Vec<f64>>,
+    /// Rows of the range Origin masked in the x, y or error column that hold numbers: left
+    /// out of the fit, and counted for the report.
+    pub masked: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -236,6 +239,8 @@ pub struct Outcome {
     pub covariance: Option<Matrix>,
     pub correlation: Option<Matrix>,
     pub n_obs: usize,
+    /// Points Origin masked, left out of the fit ([`Points::masked`]).
+    pub masked: usize,
     pub dof: usize,
     pub chi2: f64,
     pub reduced_chi2: Option<f64>,
@@ -420,15 +425,27 @@ pub fn points(
         }
     };
     let ok = |v: f64| !is_missing(v) && v.is_finite();
+    // A row masked in any column the fit reads is out, as in Origin.
+    let mut read = vec![&plot.y];
+    read.extend(plot.x.as_ref());
+    if weights == Weights::Instrumental {
+        read.extend(plot.y_error.as_ref());
+    }
+    let masks: Vec<&ordinate_model::Mask> = read.into_iter().filter_map(|r| data.mask(r)).collect();
     let mut out = Points {
         rows: Vec::new(),
         x: Vec::new(),
         y: Vec::new(),
         sigma: sig.as_ref().map(|_| Vec::new()),
+        masked: 0,
     };
     let mut bad_sigma = Vec::new();
     for i in 0..x.len().min(y.len()) {
         if rows.is_some_and(|r| !r.contains(&i)) || !ok(x[i]) || !ok(y[i]) {
+            continue;
+        }
+        if masks.iter().any(|m| m.contains(i)) {
+            out.masked += 1;
             continue;
         }
         if let (Some(s), Some(o)) = (&sig, out.sigma.as_mut()) {
@@ -453,7 +470,14 @@ pub fn points(
         ));
     }
     if out.x.is_empty() {
-        return Err("No points to fit: every row in the range is missing".into());
+        return Err(if out.masked > 0 {
+            format!(
+                "No points to fit: every row in the range is missing or masked ({} masked)",
+                out.masked
+            )
+        } else {
+            "No points to fit: every row in the range is missing".into()
+        });
     }
     Ok(out)
 }
@@ -462,6 +486,14 @@ pub fn points(
 fn at_noise_floor(residuals: &[f64], y: &[f64]) -> bool {
     let norm = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
     norm(residuals) <= 1e4 * f64::EPSILON * norm(y)
+}
+
+/// The report's line for points Origin masked: they were not fitted.
+pub fn masked_note(n: usize) -> String {
+    format!(
+        "{n} {} masked, excluded",
+        if n == 1 { "point" } else { "points" }
+    )
 }
 
 fn no_dof() -> String {
@@ -488,7 +520,10 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
         return Err(underdetermined(free, pts.x.len()));
     }
     if m.is_linear() && !locked.iter().any(|l| *l) {
-        return run_linear(m, pts);
+        return run_linear(m, pts).map(|o| Outcome {
+            masked: pts.masked,
+            ..o
+        });
     }
     let guessed = m.guess(&pts.x, &pts.y);
     let starts: Vec<f64> = match (&spec.starts, &guessed) {
@@ -529,6 +564,7 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
     // `ordinate_fit` withholds the errors of a residual at its noise floor on every path.
     let mut o = from_report(report, starts, locked, pts.sigma.is_some());
     o.x_extent = XExtent::of(&pts.x);
+    o.masked = pts.masked;
     o.poor = poor_reasons(m, &o);
     Ok(o)
 }
@@ -639,6 +675,7 @@ pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: b
         covariance: r.covariance,
         correlation: r.correlation,
         n_obs: r.n_obs,
+        masked: 0,
         dof: r.dof,
         chi2: r.chi2,
         reduced_chi2: r.reduced_chi2,
@@ -728,6 +765,7 @@ fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
         covariance,
         correlation,
         n_obs: r.n_obs,
+        masked: 0,
         dof: r.dof,
         chi2: r.chi2,
         reduced_chi2: reduced,
@@ -778,7 +816,11 @@ impl FitRecord {
 
     /// Rows fitted, as a person reads them.
     pub fn range_text(&self) -> String {
-        range_text(self.spec.rows.is_some(), &self.rows)
+        let r = range_text(self.spec.rows.is_some(), &self.rows);
+        match self.outcome().map_or(0, |o| o.masked) {
+            0 => r,
+            m => format!("{r}, {}", masked_note(m)),
+        }
     }
 
     pub fn weights_text(&self) -> String {
@@ -1489,6 +1531,10 @@ pub fn report_text(rec: &FitRecord) -> String {
         s.push_str(why);
         s.push('\n');
     }
+    if o.masked > 0 {
+        s.push_str(&masked_note(o.masked));
+        s.push('\n');
+    }
     if let Some(c) = o.reduced_chi2 {
         s.push_str(&format!("Reduced chi-square {}\n", numfmt::chi2(c)));
     }
@@ -1725,6 +1771,72 @@ pub(crate) mod tests {
         let sel: BTreeSet<usize> = [2, 3, 4].into_iter().collect();
         let p = points(&project, plot, Some(&sel), Weights::None).unwrap();
         assert_eq!(p.rows, vec![2, 4]);
+    }
+
+    /// Masks `rows` in the y column of the first plot of `Graph1`.
+    fn mask_y(project: &mut Project, rows: &[u32]) {
+        let y = find_graph(project, "Graph1").unwrap().layers[0].plots[0]
+            .y
+            .column
+            .clone();
+        for w in &mut project.root.windows {
+            if let ordinate_model::Window::Workbook(b) = w {
+                for c in b.sheets.iter_mut().flat_map(|s| s.columns.iter_mut()) {
+                    if c.name == y {
+                        c.mask = ordinate_model::Mask::new(rows.to_vec());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_masked_point_is_left_out_of_the_fit_and_counted() {
+        // A line y = 1 + 2x with one wild point at row 5 (x = 5, y = 90 instead of 11).
+        let x = grid(10, 0.0, 9.0);
+        let mut y: Vec<f64> = x.iter().map(|v| 1.0 + 2.0 * v).collect();
+        y[5] = 90.0;
+        let mut project = project_with(x, y, None);
+        let spec = Spec::new(ModelKind::Linear, Weights::None, None);
+        let fit = |project: &Project| {
+            let plot = &find_graph(project, "Graph1").unwrap().layers[0].plots[0];
+            let pts = points(project, plot, None, Weights::None).unwrap();
+            (pts.clone(), run(&spec, &pts).unwrap())
+        };
+        let (pts, o) = fit(&project);
+        assert_eq!((pts.rows.len(), pts.masked, o.masked), (10, 0, 0));
+        assert!(
+            (o.params[1] - 2.0).abs() > 0.4 && (o.params[0] - 1.0).abs() > 3.0,
+            "the wild point pulls the line: {:?}",
+            o.params
+        );
+        mask_y(&mut project, &[5]);
+        let (pts, o) = fit(&project);
+        assert_eq!(pts.rows.len(), 9);
+        assert!(!pts.rows.contains(&5));
+        assert_eq!((pts.masked, o.masked, o.n_obs), (1, 1, 9));
+        assert!((o.params[0] - 1.0).abs() < 1e-9 && (o.params[1] - 2.0).abs() < 1e-9);
+        // Through Levenberg-Marquardt (a lock forces it) the masked point is out too.
+        let mut locked = spec.clone();
+        locked.locked = vec![false, true];
+        locked.starts = Some(vec![0.0, 2.0]);
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let o = run(&locked, &pts).unwrap();
+        assert!((o.params[0] - 1.0).abs() < 1e-6, "{:?}", o.params);
+        assert_eq!(o.masked, 1);
+        assert_eq!(masked_note(1), "1 point masked, excluded");
+        assert_eq!(masked_note(3), "3 points masked, excluded");
+    }
+
+    #[test]
+    fn every_row_masked_says_so() {
+        let x = grid(3, 0.0, 2.0);
+        let mut project = project_with(x.clone(), x, None);
+        mask_y(&mut project, &[0, 1, 2]);
+        let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
+        let e = points(&project, plot, None, Weights::None).unwrap_err();
+        assert!(e.contains("masked") && e.contains("3 masked"), "{e}");
     }
 
     #[test]
@@ -2029,6 +2141,7 @@ pub(crate) mod tests {
                 data,
             }),
             n_obs: 50,
+            masked: 0,
             dof: 46,
             chi2: 1.0,
             reduced_chi2: Some(0.02),
@@ -2147,6 +2260,7 @@ pub(crate) mod tests {
             x: x.clone(),
             y: y.clone(),
             sigma: None,
+            masked: 0,
         };
         let o = run(&Spec::new(ModelKind::Gauss, Weights::None, None), &pts).unwrap();
         assert!(o.poor.is_empty(), "{:?}", o.poor);
@@ -2178,6 +2292,7 @@ pub(crate) mod tests {
             x: x.clone(),
             y,
             sigma: None,
+            masked: 0,
         };
         let built = run(&Spec::new(ModelKind::ExpDecay1, Weights::None, None), &pts).unwrap();
         // The typed model's parameters follow its text: y0, A, t.
@@ -2212,6 +2327,7 @@ pub(crate) mod tests {
             x,
             y,
             sigma: None,
+            masked: 0,
         };
         let o = run(&Spec::new(custom("y = a + b*x"), Weights::None, None), &pts).unwrap();
         assert_eq!(o.starts, vec![1.0, 1.0]);
@@ -2253,6 +2369,7 @@ pub(crate) mod tests {
             x,
             y,
             sigma: None,
+            masked: 0,
         };
         let spec = Spec::new(custom("y = exp(a*x)*1e300"), Weights::None, None);
         match run(&spec, &pts) {
@@ -2275,6 +2392,7 @@ pub(crate) mod tests {
             x,
             y,
             sigma: None,
+            masked: 0,
         };
         let mut spec = Spec::new(custom("y = 1/(a - 5) + b*x"), Weights::None, None);
         spec.starts = Some(vec![5.0, 1.0]);
@@ -2293,6 +2411,7 @@ pub(crate) mod tests {
             x,
             y,
             sigma: None,
+            masked: 0,
         };
         let e = run(
             &Spec::new(custom("y = a*x + c*sin(x)/0"), Weights::None, None),
@@ -2316,6 +2435,7 @@ pub(crate) mod tests {
             x,
             y,
             sigma: None,
+            masked: 0,
         };
         let model = custom("y = a + b*x + c*x^2 + d*x^3 + e*x^4 + f*x^5 + g*x^6");
         let e = run(&Spec::new(model.clone(), Weights::None, None), &pts).unwrap_err();

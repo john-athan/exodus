@@ -39,6 +39,9 @@ impl Viewer {
     /// The field being typed into: a start value of a fit, an axis field, a worksheet cell or
     /// column field.
     pub fn field(&self) -> Option<&TextEdit> {
+        if let Some(e) = &self.style.edit {
+            return Some(&e.edit);
+        }
         match (
             &self.param_edit,
             &self.formula_edit,
@@ -54,6 +57,9 @@ impl Viewer {
     }
 
     pub fn field_mut(&mut self) -> Option<&mut TextEdit> {
+        if let Some(e) = self.style.edit.as_mut() {
+            return Some(&mut e.edit);
+        }
         if let Some(p) = self.param_edit.as_mut() {
             return Some(&mut p.edit);
         }
@@ -74,7 +80,9 @@ impl Viewer {
     /// Where the caret of the open field is on screen (where a composition starts), for the
     /// input methods' candidate window. `None` when no field has the keyboard.
     pub fn caret_box(&mut self) -> Option<Rect> {
-        let (b, e) = if let Some(p) = self.param_edit.clone() {
+        let (b, e) = if let Some(s) = self.style.edit.clone() {
+            (self.style_field_box()?, s.edit)
+        } else if let Some(p) = self.param_edit.clone() {
             (self.param_field()?, p.edit)
         } else if let Some(f) = self.formula_edit.clone() {
             (self.formula_field()?, f.edit)
@@ -153,7 +161,7 @@ impl Viewer {
     /// How the menu item of `action` shows now.
     pub fn menu_item(&mut self, action: Action) -> MenuState {
         // A sheet over the window waits for its answer, as AppKit's sheets do.
-        if self.save.sheet.is_some() {
+        if self.save.sheet.is_some() || self.export_open() {
             return MenuState::default();
         }
         let field = self.field().cloned();
@@ -186,6 +194,7 @@ impl Viewer {
                     "Show Inspector"
                 },
             ),
+            Action::ExportGraph | Action::CopyGraph => on(self.graph_page_ready()),
             Action::FitPage | Action::ZoomIn | Action::ZoomOut => on(self.graph_in_focus()),
             Action::CloseTab => {
                 if self.ws.focused().current().is_some() {
@@ -218,7 +227,7 @@ impl Viewer {
 
     /// Carries out a menu item's `action`.
     pub fn act(&mut self, action: Action, pasted: Option<&str>) -> Performed {
-        if self.save.sheet.is_some() {
+        if self.save.sheet.is_some() || self.export_open() {
             return Performed::NOTHING;
         }
         // As with a key: what the last worksheet command said is stale now (a menu Undo of a
@@ -329,6 +338,8 @@ impl Viewer {
                 }
             }
             Action::ToggleInspector => self.inspector = !self.inspector,
+            Action::ExportGraph => self.open_export(),
+            Action::CopyGraph => done.copied_data = self.copy_graph(),
             Action::FitPage => self.fit_focused(),
             Action::ZoomIn | Action::ZoomOut => {
                 let views = self.pane_views();

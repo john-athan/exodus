@@ -1,5 +1,5 @@
 use ordinate_model::{
-    Cell, ColumnData, ColumnRef, Folder, MISSING, MatrixBook, MatrixSheet, Project, Window,
+    Cell, ColumnData, ColumnRef, Folder, MISSING, Mask, MatrixBook, MatrixSheet, Project, Window,
     Workbook,
 };
 use std::borrow::Cow;
@@ -25,6 +25,12 @@ pub trait DataSource {
     /// it); they are plotted as missing.
     fn text_cells(&self, _column: &ColumnRef) -> usize {
         0
+    }
+
+    /// The rows Origin masked in the column: drawn red and left out of lines. `None` for an
+    /// unknown column or a source that keeps no masks.
+    fn mask(&self, _column: &ColumnRef) -> Option<&Mask> {
+        None
     }
 
     /// The column's units, for `%(?X)` and `%(?Y)` in labels.
@@ -136,6 +142,10 @@ impl DataSource for ProjectData<'_> {
                 .count(),
             _ => 0,
         }
+    }
+
+    fn mask(&self, column: &ColumnRef) -> Option<&Mask> {
+        Some(&self.find(column)?.mask)
     }
 
     fn label(&self, column: &ColumnRef) -> Option<String> {

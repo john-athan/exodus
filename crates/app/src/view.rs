@@ -288,6 +288,8 @@ pub struct Viewer {
     )>,
     /// The statistics as drawn in the last frame, for their tooltips.
     pub stat_hits: Vec<(Rect, f64)>,
+    /// The plot style editor of the inspector (`plotstyleview.rs`).
+    pub style: crate::plotstyleview::StyleUi,
     /// What is on its way on screen (`animate.rs`).
     pub motion: crate::animate::Motion,
     /// Graphs made here: the plot strip, the ones not in the Origin file, their companion file
@@ -295,6 +297,8 @@ pub struct Viewer {
     pub newgraph: crate::plotstrip::NewGraphs,
     /// The file and what is unsaved in it (`saveview.rs`).
     pub save: crate::saveview::SaveState,
+    /// The export sheet and its last settings (`exportview.rs`).
+    pub export: crate::exportview::ExportState,
     /// The cell formulas and links of the file, recomputed after every edit (`links.rs`).
     pub computed: crate::links::Computed,
     /// The analysis report trees the cell links of the file point into (`docs/worksheet.md`,
@@ -461,6 +465,7 @@ impl Viewer {
             set_values: None,
             column_formulas: std::collections::BTreeMap::new(),
             param_edit: None,
+            style: Default::default(),
             fit_refusal: None,
             report_scroll: HashMap::new(),
             note_max: HashMap::new(),
@@ -482,6 +487,7 @@ impl Viewer {
             motion: crate::animate::Motion::default(),
             newgraph: crate::plotstrip::NewGraphs::default(),
             save: crate::saveview::SaveState::default(),
+            export: crate::exportview::ExportState::default(),
             computed: crate::links::Computed::default(),
             reports: ordinate_opj::report::Reports::default(),
             date_cols: std::collections::HashSet::new(),
@@ -1061,6 +1067,17 @@ impl Viewer {
             }
             self.commit_or_drop();
         }
+        self.style_sync();
+        if self.style.edit.is_some() {
+            if self
+                .style_field_box()
+                .is_some_and(|r| layout::contains(r, pos))
+            {
+                self.place_style_caret(pos);
+                return;
+            }
+            self.commit_style_edit();
+        }
         // A click anywhere but the open field applies what was typed there. A refusal stays
         // on screen under its field; the field itself closes.
         if self.param_edit.is_some() {
@@ -1112,7 +1129,9 @@ impl Viewer {
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
-            if !self.press_fit_card(ins, pos)
+            if !self.press_plot_style(ins, pos)
+                && !self.press_fit_card(ins, pos)
+                && !self.press_inspector_row(pos, mods.shift)
                 && !self.press_sheet_inspector(ins, pos)
                 && !self.press_inspector_sheet(ins, pos)
             {
@@ -1259,11 +1278,11 @@ impl Viewer {
         let add = mods.shift || mods.cmd;
         match hit {
             // A double click on a point takes its whole plot.
-            Hit::Point(i) if clicks >= 2 && !add => {
+            Hit::Point(i) if clicks >= 2 && !mods.cmd => {
                 let pt = self.graphs[&tab].geom.points[i];
-                self.select_plot(tab, pt.layer, pt.plot);
+                self.click_plot(tab, pt.layer, pt.plot, mods.shift);
             }
-            Hit::Plot(layer, plot) => self.select_plot(tab, layer, plot),
+            Hit::Plot(layer, plot) => self.click_plot(tab, layer, plot, mods.shift),
             Hit::Point(i) => {
                 let g = &self.graphs[&tab];
                 let pt = g.geom.points[i];
@@ -1690,6 +1709,7 @@ impl Viewer {
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
         self.sheet_warning = None;
         if self.strip_key(text, key, mods)
+            || self.style_key(text, key, mods)
             || self.param_key(text, key, mods)
             || self.formula_key(text, key, mods)
             || self.form_key(text, key, mods)
@@ -1782,6 +1802,9 @@ impl Viewer {
     /// Handles one event at its target; `handle` (in `animview.rs`) wraps it with the
     /// transitions it starts. The window and the offscreen previews both come through there.
     pub fn handle_event(&mut self, event: Event) -> Redraw {
+        if let Some(r) = self.export_sheet_event(&event) {
+            return r;
+        }
         if let Some(r) = self.save_sheet_event(&event) {
             return r;
         }
@@ -2084,6 +2107,11 @@ impl Viewer {
     /// whose window is open in another view.
     pub fn tooltip_at(&mut self, pos: Point) -> Option<String> {
         let chrome = self.chrome();
+        if let Some(ins) = chrome.inspector
+            && layout::contains(ins, pos)
+        {
+            return self.style_tooltip(ins, pos);
+        }
         if layout::contains(chrome.tree, pos) {
             let vis = self.visible_rows();
             let k = layout::tree_hit(chrome.tree, pos, self.tree_scroll, vis.len())?;

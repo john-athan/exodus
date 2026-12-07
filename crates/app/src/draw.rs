@@ -6,6 +6,7 @@ use crate::interact::note_lines;
 use crate::layout::Slot;
 use crate::layout::{self, Grid};
 use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
+use crate::plotstyleview::InsHit;
 use crate::rows::{self, Kind};
 use crate::selection::Selection;
 use crate::split::{Edge, PaneId};
@@ -130,6 +131,7 @@ impl Viewer {
         self.draw_context_menu(&mut p);
         self.draw_plot_strip(&mut p);
         self.draw_save_sheet(&mut p);
+        self.draw_export_sheet(&mut p);
         // A tab or tree item being dragged with nowhere to land follows the pointer.
         if let Drag::Moving { src, at } = self.drag
             && self.drop_target(src, at).is_none()
@@ -1225,6 +1227,7 @@ impl Viewer {
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
                 let (s, text, computed, muted) = self.shown_cell(key.book, win, sheet, c, row);
+                let masked = Viewer::cell_masked(win, sheet, c, row);
                 let cx = col_x(c);
                 if computed {
                     crate::sheetview::draw_computed_mark(p, r(cx, y, g.col_w, layout::GRID_ROW));
@@ -1235,11 +1238,18 @@ impl Viewer {
                 // By what the cell holds, not by how its text looks: text in the proportional
                 // face on the left, numbers in figures on the right.
                 if text {
-                    let ink = if muted { th.muted } else { th.text };
+                    let ink = if masked {
+                        th.masked
+                    } else if muted {
+                        th.muted
+                    } else {
+                        th.text
+                    };
                     let run = p.fit_run(sans(&s, 12.0, false, ink), g.col_w - 24.0);
                     p.runs(cx + 12.0, cy, vec![run], HAlign::Left);
                 } else {
-                    let run = p.fit_run(mono(&s, 12.0, th.text), g.col_w - 24.0);
+                    let ink = if masked { th.masked } else { th.text };
+                    let run = p.fit_run(mono(&s, 12.0, ink), g.col_w - 24.0);
                     p.runs(cx + g.col_w - 12.0, cy, vec![run], HAlign::Right);
                 }
             }
@@ -1444,6 +1454,7 @@ impl Viewer {
     // -- inspector -------------------------------------------------------------------------
 
     fn inspector_panel(&mut self, p: &mut Painter<'_>, a: Rect) {
+        self.style.hits.borrow_mut().clear();
         p.fill(a, p.th.side);
         p.clip(a);
         let mut y = a.y + PAD;
@@ -1459,14 +1470,17 @@ impl Viewer {
                 self.inspect_rows(p, x, &mut y, w, book, &sheet, &rows)
             }
             Selection::Cells { .. } => self.inspect_cells(p, a),
-            // A plot without a fit target cannot happen: the card always takes a plot.
-            Selection::Plot { .. } => {}
+            // The style tab of a plot; its fit tab is the card above.
+            Selection::Plot { .. } => self.draw_plot_style(p, a),
             Selection::None => match self.ws.focused().current() {
                 Some(t) => self.inspect_window(p, x, &mut y, w, t),
                 None => heading(p, x, &mut y, "PROJECT", &self.file),
             },
         }
         if card {
+            if matches!(self.sel, Selection::Plot { .. }) {
+                self.draw_plot_tabs(p, a);
+            }
             self.draw_fit_card(p, a);
         }
         p.unclip();
@@ -1785,10 +1799,17 @@ impl Viewer {
                         HAlign::Left,
                     );
                     *y += 18.0;
-                    kv_wrap(p, x, y, w, 92.0, "X", &range_text(&l.x));
-                    kv_wrap(p, x, y, w, 92.0, "Y", &range_text(&l.y));
+                    for (name, axis, kind) in [("X", &l.x, AxisKind::X), ("Y", &l.y, AxisKind::Y)] {
+                        let top = *y;
+                        kv_wrap(p, x, y, w, 92.0, name, &range_text(axis));
+                        self.style
+                            .hits
+                            .borrow_mut()
+                            .push((r(x - 6.0, top, w + 12.0, *y - top), InsHit::Axis(li, kind)));
+                    }
                     let data = ordinate_plot::ProjectData::from_project(&self.project);
-                    for pl in l.plots.iter().take(8) {
+                    for (pi, pl) in l.plots.iter().enumerate().take(8) {
+                        let row_top = *y;
                         let book = self.ref_label(&pl.y);
                         let src = match &pl.x {
                             Some(xr) => format!("{} vs {} \u{b7} {book}", pl.y.column, xr.column),
@@ -1811,6 +1832,19 @@ impl Viewer {
                             );
                         }
                         *y += 15.0 * nl.len() as f64 + 4.0;
+                        let chosen = matches!(self.sel, Selection::Plot { graph, layer, plot: sp }
+                            if graph == t && layer == li && sp == pi)
+                            || self.style.group.as_ref().is_some_and(|g| {
+                                g.graph == t && g.layer == li && g.others.contains(&pi)
+                            });
+                        let row = r(x - 6.0, row_top - 2.0, w + 12.0, *y - row_top + 2.0);
+                        if chosen {
+                            p.round(row, 5.0, Some(with_alpha(th.accent, 0.12)), None);
+                        }
+                        self.style
+                            .hits
+                            .borrow_mut()
+                            .push((row, InsHit::Plot(li, pi)));
                     }
                     if l.plots.len() > 8 {
                         kv(
@@ -1830,7 +1864,7 @@ impl Viewer {
                 p.text(
                     x,
                     *y,
-                    "Click an axis or points to select them.",
+                    "Click an axis, a plot or points to select them.",
                     11.0,
                     false,
                     th.muted,
@@ -2366,19 +2400,51 @@ pub(crate) fn plot_points(
     if yv.is_empty() || ys.is_empty() {
         return ("nothing drawn: the column is empty".to_string(), false);
     }
-    let n = match &xs {
-        Some(x) => ys.iter().zip(x).filter(|(y, x)| ok(**y) && ok(**x)).count(),
-        None => ys.iter().filter(|y| ok(**y)).count(),
+    // A row masked in the x or y column is drawn red and left out of lines: counted apart.
+    let start = pl.rows.map_or(0, |(a, _)| a);
+    let ymask = data.mask(&pl.y).cloned().unwrap_or_default();
+    let xmask =
+        pl.x.as_ref()
+            .and_then(|r| data.mask(r))
+            .cloned()
+            .unwrap_or_default();
+    let is_masked = |i: usize| ymask.contains(start + i) || xmask.contains(start + i);
+    let drawn: Vec<(usize, bool)> = match &xs {
+        Some(x) => ys
+            .iter()
+            .zip(x)
+            .enumerate()
+            .filter(|(_, (y, x))| ok(**y) && ok(**x))
+            .map(|(i, _)| (i, is_masked(i)))
+            .collect(),
+        None => ys
+            .iter()
+            .enumerate()
+            .filter(|(_, y)| ok(**y))
+            .map(|(i, _)| (i, is_masked(i)))
+            .collect(),
     };
+    let masked = drawn.iter().filter(|(_, m)| *m).count();
+    let n = drawn.len() - masked;
     if n == 0 {
-        let reason = if ys.iter().all(|y| !ok(*y)) {
+        let reason = if masked > 0 {
+            "every point is masked"
+        } else if ys.iter().all(|y| !ok(*y)) {
             "every Y value is missing"
         } else {
             "no row has both X and Y"
         };
         return (format!("nothing drawn: {reason}"), false);
     }
-    (format!("{} drawn", plural(n, "point", "points")), true)
+    let note = if masked > 0 {
+        format!(", {masked} masked (red)")
+    } else {
+        String::new()
+    };
+    (
+        format!("{} drawn{note}", plural(n, "point", "points")),
+        true,
+    )
 }
 
 /// Two chain links on a diagonal, the mockup's link glyph, centred on `c`.

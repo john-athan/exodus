@@ -454,6 +454,7 @@ impl Viewer {
             fit: None,
             sheet: None,
             graph: Some(Box::new(change.clone())),
+            style: None,
         };
         let mut store = ProjectAxes {
             project: &mut self.project,

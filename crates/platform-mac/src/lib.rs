@@ -25,7 +25,10 @@ pub use app::{
 pub use draw::LayerCache;
 pub use ffi::{media_time, reduce_motion};
 pub use menu::menu_outline;
-pub use render::{Image, render_frame_png, render_layers_rgba, render_png, render_rgba};
+pub use render::{
+    Image, Raster, render_frame_png, render_layers_rgba, render_pdf, render_png, render_raster,
+    render_rgba,
+};
 pub use text::CoreTextMetrics;
 
 #[derive(Debug)]

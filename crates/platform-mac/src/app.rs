@@ -242,6 +242,10 @@ pub enum Action {
     Paste,
     SelectAll,
     ToggleInspector,
+    /// File > Export Graph...: the export sheet for the focused graph.
+    ExportGraph,
+    /// Edit > Copy Graph: the focused graph as PDF and PNG on the pasteboard.
+    CopyGraph,
     FitPage,
     ZoomIn,
     ZoomOut,
@@ -256,7 +260,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 14] = [
+    pub const ALL: [Action; 16] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -264,6 +268,8 @@ impl Action {
         Action::Paste,
         Action::SelectAll,
         Action::ToggleInspector,
+        Action::ExportGraph,
+        Action::CopyGraph,
         Action::FitPage,
         Action::ZoomIn,
         Action::ZoomOut,
@@ -290,6 +296,8 @@ pub struct Performed {
     pub redraw: Redraw,
     /// Text for the pasteboard (Copy, Cut).
     pub copied: Option<String>,
+    /// Typed data for the pasteboard (type identifier, bytes), replacing it: Copy Graph.
+    pub copied_data: Vec<(&'static str, Vec<u8>)>,
     /// The window should close (Close Tab with no tab open).
     pub close_window: bool,
 }
@@ -298,6 +306,7 @@ impl Performed {
     pub const NOTHING: Performed = Performed {
         redraw: Redraw::No,
         copied: None,
+        copied_data: Vec::new(),
         close_window: false,
     };
 

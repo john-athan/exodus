@@ -524,6 +524,7 @@ mod tests {
             comments: String::new(),
             designation: Designation::Y,
             data: d,
+            mask: Default::default(),
         };
         Worksheet {
             name: "Sheet1".into(),

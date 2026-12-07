@@ -1,0 +1,1411 @@
+//! The plot style editor of the inspector: what a selected plot looks like and the controls
+//! that change it. A choice applies at once as one undoable step; what the file writer cannot
+//! store is disabled with its reason (`plotstyle.rs`). Several plots (Shift-click) take one
+//! choice together, and "Match" gives the others this plot's style.
+//!
+//! The graph inspector's plot and axis rows are clickable here too: a click on a plot row
+//! selects the plot, one on an axis row selects the axis (and with it its fields).
+
+use crate::edit::Command;
+use crate::interact::ProjectAxes;
+use crate::layout::{self, HEADING_H, INSPECTOR_PAD};
+use crate::newgraph::COLORS;
+use crate::paint::{self, Painter, inset, stroke, with_alpha};
+use crate::plotstyle::{
+    self as ps, LineKind, MATCH, PlotEdit, Prop, StyleChange, Where, hex, parse_hex, parse_points,
+};
+use crate::selection::Selection;
+use crate::textedit::{Outcome as KeyOutcome, TextEdit};
+use crate::view::Viewer;
+use ordinate_model::{Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
+use ordinate_platform_mac::Modifiers;
+use ordinate_scene::{Color, HAlign, Point, Rect, Stroke, TextMetrics};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn col(c: Rgba) -> Color {
+    Color {
+        r: c.0,
+        g: c.1,
+        b: c.2,
+        a: c.3,
+    }
+}
+
+/// Which half of the plot inspector shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlotTab {
+    #[default]
+    Style,
+    Fit,
+}
+
+/// Whose colour the swatches set, for a plot whose symbols can differ from its line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorOf {
+    #[default]
+    Line,
+    Symbols,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumField {
+    Hex,
+    Width,
+    Size,
+}
+
+/// A field being typed into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleEdit {
+    pub field: NumField,
+    pub edit: TextEdit,
+}
+
+/// The plots chosen together with the selected one (Shift-click), in one layer of one graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub graph: usize,
+    pub layer: usize,
+    pub primary: usize,
+    pub others: BTreeSet<usize>,
+}
+
+/// A row of the graph inspector that a click selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsHit {
+    Plot(usize, usize),
+    Axis(usize, crate::figure::AxisKind),
+}
+
+#[derive(Default)]
+pub struct StyleUi {
+    pub tab: PlotTab,
+    pub color_of: ColorOf,
+    pub group: Option<Group>,
+    pub edit: Option<StyleEdit>,
+    /// Why the last choice did nothing, or what a match left out; shown under the controls.
+    pub note: Option<String>,
+    /// The rows of the graph inspector as drawn in the last frame.
+    pub hits: RefCell<Vec<(Rect, InsHit)>>,
+}
+
+/// One control of the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ctl {
+    TabStyle,
+    TabFit,
+    ColorOf(ColorOf),
+    Swatch(usize),
+    Used(usize),
+    Hex,
+    WMinus,
+    WField,
+    WPlus,
+    Dash(usize),
+    Sym(usize),
+    SMinus,
+    SField,
+    SPlus,
+    Filled,
+    Hollow,
+    Hide,
+    Match,
+}
+
+impl Ctl {
+    /// A control named as scripts do: `tab:fit`, `swatch:3`, `dash:1`, `w+`.
+    pub fn named(s: &str) -> Option<Ctl> {
+        let (k, n) = s.split_once(':').unwrap_or((s, ""));
+        let i: usize = n.parse().unwrap_or(0);
+        Some(match k {
+            "tab" if n == "fit" => Ctl::TabFit,
+            "tab" => Ctl::TabStyle,
+            "colorof" if n == "symbols" => Ctl::ColorOf(ColorOf::Symbols),
+            "colorof" => Ctl::ColorOf(ColorOf::Line),
+            "swatch" => Ctl::Swatch(i),
+            "used" => Ctl::Used(i),
+            "hex" => Ctl::Hex,
+            "w-" => Ctl::WMinus,
+            "w" => Ctl::WField,
+            "w+" => Ctl::WPlus,
+            "dash" => Ctl::Dash(i),
+            "sym" => Ctl::Sym(i),
+            "s-" => Ctl::SMinus,
+            "s" => Ctl::SField,
+            "s+" => Ctl::SPlus,
+            "filled" => Ctl::Filled,
+            "hollow" => Ctl::Hollow,
+            "hide" => Ctl::Hide,
+            "match" => Ctl::Match,
+            _ => return None,
+        })
+    }
+}
+
+/// Where everything of the panel sits.
+pub struct Panel {
+    pub tabs: [Rect; 2],
+    pub color_label: f64,
+    pub color_of: Option<[Rect; 2]>,
+    pub palette: Vec<Rect>,
+    pub used: Vec<Rect>,
+    pub hex: Rect,
+    pub line_label: f64,
+    pub w: [Rect; 3],
+    pub dashes: Vec<Rect>,
+    pub symbol_label: f64,
+    pub symbols: Vec<Rect>,
+    pub s: [Rect; 3],
+    pub fills: [Rect; 2],
+    pub hide: Rect,
+    pub matchb: Rect,
+    pub note: Rect,
+}
+
+const GAP: f64 = 4.0;
+
+/// Top of the tab row of the plot inspector, under the PLOT heading and its two rows.
+fn tabs_top(y0: f64) -> f64 {
+    y0 + HEADING_H + 2.0 * 21.0 + 2.0
+}
+
+/// Where the content under the tabs starts, for the inspector's top padding line `y0`.
+pub fn content_top(y0: f64) -> f64 {
+    tabs_top(y0) + 24.0 + 14.0
+}
+
+/// The panel for inspector `ins`: `used` colours beyond the palette (at most 12), and whether
+/// the colour has a line and a symbols part.
+pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
+    let x = ins.x + INSPECTOR_PAD;
+    let w = ins.width - 2.0 * INSPECTOR_PAD;
+    let ty = tabs_top(ins.y + INSPECTOR_PAD);
+    let half = ((w - GAP) / 2.0).floor();
+    let tabs = [r(x, ty, half, 24.0), r(x + half + GAP, ty, half, 24.0)];
+    let mut y = content_top(ins.y + INSPECTOR_PAD);
+    let color_label = y;
+    y += 18.0;
+    let color_of = two.then(|| {
+        let b = [r(x, y, half, 24.0), r(x + half + GAP, y, half, 24.0)];
+        y += 30.0;
+        b
+    });
+    let cell = ((w - 11.0 * GAP) / 12.0).floor();
+    let row = |y: f64, n: usize| -> Vec<Rect> {
+        (0..n)
+            .map(|i| r(x + i as f64 * (cell + GAP), y, cell, cell))
+            .collect()
+    };
+    let palette = row(y, COLORS.len());
+    y += cell + 6.0;
+    let used_rects = row(y, used.min(12));
+    if used > 0 {
+        y += cell + 6.0;
+    }
+    let hex = r(x, y, w, 28.0);
+    y += 28.0 + 16.0;
+    let line_label = y;
+    y += 18.0;
+    let w3 = [
+        r(x, y, 26.0, 26.0),
+        r(x + 28.0, y, 54.0, 26.0),
+        r(x + 84.0, y, 26.0, 26.0),
+    ];
+    let dw = 27.0;
+    let dashes = (0..5)
+        .map(|i| {
+            r(
+                x + w - 5.0 * dw - 4.0 * 3.0 + i as f64 * (dw + 3.0),
+                y,
+                dw,
+                26.0,
+            )
+        })
+        .collect();
+    y += 26.0 + 16.0;
+    let symbol_label = y;
+    y += 18.0;
+    let sc = ((w - 7.0 * 3.0) / 8.0).floor();
+    let symbols = (0..16)
+        .map(|i| {
+            r(
+                x + (i % 8) as f64 * (sc + 3.0),
+                y + (i / 8) as f64 * 29.0,
+                sc,
+                26.0,
+            )
+        })
+        .collect();
+    y += 2.0 * 29.0 + 4.0;
+    let s = [
+        r(x, y, 26.0, 26.0),
+        r(x + 28.0, y, 54.0, 26.0),
+        r(x + 84.0, y, 26.0, 26.0),
+    ];
+    let fw = ((w - 118.0 - GAP) / 2.0).floor();
+    let fills = [
+        r(x + 118.0, y, fw, 26.0),
+        r(x + 118.0 + fw + GAP, y, fw, 26.0),
+    ];
+    y += 26.0 + 18.0;
+    let hide = r(x, y, half, 28.0);
+    let matchb = r(x + half + GAP, y, half, 28.0);
+    y += 28.0 + 8.0;
+    let note = r(x, y, w, 0.0);
+    Panel {
+        tabs,
+        color_label,
+        color_of,
+        palette,
+        used: used_rects,
+        hex,
+        line_label,
+        w: w3,
+        dashes,
+        symbol_label,
+        symbols,
+        s,
+        fills,
+        hide,
+        matchb,
+        note,
+    }
+}
+
+/// The plots a choice reaches: the selected one first, then those chosen with Shift.
+struct Targets<'a> {
+    graph: &'a Graph,
+    row: usize,
+    layer: usize,
+    plots: Vec<usize>,
+}
+
+impl Targets<'_> {
+    fn plot(&self, i: usize) -> &Plot {
+        &self.graph.layers[self.layer].plots[i]
+    }
+    fn primary(&self) -> &Plot {
+        self.plot(self.plots[0])
+    }
+}
+
+/// A width or size as the editor shows it: at most two decimals.
+pub fn shown_points(v: f64) -> String {
+    pts(v)
+}
+
+fn pts(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn first_sentence(s: &str) -> String {
+    s.trim_end_matches('.').to_string()
+}
+
+impl Viewer {
+    // -- what is selected -----------------------------------------------------------------------
+
+    fn style_targets(&self) -> Option<Targets<'_>> {
+        let Selection::Plot { graph, layer, plot } = self.sel else {
+            return None;
+        };
+        let Some(Window::Graph(g)) = self.window(graph) else {
+            return None;
+        };
+        let l = g.layers.get(layer)?;
+        l.plots.get(plot)?;
+        let mut plots = vec![plot];
+        if let Some(gr) = self
+            .style
+            .group
+            .as_ref()
+            .filter(|gr| gr.graph == graph && gr.layer == layer && gr.primary == plot)
+        {
+            plots.extend(
+                gr.others
+                    .iter()
+                    .copied()
+                    .filter(|&o| o < l.plots.len() && o != plot),
+            );
+        }
+        Some(Targets {
+            graph: g,
+            row: graph,
+            layer,
+            plots,
+        })
+    }
+
+    fn style_where<'a>(&self, t: &Targets<'a>, plot: usize) -> Where<'a> {
+        let g = t.graph;
+        let fits = self.fits.records.iter().any(|f| {
+            if g.id.is_none() {
+                f.target.graph == g.name
+            } else {
+                f.target.graph_id == g.id
+            }
+        });
+        Where {
+            file: !self.made_here(t.row),
+            layer: &g.layers[t.layer],
+            index: plot,
+            fits,
+        }
+    }
+
+    /// The colours the graph uses that the default palette lacks.
+    fn style_used(&self, g: &Graph) -> Vec<Rgba> {
+        ps::used_colors(g)
+            .into_iter()
+            .filter(|c| !COLORS.contains(c))
+            .take(12)
+            .collect()
+    }
+
+    /// The panel of the inspector `ins` for the selected plot.
+    pub fn style_panel(&self, ins: Rect) -> Option<Panel> {
+        let t = self.style_targets()?;
+        let two = t.primary().kind == PlotKind::LineSymbol;
+        Some(panel(ins, self.style_used(t.graph).len(), two))
+    }
+
+    /// The control under `p`.
+    pub fn style_ctl_at(&self, ins: Rect, p: Point) -> Option<Ctl> {
+        let pn = self.style_panel(ins)?;
+        self.style_controls(&pn)
+            .into_iter()
+            .find(|(c, b)| layout::contains(*b, p) && self.style_visible(*c))
+            .map(|(c, _)| c)
+    }
+
+    fn style_visible(&self, c: Ctl) -> bool {
+        matches!(c, Ctl::TabStyle | Ctl::TabFit) || self.style.tab == PlotTab::Style
+    }
+
+    /// Every control and its box.
+    pub fn style_controls(&self, pn: &Panel) -> Vec<(Ctl, Rect)> {
+        let mut v = vec![(Ctl::TabStyle, pn.tabs[0]), (Ctl::TabFit, pn.tabs[1])];
+        if let Some([a, b]) = pn.color_of {
+            v.push((Ctl::ColorOf(ColorOf::Line), a));
+            v.push((Ctl::ColorOf(ColorOf::Symbols), b));
+        }
+        v.extend(
+            pn.palette
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (Ctl::Swatch(i), *b)),
+        );
+        v.extend(pn.used.iter().enumerate().map(|(i, b)| (Ctl::Used(i), *b)));
+        v.push((Ctl::Hex, pn.hex));
+        v.extend([
+            (Ctl::WMinus, pn.w[0]),
+            (Ctl::WField, pn.w[1]),
+            (Ctl::WPlus, pn.w[2]),
+        ]);
+        v.extend(
+            pn.dashes
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (Ctl::Dash(i), *b)),
+        );
+        v.extend(
+            pn.symbols
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (Ctl::Sym(i), *b)),
+        );
+        v.extend([
+            (Ctl::SMinus, pn.s[0]),
+            (Ctl::SField, pn.s[1]),
+            (Ctl::SPlus, pn.s[2]),
+            (Ctl::Filled, pn.fills[0]),
+            (Ctl::Hollow, pn.fills[1]),
+            (Ctl::Hide, pn.hide),
+            (Ctl::Match, pn.matchb),
+        ]);
+        v
+    }
+
+    fn colors_symbols(&self) -> bool {
+        self.style.color_of == ColorOf::Symbols
+            && self
+                .style_targets()
+                .is_some_and(|t| t.primary().kind == PlotKind::LineSymbol)
+    }
+
+    // -- refusals -------------------------------------------------------------------------------
+
+    /// Why `ctl` is off for every plot it would reach, or `None` when it works for one at least.
+    pub fn style_refusal(&self, ctl: Ctl) -> Option<String> {
+        let t = self.style_targets()?;
+        let prop = match ctl {
+            Ctl::TabStyle | Ctl::TabFit | Ctl::ColorOf(_) => return None,
+            Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => {
+                if self.colors_symbols() {
+                    Prop::SymbolColor
+                } else {
+                    Prop::Color
+                }
+            }
+            Ctl::WMinus | Ctl::WField | Ctl::WPlus => Prop::Width,
+            Ctl::Dash(_) => Prop::Line,
+            Ctl::Sym(_) => Prop::Symbol,
+            Ctl::SMinus | Ctl::SField | Ctl::SPlus => Prop::Size,
+            Ctl::Filled | Ctl::Hollow => Prop::Hollow,
+            Ctl::Hide => Prop::Hide,
+            Ctl::Match => {
+                let others = self.match_targets(&t);
+                return others
+                    .is_empty()
+                    .then(|| "This layer has no other plot to match.".to_string());
+            }
+        };
+        let mut first = None;
+        for &pi in &t.plots {
+            let plot = t.plot(pi);
+            let at = self.style_where(&t, pi);
+            let why = match (ctl, prop) {
+                (Ctl::Dash(4), _) => ps::no_line_refusal(&at, plot),
+                (_, Prop::Hide) => ps::hide_refusal_in(t.graph, &at, plot),
+                _ => ps::refusal(prop, &at, plot),
+            };
+            first.get_or_insert(why?);
+        }
+        first
+    }
+
+    /// The text under the pointer: the reason a control is off, else what it does.
+    pub fn style_tooltip(&self, ins: Rect, p: Point) -> Option<String> {
+        let pn = self.style_panel(ins)?;
+        let (ctl, _) = self
+            .style_controls(&pn)
+            .into_iter()
+            .find(|(c, b)| layout::contains(*b, p) && self.style_visible(*c))?;
+        if let Some(why) = self.style_refusal(ctl) {
+            return Some(why);
+        }
+        let t = self.style_targets()?;
+        let n = t.plots.len();
+        let many = if n > 1 {
+            format!(" Applies to {n} plots.")
+        } else {
+            String::new()
+        };
+        let used = self.style_used(t.graph);
+        Some(match ctl {
+            Ctl::TabStyle => "Colour, line and symbol of this plot.".into(),
+            Ctl::TabFit => "Fit a curve to this plot.".into(),
+            Ctl::ColorOf(ColorOf::Line) => "The swatches colour the line.".into(),
+            Ctl::ColorOf(ColorOf::Symbols) => {
+                "The swatches colour the symbols; the line's colour makes them follow the line again.".into()
+            }
+            Ctl::Swatch(i) => format!("{}{many}", hex(*COLORS.get(i)?)),
+            Ctl::Used(i) => format!("{}, used in this graph.{many}", hex(*used.get(i)?)),
+            Ctl::Hex => format!("Colour as #RRGGBB: click, type, Return.{many}"),
+            Ctl::WMinus => format!("Thinner by 0.25 pt.{many}"),
+            Ctl::WPlus => format!("Thicker by 0.25 pt.{many}"),
+            Ctl::WField => format!("Line width in points: click, type, Return.{many}"),
+            Ctl::Dash(i) => format!("{}.{many}", LineKind::ALL.get(i)?.name()),
+            Ctl::Sym(i) => format!("{}.{many}", ps::symbol_name(*ps::SYMBOLS.get(i)?)),
+            Ctl::SMinus => format!("Smaller by 0.5 pt.{many}"),
+            Ctl::SPlus => format!("Larger by 0.5 pt.{many}"),
+            Ctl::SField => format!("Symbol size in points: click, type, Return.{many}"),
+            Ctl::Filled => format!("Solid symbols.{many}"),
+            Ctl::Hollow => format!("Hollow symbols: an outline in the symbol colour.{many}"),
+            Ctl::Hide => format!(
+                "Hide this plot. The file keeps it hidden; Cmd-Z shows it again before you save.{many}"
+            ),
+            Ctl::Match => {
+                if n > 1 {
+                    "Give the other chosen plots this plot's style.".into()
+                } else {
+                    "Give every other plot of this layer this plot's style.".into()
+                }
+            }
+        })
+    }
+
+    // -- choosing plots -------------------------------------------------------------------------
+
+    /// A click on a plot (its line, a point twice, a legend entry, a row of the graph
+    /// inspector). Shift adds the plot to the ones chosen, or takes it out again.
+    pub fn click_plot(&mut self, graph: usize, layer: usize, plot: usize, shift: bool) {
+        if shift
+            && let Selection::Plot {
+                graph: g,
+                layer: l,
+                plot: pr,
+            } = self.sel
+            && g == graph
+            && l == layer
+            && self.window(graph).is_some_and(
+                |w| matches!(w, Window::Graph(gr) if plot < gr.layers[layer].plots.len()),
+            )
+        {
+            let mut grp = self
+                .style
+                .group
+                .take()
+                .filter(|gr| gr.graph == g && gr.layer == l && gr.primary == pr)
+                .unwrap_or(Group {
+                    graph: g,
+                    layer: l,
+                    primary: pr,
+                    others: BTreeSet::new(),
+                });
+            if plot == pr {
+                if let Some(&next) = grp.others.iter().next() {
+                    grp.others.remove(&next);
+                    grp.primary = next;
+                    self.sel = Selection::Plot {
+                        graph,
+                        layer,
+                        plot: next,
+                    };
+                }
+            } else if !grp.others.remove(&plot) {
+                grp.others.insert(plot);
+            }
+            self.style.group = (!grp.others.is_empty()).then_some(grp);
+            self.style.note = None;
+            return;
+        }
+        self.style.group = None;
+        self.style.note = None;
+        self.select_plot(graph, layer, plot);
+    }
+
+    /// Drops what no longer fits the selection: chosen plots of another selection, a note.
+    pub fn style_sync(&mut self) {
+        let keep = match (&self.style.group, &self.sel) {
+            (Some(g), Selection::Plot { graph, layer, plot }) => {
+                g.graph == *graph && g.layer == *layer && g.primary == *plot
+            }
+            _ => false,
+        };
+        if !keep {
+            self.style.group = None;
+        }
+        if !matches!(self.sel, Selection::Plot { .. }) {
+            self.style.edit = None;
+        }
+    }
+
+    /// After undo or redo: a selected plot that is gone is no longer selected.
+    pub fn style_undone(&mut self) {
+        self.style.edit = None;
+        self.style.note = None;
+        let gone = match self.sel {
+            Selection::Plot { graph, layer, plot } => !matches!(
+                self.window(graph),
+                Some(Window::Graph(g)) if g.layers.get(layer).is_some_and(|l| plot < l.plots.len())
+            ),
+            _ => false,
+        };
+        if gone {
+            self.sel = Selection::None;
+        }
+        self.style_sync();
+    }
+
+    // -- running a choice -----------------------------------------------------------------------
+
+    /// Applies `f` to every plot the choice reaches, as one undoable step. Plots that refuse
+    /// are left alone and named in the note.
+    fn style_run(
+        &mut self,
+        prop: Prop,
+        no_line: bool,
+        what: &str,
+        f: &dyn Fn(&mut PlotStyle, PlotKind),
+    ) {
+        let Some(t) = self.style_targets() else {
+            return;
+        };
+        let (row, layer) = (t.row, t.layer);
+        let mut edits = Vec::new();
+        let mut skipped: Vec<(String, String)> = Vec::new();
+        let mut names = Vec::new();
+        for &pi in &t.plots {
+            let plot = t.plot(pi);
+            let at = self.style_where(&t, pi);
+            let why = if no_line {
+                ps::no_line_refusal(&at, plot)
+            } else {
+                ps::refusal(prop, &at, plot)
+            };
+            if let Some(w) = why {
+                skipped.push((plot.y.column.clone(), w));
+                continue;
+            }
+            let mut after = plot.style.clone();
+            f(&mut after, plot.kind);
+            if after != plot.style {
+                names.push(plot.y.column.clone());
+                edits.push(PlotEdit::Style {
+                    plot: pi,
+                    before: Box::new(plot.style.clone()),
+                    after: Box::new(after),
+                });
+            }
+        }
+        let who = match names.len() {
+            0 | 1 => names.first().cloned().unwrap_or_default(),
+            n => format!("{n} plots"),
+        };
+        let note = (!skipped.is_empty()).then(|| {
+            let (n, why) = &skipped[0];
+            let more = if skipped.len() > 1 {
+                format!(" and {} more", skipped.len() - 1)
+            } else {
+                String::new()
+            };
+            format!("Not changed for {n}{more}: {}.", first_sentence(why))
+        });
+        self.style_commit(row, layer, edits, &format!("{what} of {who}"), note);
+    }
+
+    fn style_commit(
+        &mut self,
+        row: usize,
+        layer: usize,
+        edits: Vec<PlotEdit>,
+        label: &str,
+        note: Option<String>,
+    ) -> bool {
+        self.style.note = note;
+        if edits.is_empty() {
+            return false;
+        }
+        let cmd = Command {
+            label: label.to_string(),
+            changes: Vec::new(),
+            fit: None,
+            sheet: None,
+            graph: None,
+            style: Some(Box::new(StyleChange {
+                graph: row,
+                layer,
+                edits,
+            })),
+        };
+        let mut store = ProjectAxes {
+            project: &mut self.project,
+            rows: &self.rows,
+            fits: &mut self.fits,
+        };
+        self.history.run(&mut store, cmd);
+        self.relayout(&[row]);
+        self.flash = Some(label.to_string());
+        true
+    }
+
+    fn style_color(&mut self, c: Rgba) {
+        if self.colors_symbols() {
+            self.style_run(Prop::SymbolColor, false, "Symbol colour", &|s, _| {
+                ps::set_symbol_color(s, c)
+            });
+        } else {
+            self.style_run(Prop::Color, false, "Colour", &|s, k| ps::set_color(s, k, c));
+        }
+    }
+
+    fn style_width_by(&mut self, d: f64) {
+        self.style_run(Prop::Width, false, "Line width", &move |s, _| {
+            ps::set_width(
+                s,
+                ps::quantize((s.line_width + d).clamp(0.0, ps::MAX_POINTS)),
+            )
+        });
+    }
+
+    fn style_size_by(&mut self, d: f64) {
+        self.style_run(Prop::Size, false, "Symbol size", &move |s, _| {
+            s.symbol_size = ps::quantize((s.symbol_size + d).clamp(0.0, ps::MAX_POINTS))
+        });
+    }
+
+    fn style_hide(&mut self) {
+        let Some(t) = self.style_targets() else {
+            return;
+        };
+        let (row, layer) = (t.row, t.layer);
+        let mut places: Vec<usize> = Vec::new();
+        let mut skipped = Vec::new();
+        for &pi in &t.plots {
+            let plot = t.plot(pi);
+            let at = self.style_where(&t, pi);
+            match ps::hide_refusal_in(t.graph, &at, plot) {
+                None => places.push(pi),
+                Some(w) => skipped.push((plot.y.column.clone(), w)),
+            }
+        }
+        places.sort_unstable_by(|a, b| b.cmp(a));
+        let edits: Vec<PlotEdit> = places
+            .iter()
+            .map(|&pi| PlotEdit::Hide {
+                plot: pi,
+                was: Box::new(t.plot(pi).clone()),
+            })
+            .collect();
+        let who = match places.len() {
+            1 => t.plot(places[0]).y.column.clone(),
+            n => format!("{n} plots"),
+        };
+        let note = skipped
+            .first()
+            .map(|(n, w)| format!("Not hidden: {n}: {}.", first_sentence(w)));
+        if self.style_commit(row, layer, edits, &format!("Hide {who}"), note) {
+            self.sel = Selection::None;
+            self.style.group = None;
+        }
+    }
+
+    /// The plots a match reaches: the other chosen plots, else every other plot of the layer
+    /// that is not the curve of a fit.
+    fn match_targets(&self, t: &Targets<'_>) -> Vec<usize> {
+        if t.plots.len() > 1 {
+            return t.plots[1..].to_vec();
+        }
+        let l = &t.graph.layers[t.layer];
+        (0..l.plots.len())
+            .filter(|&i| i != t.plots[0] && !self.is_fit_curve(&l.plots[i]))
+            .collect()
+    }
+
+    fn style_match(&mut self) {
+        let Some(t) = self.style_targets() else {
+            return;
+        };
+        let (row, layer) = (t.row, t.layer);
+        let src = t.primary().clone();
+        let mut edits = Vec::new();
+        let mut left: Vec<(Prop, String)> = Vec::new();
+        for pi in self.match_targets(&t) {
+            let plot = t.plot(pi);
+            let at = self.style_where(&t, pi);
+            let mut after = plot.style.clone();
+            for prop in MATCH {
+                if ps::same(prop, &src.style, &after) {
+                    continue;
+                }
+                match ps::refusal(prop, &at, plot) {
+                    Some(why) => {
+                        if !left.iter().any(|(p, _)| *p == prop) {
+                            left.push((prop, why));
+                        }
+                    }
+                    None => ps::copy(prop, plot.kind, &src.style, &mut after),
+                }
+            }
+            if at.file {
+                // What the file cannot hold and the plot differs in: the line switched off.
+                if after.connect != src.style.connect
+                    && (src.style.connect == ordinate_model::Connect::NoLine
+                        || after.connect == ordinate_model::Connect::NoLine)
+                {
+                    after.connect = plot.style.connect;
+                }
+            } else {
+                after.fill = src.style.fill;
+                after.hatch = src.style.hatch;
+            }
+            if after != plot.style {
+                edits.push(PlotEdit::Style {
+                    plot: pi,
+                    before: Box::new(plot.style.clone()),
+                    after: Box::new(after),
+                });
+            }
+        }
+        let n = edits.len();
+        let note = (!left.is_empty()).then(|| {
+            let parts: Vec<String> = left
+                .iter()
+                .map(|(p, w)| format!("{} ({})", p.name(), first_sentence(w).to_lowercase()))
+                .collect();
+            format!("Not copied: {}.", parts.join("; "))
+        });
+        let label = format!(
+            "Match {} to {}",
+            if n == 1 {
+                "1 plot".to_string()
+            } else {
+                format!("{n} plots")
+            },
+            src.y.column
+        );
+        self.style_commit(row, layer, edits, &label, note);
+        if n == 0 && self.style.note.is_none() {
+            self.style.note = Some("The other plots already look like this one.".into());
+        }
+    }
+
+    // -- the pointer ----------------------------------------------------------------------------
+
+    /// A press in the inspector while a plot is selected. `true` when it hit a control.
+    pub fn press_plot_style(&mut self, ins: Rect, pos: Point) -> bool {
+        if !matches!(self.sel, Selection::Plot { .. }) {
+            return false;
+        }
+        self.style_sync();
+        let Some(ctl) = self.style_ctl_at(ins, pos) else {
+            return false;
+        };
+        self.style.note = None;
+        if let Some(why) = self.style_refusal(ctl) {
+            self.style.note = Some(why);
+            return true;
+        }
+        let Some(t) = self.style_targets() else {
+            return true;
+        };
+        let primary = t.primary().style.clone();
+        let used = self.style_used(t.graph);
+        drop(t);
+        match ctl {
+            Ctl::TabStyle => self.style.tab = PlotTab::Style,
+            Ctl::TabFit => self.style.tab = PlotTab::Fit,
+            Ctl::ColorOf(c) => self.style.color_of = c,
+            Ctl::Swatch(i) => {
+                if let Some(c) = COLORS.get(i) {
+                    self.style_color(*c);
+                }
+            }
+            Ctl::Used(i) => {
+                if let Some(c) = used.get(i) {
+                    self.style_color(*c);
+                }
+            }
+            Ctl::Hex => {
+                let c = if self.colors_symbols() {
+                    primary.symbol_color.unwrap_or(primary.color)
+                } else {
+                    primary.color
+                };
+                self.begin_style_edit(NumField::Hex, &hex(c));
+            }
+            Ctl::WMinus => self.style_width_by(-0.25),
+            Ctl::WPlus => self.style_width_by(0.25),
+            Ctl::WField => self.begin_style_edit(NumField::Width, &pts(primary.line_width)),
+            Ctl::Dash(i) => {
+                if let Some(&k) = LineKind::ALL.get(i) {
+                    self.style_run(
+                        Prop::Line,
+                        k == LineKind::None,
+                        "Line style",
+                        &move |s, _| ps::set_line_kind(s, k),
+                    );
+                }
+            }
+            Ctl::Sym(i) => {
+                if let Some(&sym) = ps::SYMBOLS.get(i) {
+                    self.style_run(Prop::Symbol, false, "Symbol", &move |s, _| s.symbol = sym);
+                }
+            }
+            Ctl::SMinus => self.style_size_by(-0.5),
+            Ctl::SPlus => self.style_size_by(0.5),
+            Ctl::SField => self.begin_style_edit(NumField::Size, &pts(primary.symbol_size)),
+            Ctl::Filled => self.style_run(Prop::Hollow, false, "Symbol fill", &|s, _| {
+                s.symbol_hollow = false
+            }),
+            Ctl::Hollow => self.style_run(Prop::Hollow, false, "Symbol fill", &|s, _| {
+                s.symbol_hollow = true
+            }),
+            Ctl::Hide => self.style_hide(),
+            Ctl::Match => self.style_match(),
+        }
+        true
+    }
+
+    fn begin_style_edit(&mut self, field: NumField, text: &str) {
+        self.style.edit = Some(StyleEdit {
+            field,
+            edit: TextEdit::new(text),
+        });
+    }
+
+    /// A click on a row of the graph inspector.
+    pub fn press_inspector_row(&mut self, pos: Point, shift: bool) -> bool {
+        let Some(graph) = self.ws.focused().current() else {
+            return false;
+        };
+        if !matches!(
+            self.sel,
+            Selection::None | Selection::Plot { .. } | Selection::Axis { .. }
+        ) {
+            return false;
+        }
+        let hit = self
+            .style
+            .hits
+            .borrow()
+            .iter()
+            .find(|(b, _)| layout::contains(*b, pos))
+            .map(|(_, h)| *h);
+        match hit {
+            Some(InsHit::Plot(layer, plot)) => {
+                self.click_plot(graph, layer, plot, shift);
+                true
+            }
+            Some(InsHit::Axis(layer, kind)) => {
+                self.sel = Selection::Axis { graph, layer, kind };
+                true
+            }
+            None => false,
+        }
+    }
+
+    // -- typing ---------------------------------------------------------------------------------
+
+    /// Where the field being typed into is.
+    pub fn style_field_box(&self) -> Option<Rect> {
+        let e = self.style.edit.as_ref()?;
+        let ins = self.chrome().inspector?;
+        let pn = self.style_panel(ins)?;
+        Some(match e.field {
+            NumField::Hex => pn.hex,
+            NumField::Width => pn.w[1],
+            NumField::Size => pn.s[1],
+        })
+    }
+
+    /// Puts the caret of the open field where `p` is.
+    pub fn place_style_caret(&mut self, p: Point) {
+        let Some(b) = self.style_field_box() else {
+            return;
+        };
+        let Some(e) = self.style.edit.as_ref() else {
+            return;
+        };
+        let left = if e.field == NumField::Hex { 30.0 } else { 9.0 };
+        let x = p.x - (b.x + left) + self.edit_scroll(&e.edit, b.width - left - 9.0);
+        let ui = self.ui;
+        if let Some(e) = self.style.edit.as_mut() {
+            e.edit.place(x, &|s: &str| {
+                ui.width(&paint::sans(s, 13.0, false, Color::BLACK))
+            });
+        }
+    }
+
+    /// Applies what was typed and closes the field. A value that is none says why under the
+    /// controls.
+    pub fn commit_style_edit(&mut self) {
+        let Some(e) = self.style.edit.take() else {
+            return;
+        };
+        let text = e.edit.text.clone();
+        match e.field {
+            NumField::Hex => match parse_hex(&text) {
+                Ok(c) => self.style_color(c),
+                Err(why) => self.style.note = Some(why),
+            },
+            NumField::Width => match parse_points(&text, "line width") {
+                Ok(v) => self.style_run(Prop::Width, false, "Line width", &move |s, _| {
+                    ps::set_width(s, v)
+                }),
+                Err(why) => self.style.note = Some(why),
+            },
+            NumField::Size => match parse_points(&text, "symbol size") {
+                Ok(v) => self.style_run(Prop::Size, false, "Symbol size", &move |s, _| {
+                    s.symbol_size = v
+                }),
+                Err(why) => self.style.note = Some(why),
+            },
+        }
+    }
+
+    pub fn style_key(&mut self, text: &str, key: u16, mods: Modifiers) -> bool {
+        let Some(e) = self.style.edit.as_mut() else {
+            return false;
+        };
+        if mods.cmd && key == crate::view::KEY_Z {
+            e.edit.revert();
+            return true;
+        }
+        match e.edit.key(text, key, mods.shift, mods.cmd) {
+            KeyOutcome::Edited => true,
+            KeyOutcome::Ignored => false,
+            KeyOutcome::Commit | KeyOutcome::Next { .. } => {
+                self.commit_style_edit();
+                true
+            }
+            KeyOutcome::Cancel => {
+                self.style.edit = None;
+                true
+            }
+        }
+    }
+
+    // -- drawing --------------------------------------------------------------------------------
+
+    /// The two tabs of the plot inspector.
+    pub fn draw_plot_tabs(&self, p: &mut Painter<'_>, ins: Rect) {
+        let th = p.th;
+        let y0 = ins.y + INSPECTOR_PAD;
+        let x = ins.x + INSPECTOR_PAD;
+        let w = ins.width - 2.0 * INSPECTOR_PAD;
+        let ty = tabs_top(y0);
+        let seg = r(x, ty, w, 24.0);
+        p.round(seg, 6.0, Some(th.field), Some(th.line));
+        let half = w / 2.0;
+        for (i, name) in ["Style", "Fit"].iter().enumerate() {
+            let cell = r(x + i as f64 * half, ty, half, 24.0);
+            let on = (i == 0) == (self.style.tab == PlotTab::Style);
+            if on {
+                p.path(paint::round_path(cell, 6.0), Some(th.accent), None);
+            }
+            p.text(
+                cell.x + half / 2.0,
+                cell.y + 12.0,
+                name,
+                13.0,
+                on,
+                if on { th.on_accent } else { th.text },
+                HAlign::Center,
+            );
+        }
+    }
+
+    /// The style tab: header, tabs and every control.
+    pub fn draw_plot_style(&self, p: &mut Painter<'_>, ins: Rect) {
+        self.draw_card_header(p, ins);
+        self.draw_plot_tabs(p, ins);
+        let (Some(t), Some(pn)) = (self.style_targets(), self.style_panel(ins)) else {
+            return;
+        };
+        let th = p.th;
+        let x = ins.x + INSPECTOR_PAD;
+        let w = ins.width - 2.0 * INSPECTOR_PAD;
+        let primary = t.primary();
+        let st = &primary.style;
+        let symbols_part = self.colors_symbols();
+        let shown_color = if symbols_part {
+            st.symbol_color.unwrap_or(st.color)
+        } else {
+            st.color
+        };
+        let off = |c: Ctl| self.style_refusal(c).is_some();
+        let veil = |p: &mut Painter<'_>, b: Rect, off: bool| {
+            if off {
+                p.round(b, 5.0, Some(with_alpha(th.side, 0.55)), None);
+            }
+        };
+        let caption = |p: &mut Painter<'_>, y: f64, s: &str, extra: &str| {
+            p.text(x, y + 8.0, s, 11.0, true, th.muted, HAlign::Left);
+            if !extra.is_empty() {
+                p.text(x + w, y + 8.0, extra, 11.0, false, th.muted, HAlign::Right);
+            }
+        };
+        let n = t.plots.len();
+        let extra = if n > 1 {
+            format!("{n} plots")
+        } else {
+            String::new()
+        };
+        // Colour.
+        caption(p, pn.color_label, "COLOUR", &extra);
+        if let Some(segs) = pn.color_of {
+            p.round(
+                r(segs[0].x, segs[0].y, w, 24.0),
+                6.0,
+                Some(th.field),
+                Some(th.line),
+            );
+            for (i, (b, name)) in segs.iter().zip(["Line", "Symbols"]).enumerate() {
+                let on = (i == 1) == symbols_part;
+                if on {
+                    p.path(paint::round_path(*b, 6.0), Some(th.accent), None);
+                }
+                p.text(
+                    b.x + b.width / 2.0,
+                    b.y + 12.0,
+                    name,
+                    12.0,
+                    on,
+                    if on { th.on_accent } else { th.text },
+                    HAlign::Center,
+                );
+            }
+        }
+        let used = self.style_used(t.graph);
+        let swatch = |p: &mut Painter<'_>, b: Rect, c: Rgba, on: bool, dim: bool| {
+            if on {
+                p.round(inset(b, -2.5), 5.0, None, Some(th.accent));
+            }
+            p.round(b, 3.5, Some(col(c)), Some(th.line));
+            veil(p, b, dim);
+        };
+        let colour_off = off(Ctl::Swatch(0));
+        for (b, c) in pn.palette.iter().zip(COLORS.iter()) {
+            swatch(p, *b, *c, *c == shown_color, colour_off);
+        }
+        for (b, c) in pn.used.iter().zip(&used) {
+            swatch(p, *b, *c, *c == shown_color, colour_off);
+        }
+        // The hex field.
+        let hb = pn.hex;
+        match &self.style.edit {
+            Some(e) if e.field == NumField::Hex => {
+                self.edit_box(p, hb, &e.edit, false);
+            }
+            _ => {
+                p.round(hb, 6.0, Some(th.field), Some(th.line));
+                p.round(
+                    r(hb.x + 6.0, hb.y + 6.0, 16.0, 16.0),
+                    3.5,
+                    Some(col(shown_color)),
+                    Some(th.line),
+                );
+                p.text(
+                    hb.x + 30.0,
+                    hb.y + 14.0,
+                    &hex(shown_color),
+                    13.0,
+                    false,
+                    th.text,
+                    HAlign::Left,
+                );
+                veil(p, hb, colour_off);
+            }
+        }
+        // Line.
+        caption(p, pn.line_label, "LINE", "");
+        let line_off = off(Ctl::WField);
+        self.draw_stepper(p, &pn.w, &pts(st.line_width), NumField::Width, line_off);
+        let current = ps::line_kind(st);
+        for (i, (b, k)) in pn.dashes.iter().zip(LineKind::ALL).enumerate() {
+            let dim = off(Ctl::Dash(i));
+            p.round(
+                *b,
+                5.0,
+                Some(if Some(k) == current {
+                    th.soft
+                } else {
+                    th.field
+                }),
+                Some(if Some(k) == current {
+                    th.accent
+                } else {
+                    th.line
+                }),
+            );
+            let ink = if dim { th.muted } else { th.text };
+            let cy = b.y + b.height / 2.0;
+            if k == LineKind::None {
+                let c = Point {
+                    x: b.x + b.width / 2.0,
+                    y: cy,
+                };
+                p.line(
+                    Point {
+                        x: c.x - 4.0,
+                        y: cy - 4.0,
+                    },
+                    Point {
+                        x: c.x + 4.0,
+                        y: cy + 4.0,
+                    },
+                    stroke(ink, 1.2),
+                );
+                p.line(
+                    Point {
+                        x: c.x - 4.0,
+                        y: cy + 4.0,
+                    },
+                    Point {
+                        x: c.x + 4.0,
+                        y: cy - 4.0,
+                    },
+                    stroke(ink, 1.2),
+                );
+            } else {
+                let dash = k.code().map_or_else(Vec::new, |c| ps::dash_for(c, 1.5));
+                p.line(
+                    Point {
+                        x: b.x + 4.0,
+                        y: cy,
+                    },
+                    Point {
+                        x: b.x + b.width - 4.0,
+                        y: cy,
+                    },
+                    Stroke {
+                        dash,
+                        ..stroke(ink, 1.5)
+                    },
+                );
+            }
+            veil(p, *b, dim);
+        }
+        // Symbol.
+        caption(p, pn.symbol_label, "SYMBOL", "");
+        let sym_off = off(Ctl::Sym(0));
+        for (b, sym) in pn.symbols.iter().zip(ps::SYMBOLS) {
+            let on = st.symbol == sym;
+            p.round(
+                *b,
+                5.0,
+                Some(if on { th.soft } else { th.field }),
+                Some(if on { th.accent } else { th.line }),
+            );
+            let c = Point {
+                x: b.x + b.width / 2.0,
+                y: b.y + b.height / 2.0,
+            };
+            let ink = if sym_off { th.muted } else { th.text };
+            if sym == ordinate_model::Symbol::None {
+                p.circle(c, 5.0, None, Some(stroke(ink, 1.0)));
+                p.line(
+                    Point {
+                        x: c.x - 4.0,
+                        y: c.y + 4.0,
+                    },
+                    Point {
+                        x: c.x + 4.0,
+                        y: c.y - 4.0,
+                    },
+                    stroke(ink, 1.0),
+                );
+            } else {
+                let ink_rgba = Rgba(ink.r, ink.g, ink.b, 255);
+                let preview = PlotStyle {
+                    symbol: sym,
+                    symbol_size: 9.0,
+                    symbol_hollow: st.symbol_hollow,
+                    ..PlotStyle::default()
+                };
+                let items = ordinate_plot::symbol_items(&preview, ink_rgba, c);
+                p.document(&items, 1.0, 0.0, 0.0);
+            }
+            veil(p, *b, sym_off);
+        }
+        let size_off = off(Ctl::SField);
+        self.draw_stepper(p, &pn.s, &pts(st.symbol_size), NumField::Size, size_off);
+        let hollow_off = off(Ctl::Hollow);
+        for (b, name, on) in [
+            (pn.fills[0], "Filled", !st.symbol_hollow),
+            (pn.fills[1], "Hollow", st.symbol_hollow),
+        ] {
+            p.round(
+                b,
+                5.0,
+                Some(if on { th.soft } else { th.field }),
+                Some(if on { th.accent } else { th.line }),
+            );
+            p.text(
+                b.x + b.width / 2.0,
+                b.y + 13.0,
+                name,
+                12.0,
+                on,
+                th.text,
+                HAlign::Center,
+            );
+            veil(p, b, hollow_off);
+        }
+        // Actions.
+        for (b, name, c) in [
+            (pn.hide, "Hide plot", Ctl::Hide),
+            (
+                pn.matchb,
+                if n > 1 {
+                    "Match chosen"
+                } else {
+                    "Match others"
+                },
+                Ctl::Match,
+            ),
+        ] {
+            let dim = off(c);
+            p.round(b, 6.0, Some(th.field), Some(th.line));
+            p.text(
+                b.x + b.width / 2.0,
+                b.y + 14.0,
+                name,
+                12.0,
+                false,
+                th.text,
+                HAlign::Center,
+            );
+            veil(p, b, dim);
+        }
+        // What the last choice did not do, or the hint.
+        let (text, ink) = match &self.style.note {
+            Some(n) => (n.clone(), th.warn),
+            None if n == 1 => (
+                "Shift-click another plot to change several at once.".to_string(),
+                th.muted,
+            ),
+            None => (
+                "Shift-click a plot to add it or take it out.".to_string(),
+                th.muted,
+            ),
+        };
+        for (i, l) in crate::interact::note_lines(&text, w).iter().enumerate() {
+            p.text(
+                x,
+                pn.note.y + 8.0 + i as f64 * layout::NOTE_LINE,
+                l,
+                11.0,
+                false,
+                ink,
+                HAlign::Left,
+            );
+        }
+    }
+
+    fn draw_stepper(
+        &self,
+        p: &mut Painter<'_>,
+        b: &[Rect; 3],
+        value: &str,
+        field: NumField,
+        off: bool,
+    ) {
+        let th = p.th;
+        for (rect, glyph) in [(b[0], "-"), (b[2], "+")] {
+            p.round(rect, 5.0, Some(th.field), Some(th.line));
+            p.text(
+                rect.x + rect.width / 2.0,
+                rect.y + 13.0,
+                glyph,
+                15.0,
+                false,
+                th.text,
+                HAlign::Center,
+            );
+        }
+        match &self.style.edit {
+            Some(e) if e.field == field => self.edit_box(p, b[1], &e.edit, false),
+            _ => {
+                p.round(b[1], 5.0, Some(th.field), Some(th.line));
+                p.text(
+                    b[1].x + b[1].width / 2.0,
+                    b[1].y + 13.0,
+                    value,
+                    13.0,
+                    false,
+                    th.text,
+                    HAlign::Center,
+                );
+            }
+        }
+        if off {
+            for rect in b {
+                p.round(*rect, 5.0, Some(with_alpha(th.side, 0.55)), None);
+            }
+        }
+    }
+}

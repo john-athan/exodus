@@ -309,6 +309,76 @@ pub struct Column {
     pub comments: String,
     pub designation: Designation,
     pub data: ColumnData,
+    /// Rows Origin masked in this column (see [`Mask`]).
+    pub mask: Mask,
+}
+
+/// The rows of one column that Origin masked: left out of fits and statistics, drawn red.
+/// The file keeps one byte per row; the model keeps the rows that are set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mask {
+    /// Masked rows from 0, rising, each once.
+    rows: Vec<u32>,
+    /// The file holds a mask block of a form the reader does not know: some rows may be
+    /// masked that this model does not list.
+    unreadable: bool,
+}
+
+impl Mask {
+    /// A mask of these rows (any order; repeats are dropped).
+    pub fn new(mut rows: Vec<u32>) -> Mask {
+        rows.sort_unstable();
+        rows.dedup();
+        Mask {
+            rows,
+            unreadable: false,
+        }
+    }
+
+    /// The mask of a block the reader could not decode: no rows known.
+    pub fn unreadable() -> Mask {
+        Mask {
+            rows: Vec::new(),
+            unreadable: true,
+        }
+    }
+
+    /// Whether `row` (from 0) is masked.
+    pub fn contains(&self, row: usize) -> bool {
+        u32::try_from(row).is_ok_and(|r| self.rows.binary_search(&r).is_ok())
+    }
+
+    /// The masked rows, rising.
+    pub fn rows(&self) -> &[u32] {
+        &self.rows
+    }
+
+    /// How many rows are masked.
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether the column has no masked row the model knows of.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Whether the file's mask block could not be read, so masked rows may be missing here.
+    pub fn is_unreadable(&self) -> bool {
+        self.unreadable
+    }
+
+    /// Forgets the masked rows from `rows` on (cells that are not there).
+    pub fn truncate(&mut self, rows: usize) {
+        self.rows
+            .truncate(self.rows.partition_point(|&m| (m as usize) < rows));
+    }
+
+    /// How many of the masked rows lie in `range`.
+    pub fn count_in(&self, range: std::ops::Range<usize>) -> usize {
+        let at = |r: usize| self.rows.partition_point(|&m| (m as usize) < r);
+        at(range.end).saturating_sub(at(range.start))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1014,5 +1084,17 @@ mod tests {
         assert!(is_missing(MISSING));
         assert!(!is_missing(f64::NAN));
         assert!(!is_missing(-1.234_567_89e-300 * (1.0 + f64::EPSILON)));
+    }
+
+    #[test]
+    fn a_mask_is_a_sorted_set_of_rows() {
+        let m = Mask::new(vec![7, 3, 7, 11]);
+        assert_eq!(m.rows(), &[3, 7, 11]);
+        assert_eq!(m.count(), 3);
+        assert!(m.contains(7) && !m.contains(8));
+        assert_eq!(m.count_in(4..11), 1);
+        assert_eq!(m.count_in(0..100), 3);
+        assert!(!m.is_unreadable());
+        assert!(Mask::unreadable().is_unreadable() && Mask::unreadable().is_empty());
     }
 }

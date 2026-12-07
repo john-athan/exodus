@@ -6,6 +6,7 @@ key p cmd
 key 2
 key return
 dclick pt:0.5
+click style:tab:fit
 click chip:8
 click fitformula
 key a cmd

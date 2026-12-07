@@ -253,6 +253,7 @@ mod tests {
             comments: String::new(),
             designation: Designation::Y,
             data,
+            mask: Default::default(),
         }
     }
 

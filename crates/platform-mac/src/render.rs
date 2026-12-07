@@ -115,3 +115,86 @@ pub fn render_layers_rgba(
         rgba: bitmap.pixels()?,
     })
 }
+
+/// A raster file format for [`render_raster`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Raster {
+    Png,
+    Tiff,
+}
+
+/// Renders `scene` into a bitmap of exactly `width` by `height` pixels and returns it as a file
+/// of the given format that records `dpi`.
+pub fn render_raster(
+    scene: &Scene,
+    width: usize,
+    height: usize,
+    dpi: f64,
+    format: Raster,
+) -> Result<Vec<u8>, Error> {
+    let valid = scene.width > 0.0
+        && scene.height > 0.0
+        && scene.width.is_finite()
+        && scene.height.is_finite()
+        && (1..=MAX_SIDE as usize).contains(&width)
+        && (1..=MAX_SIDE as usize).contains(&height)
+        && dpi.is_finite()
+        && dpi > 0.0;
+    if !valid {
+        return Err(Error::InvalidSize {
+            width: scene.width,
+            height: scene.height,
+            scale: dpi,
+        });
+    }
+    let bitmap = Bitmap::new(width, height)?;
+    let ctx = bitmap.context();
+    ctx.translate(0.0, height as f64);
+    ctx.scale(width as f64 / scene.width, -(height as f64 / scene.height));
+    draw_items(
+        scene,
+        &ctx,
+        Size {
+            width: scene.width,
+            height: scene.height,
+        },
+    )?;
+    let uti = match format {
+        Raster::Png => "public.png",
+        Raster::Tiff => "public.tiff",
+    };
+    bitmap.encode(uti, Some(dpi))
+}
+
+/// Renders `scene` as a one-page PDF of `width` by `height` points. Text stays text with its
+/// fonts embedded; paths stay vectors.
+pub fn render_pdf(scene: &Scene, width: f64, height: f64) -> Result<Vec<u8>, Error> {
+    let valid = scene.width > 0.0
+        && scene.height > 0.0
+        && scene.width.is_finite()
+        && scene.height.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width > 0.0
+        && height > 0.0;
+    if !valid {
+        return Err(Error::InvalidSize {
+            width: scene.width,
+            height: scene.height,
+            scale: width,
+        });
+    }
+    crate::ffi::pdf_page(width, height, |ctx| {
+        // The page's y axis points up; the scene's points down from the top-left corner.
+        ctx.translate(0.0, height);
+        ctx.scale(width / scene.width, -(height / scene.height));
+        draw_items(
+            scene,
+            ctx,
+            Size {
+                width: scene.width,
+                height: scene.height,
+            },
+        )
+    })
+}

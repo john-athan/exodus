@@ -115,7 +115,7 @@ impl Viewer {
             .collect()
     }
 
-    fn is_fit_curve(&self, p: &Plot) -> bool {
+    pub(crate) fn is_fit_curve(&self, p: &Plot) -> bool {
         p.y.sheet == "Curve" && self.fits.records.iter().any(|r| r.curve_book == p.y.book)
     }
 
@@ -319,6 +319,7 @@ impl Viewer {
                     fit: Some(Box::new(swap)),
                     sheet: None,
                     graph: None,
+                    style: None,
                 });
                 self.fits_changed();
                 self.flash = Some(label);
@@ -341,6 +342,7 @@ impl Viewer {
                 fit: Some(Box::new(swap)),
                 sheet: None,
                 graph: None,
+                style: None,
             });
             self.fits_changed();
             self.flash = Some(label);
@@ -494,7 +496,13 @@ impl Viewer {
                 }
                 y + 16.0
             }
-            Selection::Plot { .. } => y0 + layout::HEADING_H + 2.0 * 21.0 + 16.0,
+            Selection::Plot { .. } => {
+                // The Style tab has no fit card.
+                if self.style.tab == crate::plotstyleview::PlotTab::Style {
+                    return None;
+                }
+                crate::plotstyleview::content_top(y0)
+            }
             Selection::Rows { .. } => y0 + layout::HEADING_H + 20.0 + 16.0,
             Selection::Cells { .. } => return None,
             Selection::None => y0 + layout::HEADING_H + 21.0 + 16.0,
@@ -1285,9 +1293,13 @@ impl Viewer {
                     .and_then(|pl| {
                         fitting::points(&self.project, pl, t.rows.as_ref(), Weights::None).ok()
                     })
-                    .map(|pts| pts.rows);
-                let range = n.map_or("no points".to_string(), |rows| {
-                    fitting::range_text(t.rows.is_some(), &rows)
+                    .map(|pts| (pts.rows, pts.masked));
+                let range = n.map_or("no points".to_string(), |(rows, masked)| {
+                    let r = fitting::range_text(t.rows.is_some(), &rows);
+                    match masked {
+                        0 => r,
+                        m => format!("{r}, {}", fitting::masked_note(m)),
+                    }
                 });
                 (
                     format!("{} \u{b7} {range}", what.unwrap_or_default()),
@@ -1405,6 +1417,9 @@ impl Viewer {
                     o.n_obs - o.dof,
                     plural(o.dof, "degree of freedom", "degrees of freedom")
                 ));
+                if o.masked > 0 {
+                    v.push(fitting::masked_note(o.masked));
+                }
                 if let Some(c) = o.reduced_chi2 {
                     v.push(format!("Reduced \u{3c7}\u{b2} = {}", numfmt::full(c)));
                 }
@@ -1696,6 +1711,9 @@ impl Viewer {
             stats.push(format!("R\u{b2} {}", numfmt::r_squared(r2)));
         }
         stats.push(plural(o.dof, "degree of freedom", "degrees of freedom"));
+        if o.masked > 0 {
+            stats.push(fitting::masked_note(o.masked));
+        }
         for l in note_lines(&stats.join(" \u{b7} "), w) {
             p.text(x, y, &l, 12.0, false, th.text, HAlign::Left);
             y += 17.0;

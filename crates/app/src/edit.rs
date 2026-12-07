@@ -70,12 +70,19 @@ pub struct Command {
     pub sheet: Option<Box<crate::sheetedit::SheetChange>>,
     /// A graph added to a folder (`newgraph.rs`).
     pub graph: Option<Box<crate::newgraph::GraphChange>>,
+    /// Plot styles of one layer, or plots hidden (`plotstyle.rs`).
+    pub style: Option<Box<crate::plotstyle::StyleChange>>,
 }
 
 impl Command {
     /// The graphs (tree rows) the command touches, each once.
     pub fn graphs(&self) -> Vec<usize> {
-        let set: BTreeSet<usize> = self.changes.iter().map(|c| c.axis.graph).collect();
+        let set: BTreeSet<usize> = self
+            .changes
+            .iter()
+            .map(|c| c.axis.graph)
+            .chain(self.style.iter().map(|s| s.graph))
+            .collect();
         set.into_iter().collect()
     }
 }
@@ -96,6 +103,8 @@ pub trait AxisStore: AxisRead {
     fn apply_sheet(&mut self, _change: &crate::sheetedit::SheetChange, _forward: bool) {}
     /// Adds a graph to the project, or takes it out again.
     fn apply_graph(&mut self, _change: &crate::newgraph::GraphChange, _forward: bool) {}
+    /// Carries out a plot style change, or takes it back.
+    fn apply_style(&mut self, _change: &crate::plotstyle::StyleChange, _forward: bool) {}
 }
 
 /// Sets every axis of `cmd` to its `after` (or, undoing, its `before`) value.
@@ -122,6 +131,9 @@ pub fn apply(store: &mut dyn AxisStore, cmd: &Command, forward: bool) {
     }
     if let Some(graph) = &cmd.graph {
         store.apply_graph(graph, forward);
+    }
+    if let Some(style) = &cmd.style {
+        store.apply_style(style, forward);
     }
 }
 
@@ -201,6 +213,7 @@ impl History {
             && fit_same
             && sheet_same
             && cmd.graph.is_none()
+            && cmd.style.as_ref().is_none_or(|s| s.edits.is_empty())
         {
             return;
         }
@@ -216,10 +229,9 @@ impl History {
         if let Saved::After(id) = self.saved
             && let Some(k) = self.redo.iter().position(|e| e.id == id)
         {
-            self.saved = if self.redo[k..]
-                .iter()
-                .any(|e| self.saveable(&e.cmd) || !e.cmd.changes.is_empty())
-            {
+            self.saved = if self.redo[k..].iter().any(|e| {
+                self.saveable(&e.cmd) || !e.cmd.changes.is_empty() || e.cmd.style.is_some()
+            }) {
                 Saved::Lost
             } else {
                 self.top()
@@ -296,6 +308,9 @@ impl History {
             }
             if let Some(s) = &mut c.sheet {
                 s.book_row = map(s.book_row);
+            }
+            if let Some(s) = &mut c.style {
+                s.graph = map(s.graph);
             }
         }
     }
@@ -525,6 +540,7 @@ pub fn command(
         fit: None,
         sheet: None,
         graph: None,
+        style: None,
     };
     let n = cmd.graphs().len();
     if n > 1 {
@@ -559,6 +575,7 @@ pub fn command_xy(
         fit: None,
         sheet: None,
         graph: None,
+        style: None,
     };
     let n = cmd.graphs().len();
     if n > 1 {
@@ -784,6 +801,7 @@ mod tests {
                 }],
             })),
             graph: None,
+            style: None,
         }
     }
 

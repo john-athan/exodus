@@ -60,4 +60,7 @@ script reproduces one QA finding and proves its fix:
 | `u3-link-x-and-tree-dot-tips` | the Link X icon and the tree dot have tooltips (`tooltip T`) and the icon's state flips |
 | `u4-inspector-graph` | ranges low to high with "reversed", per plot its points or why none (`graphinfo`) |
 | `u5-note-wrap` | a note wraps to its pane (`noteinfo`) |
+| `e1-export-graph` | the export sheet's chips, typed width, save panel request and `export` for each format; Copy Graph |
 | `u6-warning-click` | a warning naming a window opens it, switching folders (`warnings`, `warning:K` targets) |
+| `x1-plot-style` | a plot's colour, width, symbol and size change from the inspector, one undo, Save and reopen read them back (`plotstyle` logs the styles) |
+| `m1-masked-points` | masked points: the graph inspector counts them (`graphinfo`), a fit leaves them out and its report says "N points masked, excluded" (`noteinfo` logs `note line:` each), cells of masked rows are red (`shown`) |

@@ -14,8 +14,8 @@
 //! other.
 
 use ordinate_model::{
-    Axis, Cell, Column, ColumnData, ColumnRef, Designation, Folder, Graph, Project, Scale, Window,
-    WindowId, is_missing,
+    Axis, Cell, Column, ColumnData, ColumnRef, Connect, Designation, Folder, Graph, Plot, Project,
+    Rgba, Scale, Symbol, Window, WindowId, is_missing,
 };
 use ordinate_opj::{ErrorKind, GraphAxis, ProjectEdit};
 use std::collections::BTreeSet;
@@ -72,6 +72,31 @@ pub enum Step {
         axis: GraphAxis,
         change: AxisChange,
     },
+    /// One style field of a plot of a graph the file holds, the plot by its place in the file's
+    /// layer (`name` is its dataset, for messages).
+    Plot {
+        graph: String,
+        graph_id: WindowId,
+        layer: usize,
+        plot: usize,
+        name: String,
+        change: PlotChange,
+    },
+}
+
+/// A change of one style field of a plot, as the plot style editor makes them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlotChange {
+    Color(Rgba),
+    /// Line width in points.
+    Width(f64),
+    /// Origin's line style code, 0 to 7.
+    Line(u8),
+    Symbol(Symbol),
+    /// Symbol size in points.
+    Size(f64),
+    SymbolColor(Rgba),
+    Hide,
 }
 
 /// A change of one axis field, as the axis inspector makes them.
@@ -96,7 +121,7 @@ impl Step {
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col } => col.book_id,
-            Step::Axis { graph_id, .. } => *graph_id,
+            Step::Axis { graph_id, .. } | Step::Plot { graph_id, .. } => *graph_id,
         };
         let (b, s) = self.sheet();
         (id, b.to_string(), s.to_string())
@@ -112,7 +137,7 @@ impl Step {
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col } => (&col.book, &col.sheet),
-            Step::Axis { graph, .. } => (graph, ""),
+            Step::Axis { graph, .. } | Step::Plot { graph, .. } => (graph, ""),
         }
     }
 
@@ -181,6 +206,29 @@ impl Step {
                     AxisChange::Title(_) => "title",
                 };
                 (format!("{name} axis of {graph}{layer}"), what.into())
+            }
+            Step::Plot {
+                graph,
+                layer,
+                name,
+                change,
+                ..
+            } => {
+                let layer = if *layer > 0 {
+                    format!(", layer {}", layer + 1)
+                } else {
+                    String::new()
+                };
+                let what = match change {
+                    PlotChange::Color(_) => "colour",
+                    PlotChange::Width(_) => "line width",
+                    PlotChange::Line(_) => "line style",
+                    PlotChange::Symbol(_) => "symbol",
+                    PlotChange::Size(_) => "symbol size",
+                    PlotChange::SymbolColor(_) => "symbol colour",
+                    PlotChange::Hide => "plot hidden",
+                };
+                (format!("Plot {name} of {graph}{layer}"), what.into())
             }
         }
     }
@@ -293,13 +341,77 @@ fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Ax
         .collect()
 }
 
-/// The axis steps of every graph the file holds, from the file (`base`) to the window (`now`).
-/// Graphs made here are not in `base`; plots of fits added to a graph are not compared (fits
-/// last for the session).
-fn graph_steps(base: &Project, now: &Project) -> Vec<Step> {
+/// The style steps of one layer: per plot the fields the plot style editor changes, then the
+/// plots left out, from the highest place down (so each place is the one the file has when its
+/// step runs). Plots are matched by name in order, as the writer finds them; plots only the
+/// window has (the curves of fits) are not compared. Fields no step carries and that differ are
+/// returned as the reason the file cannot take them.
+fn plot_steps(graph: &Graph, layer: usize, old: &[Plot], new: &[Plot]) -> (Vec<Step>, Vec<String>) {
+    use crate::plotstyle::file_code;
+    let (mut steps, mut hides, mut bad) = (Vec::new(), Vec::new(), Vec::new());
+    let mut j = 0;
+    for (pi, op) in old.iter().enumerate() {
+        let step = |change| Step::Plot {
+            graph: graph.name.clone(),
+            graph_id: graph.id,
+            layer,
+            plot: pi,
+            name: op.name.clone(),
+            change,
+        };
+        let Some(np) = new.get(j).filter(|n| n.name == op.name) else {
+            hides.push(step(PlotChange::Hide));
+            continue;
+        };
+        j += 1;
+        let (a, b) = (&op.style, &np.style);
+        let far = |x: f64, y: f64| (x - y).abs() > 0.004;
+        if a.color != b.color {
+            steps.push(step(PlotChange::Color(b.color)));
+        }
+        if a.symbol_color != b.symbol_color {
+            steps.push(step(PlotChange::SymbolColor(
+                b.symbol_color.unwrap_or(b.color),
+            )));
+        }
+        if far(a.line_width, b.line_width) {
+            steps.push(step(PlotChange::Width(b.line_width)));
+        }
+        if file_code(a) != file_code(b) {
+            match file_code(b) {
+                Some(c) => steps.push(step(PlotChange::Line(c))),
+                None if a.connect == b.connect => {
+                    bad.push(format!("the line style of plot {}", op.name))
+                }
+                None => {}
+            }
+        }
+        if a.symbol != b.symbol {
+            steps.push(step(PlotChange::Symbol(b.symbol)));
+        }
+        if far(a.symbol_size, b.symbol_size) {
+            steps.push(step(PlotChange::Size(b.symbol_size)));
+        }
+        if a.symbol_hollow != b.symbol_hollow {
+            bad.push(format!("hollow symbols of plot {}", op.name));
+        }
+        if a.connect != b.connect && (a.connect == Connect::NoLine || b.connect == Connect::NoLine)
+        {
+            bad.push(format!("the line of plot {} switched off or on", op.name));
+        }
+    }
+    hides.reverse();
+    steps.extend(hides);
+    (steps, bad)
+}
+
+/// The axis steps and plot style steps of every graph the file holds, from the file (`base`) to
+/// the window (`now`), and what the window changed that no step can carry. Graphs made here are
+/// not in `base`; plots of fits added to a graph are not compared (fits last for the session).
+fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refused)>) {
     let mut all = Vec::new();
     graphs(&base.root, &mut all);
-    let mut out = Vec::new();
+    let (mut out, mut unwritable) = (Vec::new(), Vec::new());
     for og in all {
         let Some(Window::Graph(ng)) = now.root.window(og.id) else {
             continue;
@@ -307,9 +419,21 @@ fn graph_steps(base: &Project, now: &Project) -> Vec<Step> {
         for (li, (ol, nl)) in og.layers.iter().zip(&ng.layers).enumerate() {
             out.extend(axis_steps(og, li, GraphAxis::X, &ol.x, &nl.x));
             out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
+            let (steps, bad) = plot_steps(og, li, &ol.plots, &nl.plots);
+            out.extend(steps);
+            unwritable.extend(bad.into_iter().map(|what| {
+                (
+                    (og.id, og.name.clone(), String::new()),
+                    Refused {
+                        subject: format!("{}, layer {}", og.name, li + 1),
+                        change: what,
+                        why: "the file writer does not store this yet".into(),
+                    },
+                )
+            }));
         }
     }
-    out
+    (out, unwritable)
 }
 
 /// The `k`-th workbook called `name` (from 0), in tree order.
@@ -482,7 +606,9 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
                 .extend(bad.into_iter().map(|r| (key.clone(), r)));
         }
     }
-    out.steps.extend(graph_steps(base, now));
+    let (steps, bad) = graph_steps(base, now);
+    out.steps.extend(steps);
+    out.unwritable.extend(bad);
     out
 }
 
@@ -607,7 +733,10 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         | Step::Label { col, .. }
         | Step::DeleteColumn { col } => twice(&col.column),
         Step::AddColumn { column, .. } => twice(&column.name),
-        Step::InsertRows { .. } | Step::DeleteRows { .. } | Step::Axis { .. } => false,
+        Step::InsertRows { .. }
+        | Step::DeleteRows { .. }
+        | Step::Axis { .. }
+        | Step::Plot { .. } => false,
     });
     for s in shared {
         let (subject, change) = s.describe();
@@ -722,6 +851,24 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 AxisChange::Step(s) => pe.set_axis_step(g, l, a, *s),
                 AxisChange::Minor(n) => pe.set_axis_minor(g, l, a, *n),
                 AxisChange::Title(t) => pe.set_axis_title(g, l, a, t),
+            }
+        }
+        Step::Plot {
+            graph_id,
+            layer,
+            plot,
+            change,
+            ..
+        } => {
+            let (g, l, p) = (*graph_id, *layer, *plot);
+            match change {
+                PlotChange::Color(c) => pe.set_plot_color(g, l, p, *c),
+                PlotChange::Width(w) => pe.set_plot_line_width(g, l, p, *w),
+                PlotChange::Line(code) => pe.set_plot_line_style(g, l, p, *code),
+                PlotChange::Symbol(s) => pe.set_plot_symbol(g, l, p, *s),
+                PlotChange::Size(z) => pe.set_plot_symbol_size(g, l, p, *z),
+                PlotChange::SymbolColor(c) => pe.set_plot_symbol_color(g, l, p, *c),
+                PlotChange::Hide => pe.hide_plot(g, l, p),
             }
         }
     };
@@ -1598,5 +1745,48 @@ mod tests {
             target_path(Path::new("/d/x.opj"), ""),
             PathBuf::from("/d/x.opj")
         );
+    }
+
+    #[test]
+    fn plot_style_changes_become_steps_and_a_hidden_plot_goes_last() {
+        use ordinate_model::{Layer, Plot};
+        let plot = |n: &str| Plot {
+            name: n.into(),
+            ..Plot::default()
+        };
+        let g = Graph {
+            name: "Graph1".into(),
+            ..Graph::default()
+        };
+        let old = vec![plot("a"), plot("b"), plot("c")];
+        let mut new = old.clone();
+        new[0].style.color = Rgba(1, 2, 3, 255);
+        new[0].style.line_width = 2.0;
+        new[2].style.symbol = Symbol::Diamond;
+        new[2].style.line_width = old[2].style.line_width + 0.003;
+        new.remove(1);
+        let (steps, bad) = plot_steps(&g, 0, &old, &new);
+        assert!(bad.is_empty());
+        let got: Vec<(usize, PlotChange)> = steps
+            .iter()
+            .map(|s| match s {
+                Step::Plot { plot, change, .. } => (*plot, change.clone()),
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, PlotChange::Color(Rgba(1, 2, 3, 255))),
+                (0, PlotChange::Width(2.0)),
+                (2, PlotChange::Symbol(Symbol::Diamond)),
+                (1, PlotChange::Hide),
+            ]
+        );
+        let _ = Layer::default();
+        let mut off = old.clone();
+        off[1].style.connect = Connect::NoLine;
+        assert_eq!(plot_steps(&g, 0, &old, &off).1.len(), 1);
+        assert!(plot_steps(&g, 0, &old, &old).0.is_empty());
     }
 }

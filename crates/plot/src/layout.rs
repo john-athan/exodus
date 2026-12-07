@@ -226,6 +226,10 @@ struct PlotData {
     base: Vec<f64>,
     /// The row of the first point (the plot range's begin).
     first_row: usize,
+    /// Masked rows with both coordinates: Origin shows them in red and leaves them out of
+    /// lines, bars and everything else a plot builds from its points, so their entries in
+    /// `pts` are missing and the places stay here for the red symbols.
+    masked: Vec<(usize, f64, f64)>,
 }
 
 /// A legend sample: the plot, and the row of the point it shows when it shows one.
@@ -415,6 +419,14 @@ fn push_symbols(items: &mut Vec<Item>, style: &m::PlotStyle, col: Color, centers
             });
         }
     }
+}
+
+/// One symbol of `style` at `center` in colour `col`, as a plot draws it: the inspector's
+/// previews of the symbol shapes.
+pub fn symbol_items(style: &m::PlotStyle, col: m::Rgba, center: Point) -> Vec<Item> {
+    let mut items = Vec::new();
+    push_symbols(&mut items, style, color(col), &[center]);
+    items
 }
 
 /// The spacing of a fill pattern's lines in points, across them.
@@ -1048,6 +1060,30 @@ fn symbol_centers(cell: &Cell, pd: &PlotData) -> Vec<(usize, Point)> {
         .collect()
 }
 
+/// The colour Origin draws masked points in.
+const MASKED: Color = Color {
+    r: 255,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+
+/// Where the masked points of a plot lie in the cell (drawn red, as symbols only).
+fn masked_centers(cell: &Cell, pd: &PlotData) -> Vec<Point> {
+    let r = cell.rect();
+    let tol = 1e-6 * (r.width.abs() + r.height.abs());
+    pd.masked
+        .iter()
+        .filter_map(|&(_, x, y)| cell.place(pd.swap, x, y))
+        .filter(|c| {
+            c.x >= r.x - tol
+                && c.x <= r.x + r.width + tol
+                && c.y >= r.y - tol
+                && c.y <= r.y + r.height + tol
+        })
+        .collect()
+}
+
 fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData, shift: f64) {
     if plot.x_error.is_none() && plot.y_error.is_none() {
         return;
@@ -1231,6 +1267,7 @@ impl<'a> Ctx<'a> {
                 pts: Vec::new(),
                 base: Vec::new(),
                 first_row: 0,
+                masked: Vec::new(),
             });
         }
         // A function plot draws the points the reader computed from its formula.
@@ -1271,6 +1308,7 @@ impl<'a> Ctx<'a> {
                         pts: Vec::new(),
                         base: Vec::new(),
                         first_row: 0,
+                        masked: Vec::new(),
                     });
                 }
                 None => return Err(wrap(PlotError::UnknownColumn(plot.y.clone()))),
@@ -1340,9 +1378,30 @@ impl<'a> Ctx<'a> {
                 ),
             );
         }
+        // A row masked in the x or the y column is masked for the plot.
+        let ymask = self.data.mask(&plot.y).cloned().unwrap_or_default();
+        let xmask = plot
+            .x
+            .as_ref()
+            .and_then(|r| self.data.mask(r))
+            .cloned()
+            .unwrap_or_default();
+        let mut masked = Vec::new();
         let mut pts = Vec::with_capacity(hi - lo);
         for i in lo..hi {
             let (mut px, mut py) = (clean(x[i]), clean(y[i]) + plot.y_offset);
+            if plot.function.is_none() && (ymask.contains(i) || xmask.contains(i)) {
+                if !px.is_nan() && !py.is_nan() {
+                    masked.push((i, px, py));
+                }
+                pts.push(Pt {
+                    x: f64::NAN,
+                    y: f64::NAN,
+                    xe: None,
+                    ye: None,
+                });
+                continue;
+            }
             if !px.is_nan()
                 && !py.is_nan()
                 && (transform(sx, px).is_none() || transform(sy, py).is_none())
@@ -1369,6 +1428,7 @@ impl<'a> Ctx<'a> {
             pts,
             base: Vec::new(),
             first_row: lo,
+            masked,
         })
     }
 
@@ -1528,6 +1588,8 @@ impl<'a> Ctx<'a> {
                         let plain: Vec<Point> = plain.into_iter().map(|(_, c)| c).collect();
                         let own_colour = plot.style.symbol_color.unwrap_or(plot.style.color);
                         push_symbols(&mut self.items, &plot.style, color(own_colour), &plain);
+                        let red = masked_centers(&cell, &prepared[pi]);
+                        push_symbols(&mut self.items, &plot.style, MASKED, &red);
                         for (r, c) in own {
                             let ps = point_style(plot, r);
                             let col = ps.and_then(|s| s.color).unwrap_or(own_colour);

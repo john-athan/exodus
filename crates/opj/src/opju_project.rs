@@ -199,11 +199,18 @@ fn records(o: &Opju, warnings: &mut Vec<Warning>) -> (RecordFile, Vec<Option<Col
             {
                 data.payload = text[..text.len().min(crate::function::MAX_FORMULA + 1)].to_vec();
             }
-            DatasetRec {
-                header,
-                data,
-                mask: empty(d.blob.0 + d.blob.1),
-            }
+            // The third record after the blob is the mask block; its token coded bytes expand
+            // to the `.opj` block (`crate::mask`). One that does not expand stays as stored,
+            // so the decoder calls it unreadable.
+            let mask = match d.extras.get(2) {
+                Some(e) if !e.payload.is_empty() => Record {
+                    offset: e.offset,
+                    payload: crate::opju_tree::tokens(&e.payload, e.offset)
+                        .unwrap_or_else(|_| e.payload.clone()),
+                },
+                _ => empty(d.blob.0 + d.blob.1),
+            };
+            DatasetRec { header, data, mask }
         })
         .collect();
     let mut windows: Vec<WindowRec> = t
@@ -418,6 +425,13 @@ fn fill(f: &mut Folder, by_ref: &mut HashMap<ColumnRef, ColumnData>) {
                 };
                 if let Some(d) = by_ref.remove(&key) {
                     c.data = d;
+                    // The mask was read against the header's row count; it marks cells only.
+                    let n = match &c.data {
+                        ColumnData::Numeric(v) => v.len(),
+                        ColumnData::Text(v) => v.len(),
+                        ColumnData::Mixed(v) => v.len(),
+                    };
+                    c.mask.truncate(n);
                 }
             }
         }

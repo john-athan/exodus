@@ -16,7 +16,7 @@
 //! them over as [`Value`]s and gets one undoable command, like a paste.
 
 use crate::edit::parse_number;
-use ordinate_model::{Cell, Column, ColumnData, Designation, MISSING, Worksheet, is_missing};
+use ordinate_model::{Cell, Column, ColumnData, Designation, MISSING, Mask, Worksheet, is_missing};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -318,6 +318,9 @@ pub enum Op {
         start: usize,
         old: ColumnData,
         new: ColumnData,
+        /// The column's mask before and after, when the rows moved under masked ones (rows
+        /// inserted or deleted among them); `None` when the mask stays as it is.
+        mask: Option<(Mask, Mask)>,
     },
     /// The whole data of column `col` changes kind (a numeric column takes text).
     Retype {
@@ -377,11 +380,15 @@ fn apply_op(ws: &mut Worksheet, op: &Op, forward: bool) -> Result<(), String> {
             start,
             old,
             new,
+            mask,
         } => {
             let (rm, ins) = if forward { (old, new) } else { (new, old) };
             let c = ws.columns.get_mut(*col).ok_or_else(gone)?;
             if !splice(&mut c.data, *start, len(rm), ins) {
                 return Err(gone());
+            }
+            if let Some((before, after)) = mask {
+                c.mask = if forward { after } else { before }.clone();
             }
         }
         Op::Retype { col, old, new } => {
@@ -483,9 +490,35 @@ pub fn clear(ws: &Worksheet, rows: Range<usize>, cols: Range<usize>) -> Vec<Op> 
             start: a,
             old: slice(&c.data, a..b),
             new: blanks(kind(&c.data), b - a),
+            mask: None,
         });
     }
     ops
+}
+
+/// A column's mask before and after `removed` rows at `start` are replaced by `inserted` empty
+/// ones: the masked rows below move with their cells, the removed ones go. `None` when the
+/// mask stays as it is. (A mask that is not understood has no rows to move.)
+fn moved_mask(mask: &Mask, start: usize, removed: usize, inserted: usize) -> Option<(Mask, Mask)> {
+    if mask.is_empty() || removed == inserted {
+        return None;
+    }
+    let rows = mask
+        .rows()
+        .iter()
+        .filter_map(|&r| {
+            let r = r as usize;
+            if r < start {
+                Some(r)
+            } else if r < start + removed {
+                None
+            } else {
+                Some(r - removed + inserted)
+            }
+        })
+        .filter_map(|r| u32::try_from(r).ok())
+        .collect();
+    Some((mask.clone(), Mask::new(rows)))
 }
 
 /// Inserts `n` empty rows before row `at` in every column that reaches it (a column that ends
@@ -500,6 +533,7 @@ pub fn insert_rows(ws: &Worksheet, at: usize, n: usize) -> Vec<Op> {
             start: at,
             old: blanks(kind(&c.data), 0),
             new: blanks(kind(&c.data), n),
+            mask: moved_mask(&c.mask, at, 0, n),
         })
         .collect()
 }
@@ -518,6 +552,7 @@ pub fn delete_rows(ws: &Worksheet, rows: Range<usize>) -> Vec<Op> {
             start: a,
             old: slice(&c.data, a..b),
             new: blanks(kind(&c.data), 0),
+            mask: moved_mask(&c.mask, a, b - a, 0),
         });
     }
     ops
@@ -990,11 +1025,13 @@ fn splice_op(data: &ColumnData, col: usize, start: usize, new: ColumnData) -> Op
         (start, new)
     };
     let end = (start + count).min(n);
+    // Rows written in place or past the end: no masked row moves.
     Op::Splice {
         col,
         start: at,
         old: slice(data, at.min(n)..end.max(at.min(n))),
         new,
+        mask: None,
     }
 }
 
@@ -1016,6 +1053,34 @@ mod tests {
                 col("C", ColumnData::Text(vec!["a".into(), "b".into()])),
             ],
         }
+    }
+
+    #[test]
+    fn masked_rows_move_with_their_cells_and_come_back_with_undo() {
+        // Column A has 4 rows, rows 1 and 3 masked.
+        let mut ws = sheet();
+        ws.columns[0].mask = Mask::new(vec![1, 3]);
+        // Insert two rows before row 2: the masked row 3 becomes row 5, row 1 stays.
+        let ops = insert_rows(&ws, 2, 2);
+        let mut after = ws.clone();
+        apply(&mut after, &ops, true).unwrap();
+        assert_eq!(after.columns[0].mask.rows(), &[1, 5]);
+        apply(&mut after, &ops, false).unwrap();
+        assert_eq!(after, ws);
+        // Delete rows 1 and 2: the masked row 1 goes with its cell, row 3 becomes row 1.
+        let ops = delete_rows(&ws, 1..3);
+        let mut after = ws.clone();
+        apply(&mut after, &ops, true).unwrap();
+        assert_eq!(after.columns[0].mask.rows(), &[1]);
+        // Undo brings the deleted masked row back.
+        apply(&mut after, &ops, false).unwrap();
+        assert_eq!(after, ws);
+        assert_eq!(after.columns[0].mask.rows(), &[1, 3]);
+        // Typing in a masked cell moves nothing.
+        let ops = set_cells(&ws, 0, 1, &[Value::Number(9.0)], false).unwrap();
+        let mut after = ws.clone();
+        apply(&mut after, &ops, true).unwrap();
+        assert_eq!(after.columns[0].mask.rows(), &[1, 3]);
     }
 
     fn nums(ws: &Worksheet, col: usize) -> Vec<u64> {

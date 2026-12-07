@@ -29,6 +29,7 @@ use crate::codepage::CodePage;
 use crate::decode::{DS_NAME_OFF, DS_VALUESIZE_OFF, Decoded, Decoder, Warning, ds_info};
 use crate::encode;
 use crate::error::{Error, ErrorKind, Result};
+use crate::mask;
 use crate::opju::Opju;
 use crate::opju_tree::{self, FolderNode, Frame, Rec, Tree};
 use crate::records::{CurveRec, DatasetRec, Record, RecordFile};
@@ -350,6 +351,18 @@ struct Col {
     trailer: bool,
     /// No worksheet column shows the dataset: `win`, `layer` and `curve` mean nothing.
     loose: bool,
+    /// The dataset's mask block, when it has one: the rows it covers and whether it masks any
+    /// cell. It is kept as it is (see `ProjectEdit::check_mask`).
+    mask: Option<MaskHeld>,
+}
+
+/// What the writer needs of a mask block it leaves as it is.
+#[derive(Clone, Copy, Debug)]
+struct MaskHeld {
+    /// Rows the block has a byte for.
+    rows: usize,
+    /// Some cell of the column is masked (or the block cannot be read, which counts the same).
+    masks: bool,
 }
 
 /// A worksheet layer whose header an edit changed.
@@ -699,6 +712,15 @@ impl ProjectEdit {
                 label_dirty: false,
                 trailer,
                 loose: place.is_none(),
+                mask: {
+                    let block = &rf.datasets[di].mask.payload;
+                    let cells =
+                        find_column(&before.project.root, cref).map_or(0, |c| data_len(&c.data));
+                    (!block.is_empty()).then(|| MaskHeld {
+                        rows: block.len().saturating_sub(mask::HEAD),
+                        masks: mask::read(block, cells).map_or(true, |r| !r.is_empty()),
+                    })
+                },
             });
         }
         let graph = graph_edit::GraphEdits {
@@ -1533,6 +1555,7 @@ impl ProjectEdit {
             label_dirty: true,
             trailer: t.trailer,
             loose: false,
+            mask: None,
         };
         let i = self.cols.len();
         self.cols.push(col);
@@ -1814,6 +1837,29 @@ impl ProjectEdit {
         }
     }
 
+    /// The mask block of an edited column is copied as it is: one byte per row. While no cell
+    /// of the column is masked, rows may come and go as far as the block reaches; a column with
+    /// masked cells keeps its row count, since rows inserted or deleted would leave the mask
+    /// on the wrong cells. Refused, with the reason, rather than written wrong.
+    fn check_mask(&self, col: &Col, rows: usize) -> Result<()> {
+        let Some(m) = col.mask else { return Ok(()) };
+        let before =
+            find_column(&self.before.project.root, &col.cref).map_or(0, |c| data_len(&c.data));
+        if m.masks && rows != before {
+            return Err(refuse(format!(
+                "column {:?} has masked points and its row count would change from {before} to {rows}, which would move them; unmask the points in Origin first, or edit without adding or removing rows",
+                col.cref
+            )));
+        }
+        if rows > m.rows {
+            return Err(refuse(format!(
+                "column {:?} has a mask block for {} rows and would hold {rows}; the block is not rewritten",
+                col.cref, m.rows
+            )));
+        }
+        Ok(())
+    }
+
     /// The `.opj` record tree with the edits applied.
     fn opj_records(&self) -> Result<RecordFile> {
         let mut rf = RecordFile::parse(&self.bytes)?;
@@ -1822,6 +1868,7 @@ impl ProjectEdit {
         for col in self.cols.iter().filter(|c| !c.new && !c.deleted) {
             if col.values_dirty {
                 let cells = self.final_cells(col);
+                self.check_mask(col, cells.len())?;
                 let d = &mut rf.datasets[col.ds];
                 d.header.payload = self.final_header(col, &cells)?;
                 d.data.payload = self.opj_data(col);
@@ -1879,6 +1926,7 @@ impl ProjectEdit {
             }
             if col.values_dirty {
                 let cells = self.final_cells(col);
+                self.check_mask(col, cells.len())?;
                 let blob = self.blob_of(col, &cells)?;
                 let header = self.final_header(col, &cells)?;
                 let data = if col.trailer {
