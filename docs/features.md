@@ -136,7 +136,7 @@ The 15 missing or partial items worth most, in order.
 | Zoom percentage shown | done | title bar (109 %) |
 | Type a zoom percentage | missing | the percentage is a label only |
 | Zoom to 100 % (actual size) | missing | |
-| Graph page fitted to its pane by default (contain, 8 pt margin, centred, follows resizes); no inner scroll or pan at the fit | done | `Placement::fit`, `view.rs` `placement`; script `f1-fit-pane-and-folder-switch` |
+| Graph page fitted to its pane by default (contain, 8 pt margin, centred, follows resizes); no inner scroll or pan at the fit | done | `Placement::fit`, `view.rs` `placement`; scripts `f1-fit-pane-and-folder-switch`, `f2-fit-touches-pane` (`fitcheck` measures page against pane in grids, a single pane and after resizes; an installed build older than aff66e3 draws margin 28 and keeps zooms) |
 | Pan a page | done | only after zooming in past the fit; at the fit scroll moves the folder grid (or nothing when it fits); zooming back to the fit or Cmd-0 centres it |
 | Status bar notes | partial | notes stay until the next action; a stale layout note ("Layout: Fit report 2 no longer in the project, left out") cannot be dismissed or explained |
 | Dismiss a status note | missing | no close button, no click |
@@ -198,6 +198,7 @@ The 15 missing or partial items worth most, in order.
 | Text in a numeric column needs a second Return | done | [worksheet.md](worksheet.md) |
 | Dates: show, type, paste, copy | done | `dates.rs`; scripts `a4-date-cells`, `a5-date-display` |
 | Cell formulas and links: read, recomputed | done | `links.rs`; scripts `a3-*` |
+| Report links (`cell://[Book]FitLinear1!Parameters.X.Value+Error`, `.row_label`, `C1.<stat>`) show the value from the report tree stored in the file; unresolved ones a short muted form | done | `crates/opj/src/report.rs`, `sheetview.rs` `report_link`; [worksheet.md](worksheet.md) "Report links"; scripts `a6-report-links`. Missing: back-referenced trees and peak-fit reports (24 083 of 174 177 corpus links stay muted), a hover tooltip on the cell (the inspector shows the link) |
 | Cell formulas and links: edit | missing | refused at edit time: the writer cannot change them |
 | Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
 | Set designation | done | context menu, inspector |
@@ -434,7 +435,7 @@ The 15 missing or partial items worth most, in order.
 | Fit compare (models, datasets), AIC / F-test | missing | |
 | Recalculate fit when data change | partial | marked stale; refit by hand |
 | **Fit results saved into the project** | missing | session only ([saving.md](saving.md) "What is unsaved") |
-| Fits stored in the `.opju` read back (Origin's fit reports) | missing | report link cells warned ([format/opju.md](format/opju.md)) |
+| Fits stored in the `.opju` read back (Origin's fit reports) | partial | the report tree values are read for link cells (above); no fit object is rebuilt from them |
 | Fitting function builder / organizer | missing | the Custom chip takes one formula |
 
 ## Statistics

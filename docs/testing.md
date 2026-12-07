@@ -53,4 +53,6 @@ script reproduces one QA finding and proves its fix:
 | `q4-v1-strip-and-tree-name-alike` | the plot strip and the tree number windows of one name |
 | `g1-folder-grid-scrolls` | the grid of a folder of many windows scrolls over graphs shown whole, tab bars, sheets at their end, by its bar and Option-Page Down; a gesture keeps its target through its glide (`scroll ... begin\|fingers\|momentum`, `gridbar:` targets) |
 | `f1-fit-pane-and-folder-switch` | a graph pane is fitted (8 pt margin) and neither scrolls nor pans at the fit; clicking a window of another folder switches to that folder, a root window alone |
+| `f2-fit-touches-pane` | `fitcheck`: every unzoomed graph page touches its pane's drawing area on width or height, 8 pt margin, centred (1 pt), wide, tall and square pages, grid and single pane, after resizes, with motion |
+| `a6-report-links` | report links show the stored report's values (row label, value ± error, statistic) or a muted `Sheet · Node`; the model keeps the link text, `verify` finds no difference |
 | `v1-names-alike` | two windows of one name are `Book1 #1` and `Book1 #2` wherever a name shows |

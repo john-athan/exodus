@@ -325,7 +325,7 @@ over a block, `="text"`, `=`, and links to a cell of another sheet of the same b
 operand, a division by zero and a cell typed `--` give the missing value, and statistics leave
 missing cells out. Anything else stays text, with one warning per book and reason (503 such
 warnings in the public corpus, 502 of them for fit report links such as `cell://Parameters.xc.Value`, whose values live in the report
-tree, not read).
+tree (read for display since 2026-12-07: `docs/worksheet.md`, "Report links"; the cells stay text).
 
 Since 2026-12-06 also: a cell of another sheet (`"Calibration"!col(B)[5]`, `Sheet1!B3`), a
 column indexed by a user parameter row (`B[D2]`, `col(B)[D2]$`), `numberValue(...)`, `list(v,

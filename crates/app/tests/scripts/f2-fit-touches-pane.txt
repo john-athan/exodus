@@ -1,0 +1,32 @@
+# file: corpus:18937854__Peak_fitting_all_data_-_OLK.opju
+# A graph page is contained in its pane's drawing area and touches it on its width or its
+# height with an 8 pt margin, centred (`fitcheck` measures page against pane, as drawn and at
+# the target, 1 pt tolerance). Folder1 has a tall page (Histos, 503 x 1800), square-ish ones
+# and a wide one (Graph1, 1584 x 504). The installed app of 2026-12-07 15:31 was built before
+# the fit existed (margin 28, a kept zoom); this script fails on such a build.
+size 1780 900
+fitcheck
+expect fit ok
+shot f2-grid-1780
+size 1200 700
+fitcheck
+shot f2-grid-1200
+size 1440 900
+fitcheck
+# Resize with motion on: the fit follows the pane while it moves and once it rests.
+motion on
+size 1100 800
+wait 60
+fitcheck
+wait 3000
+fitcheck
+size 1780 900
+wait 3000
+fitcheck
+motion off
+# A pane to itself.
+dclick tab:0,0
+fitcheck
+shot f2-single
+size 900 600
+fitcheck

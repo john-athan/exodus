@@ -1295,8 +1295,10 @@ impl Viewer {
         n
     }
 
-    /// A cell as the grid draws it: its text, whether it holds text, and whether it is computed
-    /// (a cell formula or link, marked in its corner). A date column shows its numbers as dates.
+    /// A cell as the grid draws it: its text, whether it holds text, whether it is computed
+    /// (a cell formula or link, marked in its corner), and whether the text is a muted stand-in
+    /// for a report link whose value the file does not hold. A date column shows its numbers
+    /// as dates.
     pub fn shown_cell(
         &self,
         book_row: usize,
@@ -1304,7 +1306,7 @@ impl Viewer {
         sheet: usize,
         col: usize,
         row: usize,
-    ) -> (String, bool, bool) {
+    ) -> (String, bool, bool, bool) {
         let (s, text) = table::shown(win, sheet, col, row);
         let date = self.date_at(book_row, sheet, col, row).map(|d| {
             // A column with a time anywhere shows it on every row.
@@ -1324,7 +1326,43 @@ impl Viewer {
             _ => s,
         };
         let computed = self.computed_at(book_row, sheet, col, row).is_some();
-        (s, text, computed)
+        if computed && let Some((shown, resolved)) = self.report_link(book_row, sheet, col, row) {
+            return (shown, true, true, !resolved);
+        }
+        (s, text, computed, false)
+    }
+
+    /// What a link into an analysis report shows (`docs/worksheet.md`, "Report links"): the
+    /// value from the report tree stored in the file, or, when the file holds no such value,
+    /// a short muted form (`FitLinear1 \u{b7} Intercept`). The bool says which: true for a
+    /// value. `None` for a cell that is no such link, or that the evaluator already resolved.
+    /// The cell keeps its stored link text; this is only what the grid draws.
+    pub(crate) fn report_link(
+        &self,
+        book_row: usize,
+        sheet: usize,
+        col: usize,
+        row: usize,
+    ) -> Option<(String, bool)> {
+        let fc = self.computed_at(book_row, sheet, col, row)?;
+        if !fc.text.starts_with("cell://") {
+            return None;
+        }
+        let ws = self.worksheet(book_row, sheet)?;
+        // Still the link text: the evaluator found no value for it.
+        if crate::links::cell_in(ws, &fc.column, row)
+            != Some(ordinate_model::Cell::Text(fc.text.clone()))
+        {
+            return None;
+        }
+        let Some(Window::Workbook(b)) = self.window(book_row) else {
+            return None;
+        };
+        let linked = ordinate_opj::report::parse_link(&fc.text, &b.name, &ws.name)?;
+        match self.reports.resolve(&linked) {
+            Some(r) => Some((crate::links::resolved_text(&r), true)),
+            None => ordinate_opj::report::short_form(&fc.text, &ws.name).map(|t| (t, false)),
+        }
     }
 
     /// Why `ops` cannot run on `book_row`'s sheet `sheet`: they would change, move or remove a

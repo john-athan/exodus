@@ -27,7 +27,8 @@
 //! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
 //! | `shot NAME` | renders `<outdir>/NAME.png` |
-//! | `shown R C` | logs the text the grid draws in that cell |
+//! | `fitcheck` | fails unless every unzoomed graph pane, as drawn now (animated rectangles) and at its target, shows its page whole, centred, with the page touching the pane's drawing area on its width or height 8 pt inside (within 1 pt); logs each page against its pane |
+//! | `shown R C` | logs the text the grid draws in that cell, with `(muted)` for a report link the file holds no value for |
 //! | `texts` | logs every text of the focused graph's scene (tick labels, titles, legend) |
 //! | `selsheet B K` | selects cell A1 of sheet K of the book at tree row B (as its sheet tab does) |
 //! | `sweep [raster [SCALE]]` | opens every window in turn and logs the slowest frame; `raster` also draws each into a bitmap at SCALE |
@@ -857,12 +858,91 @@ impl Run {
                 );
             }
             if let Some(t) = p.tab
+                && let Some(pl) = self.v.placement(p.id, t, p.parts.body)
+                && let Some(g) = self.v.graphs.get(&t)
+            {
+                let b = p.parts.body;
+                let (pw, ph) = (g.width * pl.scale, g.height * pl.scale);
+                let _ = writeln!(
+                    s,
+                    "  pane {k} page {pw:.1}x{ph:.1} at {:.1},{:.1} scale {:.4} in body {:.1},{:.1} {:.1}x{:.1} gap l{:.1} r{:.1} t{:.1} b{:.1}",
+                    pl.x,
+                    pl.y,
+                    pl.scale,
+                    b.x,
+                    b.y,
+                    b.width,
+                    b.height,
+                    pl.x - b.x,
+                    b.x + b.width - pl.x - pw,
+                    pl.y - b.y,
+                    b.y + b.height - pl.y - ph
+                );
+            }
+            if let Some(t) = p.tab
                 && self.v.zooms.contains_key(&(p.id, t))
             {
                 let _ = writeln!(s, "  pane {k} zoomed");
             }
         }
         s
+    }
+
+    /// The `fitcheck` command: every graph pane unzoomed has its page contained in the pane's
+    /// drawing area (`PaneParts::body`), touching it on width or height with
+    /// [`layout::PAGE_MARGIN`] to spare, centred. Checked for the rectangles drawn now and for
+    /// the targets.
+    fn fitcheck(&mut self) -> Result<(), String> {
+        let mut bad = Vec::new();
+        let mut n = 0;
+        for animated in [true, false] {
+            for p in self.v.pane_views_at(animated) {
+                let Some(t) = p.tab else { continue };
+                if self.v.zooms.contains_key(&(p.id, t)) {
+                    continue;
+                }
+                let Some(pl) = self.v.placement(p.id, t, p.parts.body) else {
+                    continue;
+                };
+                let Some(g) = self.v.graphs.get(&t) else {
+                    continue;
+                };
+                let (b, m) = (p.parts.body, crate::layout::PAGE_MARGIN);
+                let (pw, ph) = (g.width * pl.scale, g.height * pl.scale);
+                let gaps = [
+                    pl.x - b.x,
+                    b.x + b.width - pl.x - pw,
+                    pl.y - b.y,
+                    b.y + b.height - pl.y - ph,
+                ];
+                let touching = (gaps[0] - m).abs() <= 1.0 && (gaps[1] - m).abs() <= 1.0
+                    || (gaps[2] - m).abs() <= 1.0 && (gaps[3] - m).abs() <= 1.0;
+                let inside = gaps.iter().all(|&x| x >= m - 1.0);
+                let centred = (gaps[0] - gaps[1]).abs() <= 1.0 && (gaps[2] - gaps[3]).abs() <= 1.0;
+                n += 1;
+                let line = format!(
+                    "pane {} ({}) page {pw:.1}x{ph:.1} in body {:.1}x{:.1}: gaps l{:.1} r{:.1} t{:.1} b{:.1}",
+                    p.id,
+                    if animated { "drawn" } else { "target" },
+                    b.width,
+                    b.height,
+                    gaps[0],
+                    gaps[1],
+                    gaps[2],
+                    gaps[3]
+                );
+                self.note(&format!("  fit {line}"));
+                if !(touching && inside && centred) {
+                    bad.push(line);
+                }
+            }
+        }
+        if bad.is_empty() {
+            self.note(&format!("  fit ok: {n} pane views"));
+            Ok(())
+        } else {
+            Err(format!("page not fitted: {}", bad.join("; ")))
+        }
     }
 
     fn cell_text(&self, b: usize, sh: usize, r: usize, c: usize) -> String {
@@ -1117,6 +1197,7 @@ impl Run {
                 self.shot(&name)?;
             }
             "state" => self.state(),
+            "fitcheck" => self.fitcheck()?,
             "expectnot" => {
                 let want = unescape(&rest.join(" "));
                 if self.state_text().replace('"', "").contains(&want) {
@@ -1234,8 +1315,9 @@ impl Run {
                 let Some(win) = self.v.window(b).cloned() else {
                     return Err("no workbook".into());
                 };
-                let (t, _, _) = self.v.shown_cell(b, &win, sh, c, r);
-                self.note(&format!("  shown {r},{c}: {t}"));
+                let (t, _, _, muted) = self.v.shown_cell(b, &win, sh, c, r);
+                let m = if muted { " (muted)" } else { "" };
+                self.note(&format!("  shown {r},{c}: {t}{m}"));
             }
             "cell" => {
                 let r: usize = rest

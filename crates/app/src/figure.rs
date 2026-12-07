@@ -529,6 +529,45 @@ pub(crate) mod tests {
     };
     use ordinate_plot::ProjectData;
 
+    /// A page fitted into a pane touches the pane on its width (wide page) or height (tall
+    /// page) with the margin to spare, both on the touching axis, and is centred.
+    #[test]
+    fn the_fit_touches_the_pane_on_one_side() {
+        let m = crate::layout::PAGE_MARGIN;
+        for (w, h) in [
+            (1020.0, 453.0),
+            (453.0, 1020.0),
+            (600.0, 600.0),
+            (1584.0, 504.0),
+        ] {
+            for (pw, ph) in [
+                (420.0, 362.0),
+                (449.0, 289.0),
+                (1238.0, 802.0),
+                (200.0, 600.0),
+            ] {
+                let area = Rect {
+                    x: 241.0,
+                    y: 72.0,
+                    width: pw,
+                    height: ph,
+                };
+                let f = Placement::fit(w, h, area, m);
+                let gaps = [
+                    f.x - area.x,
+                    area.x + pw - f.x - w * f.scale,
+                    f.y - area.y,
+                    area.y + ph - f.y - h * f.scale,
+                ];
+                let wide_side = (gaps[0] - m).abs() < 1.0 && (gaps[1] - m).abs() < 1.0;
+                let tall_side = (gaps[2] - m).abs() < 1.0 && (gaps[3] - m).abs() < 1.0;
+                assert!(wide_side || tall_side, "{w}x{h} in {pw}x{ph}: {gaps:?}");
+                assert!(gaps.iter().all(|g| *g > m - 1.0), "{gaps:?}");
+                assert!((gaps[0] - gaps[1]).abs() < 1.0 && (gaps[2] - gaps[3]).abs() < 1.0);
+            }
+        }
+    }
+
     pub fn col(name: &str, v: Vec<f64>) -> Column {
         Column {
             name: name.to_string(),

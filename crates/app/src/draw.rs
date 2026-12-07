@@ -1203,7 +1203,7 @@ impl Viewer {
             }
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
-                let (s, text, computed) = self.shown_cell(key.book, win, sheet, c, row);
+                let (s, text, computed, muted) = self.shown_cell(key.book, win, sheet, c, row);
                 let cx = col_x(c);
                 if computed {
                     crate::sheetview::draw_computed_mark(p, r(cx, y, g.col_w, layout::GRID_ROW));
@@ -1214,7 +1214,8 @@ impl Viewer {
                 // By what the cell holds, not by how its text looks: text in the proportional
                 // face on the left, numbers in figures on the right.
                 if text {
-                    let run = p.fit_run(sans(&s, 12.0, false, th.text), g.col_w - 24.0);
+                    let ink = if muted { th.muted } else { th.text };
+                    let run = p.fit_run(sans(&s, 12.0, false, ink), g.col_w - 24.0);
                     p.runs(cx + 12.0, cy, vec![run], HAlign::Left);
                 } else {
                     let run = p.fit_run(mono(&s, 12.0, th.text), g.col_w - 24.0);

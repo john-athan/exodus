@@ -1,0 +1,37 @@
+# file: corpus:14016517__Diffusion-related_simulations.opju
+# Report links: cell://[Eq11Ea12]FitPolynomial1!Parameters.B1.Value+Error and its kin point into
+# the analysis report tree the file stores. The grid shows the value (row label text, value
+# plus or minus error, statistic) with the linked-cell mark; the cell keeps its stored link
+# text (the inspector shows it, `cell` logs the model), so Save and read-back are unchanged.
+# A link whose tree the file does not hold shows a short muted form, never the raw URL.
+size 1440 900
+open "corpus:14016517__Diffusion-related_simulations.opju"
+click tree:Table1
+shot a6-resolved
+shown 0 0
+expect shown 0,0: Equation
+shown 0 1
+expect shown 0,1: y = Intercept + B1*x^1 + B2*x^2
+shown 3 0
+expect shown 3,0: Intercept
+shown 3 1
+expect shown 3,1: 8.07 
+shown 5 1
+expect shown 5,1: 0.0118 
+shown 6 0
+expect shown 6,0: Residual Sum of Squares
+shown 7 1
+expect shown 7,1: 0.9963945
+# The model still holds the stored link text.
+cell 3 1
+expect Text("cell://[Eq11Ea12]FitPolynomial1!Parameters.Intercept.Value+Error")
+click cell:3,1
+shot a6-inspector-keeps-the-link
+verify
+# A file whose report is not stored: the muted short form.
+open "corpus:17840461__Supplementary Fig. 30_Operando DRIFTS over W100Zr0.opju"
+click tree:Table2
+shown 0 0
+expect FitNL1 · Model (muted)
+shot a6-muted
+verify

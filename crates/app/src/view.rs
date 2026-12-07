@@ -295,6 +295,9 @@ pub struct Viewer {
     pub save: crate::saveview::SaveState,
     /// The cell formulas and links of the file, recomputed after every edit (`links.rs`).
     pub computed: crate::links::Computed,
+    /// The analysis report trees the cell links of the file point into (`docs/worksheet.md`,
+    /// "Report links").
+    pub reports: ordinate_opj::report::Reports,
     /// The worksheet columns that hold dates (book, sheet, column): shown and typed as dates
     /// (`dates.rs`).
     pub date_cols: std::collections::HashSet<(ordinate_model::WindowId, String, String)>,
@@ -478,6 +481,7 @@ impl Viewer {
             newgraph: crate::plotstrip::NewGraphs::default(),
             save: crate::saveview::SaveState::default(),
             computed: crate::links::Computed::default(),
+            reports: ordinate_opj::report::Reports::default(),
             date_cols: std::collections::HashSet::new(),
             one_year: std::cell::RefCell::new(HashMap::new()),
             has_time: std::cell::RefCell::new(HashMap::new()),
@@ -495,12 +499,18 @@ impl Viewer {
         let (mut v, bytes) = Viewer::load_keeping(file)?;
         let path = std::path::Path::new(file);
         // Both read the file again, each on its own: side by side.
-        let (computed, dates) = std::thread::scope(|s| {
+        let (computed, dates, reports) = std::thread::scope(|s| {
             let c = s.spawn(|| crate::links::Computed::read(&bytes, &v.project));
+            let r = s.spawn(|| ordinate_opj::report::read_reports(&bytes));
             let d = crate::dates::columns(&bytes, &v.project);
-            (c.join().unwrap_or_default(), d)
+            (
+                c.join().unwrap_or_default(),
+                d,
+                r.join().unwrap_or_default(),
+            )
         });
         v.computed = computed;
+        v.reports = reports;
         v.date_cols = dates;
         v.save.doc = Some(crate::saveview::Document {
             path: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),

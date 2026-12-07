@@ -27,14 +27,15 @@ VERSION=$(sed -nE 's/^version = "([^"]+)"/\1/p' crates/app/Cargo.toml | head -1)
 echo "▸ building release"
 tools/re/memcap.sh 8000 cargo build --release -p ordinate-app --quiet
 
+BIN="${CARGO_TARGET_DIR:-target}/release/ordinate"
 OUT=target/bundle
 APP="$OUT/ordinate.app"
 rm -rf "$APP" "$OUT/ordinate.iconset"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/ordinate "$APP/Contents/MacOS/ordinate"
+cp "$BIN" "$APP/Contents/MacOS/ordinate"
 
 echo "▸ drawing the icon"
-target/release/ordinate --icon "$OUT/ordinate.iconset"
+"$BIN" --icon "$OUT/ordinate.iconset"
 iconutil -c icns "$OUT/ordinate.iconset" -o "$APP/Contents/Resources/ordinate.icns"
 rm -rf "$OUT/ordinate.iconset"
 

@@ -137,6 +137,20 @@ impl Computed {
     }
 }
 
+/// The text a resolved report link shows: a number to seven significant digits, a value with
+/// its standard error as `value \u{b1} error`, or the stored text.
+pub fn resolved_text(r: &ordinate_opj::report::Resolved) -> String {
+    use ordinate_opj::report::Resolved;
+    match r {
+        Resolved::Text(t) => t.clone(),
+        Resolved::Number(v) => crate::numfmt::value(*v),
+        Resolved::Pair(v, e) => match crate::numfmt::with_error(*v, Some(*e)) {
+            (v, Some(e)) => format!("{v} \u{b1} {e}"),
+            (v, None) => v,
+        },
+    }
+}
+
 /// Why the computed cell `c` cannot be typed into, pasted over or cleared.
 pub fn why_not(c: &FormulaCell) -> String {
     match c.text.strip_prefix("cell://") {

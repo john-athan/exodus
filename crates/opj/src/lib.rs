@@ -36,6 +36,7 @@ mod opju_thumbs;
 pub mod opju_tree;
 mod png;
 pub mod records;
+pub mod report;
 pub mod write;
 
 pub use blob::Skip;
