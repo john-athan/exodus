@@ -1,34 +1,54 @@
+<div align="center">
+
+<img src="assets/icon.png" width="96" alt="Exodus: a peak curve with data points on two axes">
+
 # Exodus
 
-A fast native app for scientific plotting and curve fitting that reads and writes Origin
-projects (`.opj`, `.opju`). No dependencies: Rust's standard library and the system's own
-frameworks. Work in progress; macOS first.
+**Open, edit and save Origin projects on a Mac, natively and for free.**
+
+<img src="assets/window.png" alt="Exodus showing a folder of an Origin project: graphs, a worksheet and the inspector side by side" width="720">
+
+</div>
+
+Exodus reads and writes OriginLab's `.opj` and `.opju` project files. It is a native macOS app
+written in Rust with no dependencies beyond the standard library and the system's own
+frameworks. Every save is read back and compared before the original file is replaced; what
+Exodus cannot write correctly, it refuses with a reason instead of guessing.
 
 ## What works
 
-- A macOS app that opens `.opj` and `.opju` projects: folders with every window side by side,
-  worksheets, matrices, notes and graphs drawn from the file.
-- Editing worksheets (cells, rows, columns, labels, Set Column Values, live cell formulas and
-  links, dates) and saving back into the same file. Every save is read back and compared with
-  the window before the original is replaced; what cannot be written is refused with a reason
-  ([`docs/saving.md`](docs/saving.md)).
-- New graphs from selected columns (Cmd-P), fits with built-in and typed models, checked
-  against the full NIST StRD reference suite.
+- Folders with every window side by side: worksheets, matrices, notes and graphs drawn from
+  the file. Graphs Exodus cannot draw yet show Origin's own stored preview.
+- Worksheets: cells, rows, columns, labels, Set Column Values, formulas and cell links, dates,
+  masked points.
+- Graphs: plot styles and types, adding plots by dragging a column, axis ranges, scales,
+  formats, ticks, grids and breaks, texts and the legend.
+- New graphs from columns, curve fits with built-in and typed models (checked against the
+  NIST StRD reference suite), import of CSV, TSV and Excel files, export to PDF, SVG, PNG and
+  TIFF by journal column width.
+- Search across the whole project (Cmd-F) and right-click menus everywhere.
 - Unchanged projects are written back byte for byte.
 
-## What it does not do yet
+Every feature against Origin, with what is missing: [`docs/features.md`](docs/features.md).
+How far Exodus is and where it deliberately differs: [`docs/parity.md`](docs/parity.md).
 
-- Save new or deleted graph objects and fits into the file (axis edits of the file's graphs
-  are saved), edit graph texts and plot types in the window, export from the window, or
-  run on Windows and Linux.
-
-Every feature against Origin, done, partial or missing: [`docs/features.md`](docs/features.md).
-
-## Develop
+## Build
 
 ```sh
+tools/bundle.sh              # build Exodus.app and install it to ~/Applications
 tools/validate.sh            # every check
 tools/validate.sh --corpus   # also require the corpus of real Origin files
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the rules every part keeps.
+The tests run against a corpus of published Origin files; [`docs/corpus.md`](docs/corpus.md)
+lists each one with its source and license. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
+rules every part keeps.
+
+## License
+
+GPL-3.0-or-later, see [`LICENSE`](LICENSE).
+
+Origin and OriginPro are trademarks of OriginLab Corporation. Exodus is an independent project,
+not affiliated with or endorsed by OriginLab. It reads and writes their file format for
+interoperability; it contains no OriginLab code. The project in the screenshot is
+[record 19114867](https://zenodo.org/records/19114867) on Zenodo, CC BY 4.0.

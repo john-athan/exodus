@@ -44,9 +44,9 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `14707916__Figure_3f._irradiation_data_of_BDAA_PbI4.opju` | [Aryl-Acetylene Layered Hybrid Perovskites in Photovoltaics](https://zenodo.org/records/14707916) | CC BY 4.0 |
 | `14707916__Figure_5b._Stability_data.opju` | [Aryl-Acetylene Layered Hybrid Perovskites in Photovoltaics](https://zenodo.org/records/14707916) | CC BY 4.0 |
 | `14780459__Transport_Data.opju` | [Data related to "Inverse melting and re-entrant transformations of the vortex la](https://zenodo.org/records/14780459) | CC BY 4.0 |
-| `1482093__R0-2.opj` | [Using Saha–Boltzmann plot to diagnose lightning return stroke channel temperatur](https://zenodo.org/records/1482093) | CC BY 4.0 |
-| `1482093__R3-1.opj` | [Using Saha–Boltzmann plot to diagnose lightning return stroke channel temperatur](https://zenodo.org/records/1482093) | CC BY 4.0 |
-| `1482093__R3-2.opj` | [Using Saha–Boltzmann plot to diagnose lightning return stroke channel temperatur](https://zenodo.org/records/1482093) | CC BY 4.0 |
+| `1482093__R0-2.opj` | [Using Saha-Boltzmann plot to diagnose lightning return stroke channel temperatur](https://zenodo.org/records/1482093) | CC BY 4.0 |
+| `1482093__R3-1.opj` | [Using Saha-Boltzmann plot to diagnose lightning return stroke channel temperatur](https://zenodo.org/records/1482093) | CC BY 4.0 |
+| `1482093__R3-2.opj` | [Using Saha-Boltzmann plot to diagnose lightning return stroke channel temperatur](https://zenodo.org/records/1482093) | CC BY 4.0 |
 | `14834599__Impedancia.opj` | [Urea-modified ZnO structural and electrochemical analyses](https://zenodo.org/records/14834599) | CC BY 4.0 |
 | `14834599__Raman_ZnO-Urea_400-450_cm.opj` | [Urea-modified ZnO structural and electrochemical analyses](https://zenodo.org/records/14834599) | CC BY 4.0 |
 | `14834599__Transitorios.opj` | [Urea-modified ZnO structural and electrochemical analyses](https://zenodo.org/records/14834599) | CC BY 4.0 |
@@ -79,7 +79,7 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `16814276__ocrlPHiTMEMb_process.OPJ` | [Structural basis for binding of RILPL1 to TMEM55B reveals a lysosomal platform f](https://zenodo.org/records/16814276) | CC BY 4.0 |
 | `16882143__F5_A.opj` | [SiOx-Encapsulated MAyCs1-yPbX3 Perovskites via One-Pot and Post-Synthetic Routes for Tu...](https://zenodo.org/records/16882143) | CC BY 4.0 |
 | `16882143__FS4_E.opj` | [SiOx-Encapsulated MAyCs1-yPbX3 Perovskites via One-Pot and Post-Synthetic Routes for Tu...](https://zenodo.org/records/16882143) | CC BY 4.0 |
-| `16936200__selectivity.opj` | [The Data Related to: "A fluorescent Probe Array–based Receiver for Molecular Communicat...](https://zenodo.org/records/16936200) | CC BY 4.0 |
+| `16936200__selectivity.opj` | [The Data Related to: "A fluorescent Probe Array-based Receiver for Molecular Communicat...](https://zenodo.org/records/16936200) | CC BY 4.0 |
 | `16948084__fig2_b_data.opj` | [Thermal Decoupling in High-Tc Cuprate Superconductors](https://zenodo.org/records/16948084) | CC BY 4.0 |
 | `16985475__2025_MCODCl2_RadDam_Data.opju` | [Simulation of Radiation Damage on [M(COD)Cl]2 using Density Functional Theory](https://zenodo.org/records/16985475) | CC BY 4.0 |
 | `17213464__Reusabilidad.opj` | [Magnetically Enhanced Fenton-Like Processes by Nanofibers: Real-Time Observation of Tet...](https://zenodo.org/records/17213464) | CC BY 4.0 |
@@ -101,8 +101,8 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `17568142__FigS4.opju` | [Data for "Charge Transition Levels of Ti Dopants in Oxides: A Dielectric-Dependent Hybr...](https://zenodo.org/records/17568142) | CC BY 4.0 |
 | `17598552__Figure S1.ogg` | [Quantitative Analysis of Polymers by MALDI-TOF Mass spectrometry: Correlation between S...](https://zenodo.org/records/17598552) | CC BY 4.0 |
 | `17598552__Figure S3 + Figure 4.opju` | [Quantitative Analysis of Polymers by MALDI-TOF Mass spectrometry: Correlation between S...](https://zenodo.org/records/17598552) | CC BY 4.0 |
-| `17603758__Flexural properties density.opj` | [Turning disposed into disposable – development of single-use products from underutilize...](https://zenodo.org/records/17603758) | CC BY 4.0 |
-| `17603758__WCA measurements.opju` | [Turning disposed into disposable – development of single-use products from underutilize...](https://zenodo.org/records/17603758) | CC BY 4.0 |
+| `17603758__Flexural properties density.opj` | [Turning disposed into disposable - development of single-use products from underutilize...](https://zenodo.org/records/17603758) | CC BY 4.0 |
+| `17603758__WCA measurements.opju` | [Turning disposed into disposable - development of single-use products from underutilize...](https://zenodo.org/records/17603758) | CC BY 4.0 |
 | `17695314__displacement.opju` | [Dataset for "Deformation patterns and rupture mechanisms of the Longitudinal Val](https://zenodo.org/records/17695314) | CC BY 4.0 |
 | `17713921__Master_Origin_data.opju` | [Data and Figures for "Evidence of unconventional superconductivity in Dirac semi](https://zenodo.org/records/17713921) | CC BY 4.0 |
 | `17725263__1MHz plots PLLA HAp surfaces d14.opj` | [The Contacting Layer on Piezoelectric Poly-L-Lactide Bio-material part 1](https://zenodo.org/records/17725263) | CC BY 4.0 |
@@ -141,15 +141,15 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `18378642__Magnon_square_a=350nm.opj` | [data for Optical probing of magnons and phonons in Ni80Fe20 nanodot arrays](https://zenodo.org/records/18378642) | CC BY 4.0 |
 | `18378642__Phonon_hexagonal_a=350nm.opj` | [data for Optical probing of magnons and phonons in Ni80Fe20 nanodot arrays](https://zenodo.org/records/18378642) | CC BY 4.0 |
 | `18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju` | [Data accompanying 'Sub-picosecond Permittivity of Carbon Nitrides probed with Te](https://zenodo.org/records/18551232) | CC BY 4.0 |
-| `18565723__Fig. 2S.opju` | [Raw luminescence, absorption, and mass spectrometry data for cyanine dye–based determin...](https://zenodo.org/records/18565723) | CC BY 4.0 |
-| `18565723__Fig. 4d.opju` | [Raw luminescence, absorption, and mass spectrometry data for cyanine dye–based determin...](https://zenodo.org/records/18565723) | CC BY 4.0 |
-| `18601952__GC.opju` | [Title: Enhanced photocatalytic hydrogen evolution of ultrasonicated TiO₂ nanosheets – t...](https://zenodo.org/records/18601952) | CC BY 4.0 |
+| `18565723__Fig. 2S.opju` | [Raw luminescence, absorption, and mass spectrometry data for cyanine dye-based determin...](https://zenodo.org/records/18565723) | CC BY 4.0 |
+| `18565723__Fig. 4d.opju` | [Raw luminescence, absorption, and mass spectrometry data for cyanine dye-based determin...](https://zenodo.org/records/18565723) | CC BY 4.0 |
+| `18601952__GC.opju` | [Title: Enhanced photocatalytic hydrogen evolution of ultrasonicated TiO₂ nanosheets - t...](https://zenodo.org/records/18601952) | CC BY 4.0 |
 | `18667820__HBC-Naph-Anth_repository.opju` | [Repository "Modification of spectral properties of the PAH cations upon cluster formation"](https://zenodo.org/records/18667820) | CC BY 4.0 |
 | `18717581__LF16D_1_metadane.opju` | [Nanostructured Active Fiber for Mode-Locked and Q-Switched All-Fiber Laser Systems](https://zenodo.org/records/18717581) | CC BY 4.0 |
 | `18745859__GdMn2O5_E-switching_dat.opj` | [Highly controllable switching pathways in multiferroic GdMn2O5](https://zenodo.org/records/18745859) | CC BY 4.0 |
 | `18746519__source data.opju` | [source data for The Non-SEI Nature of the Magnesium Metal Anode Interphase in Chloride-...](https://zenodo.org/records/18746519) | CC BY 4.0 |
-| `18756054__Fig 3_Amp_Lacc + 1%Nafion_CB(pH 4)_200mV_20po5 i 10po10 mkl Caffeic acid_EASA cathodic.opj` | [Biosensing Phenolic Acids Content in Fruit and Leaf Extracts with a Laccase–Based Biose...](https://zenodo.org/records/18756054) | CC BY 4.0 |
-| `18756054__Fig 3_Amp_Lacc1%Nafion_ pH 4_-300 mV_58po1 and 21po2 mkl  10 mM Syringic acid AUTOLAB_06 08 2025 EASA cathodic peak.opj` | [Biosensing Phenolic Acids Content in Fruit and Leaf Extracts with a Laccase–Based Biose...](https://zenodo.org/records/18756054) | CC BY 4.0 |
+| `18756054__Fig 3_Amp_Lacc + 1%Nafion_CB(pH 4)_200mV_20po5 i 10po10 mkl Caffeic acid_EASA cathodic.opj` | [Biosensing Phenolic Acids Content in Fruit and Leaf Extracts with a Laccase-Based Biose...](https://zenodo.org/records/18756054) | CC BY 4.0 |
+| `18756054__Fig 3_Amp_Lacc1%Nafion_ pH 4_-300 mV_58po1 and 21po2 mkl  10 mM Syringic acid AUTOLAB_06 08 2025 EASA cathodic peak.opj` | [Biosensing Phenolic Acids Content in Fruit and Leaf Extracts with a Laccase-Based Biose...](https://zenodo.org/records/18756054) | CC BY 4.0 |
 | `18757474__DSC Analysis.opj` | [Laser processing of Crofer22APU and 3YSZ: an interlocking approach for improved interfa...](https://zenodo.org/records/18757474) | CC BY 4.0 |
 | `18757474__viscosity curves.opj` | [Laser processing of Crofer22APU and 3YSZ: an interlocking approach for improved interfa...](https://zenodo.org/records/18757474) | CC BY 4.0 |
 | `18760052__thesis.opju` | [Design of lead-free triple-absorber perovskite/ACIGS 2T tandem solar cell: Machine lear...](https://zenodo.org/records/18760052) | CC BY 4.0 |
@@ -170,14 +170,14 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `18922192__Figure_S4_a_and_c__XRD_.opju` | [Mechanosynthesis of Layered Double Perovskites with Aromatic Spacer Cations for](https://zenodo.org/records/18922192) | CC BY 4.0 |
 | `18922192__Figure_S4_b_and_d__XRD.opju` | [Mechanosynthesis of Layered Double Perovskites with Aromatic Spacer Cations for](https://zenodo.org/records/18922192) | CC BY 4.0 |
 | `18937854__Peak_fitting_all_data_-_OLK.opju` | [Volumetric bone marrow cellularity (VBMC) assessment from routinely processed tr](https://zenodo.org/records/18937854) | CC BY 4.0 |
-| `18978933__Flexural properties density.opj` | [Turning Disposed into Disposable—Development of Single-Use Products from Underutilized...](https://zenodo.org/records/18978933) | CC BY 4.0 |
-| `18978933__WCA measurements.opju` | [Turning Disposed into Disposable—Development of Single-Use Products from Underutilized...](https://zenodo.org/records/18978933) | CC BY 4.0 |
+| `18978933__Flexural properties density.opj` | [Turning Disposed into Disposable-Development of Single-Use Products from Underutilized...](https://zenodo.org/records/18978933) | CC BY 4.0 |
+| `18978933__WCA measurements.opju` | [Turning Disposed into Disposable-Development of Single-Use Products from Underutilized...](https://zenodo.org/records/18978933) | CC BY 4.0 |
 | `19055200__All_Other_Data_All_Other_Figures_.opju` | [Primary data for "FULL-MDS: Fluorescent Universal Lipid Labeling for Microfluidi](https://zenodo.org/records/19055200) | CC BY 4.0 |
 | `19055200__Correlation_Plot_Figure_S7_.opju` | [Primary data for "FULL-MDS: Fluorescent Universal Lipid Labeling for Microfluidi](https://zenodo.org/records/19055200) | CC BY 4.0 |
 | `19055200__SEC_Data_Figure_6_.opju` | [Primary data for "FULL-MDS: Fluorescent Universal Lipid Labeling for Microfluidi](https://zenodo.org/records/19055200) | CC BY 4.0 |
 | `19100422__Supplementary.opju` | [DATA: Rational Design of Sulfone-based Electrolytes for Dual-ion Batteries](https://zenodo.org/records/19100422) | CC BY 4.0 |
-| `19114867__PL.opju` | [When Cubic Is Not Isotropic: Phonon–Exciton Decoupling in CuInSnS4 Single Crystals](https://zenodo.org/records/19114867) | CC BY 4.0 |
-| `19114867__Urbach.opju` | [When Cubic Is Not Isotropic: Phonon–Exciton Decoupling in CuInSnS4 Single Crystals](https://zenodo.org/records/19114867) | CC BY 4.0 |
+| `19114867__PL.opju` | [When Cubic Is Not Isotropic: Phonon-Exciton Decoupling in CuInSnS4 Single Crystals](https://zenodo.org/records/19114867) | CC BY 4.0 |
+| `19114867__Urbach.opju` | [When Cubic Is Not Isotropic: Phonon-Exciton Decoupling in CuInSnS4 Single Crystals](https://zenodo.org/records/19114867) | CC BY 4.0 |
 | `19127887__BAPI n=3_magnetic field.opju` | [PLE and magnetic field data set for: Tunable room‐temperature polaritons in the very st...](https://zenodo.org/records/19127887) | CC BY 4.0 |
 | `19140089__Basal Max Spare ATP prod_Nlrp3 to Nlrp3 H2O2.opj` | [A new look at the role of complement circulating in peripheral blood and expressed in h...](https://zenodo.org/records/19140089) | CC BY 4.0 |
 | `19140089__Traktowanie C5a.opj` | [A new look at the role of complement circulating in peripheral blood and expressed in h...](https://zenodo.org/records/19140089) | CC BY 4.0 |
@@ -282,8 +282,8 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `20730311__polarization_variation_final12.opju` | [Modeling and Computational Analysis of Graphene Based ZnO/BaTiO₃/ZnO Nanorod Heterostru...](https://zenodo.org/records/20730311) | CC BY 4.0 |
 | `20730311__potential variation with length.opju` | [Modeling and Computational Analysis of Graphene Based ZnO/BaTiO₃/ZnO Nanorod Heterostru...](https://zenodo.org/records/20730311) | CC BY 4.0 |
 | `20767290__Origin_dataset_TbAl2Ge2.opju` | [Dataset: Interplay of lattice geometry, crystal electric field, and complex magn](https://zenodo.org/records/20767290) | CC BY 4.0 |
-| `20798800__SN_AM80_as-built.opju` | [S–N curve raw data depending on material and surface conditions](https://zenodo.org/records/20798800) | CC BY 4.0 |
-| `20798800__SN_AM80_shot-peened.opju` | [S–N curve raw data depending on material and surface conditions](https://zenodo.org/records/20798800) | CC BY 4.0 |
+| `20798800__SN_AM80_as-built.opju` | [S-N curve raw data depending on material and surface conditions](https://zenodo.org/records/20798800) | CC BY 4.0 |
+| `20798800__SN_AM80_shot-peened.opju` | [S-N curve raw data depending on material and surface conditions](https://zenodo.org/records/20798800) | CC BY 4.0 |
 | `20812208__Figure_1.opju` | [2D MoS2 Binder-Free Electrodes as Cathode Catalysts for Hydrogen Production in P](https://zenodo.org/records/20812208) | CC BY 4.0 |
 | `20812208__Figure_2.opju` | [2D MoS2 Binder-Free Electrodes as Cathode Catalysts for Hydrogen Production in P](https://zenodo.org/records/20812208) | CC BY 4.0 |
 | `20812208__Figure_4.opju` | [2D MoS2 Binder-Free Electrodes as Cathode Catalysts for Hydrogen Production in P](https://zenodo.org/records/20812208) | CC BY 4.0 |
@@ -326,7 +326,7 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `21805010__fit calib_6MAM1.opj` | [UHPLC-MS/MS determination of 15 drugs of abuse and related bioactive metabolites in who...](https://zenodo.org/records/21805010) | CC BY 4.0 |
 | `21805010__fit calib_METAD1.opj` | [UHPLC-MS/MS determination of 15 drugs of abuse and related bioactive metabolites in who...](https://zenodo.org/records/21805010) | CC BY 4.0 |
 | `21819240__Raman_data.opju` | [Coupled Operando Mössbauer‐Raman Spectroscopic Analysis of Iron Molybdate Cataly](https://zenodo.org/records/21819240) | CC BY 4.0 |
-| `21821025__GC.opju` | [Enhanced photocatalytic hydrogen evolution of ultrasonicated TiO₂ nanosheets – the over...](https://zenodo.org/records/21821025) | CC BY 4.0 |
+| `21821025__GC.opju` | [Enhanced photocatalytic hydrogen evolution of ultrasonicated TiO₂ nanosheets - the over...](https://zenodo.org/records/21821025) | CC BY 4.0 |
 | `21872405__Figure1cd.opju` | [Data for the manuscript "Point-defect-enhanced local polarization in (K0.5Na0.5)NbO3 re...](https://zenodo.org/records/21872405) | CC BY 4.0 |
 | `21872405__Figure3abc.opju` | [Data for the manuscript "Point-defect-enhanced local polarization in (K0.5Na0.5)NbO3 re...](https://zenodo.org/records/21872405) | CC BY 4.0 |
 | `21888773__Fotostabilność-na-CMT.opju` | [Decontamination from water pollutants and pathogens by electrospun nanofibers doped wit...](https://zenodo.org/records/21888773) | CC BY 4.0 |
@@ -340,8 +340,8 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `21938902__UV-Vis_Default_Parameters_Kubelka-Munk_.opju` | [UV-Vis Spectroscopy and Optical Bandgap Analysis: Operation and OriginLab Tutori](https://zenodo.org/records/21938902) | CC BY 4.0 |
 | `21960974__KineticsAtMinimumBiexp_OnlyExpData.opju` | [Sterically gated Lewis acid and base pairs enable orthogonal defect passivation in pero...](https://zenodo.org/records/21960974) | CC BY 4.0 |
 | `21966320__ProteinDenat_Analysis.opju` | [Supplementary Materials for: The Causal Verification Framework: Distinguishing L](https://zenodo.org/records/21966320) | CC BY 4.0 |
-| `22004599__contact_distribute.opju` | [Experimental and numerical data on internal erosion in sand–gravel soils](https://zenodo.org/records/22004599) | CC BY 4.0 |
-| `22004599__hydrualic_gradient.opju` | [Experimental and numerical data on internal erosion in sand–gravel soils](https://zenodo.org/records/22004599) | CC BY 4.0 |
+| `22004599__contact_distribute.opju` | [Experimental and numerical data on internal erosion in sand-gravel soils](https://zenodo.org/records/22004599) | CC BY 4.0 |
+| `22004599__hydrualic_gradient.opju` | [Experimental and numerical data on internal erosion in sand-gravel soils](https://zenodo.org/records/22004599) | CC BY 4.0 |
 | `22010537__MOD_inks.opju` | [Supporting data for "MOD ink-derived Cu foams enable high formate selectivity an](https://zenodo.org/records/22010537) | CC BY 4.0 |
 | `22011271__temperaturandfeb.opju` | [Temperature response of catalytic probe with NdFeB probe tip in hydrogen RF plasma](https://zenodo.org/records/22011271) | CC BY 4.0 |
 | `22023199__HC.opj` | [Observation of momentum dependent charge density wave gap in EuTe4 - sample characteriz...](https://zenodo.org/records/22023199) | CC BY 4.0 |
@@ -428,8 +428,8 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `23554926__CEMS_CuFeO.opj` | [Mössbauer spectra of CuFeO film depozited by reactive high-power impulse magnetron sput...](https://zenodo.org/records/23554926) | CC BY 4.0 |
 | `23555251__LACOSAMIDE_new_2026.opj` | [Long-Term Solid-State and Bioassay Evolution of Mechanically Activated Lacosamide](https://zenodo.org/records/23555251) | CC BY 4.0 |
 | `23555251__Lcs_0,5% Spirotox_MSc.opj` | [Long-Term Solid-State and Bioassay Evolution of Mechanically Activated Lacosamide](https://zenodo.org/records/23555251) | CC BY 4.0 |
-| `23565781__BET adsorption isotherm.opj` | [Dataset for: "Covalent Graphene-Metal–Organic Polyhedra Hybrids: Triboelectric Nanogene...](https://zenodo.org/records/23565781) | CC BY 4.0 |
-| `23565781__Ram_1.opj` | [Dataset for: "Covalent Graphene-Metal–Organic Polyhedra Hybrids: Triboelectric Nanogene...](https://zenodo.org/records/23565781) | CC BY 4.0 |
+| `23565781__BET adsorption isotherm.opj` | [Dataset for: "Covalent Graphene-Metal-Organic Polyhedra Hybrids: Triboelectric Nanogene...](https://zenodo.org/records/23565781) | CC BY 4.0 |
+| `23565781__Ram_1.opj` | [Dataset for: "Covalent Graphene-Metal-Organic Polyhedra Hybrids: Triboelectric Nanogene...](https://zenodo.org/records/23565781) | CC BY 4.0 |
 | `23680971__11.opju` | [Supporting Data for Analysis of the Dynamic Response to Fastener Clip Failure in Small-...](https://zenodo.org/records/23680971) | CC BY 4.0 |
 | `23680971__8a.opju` | [Supporting Data for Analysis of the Dynamic Response to Fastener Clip Failure in Small-...](https://zenodo.org/records/23680971) | CC BY 4.0 |
 | `23728258__Pulse non-linear post-compression with tunable wavelength by balancing SPM and SRS - Spec.opj` | [SPM & SRS](https://zenodo.org/records/23728258) | CC BY 4.0 |
@@ -444,7 +444,7 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `23820352__TBD2itcB.OPJ` | [Defining phospho-Rab signalling networks downstream of LRRK2 kinase activation](https://zenodo.org/records/23820352) | CC BY 4.0 |
 | `23820352__TBD2itcC.OPJ` | [Defining phospho-Rab signalling networks downstream of LRRK2 kinase activation](https://zenodo.org/records/23820352) | CC BY 4.0 |
 | `23832037__SI figure11.opju` | [Microarchitectural Engineering of B4C/Ta Nanolaminates Suppress Shear Banding Through G...](https://zenodo.org/records/23832037) | CC BY 4.0 |
-| `23859655__Perfil propoleos+6.opj` | [Physicochemical and LC–ESI–HRMS profiling of Colombian propolis and evaluation of antio...](https://zenodo.org/records/23859655) | CC BY 4.0 |
+| `23859655__Perfil propoleos+6.opj` | [Physicochemical and LC-ESI-HRMS profiling of Colombian propolis and evaluation of antio...](https://zenodo.org/records/23859655) | CC BY 4.0 |
 | `23882294__Figure 2.opju` | [inventions-4650184](https://zenodo.org/records/23882294) | CC BY 4.0 |
 | `23882294__Figure 5.opju` | [inventions-4650184](https://zenodo.org/records/23882294) | CC BY 4.0 |
 | `23931668__Scherrer_Analysis_Default_Template.opju` | [X-ray Diffraction (XRD): A Practical Guide to Experimental Techniques, Data Anal](https://zenodo.org/records/23931668) | CC BY 4.0 |
@@ -471,7 +471,7 @@ Licenses: CC BY 4.0 538, CC0 19.
 | `24455445__Figure_2d_PES_Al_2p_photon_energy_650_eV.opju` | [Vertically Stacked 3,072-Cell Self-Rectifying Alkali-Ion Memristor Crossbars for](https://zenodo.org/records/24455445) | CC BY 4.0 |
 | `24455445__Figure_2e_PES_TiO2_O1s_photon_energy_650_eV.opju` | [Vertically Stacked 3,072-Cell Self-Rectifying Alkali-Ion Memristor Crossbars for](https://zenodo.org/records/24455445) | CC BY 4.0 |
 | `24455445__Figure_3d_3rd_layer_retention.opju` | [Vertically Stacked 3,072-Cell Self-Rectifying Alkali-Ion Memristor Crossbars for](https://zenodo.org/records/24455445) | CC BY 4.0 |
-| `24503099__comparison_a-ac-b.opju` | [In-Plane Ferromagnetism and Critical Dynamics in Alkali-Deficient K1–xCrTe2 (with 𝒙 ≈ 0...](https://zenodo.org/records/24503099) | CC BY 4.0 |
+| `24503099__comparison_a-ac-b.opju` | [In-Plane Ferromagnetism and Critical Dynamics in Alkali-Deficient K1-xCrTe2 (with 𝒙 ≈ 0...](https://zenodo.org/records/24503099) | CC BY 4.0 |
 | `24531040__09_doksuri.opju` | [River flow velocity and fractal dimension data for Typhoons Doksuri and Haikui](https://zenodo.org/records/24531040) | CC BY 4.0 |
 | `24531040__10_haikui.opju` | [River flow velocity and fractal dimension data for Typhoons Doksuri and Haikui](https://zenodo.org/records/24531040) | CC BY 4.0 |
 | `24685760__average_data_zenodo.opju` | [Research data for "Fusion of cellulose microspheres with pulp fibers: Creating an uncon...](https://zenodo.org/records/24685760) | CC BY 4.0 |
