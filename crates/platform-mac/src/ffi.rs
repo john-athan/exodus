@@ -1081,6 +1081,9 @@ thread_local! {
     /// Quit was asked while a window held unsaved changes: once that window closes, quitting
     /// goes on (and asks the next such window).
     static QUITTING: Cell<bool> = const { Cell::new(false) };
+    /// The left mouse press being handed to the application, so that a [`Request::WindowDrag`]
+    /// it makes can start the drag with that very event; null at any other time.
+    static PRESS: Cell<Id> = const { Cell::new(ptr::null_mut()) };
 }
 
 /// Runs `f` on the window whose view is `view`. A callback that arrives while another one runs
@@ -1157,6 +1160,23 @@ fn after_input(view: Id) {
                 sync_clock(view);
                 after_input(view);
             }
+            Request::TitleDoubleClick => match title_double_click() {
+                crate::app::TitleDoubleClick::Zoom => perform_later(window, "performZoom:\0"),
+                crate::app::TitleDoubleClick::Miniaturize => {
+                    perform_later(window, "performMiniaturize:\0")
+                }
+                crate::app::TitleDoubleClick::Nothing => {}
+            },
+            Request::WindowDrag => {
+                let ev = PRESS.with(Cell::get);
+                if !ev.is_null() {
+                    // SAFETY: `ev` is the mouse-down NSEvent being handled right now and
+                    // `window` is live; the call tracks the drag until the button is up.
+                    unsafe { msg!((), window, "performWindowDragWithEvent:", Id => ev) };
+                }
+            }
+            Request::Perform(action) => run_action(view, action),
+            Request::CopyText(text) => set_pasteboard_text(&text),
             Request::Moved(path) => {
                 let path = path.canonicalize().unwrap_or(path);
                 let title = with_win(view, |w| {
@@ -1492,7 +1512,42 @@ fn mouse_event(view: Id, ev: Id, kind: Kind, button: MouseButton) {
         Kind::Drag => Event::MouseDrag { pos, button, mods },
         Kind::Move => Event::MouseMove { pos, mods },
     };
+    let press = matches!(kind, Kind::Down) && button == MouseButton::Left;
+    if press {
+        PRESS.with(|p| p.set(ev));
+    }
     dispatch(view, event);
+    if press {
+        PRESS.with(|p| p.set(ptr::null_mut()));
+    }
+}
+
+/// What the person chose in System Settings for a double click on a title bar.
+fn title_double_click() -> crate::app::TitleDoubleClick {
+    // SAFETY: NSUserDefaults' standard instance is live for the process; objectForKey: returns
+    // an autoreleased object or nil; stringForKey: gives an NSString or nil; boolForKey: a BOOL.
+    // The global domain is part of the standard instance's search list.
+    let (action, mini) = unsafe {
+        let d = msg!(Id, class("NSUserDefaults\0"), "standardUserDefaults");
+        let key = |k: &str| {
+            let k = std::ffi::CString::new(k).unwrap_or_default();
+            msg!(Id, class("NSString\0"), "stringWithUTF8String:", *const c_char => k.as_ptr())
+        };
+        let a = key("AppleActionOnDoubleClick");
+        let m = key("AppleMiniaturizeOnDoubleClick");
+        let action = if msg!(Id, d, "objectForKey:", Id => a).is_null() {
+            None
+        } else {
+            Some(ns_string(msg!(Id, d, "stringForKey:", Id => a)))
+        };
+        let mini = if msg!(Id, d, "objectForKey:", Id => m).is_null() {
+            None
+        } else {
+            Some(msg!(bool, d, "boolForKey:", Id => m))
+        };
+        (action, mini)
+    };
+    crate::app::TitleDoubleClick::from_defaults(action.as_deref(), mini)
 }
 
 macro_rules! mouse_fn {
@@ -1898,6 +1953,12 @@ extern "C" fn menu_action(this: Id, selector: Sel, _sender: Id) {
     let Some(action) = action_of(selector) else {
         return;
     };
+    run_action(this, action);
+}
+
+/// Carries out `action` on the window of `this`: what a menu bar item does, and what a context
+/// menu item asks for through [`Request::Perform`].
+fn run_action(this: Id, action: Action) {
     let pasted = if action == Action::Paste {
         pasteboard_text()
     } else {

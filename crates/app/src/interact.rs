@@ -1027,6 +1027,7 @@ impl Viewer {
             .remove(&active)
             .unwrap_or_else(|| self.arrange_folder(&active));
         self.folder = active;
+        self.reveal_shown_folder();
         self.zooms.clear();
         self.scroll.clear();
         self.report_scroll.clear();

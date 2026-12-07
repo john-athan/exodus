@@ -1,0 +1,47 @@
+# file: corpus:10715905__Fig2b.opju
+# C1: right-click on a tree row. A folder: Open, Expand/Collapse All Below (off when there is
+# nothing to do). A window: Open, Open in New Tab, Open in Split Right/Below, Show in Folder,
+# and for a graph Export Graph... and Copy Graph with their keys. Right click does not open the
+# window; the items do, through the same code as a click, Cmd-click and a drop.
+size 2000 900
+open corpus:10715905__Fig2b.opju
+# The project opens with Folder1 collapsed (only its ancestors are open): collapsing is off.
+rclick tree:Folder1
+ctxmenu
+expect "ctxmenu: Open | Expand All Below | Collapse All Below (off)"
+shot c1-folder-menu
+choose "Expand All Below"
+folders
+expect "folder /Folder1: open"
+rclick tree:Folder1
+expect "Expand All Below (off)"
+choose "Collapse All Below"
+folders
+expect "folder /Folder1: collapsed"
+rclick tree:Folder1
+choose Open
+folders
+expect "folder /Folder1: collapsed, shown"
+# A graph row: the menu names the shortcuts; right click alone opens nothing.
+folders
+rclick tree:Graph1
+expect "Export Graph... [⌘E] | Copy Graph [⇧⌘C]"
+expect "Open in Split Right | Open in Split Below | Show in Folder"
+shot c1-window-menu
+# Open in Split Right: the graph is in a new view beside the focused one.
+choose "Open in Split Right"
+expect [Graph1]
+# Copy Graph puts the page on the pasteboard through the menu bar item's code.
+rclick tree:Graph1
+choose "Copy Graph"
+expect "perform CopyGraph copied 2 pasteboard items"
+# A workbook row has no graph items.
+rclick treerow:3
+expectnot "Export Graph"
+choose "Open in New Tab"
+expect "Book1 #1 · Sheet1"
+# Escape closes a menu and nothing else happens.
+rclick tree:Graph1
+key esc
+ctxmenu
+expect "ctxmenu: closed"

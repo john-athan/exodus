@@ -772,13 +772,20 @@ impl Viewer {
             return false;
         };
         let ctl = c.ctl;
+        if c.kind == Kind::Value {
+            return true;
+        }
+        self.fmt_do(id, ctl)
+    }
+
+    /// A click on control `ctl` of axis `id`: the refusal of the writer shown under the
+    /// controls, else the command. The context menu of an axis comes here too. `true` when the
+    /// axis exists.
+    pub fn fmt_do(&mut self, id: AxisId, ctl: Ctl) -> bool {
         let Some(axis) = self.axis_of(id).cloned() else {
             return false;
         };
         let sup = self.fmt_support(id);
-        if c.kind == Kind::Value {
-            return true;
-        }
         if let Some(why) = self.fmt_reason(ctl, &axis, sup.as_ref()) {
             self.refusal = Some(crate::interact::Refusal {
                 axis: id,

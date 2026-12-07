@@ -1,0 +1,39 @@
+# file: corpus:17948755__Material_characterization.opju
+# C5: right-click on a text or the legend: Edit, Delete, Bigger Font, Smaller Font and, for the
+# legend, Regenerate Legend: the object inspector's buttons, one undo step each.
+size 1400 900
+open corpus:17948755__Material_characterization.opju
+objects
+expect "layer 0 plots: 2"
+key t
+click frame:0.5,0.12
+type Peak
+key return
+rclick text:1
+ctxmenu
+expect "ctxmenu: Edit | Delete | Bigger Font | Smaller Font"
+expectnot "Regenerate"
+shot c5-text-menu
+choose "Bigger Font"
+objects
+expect "size 13"
+menu Undo
+rclick text:1
+choose Delete
+objects
+expectnot "text 1"
+menu Undo
+objects
+expect "text 1"
+rclick text:1
+choose Edit
+objfield
+key return
+# The legend.
+rclick legendbox
+ctxmenu
+expect "ctxmenu: Edit | Delete | Bigger Font | Smaller Font | Regenerate Legend"
+shot c5-legend-menu
+choose "Regenerate Legend"
+objects
+menu Undo

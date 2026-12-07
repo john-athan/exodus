@@ -6,6 +6,8 @@ use exodus_scene::{Point, Rect};
 pub const TITLE_H: f64 = 40.0;
 pub const STATUS_H: f64 = 26.0;
 pub const TREE_W: f64 = 240.0;
+/// The search field and its button at the top of the sidebar.
+pub const SEARCH_H: f64 = 38.0;
 pub const INSPECTOR_W: f64 = 300.0;
 /// The worksheet under a graph in the single view.
 pub const SHEET_H: f64 = 228.0;
@@ -54,7 +56,12 @@ pub const PAGE_MARGIN: f64 = 8.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chrome {
     pub title: Rect,
+    /// The sidebar's rows: below the search field, above the results while searching.
     pub tree: Rect,
+    /// The search field and its button.
+    pub search: Rect,
+    /// The search results under the tree, while there is a query.
+    pub results: Option<Rect>,
     /// Where the panes go.
     pub center: Rect,
     pub inspector: Option<Rect>,
@@ -82,10 +89,17 @@ pub fn chrome(width: f64, height: f64, inspector: bool) -> Chrome {
         },
         tree: Rect {
             x: 0.0,
+            y: body_y + SEARCH_H.min(body_h),
+            width: tree_w,
+            height: (body_h - SEARCH_H).max(0.0),
+        },
+        search: Rect {
+            x: 0.0,
             y: body_y,
             width: tree_w,
-            height: body_h,
+            height: SEARCH_H.min(body_h),
         },
+        results: None,
         center: Rect {
             x: center_x,
             y: body_y,

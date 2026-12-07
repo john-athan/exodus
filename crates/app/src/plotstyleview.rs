@@ -1026,13 +1026,20 @@ impl Viewer {
         let Some(ctl) = self.style_ctl_at(ins, pos) else {
             return false;
         };
+        self.style_do(ctl);
+        true
+    }
+
+    /// Carries out inspector control `ctl` on the selected plot: what a click on it does, and
+    /// what the plot's context menu items do.
+    pub(crate) fn style_do(&mut self, ctl: Ctl) {
         self.style.note = None;
         if let Some(why) = self.style_refusal(ctl) {
             self.style.note = Some(why);
-            return true;
+            return;
         }
         let Some(t) = self.style_targets() else {
-            return true;
+            return;
         };
         let primary = t.primary().style.clone();
         let used = self.style_used(t.graph);
@@ -1094,7 +1101,6 @@ impl Viewer {
             Ctl::Hide => self.style_hide(),
             Ctl::Match => self.style_match(),
         }
-        true
     }
 
     fn begin_style_edit(&mut self, field: NumField, text: &str) {

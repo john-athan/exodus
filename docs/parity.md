@@ -824,8 +824,8 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
 | Project Explorer tree | partial | need | browse, fold, open, drag into panes done; rename, delete, move, new folder missing |
-| Project Browser search and bulk rename (2025b) | missing | need | a filter field over the tree |
-| Find in project, Find in project files (2026, F3) | missing | need | search names, long names, comments, cell text; across open projects later |
+| Project Browser search and bulk rename (2025b) | partial | need | search is done (a field over the tree, see the next row); bulk rename is missing |
+| Find in project, Find in project files (2026, F3) | partial | need | done for one project: Cmd-F or the magnifier searches names, long names, cells, notes and graph texts; across files and matrix values later |
 | Window switcher with thumbnails (Ctrl-Tab, 2025b) | partial | have | Ctrl-Tab moves focus between panes; folders show windows side by side |
 | MDI child windows, cascade, tile, floating windows (2023b) | done | rethink | panes, tabs and splits per folder replace overlapping windows ([folders.md](folders.md)) |
 | Duplicate a window (Ctrl-drag, Window > Duplicate) | missing | need | |
@@ -834,7 +834,7 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | Object Manager (list, tree view of operations, 2027) | partial | rethink | the inspector lists layers; analyses belong next to their data in the inspector, not in a fourth panel |
 | Mini toolbars on every selection (2017+) | missing | rethink | the inspector follows the selection; a mini toolbar repeats it under the pointer |
 | Toolbars (Standard, Graph, 2D, 3D, Format, Style, Tools, Mask, Arrange, Object Edit) | missing | rethink | no toolbars: the inspector, keys and the context menu |
-| Context menus on graphs, tree, tabs | partial | need | worksheet only (features.md Next 10) |
+| Context menus on graphs, tree, tabs | partial | need | tree, worksheet, sheet and pane tabs, graph page, plot, axis, text, legend, note; missing Rename, Duplicate, Delete (features.md Next 10) |
 | Search box over menus, toolbars and Apps (2025b) | partial | rethink | the system Help search finds menu items; a command palette (Cmd-K) over every action is the better form |
 | Customizable menus, toolbars and shortcut keys (2025b) | missing | skip | Mac conventions and a short shortcut list are enough |
 | Keyboard shortcut list | missing | need | small |

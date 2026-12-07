@@ -64,6 +64,27 @@ impl Viewer {
         first.and_then(|r| self.folder_of(r)).unwrap_or_default()
     }
 
+    /// The tree as a project opens: every folder collapsed except the ancestors of the folder
+    /// on show, so its row is visible. Only Origin's file could say otherwise; it does not
+    /// store which folders were open (`docs/format/opju.md`, "Folder header").
+    pub fn collapse_folders(&mut self) {
+        let shown = self.folder.clone();
+        self.collapsed = (0..self.rows.len())
+            .filter(|&i| i > 0 && self.rows[i].kind == Kind::Folder)
+            .filter(|&i| !is_ancestor(&self.rows[i].path, &shown))
+            .collect();
+    }
+
+    /// Opens the ancestors of the folder on show, whatever else is folded.
+    pub(crate) fn reveal_shown_folder(&mut self) {
+        let shown = self.folder.clone();
+        for i in 0..self.rows.len() {
+            if self.rows[i].kind == Kind::Folder && is_ancestor(&self.rows[i].path, &shown) {
+                self.collapsed.remove(&i);
+            }
+        }
+    }
+
     /// A folder's first arrangement, from where Origin left its windows, for the work area as
     /// it is now (a grid's columns follow its shape).
     pub fn arrange_folder(&self, f: &[usize]) -> Workspace {
@@ -137,6 +158,9 @@ impl Viewer {
         };
         let old = std::mem::replace(&mut self.folder, f.clone());
         self.shelved.insert(old, shelf);
+        // Switching from elsewhere (a warning, a window of another folder) must not leave the
+        // folder's row inside a fold.
+        self.reveal_shown_folder();
         match self.shelved.remove(&f) {
             Some(s) => {
                 self.ws = s.ws;
@@ -216,4 +240,9 @@ impl Viewer {
         v.sort_by_key(|(f, _)| self.folder_row(f).unwrap_or(usize::MAX));
         v
     }
+}
+
+/// Whether folder `a` (a path of folder indices) is a proper ancestor of folder `of`.
+fn is_ancestor(a: &[usize], of: &[usize]) -> bool {
+    a.len() < of.len() && of.starts_with(a)
 }

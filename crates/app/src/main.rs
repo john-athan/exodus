@@ -20,6 +20,8 @@ mod axisformat;
 mod bandzoom;
 #[cfg(target_os = "macos")]
 mod coldrop;
+#[cfg(target_os = "macos")]
+mod ctxmenu;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod customfit;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -97,6 +99,10 @@ mod save;
 mod saveview;
 #[cfg(target_os = "macos")]
 mod script;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod search;
+#[cfg(target_os = "macos")]
+mod searchview;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod selection;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

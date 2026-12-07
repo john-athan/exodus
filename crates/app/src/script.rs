@@ -24,6 +24,9 @@
 //! | `pinch D T` | a magnify gesture |
 //! | `key NAME [mods]` | a key: a letter, digit, return, tab, esc, up, down, left, right, delete, backspace, fdelete, home, end, pageup, pagedown, backslash, equal, minus |
 //! | `type TEXT`, `text TEXT` | key presses per character, or text committed by an input method |
+//! | `ctxmenu` | logs the open context menu: its items with shortcuts, `(off)` for those that cannot be chosen, `(on)` for checked ones, `>` for submenus |
+//! | `choose PATH` | chooses an item of the open context menu by title (`Plot As > Scatter` for a submenu's); fails when it is missing or off; a menu bar action it asks for (Copy, Paste, Export Graph) runs at once |
+//! | `clip TEXT` | the script's pasteboard, which a context menu's Paste reads and its Copy and Cut write (`\t`, `\n` escapes) |
 //! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot AddText (or "Add Text") (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
 //! | `noteinfo` | logs the focused note's wrapped lines (`note line: TEXT` each), the widest, and the pane's room |
@@ -44,6 +47,7 @@
 //! | `texts` | logs every text of the focused graph's scene (tick labels, titles, legend) |
 //! | `selsheet B K` | selects cell A1 of sheet K of the book at tree row B (as its sheet tab does) |
 //! | `sweep [raster [SCALE]]` | opens every window in turn and logs the slowest frame; `raster` also draws each into a bitmap at SCALE |
+//! | `folders` | logs every folder of the tree as `folder /A/B: open\|collapsed[, shown], visible\|hidden` |
 //! | `state`, `tree`, `cell R C`, `col BOOKROW SHEET COL [N]`, `menus` | writes what is in the window to the log |
 //! | `repeat N` ... `end` | the lines between, N times |
 //! | `paintbench N` | paints N frames and logs mean and max |
@@ -55,9 +59,9 @@
 //! | `expect TEXT` | fails the line unless TEXT is in what was logged since the last `expect` or in the window's state now (quotes ignored) |
 //! | `expectnot TEXT` | fails the line if TEXT is in the window's state now |
 //!
-//! Targets `T`: `X Y` in points, or one token: `tree:NAME` (first tree row whose text starts
+//! Targets `T`: `X Y` in points, or one token: `title` (the title strip, left of centre), `tree:NAME` (first tree row whose text starts
 //! with NAME), `treerow:K`, `cell:R,C`, `head:C`, `rownum:R` (focused grid), `frame:FX,FY`
-//! (fractions of the focused graph's first layer frame), `axis:x|y`, `treedot:K` (where tree row K's dot sits), `tab:P,I`, `pane:P,FX,FY`,
+//! (fractions of the focused graph's first layer frame), `axis:x|y`, `treetri:NAME` (the disclosure triangle of a folder row), `treedot:K` (where tree row K's dot sits), `tab:P,I`, `pane:P,FX,FY`,
 //! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
@@ -68,7 +72,9 @@
 
 use crate::view::Viewer;
 use exodus_model::{Cell, ColumnData, ColumnRef, Project, Window};
-use exodus_platform_mac::{Action, App, Event, Modifiers, MouseButton, Size, render_frame_png};
+use exodus_platform_mac::{
+    Action, App, Event, Modifiers, MouseButton, Request, Size, render_frame_png,
+};
 use exodus_scene::{Point, Rect};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -84,6 +90,8 @@ struct Run {
     clock_ms: f64,
     /// Where the log stood at the last `expect`.
     mark: usize,
+    /// The pasteboard's text: what the last Copy or Cut put there, or `clip` set.
+    clip: Option<String>,
 }
 
 fn mid(r: Rect) -> Point {
@@ -248,6 +256,7 @@ fn action_of(name: &str) -> Option<Action> {
         "CloseTab" => Action::CloseTab,
         "Plot" => Action::Plot,
         "AddText" | "Add Text" => Action::AddText,
+        "Find" => Action::Find,
         _ => return None,
     })
 }
@@ -315,10 +324,48 @@ impl Run {
         let t0 = Instant::now();
         let what = format!("{e:?}");
         self.v.handle(e);
+        self.perform_requests();
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         if ms > SLOW_MS {
             let short: String = what.chars().take(90).collect();
             self.note(&format!("  SLOW handle {ms:.1} ms: {short}"));
+        }
+    }
+
+    /// What the platform does with a context menu's `Request::Perform` and `CopyText`: the menu
+    /// bar action runs with the script's pasteboard, and what it copies goes back into it. Other
+    /// requests stay for the `requests` command.
+    fn perform_requests(&mut self) {
+        while let Some(at) = self
+            .v
+            .save
+            .requests
+            .iter()
+            .position(|r| matches!(r, Request::Perform(_) | Request::CopyText(_)))
+        {
+            match self.v.save.requests.remove(at) {
+                Request::Perform(a) => {
+                    let pasted = (a == Action::Paste).then(|| self.clip.clone()).flatten();
+                    let done = self.v.perform(a, pasted.as_deref());
+                    let mut what = format!("  perform {a:?}");
+                    if let Some(c) = &done.copied {
+                        what.push_str(&format!(" copied {} bytes", c.len()));
+                        self.clip = Some(c.clone());
+                    }
+                    if !done.copied_data.is_empty() {
+                        what.push_str(&format!(
+                            " copied {} pasteboard items",
+                            done.copied_data.len()
+                        ));
+                    }
+                    self.note(&what);
+                }
+                Request::CopyText(t) => {
+                    self.note(&format!("  perform CopyText {} bytes", t.len()));
+                    self.clip = Some(t);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -370,15 +417,30 @@ impl Run {
 
     fn named(&mut self, kind: &str, arg: &str) -> Option<Point> {
         match kind {
-            "tree" | "treerow" | "treedot" => {
+            // The window's own title strip, left of centre: the file name and the zoom pill
+            // sit elsewhere.
+            "search" => self.v.search_target(arg),
+            "title" => Some(Point {
+                x: self.v.chrome().title.width * 0.3,
+                y: self.v.chrome().title.height / 2.0,
+            }),
+            "tree" | "treerow" | "treedot" | "treetri" => {
                 let row = if kind == "treerow" || kind == "treedot" {
                     arg.parse().ok()?
                 } else {
                     let vis = self.v.visible_rows();
-                    *vis.iter()
-                        .find(|&&i| self.v.rows[i].text == arg)
-                        .or_else(|| vis.iter().find(|&&i| self.v.rows[i].text.starts_with(arg)))?
+                    let all: Vec<usize> = (0..self.v.rows.len()).collect();
+                    // A row inside a fold is found too (and unfolded below), as a person
+                    // would open the folder first.
+                    *[&vis, &all].iter().find_map(|set| {
+                        set.iter()
+                            .find(|&&i| self.v.rows[i].text == arg)
+                            .or_else(|| set.iter().find(|&&i| self.v.rows[i].text.starts_with(arg)))
+                    })?
                 };
+                if kind != "treetri" {
+                    self.unfold_to(row);
+                }
                 let vis = self.v.visible_rows();
                 let k = vis.iter().position(|&i| i == row)?;
                 let r = crate::layout::tree_row(self.v.chrome().tree, k, self.v.tree_scroll);
@@ -386,6 +448,15 @@ impl Run {
                     // Where the dot of a window open in another view sits.
                     return Some(Point {
                         x: r.x + r.width - 10.0,
+                        y: r.y + r.height / 2.0,
+                    });
+                }
+                if kind == "treetri" {
+                    // On a folder's disclosure triangle, which only folds it.
+                    let depth = self.v.rows[row].depth.saturating_sub(1);
+                    let g = crate::layout::tree_glyph(r, depth);
+                    return Some(Point {
+                        x: g.x + 8.0,
                         y: r.y + r.height / 2.0,
                     });
                 }
@@ -527,13 +598,23 @@ impl Run {
                 })
             }
             "menu" => {
+                // An item of the open menu, else of its open submenu.
                 let m = self.v.context_menu.clone()?;
-                let (_, boxes) = m.rects(self.v.size.width, self.v.size.height);
-                m.items
+                let (w, h) = (self.v.size.width, self.v.size.height);
+                let (_, boxes) = m.rects(w, h);
+                let main = m
+                    .items
                     .iter()
                     .zip(boxes)
-                    .find_map(|(i, b)| (i.as_ref()?.0 == arg).then_some(b?))
-                    .map(mid)
+                    .find_map(|(i, b)| (i.as_ref()?.title == arg).then_some(b?));
+                main.or_else(|| {
+                    let (items, _, boxes) = m.sub_rects(w, h)?;
+                    items
+                        .iter()
+                        .zip(boxes)
+                        .find_map(|(i, b)| (i.as_ref()?.title == arg).then_some(b?))
+                })
+                .map(mid)
             }
             "exp" => {
                 // The export sheet's chips: pdf svg png tiff, w85 w114 w174, custom, d300 d600 d1200.
@@ -922,6 +1003,59 @@ impl Run {
         Ok(())
     }
 
+    /// Unfolds the folders that hide tree row `row`.
+    fn unfold_to(&mut self, row: usize) {
+        let Some(r) = self.v.rows.get(row) else {
+            return;
+        };
+        // A window's path ends in its own index, a folder's in itself: either way the folders
+        // above it are the path without its last step.
+        let path = r.path[..r.path.len().saturating_sub(1)].to_vec();
+        let hiding: Vec<usize> = (0..self.v.rows.len())
+            .filter(|&i| {
+                self.v.rows[i].kind == crate::rows::Kind::Folder
+                    && self.v.rows[i].path.len() <= path.len()
+                    && path.starts_with(&self.v.rows[i].path)
+            })
+            .collect();
+        for i in hiding {
+            self.v.collapsed.remove(&i);
+        }
+    }
+
+    /// Logs each folder of the tree as `folder PATH: open|collapsed[, shown]`, with `visible`
+    /// when its row is in the tree now; the root is `/`.
+    fn folders(&mut self) {
+        let vis = self.v.visible_rows();
+        let mut out = String::new();
+        for (i, r) in self.v.rows.iter().enumerate() {
+            if r.kind != crate::rows::Kind::Folder {
+                continue;
+            }
+            let path = self.v.folder_names(&r.path).unwrap_or_default().join("/");
+            let _ = writeln!(
+                out,
+                "  folder /{path}: {}{}{}",
+                if self.v.collapsed.contains(&i) {
+                    "collapsed"
+                } else {
+                    "open"
+                },
+                if r.path == self.v.folder {
+                    ", shown"
+                } else {
+                    ""
+                },
+                if vis.contains(&i) || i == 0 {
+                    ", visible"
+                } else {
+                    ", hidden"
+                },
+            );
+        }
+        self.log.push_str(&out);
+    }
+
     fn state(&mut self) {
         let s = self.state_text();
         self.log.push_str(&s);
@@ -1023,13 +1157,7 @@ impl Run {
             let _ = writeln!(s, "  refusal: {}", r.text);
         }
         if let Some(m) = &self.v.context_menu {
-            let items: Vec<String> = m
-                .items
-                .iter()
-                .flatten()
-                .map(|(t, _, on)| format!("{t}{}", if *on { "" } else { " (off)" }))
-                .collect();
-            let _ = writeln!(s, "  context menu: {}", items.join(" | "));
+            let _ = writeln!(s, "  context menu: {}", m.describe());
         }
         if let Some(c) = &self.v.cell_edit {
             let _ = writeln!(s, "  cell_edit: {:?}", c.edit.text);
@@ -1227,6 +1355,55 @@ impl Run {
             "reduce" => {
                 let on = rest.first().is_some_and(|s| s == "on");
                 self.handle(Event::ReduceMotionChanged(on));
+            }
+            "ctxmenu" => match &self.v.context_menu {
+                Some(m) => {
+                    let d = m.describe();
+                    self.note(&format!("  ctxmenu: {d}"));
+                }
+                None => self.note("  ctxmenu: closed"),
+            },
+            "choose" => {
+                // `choose "Plot As > Scatter"`: clicks the items of the open menu along the path.
+                let path = rest.join(" ");
+                let Some(m) = self.v.context_menu.clone() else {
+                    return Err("choose: no context menu is open".into());
+                };
+                let Some(item) = m.find(&path) else {
+                    return Err(format!("choose: no item {path:?} in: {}", m.describe()));
+                };
+                if !item.enabled {
+                    return Err(format!("choose: {path:?} is off"));
+                }
+                let (w, h) = (self.v.size.width, self.v.size.height);
+                let parts: Vec<&str> = path.split(" > ").collect();
+                for (depth, part) in parts.iter().enumerate() {
+                    let Some(m) = self.v.context_menu.clone() else {
+                        break;
+                    };
+                    let at = if depth == 0 {
+                        let (_, boxes) = m.rects(w, h);
+                        m.items
+                            .iter()
+                            .zip(boxes)
+                            .find_map(|(i, b)| (i.as_ref()?.title == part.trim()).then_some(b?))
+                    } else {
+                        m.sub_rects(w, h).and_then(|(items, _, boxes)| {
+                            items
+                                .iter()
+                                .zip(boxes)
+                                .find_map(|(i, b)| (i.as_ref()?.title == part.trim()).then_some(b?))
+                        })
+                    };
+                    let Some(at) = at else {
+                        return Err(format!("choose: {part:?} is not on screen"));
+                    };
+                    self.mouse(mid(at), Modifiers::default(), 1, false);
+                }
+                self.note(&format!("  chose {path}"));
+            }
+            "clip" => {
+                self.clip = Some(unescape(&rest.join(" ")));
             }
             "wait" => {
                 let ms: f64 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -1483,6 +1660,12 @@ impl Run {
                 if let Some(n) = &self.v.style.note {
                     let _ = writeln!(self.log, "  style note: {n}");
                 }
+                let _ = writeln!(
+                    self.log,
+                    "  plot inspector: {:?} tab, inspector {}",
+                    self.v.style.tab,
+                    if self.v.inspector { "shown" } else { "hidden" }
+                );
             }
             "warnings" => {
                 // Each warning's subject, the tree row it opens, and its offset.
@@ -1661,7 +1844,11 @@ impl Run {
                 let a = action_of(name).ok_or_else(|| format!("unknown action {name}"))?;
                 let st = self.v.menu_state(a);
                 let t0 = Instant::now();
-                let done = self.v.perform(a, None);
+                let pasted = (a == Action::Paste).then(|| self.clip.clone()).flatten();
+                let done = self.v.perform(a, pasted.as_deref());
+                if let Some(c) = &done.copied {
+                    self.clip = Some(c.clone());
+                }
                 let ms = t0.elapsed().as_secs_f64() * 1e3;
                 let copied = done.copied.as_ref().map(|c| {
                     format!(
@@ -1825,6 +2012,11 @@ impl Run {
                 self.shot(&name)?;
             }
             "state" => self.state(),
+            "folders" => self.folders(),
+            "searchinfo" => {
+                let t = self.v.search_info();
+                self.log.push_str(&t);
+            }
             "fitcheck" => self.fitcheck()?,
             "expectnot" => {
                 let want = unescape(&rest.join(" "));
@@ -2310,7 +2502,9 @@ impl Run {
     /// Logs and drops what the window asked of the platform.
     fn requests(&mut self) {
         let r = std::mem::take(&mut self.v.save.requests);
-        if !r.is_empty() {
+        if r.is_empty() {
+            self.note("  requests: none");
+        } else {
             self.note(&format!("  requests: {r:?}"));
         }
     }
@@ -2588,6 +2782,7 @@ fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
         file: file.to_string(),
         clock_ms: 0.0,
         mark: 0,
+        clip: None,
     };
     run.v.input_clock = Some(0.0);
     run.note(&format!(

@@ -108,6 +108,7 @@ pub fn selector(action: Action) -> &'static str {
         Action::Save => "exodusSave:\0",
         Action::SaveAs => "exodusSaveAs:\0",
         Action::AddText => "exodusAddText:\0",
+        Action::Find => "exodusFind:\0",
     }
 }
 
@@ -197,6 +198,12 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     title: "Select All",
                     action: Action::SelectAll,
                     key: cmd("a"),
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Find in Project",
+                    action: Action::Find,
+                    key: cmd("f"),
                 },
                 Item::Separator,
                 Item::App {

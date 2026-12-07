@@ -325,12 +325,26 @@ impl Viewer {
         let Some(t) = self.ws.focused().current() else {
             return false;
         };
-        let Some(id) = self.graph_id(t) else {
-            return false;
-        };
         let want = pos.x > seg.x + seg.width / 2.0;
+        self.set_origin_compare(t, want);
+        true
+    }
+
+    /// Whether graph row `t` can be compared with Origin's picture: Exodus draws it and the file
+    /// holds a picture (the toggle of the inspector, and of the page's context menu).
+    pub fn can_compare_origin(&self, t: usize) -> bool {
+        self.graph_id(t)
+            .and_then(|id| self.origin.previews.get(&id))
+            .is_some_and(|p| p.png.is_some() && p.assessment.level != Fidelity::Unsupported)
+    }
+
+    /// Shows graph row `t` as Origin's picture (`want`) or as Exodus's drawing.
+    pub fn set_origin_compare(&mut self, t: usize, want: bool) {
+        let Some(id) = self.graph_id(t) else {
+            return;
+        };
         if want == self.origin.compare.contains(&id) {
-            return true;
+            return;
         }
         if want {
             self.origin.compare.insert(id);
@@ -338,7 +352,6 @@ impl Viewer {
             self.origin.compare.remove(&id);
         }
         self.relayout(&[t]);
-        true
     }
 }
 

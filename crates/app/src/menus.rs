@@ -39,6 +39,9 @@ impl Viewer {
     /// The field being typed into: a start value of a fit, an axis field, a worksheet cell or
     /// column field.
     pub fn field(&self) -> Option<&TextEdit> {
+        if self.search.focused {
+            return Some(&self.search.edit);
+        }
         if let Some(e) = &self.style.edit {
             return Some(&e.edit);
         }
@@ -57,6 +60,9 @@ impl Viewer {
     }
 
     pub fn field_mut(&mut self) -> Option<&mut TextEdit> {
+        if self.search.focused {
+            return Some(&mut self.search.edit);
+        }
         if let Some(e) = self.style.edit.as_mut() {
             return Some(&mut e.edit);
         }
@@ -80,7 +86,9 @@ impl Viewer {
     /// Where the caret of the open field is on screen (where a composition starts), for the
     /// input methods' candidate window. `None` when no field has the keyboard.
     pub fn caret_box(&mut self) -> Option<Rect> {
-        let (b, e) = if let Some(s) = self.style.edit.clone() {
+        let (b, e) = if self.search.focused {
+            (self.search_field_box(), self.search.edit.clone())
+        } else if let Some(s) = self.style.edit.clone() {
             (self.style_field_box()?, s.edit)
         } else if let Some(p) = self.param_edit.clone() {
             (self.param_field()?, p.edit)
@@ -205,6 +213,7 @@ impl Viewer {
             }
             Action::Plot => on(self.can_plot()),
             Action::AddText => on(self.graph_in_focus() && self.is_idle_for_keys()),
+            Action::Find => on(true),
             Action::Save | Action::SaveAs => on(self.save.doc.is_some()),
         }
     }
@@ -215,7 +224,12 @@ impl Viewer {
     pub fn close_focused_tab(&mut self) {
         let f = self.ws.focus;
         let a = self.ws.focused().active;
-        self.ws.close_tab(f, a);
+        self.close_tab_at(f, a);
+    }
+
+    /// Closes tab `idx` of `pane` the way Close Tab does.
+    pub(crate) fn close_tab_at(&mut self, pane: crate::split::PaneId, idx: usize) {
+        self.ws.close_tab(pane, idx);
         if let Some(b) = self.cell_edit.as_ref().map(|e| e.book_row)
             && !self
                 .pane_views()
@@ -363,6 +377,7 @@ impl Viewer {
             }
             Action::Plot => self.begin_plot(),
             Action::AddText => self.begin_add_text(),
+            Action::Find => self.search_open(),
             Action::Save => self.save_document(false),
             Action::SaveAs => self.save_as(false),
         }

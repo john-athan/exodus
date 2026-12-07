@@ -5,7 +5,12 @@ shows that folder's panes and tabs; the other folders' windows leave the work ar
 the tree. Switching back brings a folder back exactly as it was left: split tree, tabs, focus,
 zoom and scrolling per pane. Linked X axes belong to the graphs and hold in every folder. The
 `PROJECT` heading stands for the root folder, which is a folder like any other. A folder row's
-disclosure triangle only folds it; the rest of the row switches to it. The folder on show has
+disclosure triangle only folds it; the rest of the row switches to it. **Folded on open.** A
+project opens with every folder collapsed, except the ancestors of the folder on show, so its
+row is visible; the shown folder itself stays collapsed. Origin's files do not store which
+folders were open ([format/opju.md](format/opju.md) "Folder header"), and the layout file
+does not either, so nothing restores a fold. Showing a folder from elsewhere (a warning, a
+window of another folder) opens its ancestors. The folder on show has
 an accent tint and bar in the tree, and its name in the title strip.
 
 A window belongs to exactly one folder, as in Origin. Data are shared: a graph in one folder may

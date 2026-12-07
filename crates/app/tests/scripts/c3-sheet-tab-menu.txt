@@ -1,0 +1,14 @@
+# file: corpus:11043571__Figure_3.opju
+# C3: right-click on a sheet tab shows that sheet (as a click does) and offers Select All Cells
+# and Copy Sheet, which use the menu bar's Select All and Copy. Renaming, inserting, duplicating
+# and deleting sheets are not built and so not offered (docs/features.md).
+size 1400 900
+open "corpus:11043571__Figure_3.opju"
+click treerow:2
+rclick sheettab:1
+ctxmenu
+expect "ctxmenu: Select All Cells [⌘A] | Copy Sheet"
+expect "grid: sheet Figure 3(c) (2 of 3) with tabs"
+shot c3-sheet-tab-menu
+choose "Copy Sheet"
+expect "perform Copy copied"

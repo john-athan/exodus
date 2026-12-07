@@ -18,7 +18,7 @@ use crate::stats::{self, Stats};
 use crate::table;
 use crate::textedit::{self, Outcome, TextEdit};
 use crate::view::{Drag, GridKey, Hover, Viewer};
-use exodus_model::{Designation, Window, Worksheet};
+use exodus_model::{Designation, PlotKind, Window, Worksheet};
 use exodus_platform_mac::Modifiers;
 use exodus_scene::{HAlign, Point, Rect};
 use std::collections::BTreeSet;
@@ -83,75 +83,7 @@ impl CellEdit {
     }
 }
 
-/// An item of the grid's context menu.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MenuCmd {
-    Designate(Designation),
-    InsertColumnsLeft,
-    InsertColumnsRight,
-    DeleteColumns,
-    InsertRowsAbove,
-    InsertRowsBelow,
-    DeleteRows,
-    Clear,
-    /// Opens the formula form of the column inspector.
-    SetColumnValues,
-    /// Opens the plot strip over the selected columns (`plotstrip.rs`).
-    Plot,
-}
-
-/// The grid's context menu, drawn by the app: items (title, command, enabled), `None` for a
-/// separator.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ContextMenu {
-    pub at: Point,
-    pub items: Vec<Option<(String, MenuCmd, bool)>>,
-}
-
-const MENU_W: f64 = 236.0;
-const MENU_ITEM: f64 = 22.0;
-const MENU_SEP: f64 = 9.0;
-
-impl ContextMenu {
-    /// The menu's frame and each item's box (`None` for separators), kept inside the window.
-    pub fn rects(&self, win_w: f64, win_h: f64) -> (Rect, Vec<Option<Rect>>) {
-        let h: f64 = self
-            .items
-            .iter()
-            .map(|i| if i.is_some() { MENU_ITEM } else { MENU_SEP })
-            .sum::<f64>()
-            + 10.0;
-        let x = self.at.x.min(win_w - MENU_W - 4.0).max(4.0);
-        let y = if self.at.y + h > win_h - 4.0 {
-            (self.at.y - h).max(4.0)
-        } else {
-            self.at.y
-        };
-        let frame = Rect {
-            x,
-            y,
-            width: MENU_W,
-            height: h,
-        };
-        let mut cy = y + 5.0;
-        let boxes = self
-            .items
-            .iter()
-            .map(|i| {
-                let hh = if i.is_some() { MENU_ITEM } else { MENU_SEP };
-                let b = Rect {
-                    x: x + 5.0,
-                    y: cy,
-                    width: MENU_W - 10.0,
-                    height: hh,
-                };
-                cy += hh;
-                i.as_ref().map(|_| b)
-            })
-            .collect();
-        (frame, boxes)
-    }
-}
+pub use crate::ctxmenu::{ContextMenu, Items, MenuCmd, MenuItem};
 
 fn designation_name(d: Designation) -> &'static str {
     match d {
@@ -376,7 +308,7 @@ impl Viewer {
     }
 
     /// Scrolls the grid so the selection's cursor is on screen.
-    fn reveal_cursor(&mut self) {
+    pub(crate) fn reveal_cursor(&mut self) {
         let Some((b, s, sel)) = self.cells_sel() else {
             return;
         };
@@ -566,9 +498,9 @@ impl Viewer {
         }
     }
 
-    /// Ctrl-click or a right click: the context menu for what is under `pos`, which is selected
-    /// first unless the selection already holds it.
-    pub fn open_context_menu(&mut self, pos: Point) -> bool {
+    /// The context menu of the worksheet for what is under `pos`: a column header, a row number
+    /// or a cell. What is under `pos` is selected first unless the selection already holds it.
+    pub fn open_grid_menu(&mut self, pos: Point) -> bool {
         let views = self.pane_views();
         let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, pos)) else {
             return false;
@@ -590,7 +522,8 @@ impl Viewer {
             .filter(|(b, s, _)| *b == key.book && *s == sheet)
             .map(|c| c.2);
         let ext = self.extent(key.book, sheet);
-        let items = if layout::contains(g.head, pos) {
+        let mut it = Items::default();
+        if layout::contains(g.head, pos) {
             let Some(c) = g.col_at(pos, sx) else {
                 return false;
             };
@@ -600,37 +533,50 @@ impl Viewer {
             if !inside {
                 self.select_cells(key.book, sheet, GridSel::columns(c, c));
             }
-            let mut items: Vec<Option<(String, MenuCmd, bool)>> =
-                vec![Some(("Plot...".into(), MenuCmd::Plot, true)), None];
-            items.extend(DESIGNATIONS.iter().map(|(d, _)| {
-                Some((
-                    format!("Set as {}", designation_name(*d)),
-                    MenuCmd::Designate(*d),
-                    true,
-                ))
-            }));
-            items.push(None);
-            items.push(Some((
-                "Insert Column Left".into(),
+            self.clipboard_items(&mut it);
+            it.sep();
+            it.add(MenuItem::new("Plot...", MenuCmd::Plot).key("\u{2318}P"));
+            let kinds = [
+                ("Line", PlotKind::Line),
+                ("Scatter", PlotKind::Scatter),
+                ("Line + Symbol", PlotKind::LineSymbol),
+                ("Column", PlotKind::Column),
+            ];
+            it.add(MenuItem::submenu(
+                "Plot As",
+                kinds
+                    .iter()
+                    .map(|(t, k)| Some(MenuItem::new(*t, MenuCmd::PlotAs(*k))))
+                    .collect(),
+            ));
+            it.sep();
+            it.add(MenuItem::submenu(
+                "Set As",
+                DESIGNATIONS
+                    .iter()
+                    .map(|(d, _)| Some(MenuItem::new(designation_name(*d), MenuCmd::Designate(*d))))
+                    .collect(),
+            ));
+            it.sep();
+            it.add(MenuItem::new(
+                "Insert Column Left",
                 MenuCmd::InsertColumnsLeft,
-                true,
-            )));
-            items.push(Some((
-                "Insert Column Right".into(),
+            ));
+            it.add(MenuItem::new(
+                "Insert Column Right",
                 MenuCmd::InsertColumnsRight,
-                true,
-            )));
-            items.push(Some(("Delete Column".into(), MenuCmd::DeleteColumns, true)));
-            items.push(None);
-            items.push(Some(("Clear Column".into(), MenuCmd::Clear, true)));
+            ));
+            it.add(MenuItem::new("Delete Column", MenuCmd::DeleteColumns));
+            it.sep();
+            it.add(MenuItem::new("Clear Column", MenuCmd::Clear));
             // One column at a time, as its fields in the inspector.
             let one = self.target().is_some_and(|t| t.block.width() == 1);
-            items.push(Some((
-                "Set Column Values...".into(),
-                MenuCmd::SetColumnValues,
-                one,
-            )));
-            items
+            it.add(MenuItem::new("Set Column Values...", MenuCmd::SetColumnValues).when(one));
+            it.sep();
+            it.add(MenuItem::new(
+                "Statistics and Properties",
+                MenuCmd::ShowInspector,
+            ));
         } else if let Some(row) = g.row_at(pos, sy) {
             if g.in_numbers(pos) {
                 if row >= ext.rows {
@@ -643,13 +589,13 @@ impl Viewer {
                 ) {
                     self.click_row(key.book, sheet, row, Modifiers::default());
                 }
-                vec![
-                    Some(("Insert Row Above".into(), MenuCmd::InsertRowsAbove, true)),
-                    Some(("Insert Row Below".into(), MenuCmd::InsertRowsBelow, true)),
-                    Some(("Delete Row".into(), MenuCmd::DeleteRows, true)),
-                    None,
-                    Some(("Clear Row".into(), MenuCmd::Clear, true)),
-                ]
+                self.clipboard_items(&mut it);
+                it.sep();
+                it.add(MenuItem::new("Insert Row Above", MenuCmd::InsertRowsAbove));
+                it.add(MenuItem::new("Insert Row Below", MenuCmd::InsertRowsBelow));
+                it.add(MenuItem::new("Delete Row", MenuCmd::DeleteRows));
+                it.sep();
+                it.add(MenuItem::new("Clear Row", MenuCmd::Clear));
             } else {
                 let Some(col) = g.col_at(pos, sx) else {
                     return false;
@@ -660,35 +606,30 @@ impl Viewer {
                 if !inside {
                     self.select_cells(key.book, sheet, GridSel::cell(row, col));
                 }
-                vec![
-                    Some(("Plot...".into(), MenuCmd::Plot, true)),
-                    None,
-                    Some(("Clear".into(), MenuCmd::Clear, true)),
-                    None,
-                    Some(("Insert Row Above".into(), MenuCmd::InsertRowsAbove, true)),
-                    Some(("Delete Row".into(), MenuCmd::DeleteRows, true)),
-                    None,
-                    Some((
-                        "Insert Column Left".into(),
-                        MenuCmd::InsertColumnsLeft,
-                        true,
-                    )),
-                    Some(("Delete Column".into(), MenuCmd::DeleteColumns, true)),
-                ]
+                self.clipboard_items(&mut it);
+                it.add(MenuItem::new("Clear", MenuCmd::Clear));
+                it.sep();
+                it.add(MenuItem::new("Plot...", MenuCmd::Plot).key("\u{2318}P"));
+                it.sep();
+                it.add(MenuItem::new("Insert Row Above", MenuCmd::InsertRowsAbove));
+                it.add(MenuItem::new("Delete Row", MenuCmd::DeleteRows));
+                it.sep();
+                it.add(MenuItem::new(
+                    "Insert Column Left",
+                    MenuCmd::InsertColumnsLeft,
+                ));
+                it.add(MenuItem::new("Delete Column", MenuCmd::DeleteColumns));
             }
         } else {
             return false;
-        };
-        let items = self.plural_titles(items);
-        self.context_menu = Some(ContextMenu { at: pos, items });
+        }
+        let items = self.plural_titles(it.finish());
+        self.context_menu = Some(ContextMenu::new(pos, items));
         true
     }
 
     /// "Delete Column" becomes "Delete 3 Columns" when three are selected, and so on.
-    fn plural_titles(
-        &self,
-        items: Vec<Option<(String, MenuCmd, bool)>>,
-    ) -> Vec<Option<(String, MenuCmd, bool)>> {
+    fn plural_titles(&self, items: Vec<Option<MenuItem>>) -> Vec<Option<MenuItem>> {
         let (nr, nc) = match self.target() {
             Some(t) => (t.rows_count(), t.block.width()),
             None => (1, 1),
@@ -696,8 +637,8 @@ impl Viewer {
         items
             .into_iter()
             .map(|i| {
-                i.map(|(t, c, e)| {
-                    let t = match c {
+                i.map(|mut i| {
+                    let t = match i.cmd {
                         MenuCmd::DeleteRows if nr > 1 => format!("Delete {nr} Rows"),
                         MenuCmd::InsertRowsAbove if nr > 1 => format!("Insert {nr} Rows Above"),
                         MenuCmd::InsertRowsBelow if nr > 1 => format!("Insert {nr} Rows Below"),
@@ -706,37 +647,13 @@ impl Viewer {
                         MenuCmd::InsertColumnsRight if nc > 1 => {
                             format!("Insert {nc} Columns Right")
                         }
-                        _ => t,
+                        _ => i.title.clone(),
                     };
-                    (t, c, e)
+                    i.title = t;
+                    i
                 })
             })
             .collect()
-    }
-
-    /// A press while the context menu is open: an item runs, anywhere else closes it. The
-    /// press goes no further either way.
-    pub fn press_menu(&mut self, pos: Point) {
-        let Some(m) = self.context_menu.take() else {
-            return;
-        };
-        let (_, boxes) = m.rects(self.size.width, self.size.height);
-        let hit = m.items.iter().zip(boxes).find_map(|(i, b)| match (i, b) {
-            (Some((_, c, true)), Some(b)) if layout::contains(b, pos) => Some(*c),
-            _ => None,
-        });
-        if let Some(c) = hit {
-            self.do_menu(c);
-        }
-    }
-
-    /// The menu item under `pos`.
-    pub fn menu_hover(&self, pos: Point) -> Option<usize> {
-        let m = self.context_menu.as_ref()?;
-        let (_, boxes) = m.rects(self.size.width, self.size.height);
-        boxes
-            .iter()
-            .position(|b| b.is_some_and(|b| layout::contains(b, pos)))
     }
 
     pub(crate) fn book_name(&self, book_row: usize) -> String {
@@ -1954,7 +1871,7 @@ impl Viewer {
     }
 
     /// Carries out a context menu item.
-    pub fn do_menu(&mut self, c: MenuCmd) {
+    pub fn do_grid_menu(&mut self, c: MenuCmd) {
         let Some(t) = self.target() else {
             return;
         };
@@ -2067,6 +1984,7 @@ impl Viewer {
             }
             MenuCmd::SetColumnValues => self.open_set_values(),
             MenuCmd::Plot => self.begin_plot(),
+            _ => {}
         }
     }
 
@@ -2549,57 +2467,6 @@ impl Viewer {
         p.runs(b.x + 10.0, b.y + hgt / 2.0, vec![run], HAlign::Left);
     }
 
-    /// The context menu, over everything.
-    pub fn draw_context_menu(&self, p: &mut Painter<'_>) {
-        let Some(m) = &self.context_menu else {
-            return;
-        };
-        let th = p.th;
-        let (frame, boxes) = m.rects(self.size.width, self.size.height);
-        p.shadow(frame);
-        p.round(frame, 7.0, Some(th.field), Some(th.line));
-        let hovered = match self.hover {
-            Hover::Menu(i) => Some(i),
-            _ => None,
-        };
-        for (i, (item, b)) in m.items.iter().zip(boxes).enumerate() {
-            match (item, b) {
-                (Some((title, _, enabled)), Some(b)) => {
-                    let on = *enabled && hovered == Some(i);
-                    if on {
-                        p.round(b, 4.0, Some(th.accent), None);
-                    }
-                    let col = if on {
-                        th.on_accent
-                    } else if *enabled {
-                        th.text
-                    } else {
-                        th.muted
-                    };
-                    p.text(
-                        b.x + 10.0,
-                        b.y + b.height / 2.0,
-                        title,
-                        13.0,
-                        false,
-                        col,
-                        HAlign::Left,
-                    );
-                }
-                _ => {
-                    let sy = frame.y
-                        + 5.0
-                        + m.items[..i]
-                            .iter()
-                            .map(|x| if x.is_some() { MENU_ITEM } else { MENU_SEP })
-                            .sum::<f64>()
-                        + MENU_SEP / 2.0;
-                    p.hline(frame.x + 10.0, frame.x + frame.width - 10.0, sy, th.line);
-                }
-            }
-        }
-    }
-
     /// The open cell field and its note, drawn over grid `g` of `key`.
     pub fn draw_cell_edit(&mut self, p: &mut Painter<'_>, key: GridKey, sheet: usize, g: &Grid) {
         let Some(e) = self.cell_edit.clone() else {
@@ -2784,26 +2651,6 @@ mod tests {
     fn row_runs_are_found_from_the_last_up() {
         let rows: BTreeSet<usize> = [1, 2, 3, 7, 9, 10].into_iter().collect();
         assert_eq!(runs_desc(&rows), vec![9..11, 7..8, 1..4]);
-    }
-
-    #[test]
-    fn the_context_menu_stays_in_the_window() {
-        let m = ContextMenu {
-            at: Point {
-                x: 1400.0,
-                y: 880.0,
-            },
-            items: vec![
-                Some(("A".into(), MenuCmd::Clear, true)),
-                None,
-                Some(("B".into(), MenuCmd::DeleteRows, true)),
-            ],
-        };
-        let (f, boxes) = m.rects(1440.0, 900.0);
-        assert!(f.x + f.width <= 1440.0 && f.y + f.height <= 900.0);
-        assert_eq!(f.height, 2.0 * MENU_ITEM + MENU_SEP + 10.0);
-        assert!(boxes[1].is_none());
-        assert_eq!(boxes[2].unwrap().y, f.y + 5.0 + MENU_ITEM + MENU_SEP);
     }
 
     #[test]

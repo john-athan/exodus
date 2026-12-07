@@ -220,6 +220,7 @@ impl Viewer {
         }
         let before = self.motion_before(&event);
         let r = self.handle_event(event);
+        self.search_sync();
         self.motion_after(before);
         r
     }

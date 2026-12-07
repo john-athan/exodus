@@ -1,0 +1,36 @@
+# file: corpus:13959907__NF_GapRadDam_Data.opju
+# A project opens with every folder collapsed, except the ancestors of the folder on show (so
+# its row is visible). The file itself does not store which folders were open (docs/format/
+# opju.md, "Folder header"), and the layout file does not either. Clicking a folder's row
+# switches to it; only its triangle folds it.
+size 1440 900
+folders
+expect folder /Figure2: open, visible
+folders
+expect folder /Figure2/Ir_gaps_lebail_3s: collapsed, shown, visible
+folders
+expect folder /Figure3: collapsed, visible
+folders
+expect folder /Figure3/Rh_gaps_lebail_3s: collapsed, hidden
+folders
+expect folder /Figure7/relative_xps_quantification/Ir: collapsed, hidden
+# A click on a row (not the triangle) shows the folder and leaves it folded.
+click tree:Figure3
+folders
+expect folder /Figure3: collapsed, shown, visible
+folders
+expect folder /Figure3/Rh_gaps_lebail_3s: collapsed, hidden
+# The triangle unfolds, without switching.
+click treetri:Figure4
+folders
+expect folder /Figure4: open, visible
+folders
+expect folder /Figure4/IrCODCl: collapsed, visible
+folders
+expect folder /Figure3: collapsed, shown, visible
+# And folds again.
+click treetri:Figure4
+folders
+expect folder /Figure4: collapsed, visible
+folders
+expect folder /Figure4/IrCODCl: collapsed, hidden

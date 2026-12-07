@@ -4,7 +4,7 @@
 size 1400 900
 open "corpus:17948755__Material_characterization.opju"
 # The root folder is on screen: Figure3a lives in Folder1.
-click 100 62
+click 100 100
 expect pane 0 (focus) at 241,40 858x834: []
 key w
 warnings

@@ -1309,13 +1309,38 @@ fn menu_click(v: &mut Viewer, title: &str) -> bool {
     let Some(m) = v.context_menu.clone() else {
         return false;
     };
-    let (_, boxes) = m.rects(v.size.width, v.size.height);
-    let Some(b) = m
+    let (w, h) = (v.size.width, v.size.height);
+    let (_, boxes) = m.rects(w, h);
+    let mut found = m
         .items
         .iter()
         .zip(boxes)
-        .find_map(|(i, b)| (i.as_ref()?.0 == title).then_some(b?))
-    else {
+        .find_map(|(i, b)| (i.as_ref()?.title == title).then_some(b?));
+    if found.is_none() {
+        // An item of a submenu: open the first one that holds it, then click it.
+        for (k, i) in m.items.iter().enumerate() {
+            if i.as_ref()
+                .is_some_and(|i| i.sub.iter().flatten().any(|s| s.title == title))
+            {
+                let (_, boxes) = m.rects(w, h);
+                if let Some(Some(b)) = boxes.get(k) {
+                    click(v, mid(*b));
+                }
+                let Some(m2) = v.context_menu.clone() else {
+                    return false;
+                };
+                let Some((items, _, sub)) = m2.sub_rects(w, h) else {
+                    return false;
+                };
+                found = items
+                    .iter()
+                    .zip(sub)
+                    .find_map(|(i, b)| (i.as_ref()?.title == title).then_some(b?));
+                break;
+            }
+        }
+    }
+    let Some(b) = found else {
         eprintln!("no menu item {title:?}");
         return false;
     };
@@ -1626,7 +1651,7 @@ fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), St
             }
         }
         save(&mut v, dir, &format!("s14-header-menu-{tone}"))?;
-        menu_click(&mut v, "Set as Label");
+        menu_click(&mut v, "Label");
         save(&mut v, dir, &format!("s15-designated-{tone}"))?;
     }
     // Rows: two inserted above row 3 from the row numbers' menu.

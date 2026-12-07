@@ -1,0 +1,17 @@
+# file: synth:20x4
+# A press on the window's own title strip stands in for the title bar AppKit no longer sees
+# (full-size content view): a double click asks the platform for the System Settings action
+# (zoom, miniaturize or nothing, resolved in the platform layer), a single press for a window
+# drag. The zoom badge, a pane and the tree are not the title strip. The offscreen harness
+# cannot zoom a real window: it logs the requests.
+size 1440 900
+click title
+requests
+expect requests: [WindowDrag]
+dclick title
+requests
+expect requests: [WindowDrag, TitleDoubleClick]
+# Anything below the strip asks for nothing.
+dclick 120 300
+requests
+expect requests: none

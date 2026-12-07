@@ -1,0 +1,13 @@
+# file: corpus:16985475__2025_MCODCl2_RadDam_Data.opju
+# C8: right-click on a note: Copy Note Text puts the whole text on the pasteboard (the platform's
+# CopyText request). A note cannot be edited or selected in parts yet, so it has no Cut, Paste or
+# Select All (docs/features.md).
+size 1400 900
+open "corpus:16985475__2025_MCODCl2_RadDam_Data.opju"
+click tree:IrCODCl2_26MGy_CIF
+rclick pane:0,0.5,0.5
+ctxmenu
+expect "ctxmenu: Copy Note Text"
+choose "Copy Note Text"
+expect "perform CopyText"
+expect "Copied the text of"

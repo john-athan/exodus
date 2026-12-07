@@ -149,8 +149,9 @@ pub enum Hover {
     Fit(crate::fitview::FitHover, Rect),
     /// A statistic in the inspector, and the box it sits in: its tooltip has every digit.
     Stat(Rect, f64),
-    /// An item of the grid's context menu.
+    /// An item of the context menu, and of its open submenu.
     Menu(usize),
+    MenuSub(usize),
 }
 
 /// Which grid of a pane: its body (a workbook tab) or the sheet linked under a graph.
@@ -340,6 +341,8 @@ pub struct Viewer {
     pub date_chars: DateChars,
     /// Origin's own pictures of the graphs and where they are shown (`originview.rs`).
     pub origin: crate::originview::OriginState,
+    /// The project search: field, index, results (`searchview.rs`).
+    pub search: crate::searchview::SearchUi,
 }
 
 /// Per date column (book, sheet, column index): the data revision and the most characters a
@@ -526,11 +529,13 @@ impl Viewer {
             has_time: std::cell::RefCell::new(HashMap::new()),
             date_chars: std::cell::RefCell::new(HashMap::new()),
             origin: Default::default(),
+            search: Default::default(),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
         v.folder = v.opening_folder();
         v.ws = v.arrange_folder(&v.folder);
+        v.collapse_folders();
         v
     }
 
@@ -574,11 +579,15 @@ impl Viewer {
     }
 
     pub fn chrome(&self) -> Chrome {
-        layout::chrome(self.size.width, self.size.height, self.inspector)
+        let c = layout::chrome(self.size.width, self.size.height, self.inspector);
+        self.search_chrome(c)
     }
 
     pub fn visible_rows(&self) -> Vec<usize> {
-        rows::visible(&self.rows, &self.collapsed)
+        match self.search_keep() {
+            Some(keep) => rows::visible_where(&self.rows, keep),
+            None => rows::visible(&self.rows, &self.collapsed),
+        }
     }
 
     pub fn window(&self, row: usize) -> Option<&Window> {
@@ -925,7 +934,7 @@ impl Viewer {
     }
 
     /// What a press at `p` on a figure hits: page tolerance from a fixed screen reach.
-    fn figure_hit(
+    pub(crate) fn figure_hit(
         &self,
         pane: PaneId,
         row: usize,
@@ -960,7 +969,7 @@ impl Viewer {
         Some((v.id, edge, split::drop_rect(content, edge)))
     }
 
-    fn open_row(&mut self, row: usize, new_tab: bool) {
+    pub(crate) fn open_row(&mut self, row: usize, new_tab: bool) {
         if !self.rows.get(row).is_some_and(|r| r.is_window) {
             return;
         }
@@ -1008,6 +1017,21 @@ impl Viewer {
         };
         if off_screen {
             self.sel = Selection::None;
+        }
+    }
+
+    /// Cmd-\\ and Shift-Cmd-\\, and the tab's context menu: the focused pane's window again in a
+    /// new pane at `edge`, unless the halves would be too small.
+    pub(crate) fn split_focused(&mut self, edge: Edge) {
+        let center = self.chrome().center;
+        let f = self.ws.focus;
+        if let Some(t) = self.ws.focused().current() {
+            match self.ws.split_refusal(center, f, edge) {
+                Some(why) => self.sheet_warning = Some(why),
+                None => {
+                    self.ws.split(f, edge, t);
+                }
+            }
         }
     }
 
@@ -1076,8 +1100,32 @@ impl Viewer {
         v
     }
 
+    /// A press on our own title strip (the file name, outside the zoom pill) stands in for the
+    /// title bar AppKit would otherwise see: a double click asks the platform for what System
+    /// Settings says, any other press for a window drag.
+    fn press_title(&mut self, pos: Point, clicks: u32) -> bool {
+        if self.context_menu.is_some()
+            || !layout::contains(self.chrome().title, pos)
+            || self.zoom_pill.is_some_and(|z| layout::contains(z, pos))
+        {
+            return false;
+        }
+        self.save.requests.push(if clicks == 2 {
+            Request::TitleDoubleClick
+        } else {
+            Request::WindowDrag
+        });
+        true
+    }
+
     fn press(&mut self, pos: Point, mods: Modifiers, clicks: u32) {
+        if self.press_title(pos, clicks) {
+            return;
+        }
         if self.strip_press(pos) {
+            return;
+        }
+        if self.search_press(pos, clicks) {
             return;
         }
         let ch = self.chrome();
@@ -1465,7 +1513,10 @@ impl Viewer {
                 src: DragSrc::Tree { row },
                 cmd,
                 ..
-            } => self.open_row(row, cmd),
+            } => {
+                self.open_row(row, cmd);
+                self.search_opened(row);
+            }
             Drag::Moving { src, .. } => {
                 let Some((pane, edge, _)) = self.drop_target(src, pos) else {
                     return;
@@ -1527,8 +1578,9 @@ impl Viewer {
 
     fn hover_at(&mut self, pos: Point) -> Hover {
         let ch = self.chrome();
-        if let Some(i) = self.menu_hover(pos) {
-            return Hover::Menu(i);
+        if let Some(h) = self.menu_hover(pos) {
+            self.menu_follow(h);
+            return h;
         }
         if self.context_menu.is_some() {
             return Hover::None;
@@ -1619,6 +1671,9 @@ impl Viewer {
         let now = self.input_clock.unwrap_or_else(|| self.now());
         let latched = self.gesture.next(phase, mods, now);
         if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        if self.search_scroll(pos, dy) {
             return;
         }
         let target = match latched {
@@ -1762,7 +1817,11 @@ impl Viewer {
 
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
         self.sheet_warning = None;
-        if self.strip_key(text, key, mods)
+        if self.context_menu.is_some() && self.menu_key(key, mods) {
+            return Redraw::Yes;
+        }
+        if self.search_key(text, key, mods)
+            || self.strip_key(text, key, mods)
             || self.style_key(text, key, mods)
             || self.fmt_key(text, key, mods)
             || self.param_key(text, key, mods)
@@ -1792,20 +1851,11 @@ impl Viewer {
             KEY_Z if mods.cmd => self.undo(mods.shift),
             KEY_0 if !mods.alt && !mods.ctrl => self.fit_focused(),
             KEY_BACKSLASH if mods.cmd => {
-                let f = self.ws.focus;
-                if let Some(t) = self.ws.focused().current() {
-                    let edge = if mods.shift {
-                        Edge::Bottom
-                    } else {
-                        Edge::Right
-                    };
-                    match self.ws.split_refusal(center, f, edge) {
-                        Some(why) => self.sheet_warning = Some(why),
-                        None => {
-                            self.ws.split(f, edge, t);
-                        }
-                    }
-                }
+                self.split_focused(if mods.shift {
+                    Edge::Bottom
+                } else {
+                    Edge::Right
+                });
             }
             KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if mods.cmd && mods.alt => {
                 let edge = match key {
@@ -2050,6 +2100,7 @@ impl App for Viewer {
     fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed {
         let before = self.motion_before_action();
         let done = self.act(action, pasted);
+        self.search_sync();
         self.motion_after(before);
         self.persist_layout();
         done
@@ -2182,6 +2233,9 @@ impl Viewer {
             return self
                 .style_tooltip(ins, pos)
                 .or_else(|| self.fmt_tooltip(ins, pos));
+        }
+        if let Some(tip) = self.search_tooltip(pos) {
+            return Some(tip);
         }
         if layout::contains(chrome.tree, pos) {
             let vis = self.visible_rows();

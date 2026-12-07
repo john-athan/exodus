@@ -262,10 +262,12 @@ pub enum Action {
     SaveAs,
     /// Graph > Add Text: the next click on the page puts a text label there (the T key).
     AddText,
+    /// Edit > Find: the project search field at the top of the sidebar (Cmd-F).
+    Find,
 }
 
 impl Action {
-    pub const ALL: [Action; 17] = [
+    pub const ALL: [Action; 18] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -283,6 +285,7 @@ impl Action {
         Action::Save,
         Action::SaveAs,
         Action::AddText,
+        Action::Find,
     ];
 }
 
@@ -341,6 +344,45 @@ pub enum Request {
     },
     /// The window's document is now the file at this path (after Save As).
     Moved(PathBuf),
+    /// A double click on the application's own title strip: the platform does what the person
+    /// chose in System Settings ("Double-click a window's title bar to"), see
+    /// [`TitleDoubleClick`]. The full-size content view takes the click before AppKit's
+    /// title bar sees it, so the application asks for it.
+    TitleDoubleClick,
+    /// A press on the title strip that is not a double click: the window follows the pointer
+    /// until the button is up (`performWindowDragWithEvent:` with the press that asked).
+    WindowDrag,
+    /// Carry out a menu action as if its menu bar item had been chosen: the pasteboard is read
+    /// for Paste and written with what Copy, Cut and Copy Graph made. The application's own
+    /// context menus ask for Cut, Copy, Paste and Copy Graph this way, so they run the code of
+    /// the menu bar item and nothing else.
+    Perform(Action),
+    /// Put this text on the pasteboard.
+    CopyText(String),
+}
+
+/// What a double click on the title bar does, from the two global defaults
+/// `AppleActionOnDoubleClick` (text: "Maximize", "Minimize", "None", also "Fill" on newer
+/// systems) and, on older systems, `AppleMiniaturizeOnDoubleClick` (bool).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleDoubleClick {
+    Zoom,
+    Miniaturize,
+    Nothing,
+}
+
+impl TitleDoubleClick {
+    /// The text wins; the bool counts only when the text is absent; neither means zoom, as on
+    /// a fresh system. A text this code does not know zooms too.
+    pub fn from_defaults(action: Option<&str>, miniaturize: Option<bool>) -> TitleDoubleClick {
+        match action {
+            Some("Minimize") => TitleDoubleClick::Miniaturize,
+            Some("None") => TitleDoubleClick::Nothing,
+            Some(_) => TitleDoubleClick::Zoom,
+            None if miniaturize == Some(true) => TitleDoubleClick::Miniaturize,
+            None => TitleDoubleClick::Zoom,
+        }
+    }
 }
 
 pub trait App {
@@ -423,5 +465,27 @@ pub trait App {
     /// when it was cancelled. `open` names the files the other windows show.
     fn save_panel_done(&mut self, _path: Option<PathBuf>, _open: &[PathBuf]) -> Redraw {
         Redraw::No
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::TitleDoubleClick::{self, *};
+
+    #[test]
+    fn the_double_click_setting_maps_to_what_it_does() {
+        let f = TitleDoubleClick::from_defaults;
+        assert_eq!(f(Some("Maximize"), None), Zoom);
+        assert_eq!(f(Some("Fill"), None), Zoom);
+        assert_eq!(f(Some("Minimize"), None), Miniaturize);
+        assert_eq!(f(Some("None"), None), Nothing);
+        // Missing means the system default.
+        assert_eq!(f(None, None), Zoom);
+        // The old bool counts only without the text.
+        assert_eq!(f(None, Some(true)), Miniaturize);
+        assert_eq!(f(None, Some(false)), Zoom);
+        assert_eq!(f(Some("Maximize"), Some(true)), Zoom);
+        assert_eq!(f(Some("None"), Some(true)), Nothing);
+        assert_eq!(f(Some("Minimize"), Some(false)), Miniaturize);
     }
 }

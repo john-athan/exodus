@@ -1,0 +1,40 @@
+# file: corpus:10715905__Fig2b.opju
+# C6: right-click on a pane tab: Close Tab with its key, Close Other Tabs, Maximize Pane or Show
+# All Panes, Split Right and Below with their keys, Move to New Split. The items are the code of
+# Cmd-W, a double click on the tab and Cmd-Backslash. Right click selects the tab as a click does.
+size 2000 900
+open corpus:10715905__Fig2b.opju
+click treerow:3
+rclick tab:0,0
+ctxmenu
+expect "ctxmenu: Close Tab [⌘W] | Maximize Pane | Split Right"
+expect "Split Below [⇧⌘"
+shot c6-tab-menu
+# Split Right: the same window again in a third pane, as Cmd-Backslash does.
+choose "Split Right"
+state
+expect "pane 1 (focus)"
+rclick tab:2,0
+choose "Close Tab"
+state
+expectnot "pane 2 at"
+# Maximize Pane shows one view; the menu then offers to show all of them again.
+rclick tab:1,0
+choose "Maximize Pane"
+state
+expectnot "pane 1 at"
+rclick tab:0,0
+ctxmenu
+expect "Show All Panes"
+choose "Show All Panes"
+state
+expect "pane 1"
+# Two tabs in one pane: Close Other Tabs and Move to New Split appear.
+click treerow:4 cmd
+rclick tab:1,1
+ctxmenu
+expect "Close Other Tabs"
+expect "Move to New Split Right | Move to New Split Below"
+choose "Move to New Split Below"
+state
+expect "pane 2"

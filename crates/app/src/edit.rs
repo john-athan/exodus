@@ -204,6 +204,12 @@ impl History {
 }
 
 impl History {
+    /// Changes whenever a step is recorded, undone or redone (what the project search keys its
+    /// index on).
+    pub fn revision(&self) -> (usize, usize, u64) {
+        (self.undo.len(), self.redo.len(), self.next)
+    }
+
     /// Applies `cmd` and records it; anything undone before can no longer be redone.
     pub fn run(&mut self, store: &mut dyn AxisStore, cmd: Command) {
         apply(store, &cmd, true);

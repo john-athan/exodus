@@ -254,6 +254,18 @@ impl Viewer {
         self.strip_relayout();
     }
 
+    /// Plot from the selected columns as type `kind` in one go: the strip's steps (open, pick
+    /// the type, Create) without waiting for the person to press them. A refusal stays in the
+    /// status bar, or the strip stays open with the reason when the page cannot be drawn.
+    pub fn plot_as(&mut self, kind: PlotKind) {
+        self.begin_plot();
+        if self.newgraph.strip.is_none() {
+            return;
+        }
+        self.pick_kind(kind);
+        self.create_graph();
+    }
+
     /// Builds the strip's graph for its type and lays it out with the real data.
     fn strip_relayout(&mut self) {
         let Some(s) = self.newgraph.strip.as_ref() else {
@@ -913,7 +925,7 @@ impl Viewer {
                 HAlign::Left,
             );
         }
-        for (i, (chip, k)) in rs.chips.iter().zip(KINDS).enumerate() {
+        for (chip, k) in rs.chips.iter().zip(KINDS) {
             let on = k == s.kind;
             let (bg, fg) = if on {
                 (th.accent, th.on_accent)
@@ -923,7 +935,11 @@ impl Viewer {
             p.round(*chip, 6.0, Some(bg), if on { None } else { Some(th.line) });
             let g = r(chip.x + chip.width / 2.0 - 14.0, chip.y + 8.0, 28.0, 16.0);
             kind_glyph(p, k, g, fg);
-            let label = format!("{}  {}", i + 1, newgraph::kind_title(k));
+            let label = if k == PlotKind::Bar {
+                format!("11 {}", newgraph::kind_title(k))
+            } else {
+                newgraph::kind_title(k).to_string()
+            };
             let run = p.fit_run(sans(&label, 12.0, on, fg), chip.width - 8.0);
             p.runs(
                 chip.x + chip.width / 2.0,
@@ -1052,10 +1068,38 @@ fn kind_glyph(p: &mut Painter<'_>, k: PlotKind, g: Rect, c: Color) {
             }
         }
         PlotKind::Bar => {
-            for (i, w) in [0.6, 1.0, 0.75].iter().enumerate() {
-                let y = g.y + 1.0 + i as f64 * 5.2;
-                p.fill(r(g.x, y, g.width * w, 4.0), c);
-            }
+            // An e-cigarette lying down: mouthpiece left, body, the lit end right, and a puff.
+            let mid = g.y + g.height * 0.62;
+            p.round(r(g.x, mid - 1.5, 5.0, 3.0), 1.5, Some(c), None);
+            p.round(r(g.x + 5.0, mid - 2.5, 19.0, 5.0), 2.5, None, Some(c));
+            p.fill(r(g.x + 18.0, mid - 1.0, 4.0, 2.0), c);
+            p.circle(
+                Point {
+                    x: g.x + 26.0,
+                    y: mid,
+                },
+                1.3,
+                Some(c),
+                None,
+            );
+            p.circle(
+                Point {
+                    x: g.x + 2.5,
+                    y: g.y + 4.0,
+                },
+                1.6,
+                None,
+                Some(stroke(c, 0.8)),
+            );
+            p.circle(
+                Point {
+                    x: g.x + 6.5,
+                    y: g.y + 2.2,
+                },
+                2.0,
+                None,
+                Some(stroke(c, 0.8)),
+            );
         }
         PlotKind::Box => {
             for (i, (lo, q1, q3, hi)) in [(0.95, 0.7, 0.35, 0.1), (0.85, 0.55, 0.25, 0.0)]

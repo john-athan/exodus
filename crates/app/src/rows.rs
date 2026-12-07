@@ -144,6 +144,14 @@ pub fn visible(rows: &[Row], collapsed: &std::collections::BTreeSet<usize>) -> V
     out
 }
 
+/// The rows a search keeps (`keep[i]`), in order; the root folder is the project and is left
+/// out. A folder is always open: its kept contents show.
+pub fn visible_where(rows: &[Row], keep: &[bool]) -> Vec<usize> {
+    (1..rows.len())
+        .filter(|&i| keep.get(i).copied().unwrap_or(false))
+        .collect()
+}
+
 /// Number of graphs, workbooks (and matrix books), notes.
 pub fn counts(rows: &[Row]) -> (usize, usize, usize) {
     let n = |k: &[Kind]| rows.iter().filter(|r| k.contains(&r.kind)).count();

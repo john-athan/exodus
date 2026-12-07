@@ -34,7 +34,7 @@ The 15 missing or partial items worth most, in order.
 7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
 8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); open: tick label font, axis colour and width, prefix and suffix.
 9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: a graph's plots are fixed to what the file or the plot strip gave.
-10. **Context menu on the graph, the tree and tabs**: right-click does nothing outside the worksheet; no Delete, Rename, Duplicate, Copy Page, Export.
+10. ~~Context menu on the graph, the tree and tabs~~: done 2026-12-07 for the tree, worksheet, sheet tabs, pane tabs, graph page, plots, axes, texts, legend and notes (`c1` to `c8` scripts, [mac-app.md](mac-app.md) "Context menus"); open: Rename, Duplicate and Delete (items 11 and the rows below), Paste on a graph page.
 11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
 12. **Write fit results into the project (curve, report, parameters table)**: fits last for the session; a paper needs them saved with the data.
 13. ~~Scroll the grid of panes in a folder with many views~~: done 2026-12-06 (`g1-folder-grid-scrolls`).
@@ -57,6 +57,7 @@ The 15 missing or partial items worth most, in order.
 | File changed on disk behind the window: refuse to overwrite | done | [saving.md](saving.md) rule table |
 | Ask before closing with unsaved changes | done | [mac-app.md](mac-app.md) "Documents" |
 | Edited dot and "Edited" in the title | done | `App::edited`, [mac-app.md](mac-app.md) |
+| Double-click and drag on the title strip like a title bar | partial | does what System Settings says (zoom, minimize, none) and drags the window ([mac-app.md](mac-app.md) "Title strip"); the offscreen script proves the requests (`t1-title-double-click`), not a real window: check by hand |
 | Open Recent | done | the system's list ([mac-app.md](mac-app.md)) |
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
@@ -91,7 +92,9 @@ The 15 missing or partial items worth most, in order.
 | Export at a chosen size, DPI, transparent background | partial | journal widths 85, 114, 174 mm or custom, with pixel size and smallest text in pt; the page is always white, no transparent background; TIFF is uncompressed |
 | Copy Graph to the pasteboard | done | Edit > Copy Graph (Cmd-Shift-C): PDF and PNG |
 | Batch export of every graph | partial | `--svg` / `--png` export every graph of a project from the shell, no UI |
-| **Copy a graph as an image (Copy Page)** | missing | Copy acts on fields and worksheets only (`menus.rs`) |
+| **Copy a graph as an image (Copy Page)** | done | Copy Graph (menu bar, graph page menu, tree row menu) |
+| Paste onto a graph page (text, image) | missing | no paste target on a graph; the page menu has none |
+| Right-click menus of the graph: page, plot, axis, text, legend | done | `ctxmenu.rs`; scripts `c4-graph-menus`, `c5-text-legend-menus`, `c7-origin-toggle-menu`. Delete Plot is Hide Plot (the same step); no menu item for a note's Cut, Paste and Select All: notes are not editable or selectable |
 | Copy a graph as an object to paste into Word or PowerPoint | missing | |
 | Export a matrix as image or data | missing | |
 
@@ -111,7 +114,8 @@ The 15 missing or partial items worth most, in order.
 | Duplicate a window | missing | Origin Window > Duplicate |
 | Paste data onto a graph as a new plot | missing | |
 | Paste an image into a graph | missing | |
-| Find in project / Find in sheet | missing | no search anywhere |
+| Find in project | partial | Cmd-F or the magnifier: folder, window, sheet and column names, units, comments, cells as shown, notes, graph titles, legends, texts, plot names; live filtered tree, counts, results list; matrix values and report-link cells are not searched; the index stops at 64 MB of cell text ([mac-app.md](mac-app.md) "Search"; `s1-project-search`) |
+| Find in sheet, Replace | missing | |
 | Replace in sheet | missing | |
 | Go to row | missing | |
 
@@ -173,6 +177,7 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Tree of folders and windows, kind marks B / G / M / N | done | `rows.rs`, `draw.rs` |
+| Folders collapsed when a project opens (ancestors of the shown folder open) | done | `Viewer::collapse_folders`; neither Origin's files nor the layout file store what was open ([format/opju.md](format/opju.md) "Folder header"); script `t2-folders-collapsed-on-open` |
 | Window long name beside its short name | done | tree row label |
 | Windows of one name told apart (`Book1 #2`) | done | script `v1-names-alike` |
 | Fold folders | done | disclosure triangle |
@@ -189,7 +194,7 @@ The 15 missing or partial items worth most, in order.
 | Sort the tree (name, kind, date) | missing | |
 | Show hidden windows / hide a window | partial | hidden windows are listed in the tree only; no hide or show command |
 | Window properties (created, modified, size, comments) | missing | |
-| Right-click menu in the tree | missing | right-click does nothing there |
+| Right-click menu in the tree | done | Open, Open in New Tab, Open in Split Right / Below, Show in Folder, Export Graph, Copy Graph; folders: Open, Expand / Collapse All Below (`ctxmenu.rs`, script `c1-tree-menus`). Rename, Duplicate, Delete, New Workbook Here and New Graph Here are left out until the file writer can create and remove windows |
 | Keyboard navigation of the tree | partial | Up / Down step through windows (`view.rs` `step`); no Left / Right fold, no type-to-find |
 
 ## Worksheet (Worksheet and Column menus)
@@ -204,6 +209,11 @@ The 15 missing or partial items worth most, in order.
 | Report links (`cell://[Book]FitLinear1!Parameters.X.Value+Error`, `.row_label`, `C1.<stat>`) show the value from the report tree stored in the file; unresolved ones a short muted form | done | `crates/opj/src/report.rs`, `sheetview.rs` `report_link`; [worksheet.md](worksheet.md) "Report links"; scripts `a6-report-links`. Missing: back-referenced trees and peak-fit reports (24 083 of 174 177 corpus links stay muted), a hover tooltip on the cell (the inspector shows the link) |
 | Cell formulas and links: edit | missing | refused at edit time: the writer cannot change them |
 | Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
+| Right-click menus of the worksheet: cell, column header, row number | done | Cut, Copy, Paste (the menu bar's code), Clear, Plot, Plot As (Line, Scatter, Line + Symbol, Column in one go), Set As, Statistics and Properties; scripts `c2-worksheet-menus` |
+| Right-click menu of a sheet tab | partial | Select All Cells and Copy Sheet (`c3-sheet-tab-menu`); Rename, Insert, Duplicate and Delete Sheet missing: sheets cannot be added or removed in the model |
+| Sort a column or a range from its menu | missing | no sort command exists (Next 14) |
+| Mask and unmask cells from the menu | missing | masks are read, not set (script `m1-masked-points`) |
+| Fill a range with a series or a value from the menu | missing | only Set Column Values |
 | Set designation | done | context menu, inspector |
 | Long name, units, comments | done | inspector |
 | Column parameter rows (user-defined, sparklines) | missing | `B[D2]` rows are not in the model |

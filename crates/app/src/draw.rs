@@ -109,10 +109,11 @@ impl Viewer {
             p.unclip();
         }
         self.tree(&mut p, ch.tree);
+        self.paint_search(&mut p, &ch);
         p.vline(
-            ch.tree.x + ch.tree.width,
-            ch.tree.y,
-            ch.tree.y + ch.tree.height,
+            ch.search.x + ch.search.width,
+            ch.search.y,
+            ch.center.y + ch.center.height,
             th.line,
         );
         if let Some(ins) = self.drawn_inspector() {
@@ -438,6 +439,8 @@ impl Viewer {
                 p.round(rr, 6.0, Some(th.accent), None);
             } else if shown {
                 folder_mark(p, rr);
+            } else if self.menu_subject() == Some(i) {
+                p.round(rr, 6.0, Some(with_alpha(th.text, 0.12)), None);
             } else if hovered > 0.0 {
                 p.round(rr, 6.0, Some(with_alpha(th.text, 0.06 * hovered)), None);
             }
@@ -462,7 +465,7 @@ impl Viewer {
                     x: glyph.x + 9.0,
                     y: cy,
                 };
-                let tri = if self.collapsed.contains(&i) {
+                let tri = if self.collapsed.contains(&i) && !self.search_filtering() {
                     vec![
                         Point {
                             x: c.x - 2.0,
@@ -536,6 +539,7 @@ impl Viewer {
             } else {
                 8.0
             };
+            let reserve = reserve + self.search_badge(p, rr, i, active, reserve);
             let max_w = rr.x + rr.width - reserve - tx;
             // Name strong, long name muted after it, as in the mockup's "Book1  Decay".
             let (name, label) = match rows::window(&self.project, row) {
@@ -1135,7 +1139,12 @@ impl Viewer {
         // Text from 28 below the top, 19 a line, and a line's room below the last.
         let max = (28.0 + lines.len() as f64 * 19.0 - b.height).max(0.0);
         self.note_max.insert(pane, max);
+        // A line the search points at: scrolled to once, and marked.
+        let found = self.search_note_target(t, &lines);
         let s = self.report_scroll.entry(pane).or_insert(0.0);
+        if let Some((k, true)) = found {
+            *s = (28.0 + k as f64 * 19.0 - b.height / 3.0).max(0.0);
+        }
         *s = s.clamp(0.0, max);
         let s = *s;
         p.clip(b);
@@ -1146,6 +1155,14 @@ impl Viewer {
             }
             if y > b.y + b.height {
                 break;
+            }
+            if found.is_some_and(|(k, _)| k == i) {
+                p.round(
+                    r(b.x + 12.0, y - 10.0, b.width - 24.0, 20.0),
+                    5.0,
+                    Some(with_alpha(th.accent, 0.2)),
+                    None,
+                );
             }
             p.text(b.x + 24.0, y, line, 13.0, false, th.text, HAlign::Left);
         }

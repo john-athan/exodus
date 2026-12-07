@@ -1,0 +1,19 @@
+# file: corpus:10715905__Fig2b.opju
+# C7: the page's menu has the comparison toggle of the inspector: Show Origin's Preview and back
+# with Show Exodus's Drawing. While Origin's picture shows, Export Graph and Copy Graph are off
+# (as in the menu bar) and the page offers no text or rescale.
+size 1400 900
+open corpus:10715905__Fig2b.opju
+click tree:Graph1
+rclick frame:-0.1,-0.1
+expect "Copy Graph [⇧⌘C] | Show Origin's Preview"
+choose "Show Origin's Preview"
+origin
+expect "shown=true"
+rclick frame:-0.1,-0.1
+ctxmenu
+expect "ctxmenu: Fit Page [⌘0] | Export Graph... [⌘E] (off) | Copy Graph [⇧⌘C] (off) | Show Exodus's Drawing"
+shot c7-origin-menu
+choose "Show Exodus's Drawing"
+origin
+expect "shown=false"

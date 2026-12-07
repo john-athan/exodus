@@ -1,0 +1,59 @@
+# file: corpus:19114867__Urbach.opju
+# Project search (docs/mac-app.md, "Search"). Cmd-F and the magnifier open the field in the
+# sidebar; typing filters the tree and lists the matches (folder name, window long name, cell,
+# graph text); a click on a cell of a window in another folder switches the folder, selects the
+# cell and scrolls it into view; Esc closes. Folder1 is on screen at the start, Table10 sits in
+# the root.
+size 1440 900
+theme light
+# Cmd-F opens the field with the keyboard.
+key f cmd
+searchinfo
+expect search: open true focused true
+type FOLDER1
+searchinfo
+expect Folder1 | Folder name
+shot s1-search-folder-light
+# Esc clears and closes.
+key esc
+searchinfo
+expect search: open false
+# The magnifier button opens it too; a window's long name, with other case.
+click search:button
+type FITTING parameters
+searchinfo
+expect Window name and long name
+# Each word counts, diacritics and case do not.
+key a cmd
+type peak POSITION
+searchinfo
+expect Y axis title, layer 1
+shot s2-search-graph-text-light
+# A cell in a window of another folder: click its result.
+key a cmd
+type plot
+searchinfo
+expect Table10 | Cell A[3] of Sheet1
+tooltip search:hit:3
+expect Cell A[3] of Sheet1: Plot
+click search:hit:3
+searchinfo
+expect search folder: / (the project)
+searchinfo
+expect search cell: row 2 col 0 sheet Sheet1 visible
+expect pane 0 grid: sheet Sheet1
+shot s3-search-cell-other-folder-light
+# Up and Down move through the results, Return opens the highlighted one.
+key up
+key down
+key return
+searchinfo
+expect search cell: row 2 col 0 sheet Sheet1 visible
+# The tooltip of the button.
+tooltip search:button
+expect Search the project
+theme dark
+shot s4-search-cell-other-folder-dark
+key esc
+searchinfo
+expect search: open false

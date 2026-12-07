@@ -163,6 +163,25 @@ Public corpus: all 138 files open, with 454 folders, 1 759 workbooks, 3 420 shee
 other 138 note records are the Results Log, which is not a window). 337 windows are not in the
 project tree (`Table1` in `11181663__LocakThickness.opju`); they go to the root folder.
 
+## Folder header: which folder was current, not which were open
+
+The header of each project-tree folder (T32 in `.opju`, 32 bytes in `.opj` too) holds: byte 0
+a flag set (`0x04` on 245 of 1 471 folders, `0x30`, `0x34`, `0x38` on four more; meaning not
+decoded), byte 2 the flag **current folder**, bytes 16 to 31 two doubles (dates). Checked on
+all 535 `.opj` and `.opju` files of the corpus that have a tree (1 471 folders, read with
+`exodus_opj::read_records`):
+
+| Finding | Evidence |
+|---|---|
+| Byte 2 is `01` in exactly one folder of every file | 535 of 535 files, 535 folders; the root in 20 of them (`11234499__Figure_3_ALL_Parameters.opju.opju`), a leaf three deep in `13959907__NF_GapRadDam_Data.opju` (`/Figure3/Rh_gaps_lebail_3s`) while its parents are `00` |
+| It is not "expanded" | the ancestors of the current folder do not carry it, and it sits on leaf folders that have nothing to expand |
+| No other bit follows the ancestors of the current folder or the folders that have subfolders | byte 0 `0x04` on 4 of 447 folders that are ancestors, on 16 of 94 with subfolders |
+| The folder properties hold no tree state either | the records are `FolderLastUsed` (a window name), `__COMMENTS` and an `<OriginStorage/>` blob |
+
+So the files do not say which folders were open in Project Explorer. Exodus collapses every
+folder when a project opens, except the ancestors of the folder on screen (`folders.md`). The
+current-folder byte is not read yet; the project opens in the folder of its first graph.
+
 ## Window placement
 
 `exodus_opj::read_placements(bytes)` (`crates/opj/src/opju_placement.rs`) gives, for every

@@ -1,0 +1,59 @@
+# file: corpus:10715905__Fig2b.opju
+# C2: right-click in a worksheet. A cell: Cut, Copy, Paste (the menu bar's code, shown with its
+# keys), Clear, Plot, row and column commands. A column header: the same, Plot As (a new graph in
+# one go), Set As, Set Column Values, Statistics and Properties. A row number: Copy, Insert,
+# Delete. The pasteboard is the script's (`clip`).
+size 1400 900
+open corpus:10715905__Fig2b.opju
+click treerow:3
+rclick cell:2,1
+ctxmenu
+expect "Cut [⌘X] | Copy [⌘C] | Paste [⌘V]"
+expect "Clear | Plot... [⌘P] | Insert Row Above | Delete Row"
+shot c2-cell-menu
+# Copy then Paste through the menu: B3 goes to B5.
+choose Copy
+expect "perform Copy copied"
+rclick cell:4,1
+choose Paste
+cell 4 1
+expect "8.5687e-1"
+# Cut empties the cell and puts it on the pasteboard.
+rclick cell:2,1
+choose Cut
+cell 2 1
+expect "-1.23456789e-300"
+menu Undo
+cell 2 1
+expect "8.5687e-1"
+# A header: the whole column is selected, the items name what they do.
+rclick head:1
+ctxmenu
+expect "Plot As > (Line | Scatter | Line + Symbol | Column) | Set As > (X | Y | Z | X Error | Y Error | Label | Disregard)"
+expect "Statistics and Properties"
+shot c2-header-menu
+choose "Set As > Label"
+col 3 0 1
+expect "Label"
+menu Undo
+# Plot As makes a graph in one step (the plot strip's steps with no strip), undoable.
+rclick head:1
+choose "Plot As > Scatter"
+expect "flash: Graph2"
+expect "undo: Some(New Graph2)"
+menu Undo
+rclick head:1
+choose "Statistics and Properties"
+# Delete and insert columns keep their titles.
+rclick head:1
+choose "Insert Column Right"
+expect "Insert column"
+menu Undo
+# A row number.
+rclick rownum:2
+ctxmenu
+expect "Copy [⌘C]"
+expect "Insert Row Above | Insert Row Below | Delete Row | Clear Row"
+choose "Delete Row"
+expect "Delete row 3"
+menu Undo

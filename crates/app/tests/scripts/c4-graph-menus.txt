@@ -1,0 +1,59 @@
+# file: corpus:10715905__Fig2b.opju
+# C4: right-click in a graph. The empty page: Add Text Here, Rescale All Axes, Fit Page, Export
+# Graph..., Copy Graph. A plot (its line or a point): Style, Change Type, Hide Plot, Fit..., Select
+# All Points. An axis: Format..., Rescale to Data, Reverse, Add Break.... Each item is the code of
+# the inspector button, one undo step.
+size 1400 900
+open corpus:10715905__Fig2b.opju
+click tree:Graph1
+click pane:1,0.5,0.5
+rclick frame:-0.1,-0.1
+ctxmenu
+expect "ctxmenu: Add Text Here | Rescale All Axes | Fit Page [⌘0] | Export Graph... [⌘E] | Copy Graph [⇧⌘C]"
+shot c4-page-menu
+choose "Add Text Here"
+type Peak
+key return
+objects
+expect "Peak"
+menu Undo
+objects
+expectnot "Peak"
+# Rescale All Axes: an axis with a typed range is put back to the data.
+rclick frame:-0.1,-0.1
+choose "Rescale All Axes"
+expect "Rescale"
+menu Undo
+# A plot.
+rclick pt:0.5
+ctxmenu
+expect "ctxmenu: Style | Change Type > (Line | Scatter | Line + Symbol (on) | Column | Bar | Area | Step) | Hide Plot | Fit... | Select All Points"
+shot c4-plot-menu
+choose "Change Type > Scatter"
+plotstyle
+expect "P0 B Scatter"
+plotstyle
+expect "plot inspector: Style tab"
+menu Undo
+rclick pt:0.5
+choose "Select All Points"
+expect "Selected"
+rclick pt:0.5
+choose "Fit..."
+plotstyle
+expect "plot inspector: Fit tab, inspector shown"
+rclick pt:0.5
+choose "Hide Plot"
+hidden
+expect "hidden L0: 1 plots"
+menu Undo
+# An axis.
+rclick axis:y
+ctxmenu
+expect "ctxmenu: Format... | Rescale to Data | Reverse | Add Break..."
+shot c4-axis-menu
+choose Reverse
+axisinfo
+menu Undo
+rclick axis:y
+expect "Reverse"
