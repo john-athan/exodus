@@ -107,6 +107,7 @@ pub fn selector(action: Action) -> &'static str {
         Action::Plot => "ordinatePlot:\0",
         Action::Save => "ordinateSave:\0",
         Action::SaveAs => "ordinateSaveAs:\0",
+        Action::AddText => "ordinateAddText:\0",
     }
 }
 
@@ -239,6 +240,15 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                 title: "Plot Selected Columns...",
                 action: Action::Plot,
                 key: cmd("p"),
+            }],
+        },
+        Menu {
+            title: "Graph".into(),
+            role: Role::Plain,
+            items: vec![Item::App {
+                title: "Add Text",
+                action: Action::AddText,
+                key: None,
             }],
         },
         Menu {

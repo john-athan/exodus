@@ -14,8 +14,8 @@
 //! other.
 
 use ordinate_model::{
-    Axis, Cell, Column, ColumnData, ColumnRef, Connect, Designation, Folder, Graph, Plot, Project,
-    Rgba, Scale, Symbol, Window, WindowId, is_missing,
+    Axis, Cell, Column, ColumnData, ColumnRef, Connect, Designation, Folder, Graph, Plot, PlotKind,
+    Project, Rgba, Scale, Symbol, Window, WindowId, Worksheet, is_missing,
 };
 use ordinate_opj::{ErrorKind, GraphAxis, ProjectEdit};
 use std::collections::BTreeSet;
@@ -63,6 +63,19 @@ pub enum Step {
     },
     DeleteColumn {
         col: ColumnRef,
+    },
+    /// A workbook made in the window, in the folder `folder` (names from the root).
+    NewBook {
+        book: String,
+        label: String,
+        folder: Vec<String>,
+        sheets: Vec<Worksheet>,
+    },
+    /// A sheet added to a workbook the file holds.
+    NewSheet {
+        book: String,
+        book_id: WindowId,
+        sheet: Worksheet,
     },
     /// One field of an axis of a graph the file holds.
     Axis {
@@ -121,6 +134,15 @@ pub enum PlotChange {
     Size(f64),
     SymbolColor(Rgba),
     Hide,
+    /// The plot's type (the style that follows is compared against `restyle_for_kind`).
+    Kind(PlotKind),
+    /// How the line runs: none, straight, steps, splines.
+    Connect(Connect),
+    /// Open or solid symbols.
+    Hollow(bool),
+    /// A plot only the window has: shown again when the layer keeps a hidden one of the same
+    /// data, else added from its worksheet columns. The writer says which (`ProjectEdit`).
+    Add(Box<Plot>),
 }
 
 /// A change of one axis field, as the axis inspector makes them.
@@ -161,7 +183,9 @@ impl Step {
         let id = match self {
             Step::InsertRows { book_id, .. }
             | Step::DeleteRows { book_id, .. }
-            | Step::AddColumn { book_id, .. } => *book_id,
+            | Step::AddColumn { book_id, .. }
+            | Step::NewSheet { book_id, .. } => *book_id,
+            Step::NewBook { .. } => WindowId::NONE,
             Step::Values { col, .. }
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
@@ -180,6 +204,8 @@ impl Step {
             Step::InsertRows { book, sheet, .. }
             | Step::DeleteRows { book, sheet, .. }
             | Step::AddColumn { book, sheet, .. } => (book, sheet),
+            Step::NewBook { book, .. } => (book, ""),
+            Step::NewSheet { book, sheet, .. } => (book, &sheet.name),
             Step::Values { col, .. }
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
@@ -234,6 +260,15 @@ impl Step {
                 "new column".into(),
             ),
             Step::DeleteColumn { col: c } => (col(c), "column deleted".into()),
+            Step::NewBook { sheets, .. } => (
+                place.clone(),
+                format!(
+                    "new workbook with {} sheet{}",
+                    sheets.len(),
+                    if sheets.len() == 1 { "" } else { "s" }
+                ),
+            ),
+            Step::NewSheet { .. } => (place.clone(), "new sheet".into()),
             Step::Axis {
                 graph,
                 layer,
@@ -290,6 +325,10 @@ impl Step {
                     PlotChange::Size(_) => "symbol size",
                     PlotChange::SymbolColor(_) => "symbol colour",
                     PlotChange::Hide => "plot hidden",
+                    PlotChange::Kind(_) => "plot type",
+                    PlotChange::Connect(_) => "line connection",
+                    PlotChange::Hollow(_) => "hollow symbols",
+                    PlotChange::Add(_) => "plot added",
                 };
                 (format!("Plot {name} of {graph}{layer}"), what.into())
             }
@@ -479,15 +518,52 @@ fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Ax
         .collect()
 }
 
-/// The style steps of one layer: per plot the fields the plot style editor changes, then the
-/// plots left out, from the highest place down (so each place is the one the file has when its
-/// step runs). Plots are matched by name in order, as the writer finds them; plots only the
-/// window has (the curves of fits) are not compared. Fields no step carries and that differ are
-/// returned as the reason the file cannot take them.
-fn plot_steps(graph: &Graph, layer: usize, old: &[Plot], new: &[Plot]) -> (Vec<Step>, Vec<String>) {
-    use crate::plotstyle::file_code;
-    let (mut steps, mut hides, mut bad) = (Vec::new(), Vec::new(), Vec::new());
-    let mut j = 0;
+/// The style steps of one layer: per plot the type when it changed, then the fields the plot
+/// style editor changes (compared with the style the type change gives, `restyle_for_kind`, so
+/// no field is written twice), then the plots left out, from the highest place down (so each
+/// place is the one the file has when its step runs), then the plots only the window has. Plots
+/// are matched by name in order, as the writer finds them; a plot only the window has is shown
+/// or added when `known` says its data is in the file (the curves of fits are not, and are not
+/// compared). Fields no step carries and that differ are returned as the reason the file cannot
+/// take them.
+fn plot_steps(
+    graph: &Graph,
+    layer: usize,
+    old: &[Plot],
+    new: &[Plot],
+    known: &dyn Fn(&Plot) -> bool,
+) -> (Vec<Step>, Vec<String>) {
+    use ordinate_model::plotkind::restyle_for_kind;
+    let (mut steps, mut hides, mut adds, mut bad) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut matched = vec![false; new.len()];
+    // Which plot of the window each plot of the file is: a plot that is unchanged first (two
+    // plots of one dataset differ only in their style), then by name and data, then by name,
+    // each in order.
+    let mut assign: Vec<Option<usize>> = vec![None; old.len()];
+    for (tier, same) in [
+        (
+            0,
+            &(|o: &Plot, n: &Plot| o == n) as &dyn Fn(&Plot, &Plot) -> bool,
+        ),
+        (1, &|o: &Plot, n: &Plot| {
+            o.name == n.name && o.y == n.y && o.x == n.x
+        }),
+        (2, &|o: &Plot, n: &Plot| o.name == n.name),
+    ] {
+        let _ = tier;
+        let mut from = 0;
+        for (pi, op) in old.iter().enumerate() {
+            if assign[pi].is_some() {
+                continue;
+            }
+            if let Some(k) = (from..new.len()).find(|&k| !matched[k] && same(op, &new[k])) {
+                assign[pi] = Some(k);
+                matched[k] = true;
+                from = k + 1;
+            }
+        }
+    }
     for (pi, op) in old.iter().enumerate() {
         let step = |change| Step::Plot {
             graph: graph.name.clone(),
@@ -497,13 +573,20 @@ fn plot_steps(graph: &Graph, layer: usize, old: &[Plot], new: &[Plot]) -> (Vec<S
             name: op.name.clone(),
             change,
         };
-        let Some(np) = new.get(j).filter(|n| n.name == op.name) else {
+        let Some(k) = assign[pi] else {
             hides.push(step(PlotChange::Hide));
             continue;
         };
-        j += 1;
-        let (a, b) = (&op.style, &np.style);
+        let np = &new[k];
+        if np.kind != op.kind {
+            steps.push(step(PlotChange::Kind(np.kind)));
+        }
+        let a = &restyle_for_kind(&op.style, op.kind, np.kind);
+        let b = &np.style;
         let far = |x: f64, y: f64| (x - y).abs() > 0.004;
+        if a.connect != b.connect {
+            steps.push(step(PlotChange::Connect(b.connect)));
+        }
         if a.color != b.color {
             steps.push(step(PlotChange::Color(b.color)));
         }
@@ -515,13 +598,10 @@ fn plot_steps(graph: &Graph, layer: usize, old: &[Plot], new: &[Plot]) -> (Vec<S
         if far(a.line_width, b.line_width) {
             steps.push(step(PlotChange::Width(b.line_width)));
         }
-        if file_code(a) != file_code(b) {
-            match file_code(b) {
+        if crate::plotstyle::dash_code(a) != crate::plotstyle::dash_code(b) {
+            match crate::plotstyle::dash_code(b) {
                 Some(c) => steps.push(step(PlotChange::Line(c))),
-                None if a.connect == b.connect => {
-                    bad.push(format!("the line style of plot {}", op.name))
-                }
-                None => {}
+                None => bad.push(format!("the line style of plot {}", op.name)),
             }
         }
         if a.symbol != b.symbol {
@@ -531,16 +611,44 @@ fn plot_steps(graph: &Graph, layer: usize, old: &[Plot], new: &[Plot]) -> (Vec<S
             steps.push(step(PlotChange::Size(b.symbol_size)));
         }
         if a.symbol_hollow != b.symbol_hollow {
-            bad.push(format!("hollow symbols of plot {}", op.name));
+            steps.push(step(PlotChange::Hollow(b.symbol_hollow)));
         }
-        if a.connect != b.connect && (a.connect == Connect::NoLine || b.connect == Connect::NoLine)
-        {
-            bad.push(format!("the line of plot {} switched off or on", op.name));
+    }
+    for (k, np) in new.iter().enumerate() {
+        if !matched[k] && known(np) {
+            adds.push(Step::Plot {
+                graph: graph.name.clone(),
+                graph_id: graph.id,
+                layer,
+                plot: k,
+                name: np.name.clone(),
+                change: PlotChange::Add(Box::new(np.clone())),
+            });
         }
     }
     hides.reverse();
     steps.extend(hides);
+    steps.extend(adds);
     (steps, bad)
+}
+
+/// Whether the worksheet column a plot draws is in `project`: a plot of a fit's curve is not.
+fn plot_data_in(project: &Project, p: &Plot) -> bool {
+    let mut all = Vec::new();
+    books(&project.root, &mut all);
+    let has = |r: &ColumnRef| {
+        all.iter().any(|b| {
+            (if r.book_id.is_none() {
+                b.name == r.book
+            } else {
+                b.id == r.book_id
+            }) && b.sheets.iter().any(|s| {
+                (r.sheet.is_empty() || s.name == r.sheet)
+                    && s.columns.iter().any(|c| c.name == r.column)
+            })
+        })
+    };
+    p.function.is_none() && has(&p.y) && p.x.as_ref().is_none_or(has)
 }
 
 /// The axis steps and plot style steps of every graph the file holds, from the file (`base`) to
@@ -557,9 +665,30 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
         for (li, (ol, nl)) in og.layers.iter().zip(&ng.layers).enumerate() {
             out.extend(axis_steps(og, li, GraphAxis::X, &ol.x, &nl.x));
             out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
-            let (steps, bad) = plot_steps(og, li, &ol.plots, &nl.plots);
+            let (steps, bad) = plot_steps(og, li, &ol.plots, &nl.plots, &|p| plot_data_in(base, p));
+            // Hiding a plot renumbers the legend and texts that name plots; the writer does that
+            // with the hide, so what the hide changes in them is no text edit of its own.
+            let mut hidden: Vec<usize> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    Step::Plot {
+                        plot,
+                        change: PlotChange::Hide,
+                        ..
+                    } => Some(*plot),
+                    _ => None,
+                })
+                .collect();
+            hidden.sort_unstable_by(|a, b| b.cmp(a));
             out.extend(steps);
-            out.extend(crate::objects::text_steps(og, li, ol, nl));
+            let mut after_hides = ol.clone();
+            if !hidden.is_empty() {
+                let objs = hidden
+                    .iter()
+                    .fold(crate::objects::Objects::of(ol), |o, &pi| o.without_plot(pi));
+                objs.put(&mut after_hides);
+            }
+            out.extend(crate::objects::text_steps(og, li, &after_hides, nl));
             unwritable.extend(bad.into_iter().map(|what| {
                 (
                     (og.id, og.name.clone(), String::new()),
@@ -745,10 +874,89 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
                 .extend(bad.into_iter().map(|r| (key.clone(), r)));
         }
     }
+    new_book_steps(base, now, &mut out);
     let (steps, bad) = graph_steps(base, now);
     out.steps.extend(steps);
     out.unwritable.extend(bad);
     out
+}
+
+/// Workbooks made in the window, and sheets added to the file's workbooks.
+fn new_book_steps(base: &Project, now: &Project, out: &mut Plan) {
+    fn go(f: &Folder, path: &mut Vec<String>, base: &Project, out: &mut Plan) {
+        for w in &f.windows {
+            let Window::Workbook(b) = w else { continue };
+            let known =
+                !b.id.is_none() && matches!(base.root.window(b.id), Some(Window::Workbook(_)));
+            if !known {
+                out.steps.push(Step::NewBook {
+                    book: b.name.clone(),
+                    label: b.label.clone(),
+                    folder: path.clone(),
+                    sheets: b.sheets.clone(),
+                });
+            } else if let Some(Window::Workbook(ob)) = base.root.window(b.id) {
+                for ns in b.sheets.iter().skip(ob.sheets.len()) {
+                    out.steps.push(Step::NewSheet {
+                        book: b.name.clone(),
+                        book_id: b.id,
+                        sheet: ns.clone(),
+                    });
+                }
+            }
+        }
+        for s in &f.folders {
+            path.push(s.name.clone());
+            go(s, path, base, out);
+            path.pop();
+        }
+    }
+    go(&now.root, &mut Vec::new(), base, out);
+}
+
+/// `shown` with each workbook made in the window given the id the written file gave it (the
+/// book of the same name that no other book of the window holds).
+fn adopt_ids(shown: &mut Project, back: &Project) {
+    let known =
+        |id: WindowId| !id.is_none() && matches!(back.root.window(id), Some(Window::Workbook(_)));
+    fn claim(f: &Folder, known: &dyn Fn(WindowId) -> bool, taken: &mut BTreeSet<WindowId>) {
+        for w in &f.windows {
+            if let Window::Workbook(b) = w
+                && known(b.id)
+            {
+                taken.insert(b.id);
+            }
+        }
+        for s in &f.folders {
+            claim(s, known, taken);
+        }
+    }
+    fn give(
+        f: &mut Folder,
+        back: &Project,
+        known: &dyn Fn(WindowId) -> bool,
+        taken: &mut BTreeSet<WindowId>,
+    ) {
+        for w in &mut f.windows {
+            if let Window::Workbook(b) = w
+                && !known(b.id)
+                && let Some(Window::Workbook(bb)) = back
+                    .root
+                    .all_windows()
+                    .into_iter()
+                    .find(|x| matches!(x, Window::Workbook(y) if y.name == b.name && !taken.contains(&y.id)))
+            {
+                taken.insert(bb.id);
+                b.id = bb.id;
+            }
+        }
+        for s in &mut f.folders {
+            give(s, back, known, taken);
+        }
+    }
+    let mut taken = BTreeSet::new();
+    claim(&shown.root, &known, &mut taken);
+    give(&mut shown.root, back, &known, &mut taken);
 }
 
 /// The steps of one sheet, from its columns in the file (`old`) to those in the window
@@ -874,6 +1082,8 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         Step::AddColumn { column, .. } => twice(&column.name),
         Step::InsertRows { .. }
         | Step::DeleteRows { .. }
+        | Step::NewBook { .. }
+        | Step::NewSheet { .. }
         | Step::Axis { .. }
         | Step::Plot { .. }
         | Step::Text { .. } => false,
@@ -917,6 +1127,29 @@ pub(crate) fn edit_message(e: &ordinate_opj::Error) -> String {
         ErrorKind::Edit(m) => m.clone(),
         _ => e.to_string(),
     }
+}
+
+/// The sheets of the window as the writer takes them.
+fn new_sheets(sheets: &[Worksheet]) -> Vec<ordinate_opj::NewSheet> {
+    sheets
+        .iter()
+        .map(|s| ordinate_opj::NewSheet {
+            name: s.name.clone(),
+            columns: s
+                .columns
+                .iter()
+                .map(|c| ordinate_opj::NewColumn {
+                    name: c.name.clone(),
+                    designation: c.designation,
+                    data: c.data.clone(),
+                    long_name: c.long_name.clone(),
+                    units: c.units.clone(),
+                    comments: c.comments.clone(),
+                    date: false,
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// Carries out one step. `Ok(false)` when there was nothing left to write.
@@ -977,6 +1210,16 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 Ok(())
             }),
         Step::DeleteColumn { col } => pe.delete_column(col),
+        Step::NewBook {
+            book,
+            label,
+            folder,
+            sheets,
+        } => pe
+            .add_workbook(book, label, folder, &new_sheets(sheets))
+            .map(|_| ()),
+        Step::NewSheet { book_id, sheet, .. } => book_for(pe, *book_id, step)
+            .and_then(|b| pe.add_sheet(b, &new_sheets(std::slice::from_ref(sheet))[0])),
         Step::Axis {
             graph_id,
             layer,
@@ -1038,16 +1281,49 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 PlotChange::Symbol(s) => pe.set_plot_symbol(g, l, p, *s),
                 PlotChange::Size(z) => pe.set_plot_symbol_size(g, l, p, *z),
                 PlotChange::SymbolColor(c) => pe.set_plot_symbol_color(g, l, p, *c),
-                // A plot taken off the page is deleted from the file's layer where the writer can
-                // prove it; else it is hidden (Origin's "Show" unticked), which keeps its record.
-                PlotChange::Hide => match pe.delete_plot(g, l, p) {
+                PlotChange::Kind(k) => pe.set_plot_kind(g, l, p, *k),
+                PlotChange::Connect(c) => pe.set_plot_connect(g, l, p, *c),
+                PlotChange::Hollow(h) => pe.set_plot_hollow(g, l, p, *h),
+                // A plot taken off the page is hidden (Origin's "Show" unticked), which keeps its
+                // record and lets the window show it again; where the writer cannot hide it, it
+                // is deleted from the file's layer where it can prove that.
+                PlotChange::Hide => match pe.hide_plot(g, l, p) {
                     Ok(()) => Ok(()),
-                    Err(_) => pe.hide_plot(g, l, p),
+                    Err(e) => pe.delete_plot(g, l, p).map_err(|_| e),
                 },
+                PlotChange::Add(plot) => add_or_show(pe, g, l, plot),
             }
         }
     };
     r.map(|()| true).map_err(|e| edit_message(&e))
+}
+
+/// A plot only the window has: the layer's hidden plot that is the same plot (data, type and style)
+/// shown again, else a new plot of its columns.
+fn add_or_show(pe: &mut ProjectEdit, g: WindowId, l: usize, p: &Plot) -> ordinate_opj::Result<()> {
+    let same = |a: &ColumnRef, b: &ColumnRef| {
+        a.book == b.book && a.sheet == b.sheet && a.column == b.column
+    };
+    let hidden = pe
+        .hidden_plots(g, l)
+        .into_iter()
+        .find(|(_, _, h)| {
+            h.kind == p.kind
+                && h.style == p.style
+                && same(&h.y, &p.y)
+                && match (&h.x, &p.x) {
+                    (Some(a), Some(b)) => same(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        })
+        .map(|h| h.0);
+    match hidden {
+        Some(curve) => pe.show_plot(g, l, curve).map(|_| ()),
+        None => pe
+            .add_plot(g, l, p.x.as_ref(), &p.y, p.style.color)
+            .map(|_| ()),
+    }
 }
 
 /// Carries out every step of `plan` not in `skip`, and returns the refused ones with their
@@ -1194,7 +1470,8 @@ fn finish(
     let stored = ordinate_opj::read_project_stored(&out)
         .map_err(unread)?
         .project;
-    let shown = recomputed(now, &back, &stored);
+    let mut shown = recomputed(now, &back, &stored);
+    adopt_ids(&mut shown, &back);
     let rest = plan(&back, &shown);
     let wrong: BTreeSet<SheetKey> = rest
         .steps
@@ -1840,7 +2117,7 @@ mod tests {
     }
 
     #[test]
-    fn books_made_here_are_not_part_of_the_file() {
+    fn books_made_here_are_new_books_of_the_file() {
         let mut now = base();
         now.root.windows.push(Window::Workbook(Workbook {
             id: Default::default(),
@@ -1851,7 +2128,21 @@ mod tests {
                 columns: vec![num("A", &[1.0])],
             }],
         }));
-        assert!(plan(&base(), &now).steps.is_empty());
+        let p = plan(&base(), &now);
+        assert!(
+            matches!(&p.steps[..], [Step::NewBook { book, sheets, .. }] if book == "FitCurve1" && sheets.len() == 1)
+        );
+        let mut shown = now.clone();
+        let mut back = base();
+        back.root.windows.push(Window::Workbook(Workbook {
+            id: WindowId(77),
+            name: "FitCurve1".into(),
+            ..Default::default()
+        }));
+        adopt_ids(&mut shown, &back);
+        assert!(
+            matches!(shown.root.windows.last(), Some(Window::Workbook(b)) if b.id == WindowId(77))
+        );
     }
 
     #[test]
@@ -1992,7 +2283,7 @@ mod tests {
         new[2].style.symbol = Symbol::Diamond;
         new[2].style.line_width = old[2].style.line_width + 0.003;
         new.remove(1);
-        let (steps, bad) = plot_steps(&g, 0, &old, &new);
+        let (steps, bad) = plot_steps(&g, 0, &old, &new, &|_| true);
         assert!(bad.is_empty());
         let got: Vec<(usize, PlotChange)> = steps
             .iter()
@@ -2011,9 +2302,93 @@ mod tests {
             ]
         );
         let _ = Layer::default();
-        let mut off = old.clone();
-        off[1].style.connect = Connect::NoLine;
-        assert_eq!(plot_steps(&g, 0, &old, &off).1.len(), 1);
-        assert!(plot_steps(&g, 0, &old, &old).0.is_empty());
+        assert!(plot_steps(&g, 0, &old, &old, &|_| true).0.is_empty());
+    }
+
+    fn changes(steps: &[Step]) -> Vec<(usize, PlotChange)> {
+        steps
+            .iter()
+            .map(|s| match s {
+                Step::Plot { plot, change, .. } => (*plot, change.clone()),
+                _ => panic!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_type_change_is_one_step_and_the_style_follows_the_rule_not_the_old_style() {
+        use ordinate_model::plotkind::restyle_for_kind;
+        let g = Graph::default();
+        let line = Plot {
+            name: "a".into(),
+            kind: PlotKind::Line,
+            style: ordinate_model::PlotStyle {
+                color: Rgba(9, 9, 9, 255),
+                ..Default::default()
+            },
+            ..Plot::default()
+        };
+        let old = vec![line.clone()];
+        // Line -> Column: the type, no step for the fill or the connection the rule gives.
+        let mut col = line.clone();
+        col.kind = PlotKind::Column;
+        col.style = restyle_for_kind(&line.style, PlotKind::Line, PlotKind::Column);
+        let (steps, bad) = plot_steps(&g, 0, &old, &[col.clone()], &|_| true);
+        assert!(bad.is_empty());
+        assert_eq!(
+            changes(&steps),
+            vec![(0, PlotChange::Kind(PlotKind::Column))]
+        );
+        // Line -> Scatter, then a hollow symbol and a new colour: type, colour, hollow.
+        let mut sc = line.clone();
+        sc.kind = PlotKind::Scatter;
+        sc.style = restyle_for_kind(&line.style, PlotKind::Line, PlotKind::Scatter);
+        sc.style.symbol_hollow = true;
+        sc.style.color = Rgba(1, 1, 1, 255);
+        let (steps, _) = plot_steps(&g, 0, &old, &[sc], &|_| true);
+        assert_eq!(
+            changes(&steps),
+            vec![
+                (0, PlotChange::Kind(PlotKind::Scatter)),
+                (0, PlotChange::Color(Rgba(1, 1, 1, 255))),
+                (0, PlotChange::Hollow(true)),
+            ]
+        );
+        // The line switched off and the Step type are connections.
+        let mut off = line.clone();
+        off.style.connect = Connect::NoLine;
+        let (steps, bad) = plot_steps(&g, 0, &old, &[off], &|_| true);
+        assert!(bad.is_empty());
+        assert_eq!(
+            changes(&steps),
+            vec![(0, PlotChange::Connect(Connect::NoLine))]
+        );
+        let mut step = line.clone();
+        step.style.connect = Connect::StepHorizontal;
+        let (steps, _) = plot_steps(&g, 0, &old, &[step], &|_| true);
+        assert_eq!(
+            changes(&steps),
+            vec![(0, PlotChange::Connect(Connect::StepHorizontal))]
+        );
+    }
+
+    #[test]
+    fn plots_only_the_window_has_are_added_after_the_hides_and_fit_curves_are_left_out() {
+        let g = Graph::default();
+        let mk = |n: &str| Plot {
+            name: n.into(),
+            ..Plot::default()
+        };
+        let old = vec![mk("a"), mk("b")];
+        // b hidden, c shown or added in the middle, fit curve f only in the window.
+        let new = vec![mk("a"), mk("c"), mk("f")];
+        let (steps, _) = plot_steps(&g, 0, &old, &new, &|p| p.name != "f");
+        let got = changes(&steps);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], (1, PlotChange::Hide));
+        assert!(matches!(&got[1], (1, PlotChange::Add(p)) if p.name == "c"));
+        // A plot inserted before a kept one does not make the kept one look hidden.
+        let (steps, _) = plot_steps(&g, 0, &old, &[mk("c"), mk("a"), mk("b")], &|_| true);
+        assert_eq!(changes(&steps).len(), 1);
     }
 }

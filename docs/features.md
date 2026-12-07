@@ -26,9 +26,9 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 The 15 missing or partial items worth most, in order.
 
 1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Open: rotation, frame and colour editing, a file with no text to copy.
-2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, symbol shape and size (inspector Style tab, saved); open: hollow symbols and edge in files, switching a line off in files.
+2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, no line, symbol shape and size, hollow or filled (inspector Style tab, saved); open: the symbol edge and the fill of columns and bars.
 3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: adding a plot, layers, a title where there is none.
-4. **Change the plot type of an existing plot**: line to scatter, scatter to line + symbol, without making a new graph.
+4. **Change the plot type of an existing plot**: done (inspector Style tab).
 5. **Legend editing (entries, text, position, frame, font size)**: text, position (drag), size, delete and regenerate from the plots are done; saved where the stored position agrees with the model. Open: frame, columns, a second legend.
 6. **Export a graph from the window (PNG, SVG, PDF via the system, copy as image)**: export exists only as the command line `--svg` / `--png`; papers need a file or a paste.
 7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
@@ -61,7 +61,7 @@ The 15 missing or partial items worth most, in order.
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
 | New empty project | missing | no File > New; the app only opens files |
-| New workbook, matrix, graph, note in a project | partial | only a new graph from columns (Plot strip); no empty book, matrix or note |
+| New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is kept beside the file; no empty book, matrix or note |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
 | Project-level undo after reopen | missing | the history lasts for the session |
@@ -243,7 +243,7 @@ The 15 missing or partial items worth most, in order.
 | Origin's default template values (page, frame, colours, symbols) | done | measured over the corpus ([companion-graphs.md](companion-graphs.md) "Defaults") |
 | Error bars from yEr / xEr | done | `newgraph.rs`, plot crate |
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
-| **Change the plot type of an existing plot** | missing | `PlotKind` is fixed once made; the plot inspector has no type control |
+| **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. Column and bar colour changes touch the outline only, the fill keeps its colour (the writer has no fill edit) |
 | Plot into an existing graph / layer | missing | every plot strip makes a new graph |
 | Plot each Y in its own layer / stacked panels | missing | |
 | Plot templates: save and apply "like this graph" | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
@@ -271,7 +271,7 @@ The 15 missing or partial items worth most, in order.
 | Vector XYAM / XYXY | missing | warned (`21872405` Graph2) |
 | Statistical charts (QQ, Pareto, scatter matrix) | missing | |
 | Function plot (`y = f(x)`) | read-only | `FunctionCurve`: formula computed and drawn; cannot be made or edited |
-| Hidden plots (Show unticked) | read-only | kept, not drawn |
+| Hidden plots (Show unticked) | done | read, kept, listed in the graph inspector and shown again by its Show toggle |
 | Multi-panel / multi-layer graph from a template | missing | |
 | Plot a selected row range only | partial | `Plot::rows` read; strip takes whole columns |
 
@@ -283,18 +283,19 @@ The 15 missing or partial items worth most, in order.
 | Select a plot (click curve or legend) | done | `view.rs` `select_plot` |
 | **Plot style: colour** | done | inspector Style tab: Origin's 12 default colours, the colours the graph uses, a hex field; line and symbol colour apart for line + symbol plots; one undo step, saved through `set_plot_color` (`plotstyleview.rs`, `plotstyle.rs`; script `x1-plot-style`) |
 | Line connection types: straight, spline, B-spline, Bezier, steps, segments | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
-| **Plot style: line width, dash** | done | stepper and typed width, solid, dash, dot, dash dot as drawn previews; saved. "No line" only in graphs made in ordinate (a file stores 8 codes) |
-| **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, saved. Hollow or filled only in graphs made in ordinate (the writer does not store the interior); edge width not editable |
+| **Plot style: line width, dash, no line** | done | stepper and typed width, solid, dash, dot, dash dot and "No line" for line, line + symbol and area plots; saved (`set_plot_connect`) |
+| **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, Filled and Hollow (saved through `set_plot_hollow`; the inside and edge go back to automatic); edge width not editable |
 | Plot style: several plots at once, match | done | Shift-click plots (page or inspector rows), one choice reaches all; "Match others" copies style fields from the selected plot; what the file cannot hold is named, not dropped |
 | Plot: delete (Delete key) | done | the plot leaves the window; Save deletes its curve (`delete_plot`, legend lines and numbers follow) or hides it; refused with error bars, colour scale, a layer's only plot |
-| Plot: hide | partial | "Hide plot" saved through `hide_plot`; refused (control off with the reason) for the first plot, plots with error bars, graphs whose legend names plots by number, graphs with fits. A hidden plot comes back by Undo only |
+| Plot: hide | done | "Hide plot" saved through `hide_plot`; refused (control off with the reason) for a layer's only plot, function plots, layers with styled points or a colour scale, graphs with fits; error bars, the first plot and legends naming plots are allowed |
 | Plot style: area fill, hatch | read-only | |
 | Per-point colours (`PointStyle`) | read-only | |
 | Colour increment / plot group | missing | |
 | **Delete a plot from a graph** | missing | Backspace does nothing |
 | **Add a plot to a graph (Layer Contents, drag a column)** | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
 | Reorder plots | missing | |
-| Show / hide a plot | missing | hidden plots are read, never shown or toggled; the writer can hide one (`hide_plot`, refused where plot numbers or axis colours would change) |
+| Show / hide a plot | done | the graph inspector lists the layer's hidden plots with a Show toggle (undoable); Hide puts a plot into the list; Save shows or hides it in the file (`show_plot`, `hide_plot`); a type change of a plot that is then hidden is not written with it |
+| **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. Several columns at once draw, but Save refuses the second added to one layer in a session (writer: "the template curve is not where the file's walk placed it") |
 | Change a plot's data columns | missing | |
 | Add / remove / move / resize a layer | missing | |
 | Layer frame size and position | read-only | |
@@ -345,7 +346,7 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | **Text labels: drawn** | read-only | `TextLabel`, rich text escapes ([format/opju.md](format/opju.md) "Text escapes") |
-| **Insert a text label** | done | T, then a click; saved where the file holds a text to copy |
+| **Insert a text label** | done | T or Graph > Add Text, then a click; the field is kept inside the pane while typing; saved where the file holds a text to copy |
 | **Edit a text label's text** | done | double-click types in place, Cmd-B and Cmd-I wrap bold and italic escapes |
 | **Move a text label** | done | drag; not written for rotated texts |
 | **Delete a text label** | done | Backspace or the inspector |
@@ -445,7 +446,7 @@ The 15 missing or partial items worth most, in order.
 | Implicit fit, surface fit (XYZ) | missing | |
 | Fit compare (models, datasets), AIC / F-test | missing | |
 | Recalculate fit when data change | partial | marked stale; refit by hand |
-| **Fit results saved into the project** | missing | session only ([saving.md](saving.md) "What is unsaved") |
+| **Fit results saved into the project** | partial | the fit curve book is saved as a new workbook; the report sheet, the parameters table and the curve plot in a graph are not |
 | Fits stored in the `.opju` read back (Origin's fit reports) | partial | the report tree values are read for link cells (above); no fit object is rebuilt from them |
 | Fitting function builder / organizer | missing | the Custom chip takes one formula |
 
@@ -502,8 +503,9 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Thumbnails of every window | done | `opju_thumbs.rs` (used for checks, not shown in the app) |
-| Show Origin's thumbnail beside our drawing | missing | `tools/re/compare.sh` only |
+| Thumbnails of every window | done | `opju_thumbs.rs`; one PNG per window, 200 px at most (the largest in the corpus is 200 x 200; the table at `PrvwOPJU` points at the same PNGs, `.opj` stores none) |
+| Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D, pie, ternary, layout page, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
+| Show Origin's thumbnail beside our drawing | done | inspector "Origin comparison": toggle ordinate or Origin preview, for every graph with a thumbnail |
 | Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
 | Per-text font families | partial | only by `\f:Name(...)` |
 | Origin's dark-mode thumbnails | missing | stored colours used |

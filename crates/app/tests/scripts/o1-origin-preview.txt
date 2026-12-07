@@ -1,0 +1,32 @@
+# file: corpus:20121878__Fig 4 + Fig S4 -  PCR 2D ipsc vs D0 1 after CHIR 15 jun.opju
+# A graph ordinate cannot draw (curve type of a 3D, pie or contour graph) shows Origin's own
+# thumbnail with the badge "Origin preview: <reason>"; the badge's tooltip names what is not
+# drawn; a graph drawn whole has no badge and a toggle in the inspector instead.
+size 1400 900
+open "corpus:20121878__Fig 4 + Fig S4 -  PCR 2D ipsc vs D0 1 after CHIR 15 jun.opju"
+click tree:Graph1
+origin
+expect "origin: Unsupported | shown=true | preview=200x153 | 3D, pie or contour graph"
+shot o1-unsupported
+fitcheck
+hover originbadge
+tooltip originbadge
+expect "cannot draw these parts yet"
+# Such a graph has no page of its own: Export Graph is off, and the stored picture exports as PNG.
+export png 80 $DIR/o1-origin.png
+expect "Origin's own picture"
+# A graph that is drawn but has parts left out keeps ordinate's drawing; the toggle shows
+# Origin's picture and back.
+open "corpus:8161216__Deconvolution_sediments.opju"
+click tree:Confuciusornisseddecon
+origin
+expect "origin: Incomplete | shown=false | preview=153x200 | table not drawn (+1 more)"
+shot o1-partial-ordinate
+click origintoggle:origin
+origin
+expect "shown=true"
+shot o1-partial-origin
+click originbadge
+click origintoggle:ordinate
+origin
+expect "shown=false"

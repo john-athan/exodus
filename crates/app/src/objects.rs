@@ -574,11 +574,23 @@ impl Viewer {
             x: l.frame.x + e.at.0 * l.frame.width,
             y: l.frame.y + e.at.1 * l.frame.height,
         });
+        // Kept inside the pane while typing; the stored position is not touched.
+        let body = v.parts.body;
+        let width = 300.0_f64.min((body.width - 8.0).max(40.0));
+        let height = 30.0;
+        let x =
+            at.x.round()
+                .min(body.x + body.width - width - 4.0)
+                .max(body.x + 4.0);
+        let y = (at.y - 4.0)
+            .round()
+            .min(body.y + body.height - height - 4.0)
+            .max(body.y + 4.0);
         Some(Rect {
-            x: at.x.round(),
-            y: (at.y - 4.0).round(),
-            width: 300.0,
-            height: 30.0,
+            x,
+            y,
+            width,
+            height,
         })
     }
 
@@ -606,7 +618,7 @@ impl Viewer {
             && on_graph
             && self.is_idle_for_keys()
         {
-            self.objs.adding = true;
+            self.begin_add_text();
             return true;
         }
         match self.sel.clone() {
@@ -690,7 +702,12 @@ impl Viewer {
     }
 
     /// No other field or sheet is being typed into, so a plain letter is a command.
-    fn is_idle_for_keys(&self) -> bool {
+    /// The T key and Graph > Add Text: the next click on the page puts a text there.
+    pub fn begin_add_text(&mut self) {
+        self.objs.adding = true;
+    }
+
+    pub(crate) fn is_idle_for_keys(&self) -> bool {
         self.cell_edit.is_none() && self.editing.is_none() && self.field().is_none()
     }
 

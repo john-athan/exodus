@@ -1,0 +1,53 @@
+# file: corpus:19599284__DRX.opj
+# Z1 for an .opj file: plot type (line + symbol, step), hollow symbols, show a hidden plot,
+# a column dragged onto the graph; Save writes them and a reopened file reads them back.
+open corpus:19599284__DRX.opj
+click tree:Graph1
+shot z1-before
+plotstyle
+expect "plotstyle L0 P0 B Line: colour #FF0000 width 0.2 line solid symbol None"
+hidden
+expect "hidden L0: 2 plots"
+click plotrow:0,0
+click style:type:2
+plotstyle
+expect "P0 B LineSymbol: colour #FF0000 width 0.2 line solid symbol Square"
+click style:hollow
+plotstyle
+expect "P0 B LineSymbol: colour #FF0000 width 0.2 line solid symbol Square size 9 symbol colour follows hollow yes"
+key esc
+click plotrow:0,1
+click style:type:6
+plotstyle
+expect "P1 D Line: colour #000000 width 0.2 line other symbol None size 9 symbol colour follows hollow no connect StepHorizontal"
+key esc
+click hiddenrow:0,1
+hidden
+expect "hidden L0: 1 plots"
+plotstyle
+key esc
+key backslash cmd
+click tree:GabiNT25Fe cmd
+click pane:1,0.5,0.5
+click head:1
+dragcol head:1 pane:0,0.5,0.5
+expect "dragcol: plots 3 -> 4"
+click pane:0,0.05,0.05
+plotstyle
+expect "P3 B Line: colour #515151 width 0.2"
+shot z1-after
+filesave
+state
+expect edited false
+reopen
+click tree:Graph1
+plotstyle
+expect "plotstyle L0 P3 B Line: colour #515151 width 0.2"
+plotstyle
+expect "P0 B LineSymbol: colour #FF0000 width 0.2 line solid symbol Square size 9 symbol colour follows hollow yes"
+plotstyle
+expect "P1 D Line: colour #000000 width 0.2 line other symbol None size 9 symbol colour follows hollow no connect StepHorizontal"
+hidden
+expect "hidden L0 K0 at 1: C Line"
+shot z1-reopened
+verify

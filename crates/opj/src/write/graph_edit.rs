@@ -35,6 +35,7 @@ use ordinate_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod plot_edit;
 mod structure;
 
 /// Which axis of a layer an edit is for.
@@ -127,6 +128,8 @@ pub(super) struct GraphEdits {
     pub(super) edited_names: BTreeSet<String>,
     /// Objects added and deleted (`graph_edit/structure.rs`).
     pub(super) st: structure::Structure,
+    /// Plots hidden in this session by window, layer and curve, as they were drawn.
+    pub(super) hidden_now: BTreeMap<(usize, usize, usize), ordinate_model::Plot>,
 }
 
 /// The annotations of a layer depth first, with whether each sits inside a group.
@@ -1246,52 +1249,6 @@ impl ProjectEdit {
         self.patch(graph, GRec::Curve(wi, layer, ci), h);
         let st = &mut self.layer_mut(graph, layer).plots[plot].style;
         st.symbol_color = (color != st.color).then_some(color);
-        Ok(())
-    }
-
-    /// Hides a plot (Origin's Plot Details "Show" unticked: bit 0x40 of curve byte 0x26 clear):
-    /// the file keeps it, the reader leaves it out. Refused where hiding changes more than the
-    /// plot list: a plot with error bars, the layer's first plot (whose colour the axes may take),
-    /// a layer with a colour scale, or legends and texts that name plots by number.
-    pub fn hide_plot(&mut self, graph: WindowId, layer: usize, plot: usize) -> Result<()> {
-        let (wi, ci, mut h, _, _) = self.plot_curve(graph, layer, plot)?;
-        let g = match self.after.root.window(graph) {
-            Some(Window::Graph(g)) => g,
-            _ => return Err(refuse("not a graph")),
-        };
-        let l = &g.layers[layer];
-        let p = &l.plots[plot];
-        if p.y_error.is_some() || p.x_error.is_some() {
-            return Err(refuse(
-                "the plot has error bars, which are hidden with it; not written yet",
-            ));
-        }
-        if plot == 0 {
-            return Err(refuse(
-                "the layer's first plot gives the axes their automatic colour; hiding it is not written yet",
-            ));
-        }
-        if l.color_scale.is_some() {
-            return Err(refuse(
-                "the layer has a colour scale, which names its plot by number; not written yet",
-            ));
-        }
-        let names_plots = |t: &str| t.contains("\\l(") || t.contains("\\L(") || t.contains("%(");
-        let texts = g
-            .layers
-            .iter()
-            .flat_map(|l| l.legend.iter().chain(&l.texts));
-        if texts.into_iter().any(|t| names_plots(&t.text)) {
-            return Err(refuse(
-                "a legend or text names plots by number, which hiding one renumbers; not written yet",
-            ));
-        }
-        let b = h
-            .get_mut(CURVE_SHOW)
-            .ok_or_else(|| refuse("the curve header is too short"))?;
-        *b &= !SHOW_BIT;
-        self.patch(graph, GRec::Curve(wi, layer, ci), h);
-        self.layer_mut(graph, layer).plots.remove(plot);
         Ok(())
     }
 

@@ -260,10 +260,12 @@ pub enum Action {
     Save,
     /// Save the document to a file chosen in the save panel.
     SaveAs,
+    /// Graph > Add Text: the next click on the page puts a text label there (the T key).
+    AddText,
 }
 
 impl Action {
-    pub const ALL: [Action; 16] = [
+    pub const ALL: [Action; 17] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -280,6 +282,7 @@ impl Action {
         Action::Plot,
         Action::Save,
         Action::SaveAs,
+        Action::AddText,
     ];
 }
 

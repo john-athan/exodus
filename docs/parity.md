@@ -63,7 +63,7 @@ graph windows; no locale in numbers; it runs on a Mac.
 5. ~~Axis formatting~~ done 2026-12-07 except tick label font, axis colour and width, prefix and suffix: tick label size and font, number format, tick direction, opposite axes,
    grid lines, reverse, rescale to data, breaks.
 6. **Import CSV / TXT with a live preview, and many files at once by drop.**
-7. **Plot editing beyond style**: change plot type, add a plot by dragging a column, delete,
+7. **Plot editing beyond style**: change plot type (done), add a plot by dragging a column (done), delete,
    reorder, plot into an existing graph, double-Y.
 8. **Draw what files hold**: Origin's thumbnail for every undecoded graph (3D, pie, ternary,
    layouts), and decode masks and data filters, which silently change plots and fits today.
@@ -108,7 +108,7 @@ lines and XYZ contours, the digitizer.
 | Save a copy without the refused changes | done | have | `saveview.rs` |
 | Revert to Saved | missing | need | cheap: reopen and drop history; the system's File > Revert fits |
 | New empty project | missing | need | File > New; today the app only opens files |
-| New workbook, matrix, graph, note inside a project | partial | need | only a new graph from columns |
+| New workbook, matrix, graph, note inside a project | partial | need | a new workbook and a new sheet are saved ([format/new-windows.md](format/new-windows.md)); a new graph from columns is kept beside the file |
 | Append project (File > Append) | missing | rethink | open both projects side by side and drag windows from one to the other |
 | Several projects open at once | done | have | one window per file; Origin holds one project at a time |
 | Open Recent | done | have | system list |
@@ -444,8 +444,8 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Plot group increments (colour list, symbol list, dash list) | missing | need | changing one plot of a group re-colours the rest in Origin; ordinate must keep that rule when it edits |
 | Colour lists and palettes (Color Manager) | missing | rethink | a short set of palettes (Origin's default, colour-blind safe, greys) chosen in the graph inspector; no colour manager window |
 | Colour-blind-friendly default palette (2024b) | missing | need | offer it as a palette; keep Origin's default for new graphs so files look alike |
-| Change the plot type of an existing plot | missing | need | features.md Next 4 |
-| Show / hide a plot | read-only | need | hidden plots kept; writer can hide one |
+| Change the plot type of an existing plot | done | need | Style tab "Plot type", saved; features.md Next 4 |
+| Show / hide a plot | done | need | graph inspector lists hidden plots with Show; Hide in the Style tab; saved |
 | Delete a plot | missing | need | blocked by structural save |
 | Add a plot to a layer (Layer Contents, drag a column) | missing | need | |
 | Reorder plots (draw order) | missing | need | |
@@ -876,6 +876,8 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 ## Rethinks worth doing
 
 Places where ordinate can be clearly better than Origin, not just equal.
+
+**Origin's own thumbnail as the fallback (done for `.opju`).** Of 4 109 graph windows in the corpus 3 072 are drawn faithfully, 187 with stand-ins, 720 with parts left out (toggle to Origin's picture), 130 not at all: 101 show Origin's thumbnail, 29 (`.opj` and five old `.opju`, which store none) show the reason only. Thumbnails are 200 px.
 
 **Origin's own thumbnail as the fallback.** Every `.opju` stores a PNG preview of each window,
 and ordinate already reads them (`opju_thumbs.rs`). Today a 3D surface, a pie, a ternary graph

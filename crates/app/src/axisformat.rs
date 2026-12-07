@@ -991,7 +991,9 @@ impl Viewer {
                     .copied()
                     .collect::<Vec<_>>()
             };
-            if id.kind == AxisKind::X {
+            // A bar plot runs its x values along the layer's y axis and its y values along the x
+            // axis, so the axis that shows the plot's x is the other one.
+            if (id.kind == AxisKind::X) != (pl.kind == ordinate_model::PlotKind::Bar) {
                 match &pl.x {
                     Some(c) => {
                         if let Some(v) = data.values(c) {

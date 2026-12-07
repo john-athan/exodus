@@ -22,7 +22,7 @@ importset type B
 expect import column B: Text
 importgo
 expect Imported messung.csv as Book1
-expect save refuses: Book1 | new workbook imported from messung.csv
+expect date column imported from messung.csv
 tree
 # A second file, UTF-16 with a comment line.
 import $DIR/kraft.tsv

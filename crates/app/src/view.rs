@@ -40,7 +40,7 @@ const KEY_UP: u16 = 126;
 static GRAPH_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The next layout's serial number.
-fn next_serial() -> u64 {
+pub(crate) fn next_serial() -> u64 {
     GRAPH_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -116,6 +116,14 @@ pub enum Drag {
         key: GridKey,
         sheet: usize,
         shape: crate::gridsel::Shape,
+    },
+    /// Columns of a worksheet carried over the panes (a header drag that left its grid): a
+    /// graph pane under the pointer takes them as plots.
+    Columns {
+        key: GridKey,
+        sheet: usize,
+        cols: Vec<usize>,
+        at: Point,
     },
     /// Rubber band over a figure.
     Band {
@@ -269,6 +277,9 @@ pub struct Viewer {
     pub folder: crate::folderview::FolderId,
     /// Where Origin left each window, by window name, for a folder's first arrangement.
     pub placements: HashMap<ordinate_model::WindowId, crate::folders::Placement>,
+    /// The plots each layer of the file's graphs kept hidden when it was opened; the hidden
+    /// plots now are these with the history's hides and shows (`coldrop.rs`).
+    pub hidden0: Vec<ordinate_opj::HiddenPlots>,
     /// The other folders' workspaces, as they were left.
     pub shelved: std::collections::BTreeMap<crate::folderview::FolderId, crate::folderview::Shelf>,
     /// Every axis range as the file has it, for a double click that resets a zoom.
@@ -327,6 +338,8 @@ pub struct Viewer {
     /// Per date column: the most characters a cell of it shows, as of [`Viewer::data_rev`];
     /// the grid's columns are made that wide.
     pub date_chars: DateChars,
+    /// Origin's own pictures of the graphs and where they are shown (`originview.rs`).
+    pub origin: crate::originview::OriginState,
 }
 
 /// Per date column (book, sheet, column index): the data revision and the most characters a
@@ -393,6 +406,7 @@ impl Viewer {
         let ordinate_opj::ProjectFile {
             decoded,
             placements,
+            previews,
         } = ordinate_opj::read_project_file(&bytes)
             .map_err(|e| format!("cannot read {file}: {e}"))?;
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -406,7 +420,10 @@ impl Viewer {
         let name = std::path::Path::new(file)
             .file_name()
             .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
-        let v = Viewer::build(decoded.project, name, reader_warnings, read_ms, placements);
+        let hidden0 = decoded.hidden_plots;
+        let mut v = Viewer::build(decoded.project, name, reader_warnings, read_ms, placements);
+        v.hidden0 = hidden0;
+        v.origin = crate::originview::OriginState::new(previews);
         Ok((v, bytes))
     }
 
@@ -425,6 +442,7 @@ impl Viewer {
         let rows = rows::flatten(&project);
         let mut v = Viewer {
             placements,
+            hidden0: Vec::new(),
             file,
             project,
             rows,
@@ -508,6 +526,7 @@ impl Viewer {
             one_year: std::cell::RefCell::new(HashMap::new()),
             has_time: std::cell::RefCell::new(HashMap::new()),
             date_chars: std::cell::RefCell::new(HashMap::new()),
+            origin: Default::default(),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
@@ -607,6 +626,10 @@ impl Viewer {
         let Some(Window::Graph(g)) = self.window(row) else {
             return;
         };
+        if let Some(view) = self.origin_view(g) {
+            self.graphs.insert(row, view);
+            return;
+        }
         let data = ProjectData::from_project(&self.project);
         let t0 = std::time::Instant::now();
         let mut geom = figure::geometry(g, &data);
@@ -1143,7 +1166,8 @@ impl Viewer {
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
-            if !self.press_plot_style(ins, pos)
+            if !self.press_origin_toggle(pos)
+                && !self.press_plot_style(ins, pos)
                 && !self.press_object_panel(pos)
                 && !self.press_fit_card(ins, pos)
                 && !self.press_inspector_row(pos, mods.shift)
@@ -1375,7 +1399,15 @@ impl Viewer {
                 let r = Workspace::ratio_for(&d, pos);
                 self.ws.set_ratio(&d.path, r);
             }
+            Drag::Cells {
+                key,
+                sheet,
+                shape: crate::gridsel::Shape::Columns,
+            } => self.drag_cells_or_columns(key, sheet, pos),
             Drag::Cells { key, sheet, .. } => self.drag_cells(key, sheet, pos),
+            Drag::Columns {
+                key, sheet, cols, ..
+            } => self.drag_columns_to(key, sheet, cols, pos),
             Drag::GridBar { grab } => {
                 let area = self.chrome().center;
                 let max = self.ws.max_scroll(area);
@@ -1423,6 +1455,9 @@ impl Viewer {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
             Drag::Handle { .. } => self.finish_handle(),
+            Drag::Columns {
+                key, sheet, cols, ..
+            } => self.drop_columns(key, sheet, &cols, pos),
             Drag::Object { .. } => self.object_release(),
             Drag::Zoom {
                 pane, graph, from, ..
@@ -2165,6 +2200,9 @@ impl Viewer {
         }
         let views = self.pane_views();
         let v = views.into_iter().find(|v| layout::contains(v.rect, pos))?;
+        if let Some(tip) = self.origin_badge_tip(&v, pos) {
+            return Some(tip);
+        }
         let b = v.badge?;
         let t = v.tab?;
         if !layout::contains(b, pos) {

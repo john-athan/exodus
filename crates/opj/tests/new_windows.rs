@@ -1,0 +1,269 @@
+//! New workbooks and sheets (`docs/format/new-windows.md`), proved without Origin: add them to a
+//! bounded sample of corpus files, write, read back, and compare with the model.
+//!
+//! Run under `tools/re/memcap.sh 8000`. Skips when the corpus is absent
+//! (`ORDINATE_REQUIRE_CORPUS=1` makes that a failure).
+
+use ordinate_model::{Cell, ColumnData, Designation, MISSING, Window, WindowId};
+use ordinate_opj::{NewColumn, NewSheet, ProjectEdit, read_project};
+use std::path::PathBuf;
+
+fn corpus() -> Option<Vec<PathBuf>> {
+    let dir = std::env::var_os("ORDINATE_CORPUS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
+        })
+        .filter(|d| d.is_dir());
+    let Some(dir) = dir else {
+        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        }
+        return None;
+    };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("opj") || x.eq_ignore_ascii_case("opju"))
+        })
+        .collect();
+    v.sort();
+    Some(v)
+}
+
+fn col(name: &str, d: Designation, data: ColumnData) -> NewColumn {
+    NewColumn {
+        name: name.into(),
+        designation: d,
+        data,
+        long_name: format!("{name} long"),
+        units: "mV".into(),
+        comments: "a comment".into(),
+        date: false,
+    }
+}
+
+fn sheet(name: &str) -> NewSheet {
+    NewSheet {
+        name: name.into(),
+        columns: vec![
+            col(
+                "A",
+                Designation::X,
+                ColumnData::Numeric(vec![1.0, 2.0, 3.0, 4.5, MISSING]),
+            ),
+            col(
+                "B",
+                Designation::Y,
+                ColumnData::Numeric(vec![10.0, 20.0, 30.0, 40.0, 50.0]),
+            ),
+            col(
+                "C",
+                Designation::Y,
+                ColumnData::Text(vec![
+                    "a".into(),
+                    "bb".into(),
+                    String::new(),
+                    "d".into(),
+                    "e".into(),
+                ]),
+            ),
+            col(
+                "D",
+                Designation::Y,
+                ColumnData::Mixed(vec![
+                    Cell::Number(1.0),
+                    Cell::Text("x".into()),
+                    Cell::Empty,
+                    Cell::Number(MISSING),
+                    Cell::Number(5.0),
+                ]),
+            ),
+        ],
+    }
+}
+
+fn same(a: &ColumnData, b: &ColumnData) -> bool {
+    format!("{a:?}") == format!("{b:?}")
+}
+
+fn check_book(
+    back: &ordinate_model::Project,
+    id: WindowId,
+    name: &str,
+    label: &str,
+    sheets: &[NewSheet],
+) -> Result<(), String> {
+    let Some(Window::Workbook(b)) = back.root.window(id) else {
+        return Err(format!("no workbook {id:?} back"));
+    };
+    if b.name != name || b.label != label || b.sheets.len() != sheets.len() {
+        return Err(format!(
+            "book is {:?} {:?} with {} sheets",
+            b.name,
+            b.label,
+            b.sheets.len()
+        ));
+    }
+    for (s, want) in b.sheets.iter().zip(sheets) {
+        if s.name != want.name || s.columns.len() != want.columns.len() {
+            return Err(format!(
+                "sheet {:?} has {} columns",
+                s.name,
+                s.columns.len()
+            ));
+        }
+        for (c, w) in s.columns.iter().zip(&want.columns) {
+            if c.name != w.name
+                || c.designation != w.designation
+                || c.long_name != w.long_name
+                || c.units != w.units
+                || c.comments != w.comments
+            {
+                return Err(format!("column {:?} header differs", w.name));
+            }
+            // A numeric column may come back as Text & Numeric when the file has no numeric
+            // column to copy; the values are the same either way.
+            let ok = same(&c.data, &w.data)
+                || matches!((&c.data, &w.data), (ColumnData::Mixed(m), ColumnData::Numeric(n))
+                    if m.len() == n.len() && m.iter().zip(n).all(|(x, y)| matches!(x, Cell::Number(v) if v.to_bits() == y.to_bits() || (v.is_nan() && y.is_nan()))));
+            // An `.opj` text column is Text & Numeric: it reads back as mixed cells.
+            let ok = ok
+                || matches!((&c.data, &w.data), (ColumnData::Mixed(m), ColumnData::Text(t))
+                if m.len() == t.len() && m.iter().zip(t).all(|(x, y)| match x {
+                    Cell::Text(v) => v == y,
+                    Cell::Empty => y.is_empty(),
+                    Cell::Number(_) => false,
+                }));
+            if !ok {
+                return Err(format!("column {:?} data is {:?}", w.name, c.data));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn new_windows_sample() {
+    let Some(files) = corpus() else { return };
+    let step = (files.len() / 40).max(1);
+    let (mut wrong, mut written, mut refused) = (Vec::new(), 0, 0);
+    let mut why: std::collections::BTreeMap<String, usize> = Default::default();
+    for p in files.iter().step_by(step).take(60) {
+        let bytes = std::fs::read(p).unwrap();
+        let Ok(mut pe) = ProjectEdit::open(bytes.clone()) else {
+            continue;
+        };
+        let book = vec![sheet("Sheet1"), sheet("Sheet2")];
+        match pe.add_workbook("NewBk", "My new book", &[], &book) {
+            Err(e) => {
+                refused += 1;
+                *why.entry(format!(
+                    "book: {}",
+                    e.to_string().chars().skip(40).take(60).collect::<String>()
+                ))
+                .or_insert(0) += 1;
+            }
+            Ok(id) => {
+                // A second book and a sheet in the first new one are refused or equally right.
+                let out = match pe.to_bytes() {
+                    Ok(o) => o,
+                    Err(e) => {
+                        wrong.push(format!("{}: to_bytes: {e}", p.display()));
+                        continue;
+                    }
+                };
+                let back = read_project(&out).unwrap().project;
+                match check_book(&back, id, "NewBk", "My new book", &book) {
+                    Ok(()) => written += 1,
+                    Err(e) => wrong.push(format!("{}: {e}", p.display())),
+                }
+                // Every window of the original is still there with the same name.
+                let before = read_project(&bytes).unwrap().project;
+                for w in before.root.all_windows() {
+                    if !matches!(w, Window::Workbook(_)) {
+                        continue;
+                    }
+                    if !matches!(back.root.window(w.id()), Some(x) if x.name() == w.name()) {
+                        wrong.push(format!("{}: window {:?} moved", p.display(), w.name()));
+                    }
+                }
+            }
+        }
+        // Into the first subfolder, when the file has one.
+        let before = read_project(&bytes).unwrap().project;
+        if let Some(f) = before.root.folders.first() {
+            let mut pe = ProjectEdit::open(bytes.clone()).unwrap();
+            let one = vec![sheet("Sheet1")];
+            if let Ok(id) = pe.add_workbook("InFolder", "", std::slice::from_ref(&f.name), &one) {
+                let out = match pe.to_bytes() {
+                    Ok(o) => o,
+                    Err(e) => {
+                        wrong.push(format!("{}: folder to_bytes: {e}", p.display()));
+                        continue;
+                    }
+                };
+                let back = read_project(&out).unwrap().project;
+                let there = back
+                    .root
+                    .folders
+                    .first()
+                    .is_some_and(|g| g.windows.iter().any(|w| w.id() == id));
+                if there && check_book(&back, id, "InFolder", "", &one).is_ok() {
+                    written += 1;
+                } else {
+                    wrong.push(format!("{}: not in folder {:?}", p.display(), f.name));
+                }
+            }
+        }
+        // A sheet in the first workbook of the file.
+        let mut pe = ProjectEdit::open(bytes.clone()).unwrap();
+        let before = read_project(&bytes).unwrap().project;
+        let Some(Window::Workbook(first)) = before
+            .root
+            .all_windows()
+            .into_iter()
+            .find(|w| matches!(w, Window::Workbook(_)))
+        else {
+            continue;
+        };
+        let want = sheet("Sheet3");
+        match pe.add_sheet(first.id, &want) {
+            Err(e) => {
+                refused += 1;
+                *why.entry(format!(
+                    "sheet: {}",
+                    e.to_string().chars().skip(40).take(60).collect::<String>()
+                ))
+                .or_insert(0) += 1;
+            }
+            Ok(()) => match pe.to_bytes() {
+                Err(e) => wrong.push(format!("{}: add_sheet to_bytes: {e}", p.display())),
+                Ok(out) => {
+                    let back = read_project(&out).unwrap().project;
+                    match back.root.window(first.id) {
+                        Some(Window::Workbook(b))
+                            if b.sheets.len() == first.sheets.len() + 1
+                                && b.sheets.last().is_some_and(|s| {
+                                    s.name == "Sheet3" && s.columns.len() == 4
+                                }) =>
+                        {
+                            written += 1;
+                        }
+                        _ => wrong.push(format!("{}: sheet missing back", p.display())),
+                    }
+                }
+            },
+        }
+    }
+    eprintln!("{why:#?}");
+    eprintln!(
+        "written {written}, refused {refused}, wrong {}",
+        wrong.len()
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(written > 0, "nothing was written");
+}

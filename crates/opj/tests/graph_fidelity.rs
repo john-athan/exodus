@@ -388,7 +388,7 @@ fn double_byte_text_is_flagged() {
 
 /// Dash styles and switched-off axis breaks decode without a warning anywhere in the corpus;
 /// breaks with flag 0x10 are not shown (16144462 Fig-7 layer 1 keeps one break, 0 to 15).
-/// Ternary graphs (4299024) are not decoded.
+/// Ternary graphs (4299024) are not decoded: they stay as empty placeholders, Unsupported.
 #[test]
 fn dashes_breaks_and_ternary_across_the_corpus() {
     let Some(all) = whole_corpus() else {
@@ -424,11 +424,20 @@ fn dashes_breaks_and_ternary_across_the_corpus() {
         return;
     };
     for name in ["Graph5", "Graph7", "Graph20", "Graph27"] {
-        assert!(find(&d.project.root, name).is_none(), "{name}");
-        assert!(
-            d.warnings
-                .iter()
-                .any(|w| w.subject == name && w.message.contains("ternary"))
+        // Kept as a placeholder without layers, so the tree can show Origin's thumbnail.
+        let g = graph(&d, name);
+        assert!(g.layers.is_empty(), "{name}");
+        let messages: Vec<&str> = d
+            .warnings
+            .iter()
+            .filter(|w| w.subject == name)
+            .map(|w| w.message.as_str())
+            .collect();
+        assert!(messages.iter().any(|m| m.contains("ternary")), "{name}");
+        assert_eq!(
+            ordinate_opj::fidelity::classify(g, &messages).level,
+            ordinate_opj::fidelity::Fidelity::Unsupported,
+            "{name}"
         );
     }
 }

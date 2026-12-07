@@ -781,7 +781,7 @@ impl Viewer {
                 AxisKind::Y => Cursor::ResizeUpDown,
             },
             Drag::Band { .. } | Drag::Zoom { .. } => Cursor::Crosshair,
-            Drag::Object { .. } => Cursor::ClosedHand,
+            Drag::Object { .. } | Drag::Columns { .. } => Cursor::ClosedHand,
             _ => return None,
         })
     }

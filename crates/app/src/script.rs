@@ -24,14 +24,17 @@
 //! | `pinch D T` | a magnify gesture |
 //! | `key NAME [mods]` | a key: a letter, digit, return, tab, esc, up, down, left, right, delete, backspace, fdelete, home, end, pageup, pagedown, backslash, equal, minus |
 //! | `type TEXT`, `text TEXT` | key presses per character, or text committed by an input method |
-//! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot (Save and Save As are left out: they would write the file opened) |
+//! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot AddText (or "Add Text") (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
 //! | `noteinfo` | logs the focused note's wrapped lines (`note line: TEXT` each), the widest, and the pane's room |
 //! | `graphinfo` | logs the focused graph's layer ranges and, per plot, its points drawn or why none |
 //! | `axisinfo` | logs every axis of the focused graph: range, number format, decimals, factor, sizes, tick directions and length, the opposite axis, the grids and the number of breaks |
 //! | `objects` | logs every text and the legend of the focused graph (`layer 0 text 1: ".." at x,y size S`) and the plot count of each layer |
+//! | `objfield` | logs the open text field's rectangle and its pane's; fails when the field sticks out of the pane |
 //! | `plotstyle` | logs every plot of the focused graph with its colour, width, line, symbol, size, symbol colour and hollowness, and the style editor's note |
 //! | `warnings` | logs each warning of the panel: subject, the tree row it opens, message, offset |
+//! | `hidden` | logs the hidden plots of the focused graph (`hidden L0: N plots`, then `hidden L0 K0 at P: COLUMN KIND` each) |
+//! | `dragcol T T` | drags a column header (`head:C`) in one jump onto a graph pane and logs `dragcol: plots BEFORE -> AFTER` over all graphs, with the note of a refusal |
 //! | `tooltip T` | logs `tooltip: TEXT` the pointer at T would show (`(none)` when nothing) |
 //! | `mkfile PATH ENC TEXT`, `mkxlsx PATH` | writes a data file for an import: ENC is utf8, utf8bom, utf16, utf16be or latin1 (`\t`, `\n` escapes in TEXT); `mkxlsx` a small two-sheet workbook with a units row, dates and formula cells |
 //! | `import PATH...`, `importset KEY VALUE`, `importgo`, `importcancel` | the import sheet: files chosen or dropped, a click on a setting (encoding utf8\|utf16le\|utf16be\|latin1, delimiter comma\|tab\|semicolon\|whitespace, decimal point\|comma, comments, headers plus\|minus, role N, type COLUMNLETTER, dest book\|sheet\|append, multi book\|sheet, file N, sheet N), Import, Cancel; `state` lists the guesses as `import ...` lines and what Save would refuse as `save refuses: ...` |
@@ -59,7 +62,7 @@
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
-//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P` and `axisrow:L,x\|y` (rows of the graph inspector), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
+//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -244,6 +247,7 @@ fn action_of(name: &str) -> Option<Action> {
         "ZoomOut" => Action::ZoomOut,
         "CloseTab" => Action::CloseTab,
         "Plot" => Action::Plot,
+        "AddText" | "Add Text" => Action::AddText,
         _ => return None,
     })
 }
@@ -619,12 +623,14 @@ impl Run {
                 let ins = self.v.chrome().inspector?;
                 self.v.fmt_box(ins, ctl).map(mid)
             }
-            "plotrow" | "axisrow" => {
+            "plotrow" | "axisrow" | "hiddenrow" => {
                 // The graph inspector's row of plot P in layer L, or of axis x or y.
                 use crate::plotstyleview::InsHit;
                 let (a, b) = arg.split_once(',')?;
                 let layer: usize = a.parse().ok()?;
-                let want = if kind == "plotrow" {
+                let want = if kind == "hiddenrow" {
+                    InsHit::Hidden(layer, b.parse().ok()?)
+                } else if kind == "plotrow" {
                     InsHit::Plot(layer, b.parse().ok()?)
                 } else if b == "y" {
                     InsHit::Axis(layer, crate::figure::AxisKind::Y)
@@ -638,6 +644,19 @@ impl Run {
                     .iter()
                     .find(|(_, h)| *h == want)
                     .map(|(b, _)| mid(*b))
+            }
+            "origintoggle" => {
+                // Either half of the Origin comparison toggle: `ordinate` or `origin`.
+                let b = self.v.origin.toggle.get()?;
+                Some(Point {
+                    x: b.x + b.width * if arg == "origin" { 0.75 } else { 0.25 },
+                    y: b.y + b.height / 2.0,
+                })
+            }
+            "originbadge" => {
+                // The "Origin preview" badge of the focused pane.
+                let id = self.v.ws.focus;
+                self.v.origin.badges.borrow().get(&id).map(|(_, b)| mid(*b))
             }
             "fitbtn" => {
                 let k: usize = arg.parse().ok()?;
@@ -1322,6 +1341,59 @@ impl Run {
                     let _ = writeln!(self.log, "  layer {li} plots: {}", l.plots.len());
                 }
             }
+            "objfield" => {
+                // The field of the text being typed into against its pane: fails when it
+                // sticks out.
+                let f = self.v.obj_field().ok_or("no text field is open")?;
+                let views = self.v.pane_views();
+                let b = views
+                    .iter()
+                    .find(|v| v.focused)
+                    .ok_or("no focused pane")?
+                    .parts
+                    .body;
+                let _ = writeln!(
+                    self.log,
+                    "  objfield {:.0},{:.0} {:.0}x{:.0} pane {:.0},{:.0} {:.0}x{:.0}",
+                    f.x, f.y, f.width, f.height, b.x, b.y, b.width, b.height
+                );
+                if f.x < b.x
+                    || f.y < b.y
+                    || f.x + f.width > b.x + b.width
+                    || f.y + f.height > b.y + b.height
+                {
+                    return Err("the text field sticks out of its pane".into());
+                }
+                let _ = writeln!(self.log, "  objfield inside");
+            }
+            "origin" => {
+                // How far ordinate draws the focused graph faithfully, and whether the pane
+                // shows Origin's own picture of it.
+                let t = self.v.ws.focused().current().ok_or("no window")?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return Err("the focused window is no graph".into());
+                };
+                let id = g.id;
+                match self.v.origin.previews.get(&id) {
+                    Some(pv) => {
+                        let size = pv
+                            .png
+                            .as_deref()
+                            .and_then(ordinate_opj::fidelity::png_size)
+                            .map_or("none".to_string(), |(w, h)| format!("{w}x{h}"));
+                        let _ = writeln!(
+                            self.log,
+                            "  origin: {:?} | shown={} | preview={size} | {}",
+                            pv.assessment.level,
+                            self.v.origin_shown(id),
+                            pv.assessment.reason()
+                        );
+                    }
+                    None => {
+                        let _ = writeln!(self.log, "  origin: no verdict");
+                    }
+                }
+            }
             "graphinfo" => {
                 // What the graph inspector says of the focused graph: each layer's ranges and
                 // each plot's points or the reason it draws none.
@@ -1393,7 +1465,7 @@ impl Run {
                             .map_or("other".to_string(), |k| k.name().to_lowercase());
                         let _ = writeln!(
                             self.log,
-                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {}",
+                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {} connect {:?} fill {}",
                             pl.y.column,
                             pl.kind,
                             crate::plotstyle::hex(s.color),
@@ -1403,6 +1475,8 @@ impl Run {
                             s.symbol_color
                                 .map_or("follows".to_string(), crate::plotstyle::hex),
                             if s.symbol_hollow { "yes" } else { "no" },
+                            s.connect,
+                            s.fill.map_or("none".to_string(), crate::plotstyle::hex),
                         );
                     }
                 }
@@ -1435,6 +1509,68 @@ impl Run {
                 self.v.paint();
                 let t = self.v.tooltip_at(p);
                 let _ = writeln!(self.log, "  tooltip: {}", t.as_deref().unwrap_or("(none)"));
+            }
+            "dragcol" => {
+                // Drags the selected column header (`head:C`) onto a pane, as a pointer does,
+                // and logs what the graph under the pointer got.
+                let (a, n) = self.target(rest)?;
+                let (b, _) = self.target(&rest[n..])?;
+                let count = |s: &Self| -> usize {
+                    s.v.rows
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, _)| match s.v.window(i) {
+                            Some(Window::Graph(g)) => {
+                                Some(g.layers.iter().map(|l| l.plots.len()).sum::<usize>())
+                            }
+                            _ => None,
+                        })
+                        .sum()
+                };
+                let before = count(self);
+                // One jump from the header to the pane, so no other header is crossed.
+                let m = Modifiers::default();
+                self.handle(Event::MouseDown {
+                    pos: a,
+                    button: MouseButton::Left,
+                    mods: m,
+                    clicks: 1,
+                });
+                self.handle(Event::MouseDrag {
+                    pos: b,
+                    button: MouseButton::Left,
+                    mods: m,
+                });
+                self.handle(Event::MouseUp {
+                    pos: b,
+                    button: MouseButton::Left,
+                    mods: m,
+                });
+                let after = count(self);
+                let note = self.v.sheet_warning.clone().unwrap_or_default();
+                let _ = writeln!(
+                    self.log,
+                    "  dragcol: plots {before} -> {after}{}{note}",
+                    if note.is_empty() { "" } else { " | " }
+                );
+            }
+            "hidden" => {
+                // The hidden plots of every layer of the focused graph.
+                let t = self.v.ws.focused().current().ok_or("no window")?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return Err("the focused window is no graph".into());
+                };
+                for li in 0..g.layers.len() {
+                    let list = self.v.hidden_of(t, li);
+                    let _ = writeln!(self.log, "  hidden L{li}: {} plots", list.len());
+                    for (k, (at, p)) in list.iter().enumerate() {
+                        let _ = writeln!(
+                            self.log,
+                            "  hidden L{li} K{k} at {at}: {} {:?}",
+                            p.y.column, p.kind
+                        );
+                    }
+                }
             }
             "drag" | "dragheld" => {
                 let (a, n) = self.target(rest)?;

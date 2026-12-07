@@ -19,6 +19,7 @@ pub mod codepage;
 pub mod decode;
 pub mod encode;
 pub mod error;
+pub mod fidelity;
 mod fields;
 mod fontcp;
 pub mod fpc;
@@ -42,14 +43,14 @@ pub mod write;
 
 pub use blob::Skip;
 pub use codepage::CodePage;
-pub use decode::{Decoded, Warning, parse_version_line};
+pub use decode::{Decoded, HiddenPlot, HiddenPlots, Warning, parse_version_line};
 pub use error::{Error, ErrorKind, Result};
 pub use framing::{Framing, OpjFraming, OpjuFraming};
 pub use opju::{Opju, OpjuColumn};
 pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, WindowState};
 pub use opju_thumbs::MAX_THUMBNAILS;
 pub use records::RecordFile;
-pub use write::{AxisSupport, GraphAxis, ProjectEdit};
+pub use write::{AxisSupport, GraphAxis, NewColumn, NewSheet, ProjectEdit};
 
 /// Inflates a raw DEFLATE stream (RFC 1951, the form a zip entry holds); output above `max_out`
 /// bytes is an error, so a hostile stream cannot grow without bound.
@@ -109,6 +110,7 @@ impl Opj {
         Ok(Decoded {
             project,
             warnings: d.warnings,
+            hidden_plots: d.hidden,
             point_values: d.point_values,
             referenced,
         })
@@ -218,6 +220,9 @@ pub fn read_records(bytes: &[u8]) -> Result<RecordFile> {
 pub struct ProjectFile {
     pub decoded: Decoded,
     pub placements: Vec<WindowPlacement>,
+    /// Every graph window with how far ordinate draws it faithfully and Origin's own thumbnail
+    /// of it ([`fidelity`]).
+    pub previews: Vec<fidelity::GraphPreview>,
 }
 
 /// Decodes `.opj` or `.opju` bytes (told apart by the first line) into a project, what was
@@ -226,15 +231,33 @@ pub struct ProjectFile {
 pub fn read_project_file(bytes: &[u8]) -> Result<ProjectFile> {
     if is_opju(bytes) {
         let o = Opju::parse(bytes)?;
+        let decoded = opju_project::project(&o)?;
+        let starts: Vec<usize> = o.tree().windows.iter().map(|w| w.header.offset).collect();
+        let previews = fidelity::previews(
+            &decoded.project,
+            &decoded.warnings,
+            &starts,
+            &opju_thumbs::by_window(o.tree()),
+        );
         return Ok(ProjectFile {
-            decoded: opju_project::project(&o)?,
+            decoded,
             placements: o.placements(),
+            previews,
         });
     }
     let opj = Opj::parse(bytes)?;
+    let decoded = opj.project()?;
+    let starts: Vec<usize> = opj
+        .records()
+        .windows
+        .iter()
+        .map(|w| w.header.offset)
+        .collect();
+    let previews = fidelity::previews(&decoded.project, &decoded.warnings, &starts, &[]);
     Ok(ProjectFile {
-        decoded: opj.project()?,
+        decoded,
         placements: opju_placement::placements_opj(opj.records()),
+        previews,
     })
 }
 

@@ -1,0 +1,39 @@
+# Curve header: plot type, line, open symbols, hidden plots, added plots
+
+What the writer (`crates/opj/src/write/graph_edit/plot_edit.rs`) reads and writes besides colour,
+width and size (those are in [graph-objects.md](graph-objects.md) and `docs/saving.md`). Surveyed
+on a 137-file sample of the corpus (13 000 curves); nothing here comes from a pair saved by Origin
+before and after an edit, so the proof is "the reader and the records agree", not "Origin agrees".
+
+| Field | Where | Values |
+|---|---|---|
+| Plot type | curve header 0x4C | 200 line, 201 scatter, 202 line and symbol, 203 column, 204 area, 215 bar (others: stacked, box, colour map, error bars 231, 233, 254) |
+| Connection | 0x11 | line kinds: 0 none, 1 straight, 2 and 3 segments, 8 B-spline, 9 spline, 11 to 14 steps, 15 Bezier. Scatter plots store 0 (797 of 797); columns store 0x60 or 0x61 (75 and 86 of 161) |
+| Symbol shape | 0x17 | lines and areas store 0 (4 511 of 4 511); scatter and line and symbol plots 1 to 20 |
+| Interior | 0x18 | 0 solid, 1 to 7 open (the reader's "hollow"), 8 to 11 half filled |
+| Inside of an open symbol | 0x12E, colour field | `f7 ff ff ff` automatic: left empty |
+| Edge of an open symbol | 0x136 | percent of half the size, `ff` the usual thin edge |
+| Colour | 0x16A line, 0x132 symbol | a scatter plot is drawn in 0x132 unless automatic, every other type in 0x16A; the writer sets both on a type change |
+| Fill | 0xC2 colour field, 0xCE pattern | read for columns and bars; 0, 1, 4 mean plain |
+| Show | 0x26 bit 0x40 | clear: kept in the layer, not drawn (hidden plot) |
+| Datasets, rows, offset | 0x04 y id, 0x23 x id (0: row number), u32 0x07 and 0x0B rows (end 0: all), f64 0x1CA | |
+
+**Type change.** The writer sets 0x4C and the fields above so that the plot keeps its colour, width
+and dashes, and derives the model's new style by running the reader's own function on the patched
+bytes (`graph.rs` `derive_plot_style`). The window follows one rule for the same change
+(`ordinate_model::plotkind::restyle_for_kind`); when the two disagree the edit is refused with the
+field named. A column's connection byte is copied from a column of the file, else 0x61.
+
+**Curve records.** In `.opju` a graph curve is header, storage (empty in 3 652 of 3 801 sampled line
+curves), data and extra. The data record is a 493 to 2 400 byte token block of style settings,
+present in every curve and identical for plots of one layer; it holds no dataset id. A plot added
+copies the storage, data and extra records of the layer's last plot of the prevailing type and
+sets the header fields above. In `.opj` a curve is header and data.
+
+**Hidden plots.** 2 170 of 112 755 corpus curves. The reader keeps them as `Decoded::hidden_plots`
+(curve place, number of plots drawn before it, the plot as it would read) and drops what decoding
+them would warn about. Showing sets the bit; hiding clears it. The reader leaves a hidden plot's
+error bars out and renumbers `\l(n)` and `%(n)` in legends of the layers, so the writer shows the
+legend text renumbered and refuses only where that empties a legend, where the layer styles single
+points (they name curves by number) or has a colour map, and where a plot with error bars shares
+its data with a drawn plot. Showing a plot with error bars is refused (they would come back).

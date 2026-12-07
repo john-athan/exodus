@@ -12,7 +12,8 @@ use crate::layout::{self, HEADING_H, INSPECTOR_PAD};
 use crate::newgraph::COLORS;
 use crate::paint::{self, Painter, inset, stroke, with_alpha};
 use crate::plotstyle::{
-    self as ps, LineKind, MATCH, PlotEdit, Prop, StyleChange, Where, hex, parse_hex, parse_points,
+    self as ps, LineKind, MATCH, PlotEdit, PlotType, Prop, StyleChange, Where, hex, parse_hex,
+    parse_points,
 };
 use crate::selection::Selection;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
@@ -84,6 +85,8 @@ pub struct Group {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsHit {
     Plot(usize, usize),
+    /// The "Show" toggle of hidden plot K of layer L.
+    Hidden(usize, usize),
     Axis(usize, crate::figure::AxisKind),
 }
 
@@ -104,6 +107,8 @@ pub struct StyleUi {
 pub enum Ctl {
     TabStyle,
     TabFit,
+    /// A plot type, by place in [`PlotType::ALL`].
+    Kind(usize),
     ColorOf(ColorOf),
     Swatch(usize),
     Used(usize),
@@ -130,6 +135,7 @@ impl Ctl {
         Some(match k {
             "tab" if n == "fit" => Ctl::TabFit,
             "tab" => Ctl::TabStyle,
+            "type" => Ctl::Kind(i),
             "colorof" if n == "symbols" => Ctl::ColorOf(ColorOf::Symbols),
             "colorof" => Ctl::ColorOf(ColorOf::Line),
             "swatch" => Ctl::Swatch(i),
@@ -155,6 +161,8 @@ impl Ctl {
 /// Where everything of the panel sits.
 pub struct Panel {
     pub tabs: [Rect; 2],
+    pub type_label: f64,
+    pub types: Vec<Rect>,
     pub color_label: f64,
     pub color_of: Option<[Rect; 2]>,
     pub palette: Vec<Rect>,
@@ -193,6 +201,13 @@ pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
     let half = ((w - GAP) / 2.0).floor();
     let tabs = [r(x, ty, half, 24.0), r(x + half + GAP, ty, half, 24.0)];
     let mut y = content_top(ins.y + INSPECTOR_PAD);
+    let type_label = y;
+    y += 18.0;
+    let tw = ((w - 6.0 * 3.0) / 7.0).floor();
+    let types = (0..7)
+        .map(|i| r(x + i as f64 * (tw + 3.0), y, tw, 26.0))
+        .collect();
+    y += 26.0 + 14.0;
     let color_label = y;
     y += 18.0;
     let color_of = two.then(|| {
@@ -264,6 +279,8 @@ pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
     let note = r(x, y, w, 0.0);
     Panel {
         tabs,
+        type_label,
+        types,
         color_label,
         color_of,
         palette,
@@ -311,6 +328,88 @@ fn pts(v: f64) -> String {
 
 fn first_sentence(s: &str) -> String {
     s.trim_end_matches('.').to_string()
+}
+
+/// The small picture of a plot type on its button.
+fn draw_type_icon(p: &mut Painter<'_>, b: Rect, ty: PlotType, ink: Color) {
+    let (x0, y0) = (b.x + 7.0, b.y + 6.0);
+    let (w, h) = (b.width - 14.0, b.height - 12.0);
+    let pt = |fx: f64, fy: f64| Point {
+        x: x0 + fx * w,
+        y: y0 + fy * h,
+    };
+    let zig = [(0.0, 0.8), (0.33, 0.2), (0.66, 0.65), (1.0, 0.1)];
+    let line = |p: &mut Painter<'_>| {
+        for k in 0..zig.len() - 1 {
+            p.line(
+                pt(zig[k].0, zig[k].1),
+                pt(zig[k + 1].0, zig[k + 1].1),
+                stroke(ink, 1.3),
+            );
+        }
+    };
+    let dots = |p: &mut Painter<'_>, filled: bool| {
+        for (fx, fy) in zig {
+            p.circle(
+                pt(fx, fy),
+                2.0,
+                filled.then_some(ink),
+                Some(stroke(ink, 1.0)),
+            );
+        }
+    };
+    match ty {
+        PlotType::Line => line(p),
+        PlotType::Scatter => dots(p, true),
+        PlotType::LineSymbol => {
+            line(p);
+            dots(p, true);
+        }
+        PlotType::Column => {
+            for (i, hh) in [0.5, 0.9, 0.3].iter().enumerate() {
+                let bw = w / 4.0;
+                p.fill(
+                    r(x0 + i as f64 * (bw + 1.5), y0 + h * (1.0 - hh), bw, h * hh),
+                    ink,
+                );
+            }
+        }
+        PlotType::Bar => {
+            for (i, ww) in [0.5, 0.9, 0.3].iter().enumerate() {
+                let bh = h / 4.0;
+                p.fill(r(x0, y0 + i as f64 * (bh + 1.5), w * ww, bh), ink);
+            }
+        }
+        PlotType::Area => {
+            line(p);
+            for k in 1..8 {
+                let fx = k as f64 / 8.0;
+                let fy = {
+                    let seg = zig.windows(2).find(|s| fx <= s[1].0).unwrap_or(&zig[2..]);
+                    let t = (fx - seg[0].0) / (seg[1].0 - seg[0].0);
+                    seg[0].1 + t * (seg[1].1 - seg[0].1)
+                };
+                p.line(pt(fx, fy), pt(fx, 1.0), stroke(with_alpha(ink, 0.5), 1.2));
+            }
+        }
+        PlotType::Step => {
+            let stairs = [
+                (0.0, 0.8),
+                (0.33, 0.8),
+                (0.33, 0.2),
+                (0.66, 0.2),
+                (0.66, 0.65),
+                (1.0, 0.65),
+            ];
+            for k in 0..stairs.len() - 1 {
+                p.line(
+                    pt(stairs[k].0, stairs[k].1),
+                    pt(stairs[k + 1].0, stairs[k + 1].1),
+                    stroke(ink, 1.3),
+                );
+            }
+        }
+    }
 }
 
 impl Viewer {
@@ -400,6 +499,7 @@ impl Viewer {
             v.push((Ctl::ColorOf(ColorOf::Line), a));
             v.push((Ctl::ColorOf(ColorOf::Symbols), b));
         }
+        v.extend(pn.types.iter().enumerate().map(|(i, b)| (Ctl::Kind(i), *b)));
         v.extend(
             pn.palette
                 .iter()
@@ -451,6 +551,7 @@ impl Viewer {
         let t = self.style_targets()?;
         let prop = match ctl {
             Ctl::TabStyle | Ctl::TabFit | Ctl::ColorOf(_) => return None,
+            Ctl::Kind(_) => Prop::Kind,
             Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => {
                 if self.colors_symbols() {
                     Prop::SymbolColor
@@ -506,6 +607,11 @@ impl Viewer {
         Some(match ctl {
             Ctl::TabStyle => "Colour, line and symbol of this plot.".into(),
             Ctl::TabFit => "Fit a curve to this plot.".into(),
+            Ctl::Kind(i) => format!(
+                "{}: draw {} as this type. Colour and width stay.{many}",
+                PlotType::ALL.get(i)?.name(),
+                if n > 1 { "the plots" } else { "the plot" }
+            ),
             Ctl::ColorOf(ColorOf::Line) => "The swatches colour the line.".into(),
             Ctl::ColorOf(ColorOf::Symbols) => {
                 "The swatches colour the symbols; the line's colour makes them follow the line again.".into()
@@ -524,7 +630,7 @@ impl Viewer {
             Ctl::Filled => format!("Solid symbols.{many}"),
             Ctl::Hollow => format!("Hollow symbols: an outline in the symbol colour.{many}"),
             Ctl::Hide => format!(
-                "Hide this plot. The file keeps it hidden; Cmd-Z shows it again before you save.{many}"
+                "Hide this plot. The file keeps it hidden; the graph inspector lists it, and Show brings it back.{many}"
             ),
             Ctl::Match => {
                 if n > 1 {
@@ -676,7 +782,7 @@ impl Viewer {
         self.style_commit(row, layer, edits, &format!("{what} of {who}"), note);
     }
 
-    fn style_commit(
+    pub(crate) fn style_commit(
         &mut self,
         row: usize,
         layer: usize,
@@ -709,6 +815,58 @@ impl Viewer {
         self.relayout(&[row]);
         self.flash = Some(label.to_string());
         true
+    }
+
+    /// Changes every target plot to type `to`, one undoable step.
+    pub(crate) fn style_kind(&mut self, to: PlotType) {
+        let Some(t) = self.style_targets() else {
+            return;
+        };
+        let (row, layer) = (t.row, t.layer);
+        let mut edits = Vec::new();
+        let mut skipped: Vec<(String, String)> = Vec::new();
+        let mut names = Vec::new();
+        for &pi in &t.plots {
+            let plot = t.plot(pi);
+            let at = self.style_where(&t, pi);
+            if let Some(w) = ps::refusal(Prop::Kind, &at, plot) {
+                skipped.push((plot.y.column.clone(), w));
+                continue;
+            }
+            let after = ps::retype(plot.kind, &plot.style, to);
+            if after != (plot.kind, plot.style.clone()) {
+                names.push(plot.y.column.clone());
+                edits.push(PlotEdit::Kind {
+                    plot: pi,
+                    before: Box::new((plot.kind, plot.style.clone())),
+                    after: Box::new(after),
+                });
+            }
+        }
+        let who = match names.len() {
+            0 | 1 => names.first().cloned().unwrap_or_default(),
+            n => format!("{n} plots"),
+        };
+        let swapped = edits.iter().any(|e| {
+            matches!(e, PlotEdit::Kind { before, after, .. }
+                if (before.0 == PlotKind::Bar) != (after.0 == PlotKind::Bar))
+        });
+        let note = skipped
+            .first()
+            .map(|(n, why)| format!("Not changed for {n}: {}.", first_sentence(why)))
+            .or_else(|| {
+                swapped.then(|| {
+                    "A bar plot runs its x values along the vertical axis: use Rescale on both axes."
+                        .to_string()
+                })
+            });
+        self.style_commit(
+            row,
+            layer,
+            edits,
+            &format!("Plot type {} of {who}", to.name()),
+            note,
+        );
     }
 
     fn style_color(&mut self, c: Rgba) {
@@ -818,15 +976,11 @@ impl Viewer {
                     None => ps::copy(prop, plot.kind, &src.style, &mut after),
                 }
             }
-            if at.file {
-                // What the file cannot hold and the plot differs in: the line switched off.
-                if after.connect != src.style.connect
-                    && (src.style.connect == ordinate_model::Connect::NoLine
-                        || after.connect == ordinate_model::Connect::NoLine)
-                {
-                    after.connect = plot.style.connect;
-                }
-            } else {
+            // A plot that draws no line keeps its connection: only line plots take another.
+            if !ordinate_model::plotkind::draws_line(plot.kind) {
+                after.connect = plot.style.connect;
+            }
+            if !at.file {
                 after.fill = src.style.fill;
                 after.hatch = src.style.hatch;
             }
@@ -886,6 +1040,11 @@ impl Viewer {
         match ctl {
             Ctl::TabStyle => self.style.tab = PlotTab::Style,
             Ctl::TabFit => self.style.tab = PlotTab::Fit,
+            Ctl::Kind(i) => {
+                if let Some(&k) = PlotType::ALL.get(i) {
+                    self.style_kind(k);
+                }
+            }
             Ctl::ColorOf(c) => self.style.color_of = c,
             Ctl::Swatch(i) => {
                 if let Some(c) = COLORS.get(i) {
@@ -927,10 +1086,10 @@ impl Viewer {
             Ctl::SPlus => self.style_size_by(0.5),
             Ctl::SField => self.begin_style_edit(NumField::Size, &pts(primary.symbol_size)),
             Ctl::Filled => self.style_run(Prop::Hollow, false, "Symbol fill", &|s, _| {
-                s.symbol_hollow = false
+                ps::set_hollow(s, false)
             }),
             Ctl::Hollow => self.style_run(Prop::Hollow, false, "Symbol fill", &|s, _| {
-                s.symbol_hollow = true
+                ps::set_hollow(s, true)
             }),
             Ctl::Hide => self.style_hide(),
             Ctl::Match => self.style_match(),
@@ -973,6 +1132,10 @@ impl Viewer {
             }
             Some(InsHit::Axis(layer, kind)) => {
                 self.sel = Selection::Axis { graph, layer, kind };
+                true
+            }
+            Some(InsHit::Hidden(layer, k)) => {
+                self.show_hidden(graph, layer, k);
                 true
             }
             None => false,
@@ -1126,6 +1289,22 @@ impl Viewer {
         } else {
             String::new()
         };
+        // Plot type.
+        caption(p, pn.type_label, "PLOT TYPE", &extra);
+        let current_type = PlotType::of(primary.kind, st);
+        let type_off = off(Ctl::Kind(0));
+        for (b, ty) in pn.types.iter().zip(PlotType::ALL) {
+            let on = current_type == Some(ty);
+            p.round(
+                *b,
+                5.0,
+                Some(if on { th.soft } else { th.field }),
+                Some(if on { th.accent } else { th.line }),
+            );
+            let ink = if type_off { th.muted } else { th.text };
+            draw_type_icon(p, *b, ty, ink);
+            veil(p, *b, type_off);
+        }
         // Colour.
         caption(p, pn.color_label, "COLOUR", &extra);
         if let Some(segs) = pn.color_of {

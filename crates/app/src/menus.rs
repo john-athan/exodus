@@ -204,6 +204,7 @@ impl Viewer {
                 }
             }
             Action::Plot => on(self.can_plot()),
+            Action::AddText => on(self.graph_in_focus() && self.is_idle_for_keys()),
             Action::Save | Action::SaveAs => on(self.save.doc.is_some()),
         }
     }
@@ -361,6 +362,7 @@ impl Viewer {
                 }
             }
             Action::Plot => self.begin_plot(),
+            Action::AddText => self.begin_add_text(),
             Action::Save => self.save_document(false),
             Action::SaveAs => self.save_as(false),
         }

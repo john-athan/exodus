@@ -1676,8 +1676,13 @@ impl Decoder<'_> {
         let mut layers = Vec::new();
         let mut maps = Vec::new();
         for layer in &w.layers {
+            self.hidden_layer.clear();
             match self.layer(layer, name, &to_pt)? {
                 Some((l, map)) => {
+                    let hidden = std::mem::take(&mut self.hidden_layer);
+                    if !hidden.is_empty() {
+                        self.hidden_graph.push((layers.len(), hidden));
+                    }
                     layers.push(l);
                     maps.push(map);
                 }
@@ -2030,6 +2035,10 @@ impl Decoder<'_> {
         let mut plot_yid: Vec<u16> = Vec::new();
         // The y datasets of hidden plots, whose error bars are hidden with them.
         let mut hidden_yid: Vec<u16> = Vec::new();
+        // Hidden plots decoded: the curve's place in the layer, the number of plots drawn before
+        // it, the plot.
+        let mut hidden_plots: Vec<(usize, usize, Plot)> = Vec::new();
+        let mut hidden_warned: Option<usize> = None;
         for (ci, c) in layer.curves.iter().enumerate() {
             let ch = Fields::new(&c.header, "curve header");
             let ty = ch.u8(0x4C)?;
@@ -2046,9 +2055,17 @@ impl Decoder<'_> {
             // its five fitted peaks so and its thumbnail shows only the data and the cumulative
             // fit; `19055200` Graph3, `22106814` Graph12 and `13959907` Rh_Rh3d_cont_gap lose
             // exactly the curves with the bit clear (2 170 of 112 755 corpus curves).
-            if ch.u8(0x26)? & 0x40 == 0 {
+            //
+            // Such a curve is decoded as far as a plot goes and kept in `hidden_plots` (a hidden
+            // plot comes back by ticking Show; the writer's `show_plot` takes it from there);
+            // what its decoding would warn about is dropped.
+            if let Some(w) = hidden_warned.take() {
+                self.warnings.truncate(w);
+            }
+            let hidden = ch.u8(0x26)? & 0x40 == 0;
+            if hidden {
                 hidden_yid.push(yid);
-                continue;
+                hidden_warned = Some(self.warnings.len());
             }
             let Some(kind) = plot_kind(ty) else {
                 let what = match ty {
@@ -2085,6 +2102,9 @@ impl Decoder<'_> {
                         continue;
                     }
                 };
+                if hidden {
+                    continue;
+                }
                 model_index[ci] = Some(plots.len());
                 plot_yid.push(yid);
                 plots.push(Plot {
@@ -2105,6 +2125,9 @@ impl Decoder<'_> {
                 continue;
             }
             if let Some(f) = self.function_plot(&ch, yid, kind, x_range, gname)? {
+                if hidden {
+                    continue;
+                }
                 model_index[ci] = Some(plots.len());
                 plot_yid.push(yid);
                 plots.push(f);
@@ -2125,12 +2148,21 @@ impl Decoder<'_> {
                     }
                 }
             };
-            let style = self.plot_style(&ch, kind, gname)?;
+            let style = match self.plot_style(&ch, kind, gname) {
+                Ok(s) => s,
+                Err(_) if hidden => continue,
+                Err(e) => return Err(e),
+            };
             // Origin's per-plot offset (Plot Details, "Offset"): the double at 0x1CA. Seen as
             // -5, -10, ... in labplot__Stack_lines_with_Y_offset.opj and as 0, 9573.5, 31632
             // for the stacked patterns of 6194713__Figure_5_spectra.opj XRD_hyd.
             let y_offset = if ch.len() >= 0x1D2 {
-                let v = ch.f64(0x1CA)?;
+                let Ok(v) = ch.f64(0x1CA) else {
+                    if hidden {
+                        continue;
+                    }
+                    return Err(ch.f64(0x1CA).unwrap_err());
+                };
                 if v.is_finite() {
                     v
                 } else {
@@ -2154,9 +2186,7 @@ impl Decoder<'_> {
                 (Ok(begin), Ok(end)) if end > 0 => Some((begin as usize, end as usize)),
                 _ => None,
             };
-            model_index[ci] = Some(plots.len());
-            plot_yid.push(yid);
-            plots.push(Plot {
+            let plot = Plot {
                 name,
                 kind,
                 x: x_ref,
@@ -2167,7 +2197,17 @@ impl Decoder<'_> {
                 style,
                 rows,
                 function: None,
-            });
+            };
+            if hidden {
+                hidden_plots.push((ci, plots.len(), plot));
+                continue;
+            }
+            model_index[ci] = Some(plots.len());
+            plot_yid.push(yid);
+            plots.push(plot);
+        }
+        if let Some(w) = hidden_warned.take() {
+            self.warnings.truncate(w);
         }
         // A plot along a categorical axis stands at the row numbers 1, 2, 3 (see
         // [`Decoder::categorical_column`]), whichever column its x is: Origin places rows on
@@ -2175,7 +2215,7 @@ impl Decoder<'_> {
         // `SI19Replicate` A for its axis (0.5 to 7.5) and plots against `A3SI1material` A (25
         // to 40); its thumbnail draws the points at the seven categories, where keeping the
         // values put all 16 plots of 6 such graphs off the axis.
-        for p in &mut plots {
+        for p in hidden_plots.iter_mut().map(|h| &mut h.2).chain(&mut plots) {
             let k = usize::from(p.kind == PlotKind::Bar);
             if p.x.is_some() && category_cols[k].is_some() {
                 p.x = None;
@@ -2361,7 +2401,7 @@ impl Decoder<'_> {
                         }
                     }
                 }
-                for p in &mut plots {
+                for p in hidden_plots.iter_mut().map(|h| &mut h.2).chain(&mut plots) {
                     p.style.line_width *= f;
                     p.style.symbol_size *= f;
                     for d in &mut p.style.dash {
@@ -2376,6 +2416,10 @@ impl Decoder<'_> {
                 format!("element scale factor {f} out of range; not applied"),
             );
         }
+        self.hidden_layer = hidden_plots
+            .into_iter()
+            .map(|(curve, at, plot)| crate::decode::HiddenPlot { curve, at, plot })
+            .collect();
         Ok(Some((
             Layer {
                 frame,
@@ -2520,211 +2564,207 @@ impl Decoder<'_> {
 
     fn plot_style(&mut self, ch: &Fields<'_>, kind: PlotKind, gname: &str) -> Result<PlotStyle> {
         let off = ch.rec.offset;
-        let line_width = f64::from(ch.u16(0x15)?) / 500.0;
-        let symbol_size = f64::from(ch.u16(0x19)?) / 500.0;
-        let shape = ch.u8(0x17)?;
-        let shows_symbols = matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol);
-        let symbol = match symbol_of(shape) {
-            Some(s) if shows_symbols => s,
-            // Other kinds draw no symbol; the stored shape means nothing for them.
-            _ if !shows_symbols => Symbol::None,
-            _ => {
-                self.warn(
-                    off,
-                    gname,
-                    format!("symbol shape {shape} (number or letter) has no model equivalent; square used"),
-                );
-                Symbol::Square
-            }
-        };
-        // Interior 1 to 7 (open, dot, hollow, plus, x, minus, pipe) leave the symbol unfilled,
-        // as in LabPlot's importer; 0 is solid, 8 to 11 half filled.
-        let symbol_hollow = matches!(ch.u8(0x18)?, 1..=7);
-        // A box chart's outline style is not at 0x12: 5004700 Figure4C stores 255 there.
-        let style_code = if kind == PlotKind::Box {
-            0
-        } else {
-            ch.u8(0x12)?
-        };
-        let dash = match dash_pattern(style_code) {
-            Some(units) => {
-                // Origin's dashes grow with the line; a hairline keeps them visible.
-                let w = if line_width > 0.0 {
-                    line_width.max(0.5)
-                } else {
-                    1.0
-                };
-                units.iter().map(|u| u * w).collect()
-            }
-            None => {
-                self.warn(
-                    off,
-                    gname,
-                    format!("line style {style_code} not known; drawn solid"),
-                );
-                Vec::new()
-            }
-        };
-        // Scatter plots are drawn in their symbol colour; an automatic symbol colour follows
-        // the line colour, which is also the colour of every other kind.
-        let line_colour = if ch.len() >= 0x16E {
-            Some(ch.bytes(0x16A, 4)?)
-        } else {
-            None
-        };
-        let symbol_colour = if ch.len() >= 0x136 {
-            Some(ch.bytes(0x132, 4)?)
-        } else {
-            None
-        };
-        // A box chart takes the symbol colour too: `11234499__Figure_3_ALL_Parameters.opju`
-        // Graph1 stores 0x13, 1, 1, 0 at 0x132 for its grey, red, red and black boxes, and
-        // red (1) at 0x16A for all four.
-        let raw = match (kind, symbol_colour) {
-            (PlotKind::Scatter | PlotKind::Box, Some(c)) if !(c[3] == 0xFF && c[0] == 0xF7) => {
-                Some(c)
-            }
-            _ => line_colour,
-        };
-        // Column, bar and box fill: an RGB colour at 0xC2 (`19818494__Hydrogenolysis-PG_Data.opju`
-        // Pd_Mo_160C_190C stores 24 35 72 01, 00 83 cc 01, b1 bd 00 01 for its navy, blue and
-        // olive stacks, the colours of Origin's thumbnail). Other encodings keep the plot colour.
-        let fill = if matches!(
-            kind,
-            PlotKind::Column
-                | PlotKind::Bar
-                | PlotKind::StackedColumn
-                | PlotKind::Box
-                | PlotKind::StackedArea
-        ) && ch.len() >= 0xC6
-        {
-            match colour(ch.bytes(0xC2, 4)?) {
-                Colour::Rgb(c) => Some(c),
-                Colour::Unresolved(_) => None,
-            }
-        } else {
-            None
-        };
-        // The fill's pattern: byte 0xCE, its colour at 0xCA (f7 ff ff ff: the border's). 0 is
-        // plain (every one of 13294 line curves, 277 of 315 columns). 3 draws rising lines
-        // (`22010537__MOD_inks` Graph46, the "used" columns); 2 and 5 draw both diagonals
-        // (`15300633__Carbon_Trends_Paper_Data` Graph3, the NaCl columns; `20426478__Fig12-16`
-        // Fig16, the first and third of each group, as their legend boxes). 1 and 4 show no lines
-        // in `22852285__Static_mechanical_tests` Graph_All_50's thumbnail and are left plain.
-        let hatch = if matches!(
-            kind,
-            PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn
-        ) && ch.len() > 0xCE
-        {
-            let color = match colour(ch.bytes(0xCA, 4)?) {
-                Colour::Rgb(c) => Some(c),
-                Colour::Unresolved(_) => None,
-            };
-            match ch.u8(0xCE)? {
-                2 | 5 => Some(Hatch { cross: true, color }),
-                3 => Some(Hatch {
-                    cross: false,
-                    color,
-                }),
-                0 | 1 | 4 => None,
-                n => {
-                    self.warn(
-                        off,
-                        gname,
-                        format!("fill pattern {n} not known; the fill is drawn plain"),
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let color = match raw.map(colour) {
-            Some(Colour::Rgb(c)) => c,
-            // An automatic outline of a filled column or box: the fill stands for the plot.
-            Some(Colour::Unresolved(_)) if fill.is_some() => fill.unwrap_or_default(),
-            Some(Colour::Unresolved(why)) => {
-                self.warn(
-                    off,
-                    gname,
-                    format!("plot colour not resolved ({why}); black used"),
-                );
-                Rgba::default()
-            }
-            None => {
-                self.warn(
-                    off,
-                    gname,
-                    "curve header too short for a colour; black used",
-                );
-                Rgba::default()
-            }
-        };
-        // A line-and-symbol plot draws its symbols in the symbol colour when one is set: 192 of
-        // the corpus's 1 967 such curves store one that differs from the line's
-        // (`19160428__ErSbTe-graphs.opju` C_T_H0: blue (3) at 0x132, black at 0x16A, blue points
-        // in the thumbnail).
-        let symbol_color = match (kind, symbol_colour.map(colour)) {
-            (PlotKind::LineSymbol, Some(Colour::Rgb(c))) if c != color => Some(c),
-            _ => None,
-        };
-        // The inside of an open symbol: the colour at 0x12E, the symbol's edge being 0x132.
-        // `17272468__all_statistics.opju` Graph21 stores interior 1 (open), blue (1e 3c ff 01)
-        // at 0x12E and black at 0x132, and its thumbnail shows blue circles with a dark edge;
-        // Graph22 teal squares, light grey circles and dark grey triangles the same way.
-        // Automatic (`f7`) leaves the inside empty.
-        let symbol_fill = if symbol_hollow && shows_symbols && ch.len() >= 0x132 {
-            match colour(ch.bytes(0x12E, 4)?) {
-                Colour::Rgb(c) => Some(c),
-                Colour::Unresolved(_) => None,
-            }
-        } else {
-            None
-        };
-        // The edge of an open symbol: byte 0x136 in percent of half the symbol size, `ff` for
-        // the usual thin edge (413 of 749 open corpus curves; the values seen are 10, 15, 20,
-        // 30, 40, 50, 60). `19228511__Fig3 bias_contact_...` Graph34 stores 40 for its 40 pt
-        // open triangles, and Origin draws their red outline about 9 pt wide (4 px of the
-        // side-by-side at 2.3 pt per px): 40 % of 20 pt, where 40 % of 40 pt would close them.
-        let symbol_edge = if symbol_hollow && shows_symbols && ch.len() > 0x136 {
-            match ch.u8(0x136)? {
-                0xFF => None,
-                p => Some(symbol_size * f64::from(p) / 200.0),
-            }
-        } else {
-            None
-        };
-        let code = ch.u8(0x11)?;
-        let lined = matches!(kind, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area);
-        let connect = if !lined {
-            Connect::Straight
-        } else {
-            connect_of(code).unwrap_or_else(|| {
-                self.warn(
-                    off,
-                    gname,
-                    format!("line connection {code} not known; straight lines drawn"),
-                );
-                Connect::Straight
-            })
-        };
-        Ok(PlotStyle {
-            fill,
-            color,
-            line_width,
-            symbol,
-            symbol_size,
-            symbol_hollow,
-            dash,
-            connect,
-            symbol_color,
-            symbol_fill,
-            symbol_edge,
-            points: Vec::new(),
-            color_map: None,
-            hatch,
-        })
+        let mut said = Vec::new();
+        let style = derive_plot_style(ch, kind, &mut |m| said.push(m))?;
+        for m in said {
+            self.warn(off, gname, m);
+        }
+        Ok(style)
     }
+}
+
+/// The style of a plot from its curve header, as the reader makes it (before the layer's element
+/// factor); what the reader would warn about goes to `warn`. The writer derives the style of a
+/// plot it changed with this, so what it writes and what is read back cannot drift apart.
+pub(crate) fn derive_plot_style(
+    ch: &Fields<'_>,
+    kind: PlotKind,
+    warn: &mut dyn FnMut(String),
+) -> Result<PlotStyle> {
+    let line_width = f64::from(ch.u16(0x15)?) / 500.0;
+    let symbol_size = f64::from(ch.u16(0x19)?) / 500.0;
+    let shape = ch.u8(0x17)?;
+    let shows_symbols = matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol);
+    let symbol = match symbol_of(shape) {
+        Some(s) if shows_symbols => s,
+        // Other kinds draw no symbol; the stored shape means nothing for them.
+        _ if !shows_symbols => Symbol::None,
+        _ => {
+            warn(format!(
+                "symbol shape {shape} (number or letter) has no model equivalent; square used"
+            ));
+            Symbol::Square
+        }
+    };
+    // Interior 1 to 7 (open, dot, hollow, plus, x, minus, pipe) leave the symbol unfilled,
+    // as in LabPlot's importer; 0 is solid, 8 to 11 half filled.
+    let symbol_hollow = matches!(ch.u8(0x18)?, 1..=7);
+    // A box chart's outline style is not at 0x12: 5004700 Figure4C stores 255 there.
+    let style_code = if kind == PlotKind::Box {
+        0
+    } else {
+        ch.u8(0x12)?
+    };
+    let dash = match dash_pattern(style_code) {
+        Some(units) => {
+            // Origin's dashes grow with the line; a hairline keeps them visible.
+            let w = if line_width > 0.0 {
+                line_width.max(0.5)
+            } else {
+                1.0
+            };
+            units.iter().map(|u| u * w).collect()
+        }
+        None => {
+            warn(format!("line style {style_code} not known; drawn solid"));
+            Vec::new()
+        }
+    };
+    // Scatter plots are drawn in their symbol colour; an automatic symbol colour follows
+    // the line colour, which is also the colour of every other kind.
+    let line_colour = if ch.len() >= 0x16E {
+        Some(ch.bytes(0x16A, 4)?)
+    } else {
+        None
+    };
+    let symbol_colour = if ch.len() >= 0x136 {
+        Some(ch.bytes(0x132, 4)?)
+    } else {
+        None
+    };
+    // A box chart takes the symbol colour too: `11234499__Figure_3_ALL_Parameters.opju`
+    // Graph1 stores 0x13, 1, 1, 0 at 0x132 for its grey, red, red and black boxes, and
+    // red (1) at 0x16A for all four.
+    let raw = match (kind, symbol_colour) {
+        (PlotKind::Scatter | PlotKind::Box, Some(c)) if !(c[3] == 0xFF && c[0] == 0xF7) => Some(c),
+        _ => line_colour,
+    };
+    // Column, bar and box fill: an RGB colour at 0xC2 (`19818494__Hydrogenolysis-PG_Data.opju`
+    // Pd_Mo_160C_190C stores 24 35 72 01, 00 83 cc 01, b1 bd 00 01 for its navy, blue and
+    // olive stacks, the colours of Origin's thumbnail). Other encodings keep the plot colour.
+    let fill = if matches!(
+        kind,
+        PlotKind::Column
+            | PlotKind::Bar
+            | PlotKind::StackedColumn
+            | PlotKind::Box
+            | PlotKind::StackedArea
+    ) && ch.len() >= 0xC6
+    {
+        match colour(ch.bytes(0xC2, 4)?) {
+            Colour::Rgb(c) => Some(c),
+            Colour::Unresolved(_) => None,
+        }
+    } else {
+        None
+    };
+    // The fill's pattern: byte 0xCE, its colour at 0xCA (f7 ff ff ff: the border's). 0 is
+    // plain (every one of 13294 line curves, 277 of 315 columns). 3 draws rising lines
+    // (`22010537__MOD_inks` Graph46, the "used" columns); 2 and 5 draw both diagonals
+    // (`15300633__Carbon_Trends_Paper_Data` Graph3, the NaCl columns; `20426478__Fig12-16`
+    // Fig16, the first and third of each group, as their legend boxes). 1 and 4 show no lines
+    // in `22852285__Static_mechanical_tests` Graph_All_50's thumbnail and are left plain.
+    let hatch = if matches!(
+        kind,
+        PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn
+    ) && ch.len() > 0xCE
+    {
+        let color = match colour(ch.bytes(0xCA, 4)?) {
+            Colour::Rgb(c) => Some(c),
+            Colour::Unresolved(_) => None,
+        };
+        match ch.u8(0xCE)? {
+            2 | 5 => Some(Hatch { cross: true, color }),
+            3 => Some(Hatch {
+                cross: false,
+                color,
+            }),
+            0 | 1 | 4 => None,
+            n => {
+                warn(format!(
+                    "fill pattern {n} not known; the fill is drawn plain"
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let color = match raw.map(colour) {
+        Some(Colour::Rgb(c)) => c,
+        // An automatic outline of a filled column or box: the fill stands for the plot.
+        Some(Colour::Unresolved(_)) if fill.is_some() => fill.unwrap_or_default(),
+        Some(Colour::Unresolved(why)) => {
+            warn(format!("plot colour not resolved ({why}); black used"));
+            Rgba::default()
+        }
+        None => {
+            warn("curve header too short for a colour; black used".into());
+            Rgba::default()
+        }
+    };
+    // A line-and-symbol plot draws its symbols in the symbol colour when one is set: 192 of
+    // the corpus's 1 967 such curves store one that differs from the line's
+    // (`19160428__ErSbTe-graphs.opju` C_T_H0: blue (3) at 0x132, black at 0x16A, blue points
+    // in the thumbnail).
+    let symbol_color = match (kind, symbol_colour.map(colour)) {
+        (PlotKind::LineSymbol, Some(Colour::Rgb(c))) if c != color => Some(c),
+        _ => None,
+    };
+    // The inside of an open symbol: the colour at 0x12E, the symbol's edge being 0x132.
+    // `17272468__all_statistics.opju` Graph21 stores interior 1 (open), blue (1e 3c ff 01)
+    // at 0x12E and black at 0x132, and its thumbnail shows blue circles with a dark edge;
+    // Graph22 teal squares, light grey circles and dark grey triangles the same way.
+    // Automatic (`f7`) leaves the inside empty.
+    let symbol_fill = if symbol_hollow && shows_symbols && ch.len() >= 0x132 {
+        match colour(ch.bytes(0x12E, 4)?) {
+            Colour::Rgb(c) => Some(c),
+            Colour::Unresolved(_) => None,
+        }
+    } else {
+        None
+    };
+    // The edge of an open symbol: byte 0x136 in percent of half the symbol size, `ff` for
+    // the usual thin edge (413 of 749 open corpus curves; the values seen are 10, 15, 20,
+    // 30, 40, 50, 60). `19228511__Fig3 bias_contact_...` Graph34 stores 40 for its 40 pt
+    // open triangles, and Origin draws their red outline about 9 pt wide (4 px of the
+    // side-by-side at 2.3 pt per px): 40 % of 20 pt, where 40 % of 40 pt would close them.
+    let symbol_edge = if symbol_hollow && shows_symbols && ch.len() > 0x136 {
+        match ch.u8(0x136)? {
+            0xFF => None,
+            p => Some(symbol_size * f64::from(p) / 200.0),
+        }
+    } else {
+        None
+    };
+    let code = ch.u8(0x11)?;
+    let lined = matches!(kind, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area);
+    let connect = if !lined {
+        Connect::Straight
+    } else {
+        connect_of(code).unwrap_or_else(|| {
+            warn(format!(
+                "line connection {code} not known; straight lines drawn"
+            ));
+            Connect::Straight
+        })
+    };
+    Ok(PlotStyle {
+        fill,
+        color,
+        line_width,
+        symbol,
+        symbol_size,
+        symbol_hollow,
+        dash,
+        connect,
+        symbol_color,
+        symbol_fill,
+        symbol_edge,
+        points: Vec::new(),
+        color_map: None,
+        hatch,
+    })
 }
 
 /// Origin's line connection (curve header 0x11, liborigin's `GraphCurve::LineConnect`). The

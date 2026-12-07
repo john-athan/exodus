@@ -552,6 +552,7 @@ pub(crate) fn project_with(
     Ok(Decoded {
         project,
         warnings,
+        hidden_plots: d.hidden,
         point_values: d.point_values,
         referenced,
     })

@@ -644,15 +644,17 @@ fn draw_plot(
                     None => cmds.extend(r),
                 }
             }
+            // Columns narrower than their outline are all outline: dense data keeps the fill.
+            let outline = (width >= 2.0).then(|| stroke(Color::BLACK, 0.5));
             items.push(Item::Path {
                 commands: cmds,
-                stroke: Some(stroke(Color::BLACK, 0.5)),
+                stroke: outline.clone(),
                 fill: Some(style.fill.map_or(col, color)),
             });
             for (commands, f) in own {
                 items.push(Item::Path {
                     commands,
-                    stroke: Some(stroke(Color::BLACK, 0.5)),
+                    stroke: outline.clone(),
                     fill: Some(f),
                 });
             }

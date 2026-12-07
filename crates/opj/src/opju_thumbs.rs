@@ -46,6 +46,16 @@ pub(crate) fn png_in(tail: &[u8]) -> Option<&[u8]> {
     Some(&tail[at..end])
 }
 
+/// The PNG of every window of the tree by its index (`None` where the tail holds none), at
+/// most [`MAX_THUMBNAILS`] windows.
+pub(crate) fn by_window(t: &Tree) -> Vec<Option<Vec<u8>>> {
+    t.windows
+        .iter()
+        .take(MAX_THUMBNAILS)
+        .map(|w| png_in(&w.tail.payload).map(<[u8]>::to_vec))
+        .collect()
+}
+
 /// `(window name, PNG bytes)` for every window whose tail holds a thumbnail, in file order.
 pub(crate) fn thumbnails(t: &Tree) -> Vec<(String, Vec<u8>)> {
     t.windows

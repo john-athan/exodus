@@ -27,6 +27,7 @@ script reproduces one QA finding and proves its fix:
 | `d4-writer-limits`, `d4-rows` | what the writer refuses is refused while typing and pasting |
 | `p4-paste-copy` | a large paste and copy, whole and undoable |
 | `i5-import` | the import sheet: guesses, overrides, UTF-16, Latin-1, xlsx sheets, append, save refusals |
+| `n1-new-workbook-saved` | an imported CSV is saved as a new workbook of an `.opju`, reopens with the same cells, labels and folder |
 | `i1-click-after-refusal` | a click lands on the field that was on screen |
 | `i2-i3-splits` | a split of a maximized pane, the least pane size |
 | `i4-fit-messages` | division by zero, more parameters than points |
@@ -66,3 +67,6 @@ script reproduces one QA finding and proves its fix:
 | `u6-warning-click` | a warning naming a window opens it, switching folders (`warnings`, `warning:K` targets) |
 | `x1-plot-style` | a plot's colour, width, symbol and size change from the inspector, one undo, Save and reopen read them back (`plotstyle` logs the styles) |
 | `m1-masked-points` | masked points: the graph inspector counts them (`graphinfo`), a fit leaves them out and its report says "N points masked, excluded" (`noteinfo` logs `note line:` each), cells of masked rows are red (`shown`) |
+| `z1-plot-edit-opju`, `z1-plot-edit-opj` | plot type (scatter, line + symbol, step), hollow symbols, no line, a hidden plot shown (Undo and Redo), a plot hidden, a column header dragged onto a graph pane (`dragcol`, `hidden`, `hiddenrow:L,K`, `style:type:K`); one undo step each, Save and reopen read them back |
+| `y2-add-text-menu` | Graph > Add Text is on with a graph pane and off with a worksheet; menu then click puts a text there and opens it like T; a text typed near the right or bottom edge or on a zoomed page is drawn inside its pane while its stored position stays (`objfield` logs the field against the pane); Undo removes it |
+| `o1-origin-preview` | a graph ordinate cannot draw shows Origin's thumbnail with a badge and the inspector says "Not decoded: <reason>"; Export Graph and Copy Graph are off for it and `export png` writes the stored picture; a drawn graph has a toggle between the two (`origin`, `originbadge`, `origintoggle:`) |

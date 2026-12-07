@@ -2,12 +2,90 @@
 //! the file writer takes, and the undoable change. Pure: no drawing, no window.
 //!
 //! A graph the file holds is saved through `ProjectEdit` (`docs/saving.md`, "Graphs"), which
-//! writes plot colour, line width and style, symbol shape, size and colour, and hides a plot.
-//! Every other choice is refused for such a graph, with a reason the inspector shows on the
-//! disabled control. Graphs made in ordinate keep their whole style in the companion file, so
-//! only what the drawing cannot show is refused there.
+//! writes plot colour, line width and style, symbol shape, size and colour, open symbols, the
+//! plot type and how its line runs, hides and shows a plot and adds one. Every other choice is
+//! refused for such a graph, with a reason the inspector shows on the disabled control. Graphs
+//! made in ordinate keep their whole style in the companion file, so only what the drawing
+//! cannot show is refused there.
 
+use ordinate_model::plotkind::{CHANGEABLE, draws_line, draws_symbols, restyle_for_kind};
 use ordinate_model::{Connect, Graph, Layer, Plot, PlotKind, PlotStyle, Rgba, Symbol};
+
+/// A plot type of the inspector: the six types of [`CHANGEABLE`] and Step, which is a line plot
+/// whose line runs in steps (Origin's "Step" plot type).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlotType {
+    Line,
+    Scatter,
+    LineSymbol,
+    Column,
+    Bar,
+    Area,
+    Step,
+}
+
+impl PlotType {
+    pub const ALL: [PlotType; 7] = [
+        PlotType::Line,
+        PlotType::Scatter,
+        PlotType::LineSymbol,
+        PlotType::Column,
+        PlotType::Bar,
+        PlotType::Area,
+        PlotType::Step,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PlotType::Line => "Line",
+            PlotType::Scatter => "Scatter",
+            PlotType::LineSymbol => "Line + Symbol",
+            PlotType::Column => "Column",
+            PlotType::Bar => "Bar",
+            PlotType::Area => "Area",
+            PlotType::Step => "Step",
+        }
+    }
+
+    /// The type a plot of `kind` and `style` is, `None` for a kind that cannot be changed.
+    pub fn of(kind: PlotKind, style: &PlotStyle) -> Option<PlotType> {
+        Some(match kind {
+            PlotKind::Line if style.connect == Connect::StepHorizontal => PlotType::Step,
+            PlotKind::Line => PlotType::Line,
+            PlotKind::Scatter => PlotType::Scatter,
+            PlotKind::LineSymbol => PlotType::LineSymbol,
+            PlotKind::Column => PlotType::Column,
+            PlotKind::Bar => PlotType::Bar,
+            PlotKind::Area => PlotType::Area,
+            _ => return None,
+        })
+    }
+
+    /// The plot kind the type is stored as.
+    pub fn kind(self) -> PlotKind {
+        match self {
+            PlotType::Line | PlotType::Step => PlotKind::Line,
+            PlotType::Scatter => PlotKind::Scatter,
+            PlotType::LineSymbol => PlotKind::LineSymbol,
+            PlotType::Column => PlotKind::Column,
+            PlotType::Bar => PlotKind::Bar,
+            PlotType::Area => PlotKind::Area,
+        }
+    }
+}
+
+/// The kind and style of a plot after it is changed to `to`: the style rule of the file's writer
+/// ([`restyle_for_kind`]), then the connection: Step runs in steps, Line from Step is straight
+/// again.
+pub fn retype(kind: PlotKind, style: &PlotStyle, to: PlotType) -> (PlotKind, PlotStyle) {
+    let mut s = restyle_for_kind(style, kind, to.kind());
+    match to {
+        PlotType::Step => s.connect = Connect::StepHorizontal,
+        PlotType::Line if s.connect == Connect::StepHorizontal => s.connect = Connect::Straight,
+        _ => {}
+    }
+    (to.kind(), s)
+}
 
 /// A line style button of the inspector. The first four are Origin's codes 0 to 3; the other
 /// codes (4 to 7) are read and drawn but have no button.
@@ -119,16 +197,6 @@ pub fn line_kind(s: &PlotStyle) -> Option<LineKind> {
     }
 }
 
-/// The line style of the file for a style: its code. `None` when the line is switched off or
-/// the pattern is none of Origin's.
-pub fn file_code(s: &PlotStyle) -> Option<u8> {
-    if s.connect == Connect::NoLine {
-        None
-    } else {
-        dash_code(s)
-    }
-}
-
 pub fn set_line_kind(s: &mut PlotStyle, k: LineKind) {
     match k.code() {
         None => s.connect = Connect::NoLine,
@@ -220,6 +288,7 @@ pub enum Prop {
     Size,
     Hollow,
     Hide,
+    Kind,
 }
 
 impl Prop {
@@ -233,6 +302,7 @@ impl Prop {
             Prop::Size => "symbol size",
             Prop::Hollow => "hollow symbols",
             Prop::Hide => "visibility",
+            Prop::Kind => "plot type",
         }
     }
 }
@@ -260,8 +330,9 @@ pub fn refusal(prop: Prop, at: &Where<'_>, plot: &Plot) -> Option<String> {
             "A colour-mapped plot is drawn from its levels; its style is not written.".into(),
         );
     }
-    let draws_symbols = matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol);
-    let symbols_only = "Only scatter and line + symbol plots draw symbols; changing the plot type is not available yet.";
+    let draws_symbols = draws_symbols(kind);
+    let symbols_only =
+        "Only scatter and line + symbol plots draw symbols; change the plot type first.";
     match prop {
         Prop::Color => None,
         Prop::SymbolColor => {
@@ -294,13 +365,24 @@ pub fn refusal(prop: Prop, at: &Where<'_>, plot: &Plot) -> Option<String> {
         Prop::Hollow => {
             if !draws_symbols {
                 Some(symbols_only.into())
-            } else if at.file {
-                Some("A file keeps whether a symbol is hollow where this writer does not reach yet; hollow symbols work in graphs made in ordinate.".into())
+            } else if at.file && !plot.style.points.is_empty() {
+                Some("Points of this plot have styles of their own that follow its symbol; not written yet.".into())
             } else {
                 None
             }
         }
         Prop::Hide => hide_refusal(at, plot),
+        Prop::Kind => {
+            if !CHANGEABLE.contains(&kind) {
+                Some("Only line, scatter, line + symbol, column, bar and area plots change their type.".into())
+            } else if at.file && plot.function.is_some() {
+                Some("A function plot has no worksheet data to change the type of.".into())
+            } else if at.file && !plot.style.points.is_empty() {
+                Some("Points of this plot have styles of their own that follow its type; not written yet.".into())
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -309,18 +391,25 @@ pub fn no_line_refusal(at: &Where<'_>, plot: &Plot) -> Option<String> {
     if let Some(r) = refusal(Prop::Line, at, plot) {
         return Some(r);
     }
-    if at.file {
-        return Some("Origin stores a line style as one of eight codes; a line switched off is another plot type, which is not written yet.".into());
-    }
-    if !matches!(plot.kind, PlotKind::Line | PlotKind::LineSymbol) {
-        return Some("Only line plots can have their line switched off.".into());
+    if !draws_line(plot.kind) {
+        return Some("Only line, line + symbol and area plots draw a line to switch off.".into());
     }
     None
 }
 
 fn hide_refusal(at: &Where<'_>, plot: &Plot) -> Option<String> {
-    if plot.y_error.is_some() || plot.x_error.is_some() {
-        return Some("The plot has error bars, which are hidden with it; not written yet.".into());
+    if at.file {
+        if at.layer.plots.len() < 2 {
+            return Some(
+                "The layer's only plot stays: a layer without plots is not written.".into(),
+            );
+        }
+        if plot.function.is_some() {
+            return Some("A function plot is not hidden in the file.".into());
+        }
+        if at.layer.plots.iter().any(|p| !p.style.points.is_empty()) {
+            return Some("Points of this layer have styles of their own that follow its plots; not written yet.".into());
+        }
     }
     if at.layer.color_scale.is_some() {
         return Some(
@@ -377,8 +466,16 @@ pub fn same(prop: Prop, a: &PlotStyle, b: &PlotStyle) -> bool {
         Prop::Symbol => a.symbol == b.symbol,
         Prop::Size => near(a.symbol_size, b.symbol_size),
         Prop::Hollow => a.symbol_hollow == b.symbol_hollow,
-        Prop::Hide => true,
+        Prop::Hide | Prop::Kind => true,
     }
+}
+
+/// Makes the symbols open or solid the way the file's writer does: the inside and the edge go
+/// back to their automatic values.
+pub fn set_hollow(s: &mut PlotStyle, hollow: bool) {
+    s.symbol_hollow = hollow;
+    s.symbol_fill = None;
+    s.symbol_edge = None;
 }
 
 /// Gives `to` the choice `from` has.
@@ -396,12 +493,8 @@ pub fn copy(prop: Prop, kind: PlotKind, from: &PlotStyle, to: &mut PlotStyle) {
         }
         Prop::Symbol => to.symbol = from.symbol,
         Prop::Size => to.symbol_size = from.symbol_size,
-        Prop::Hollow => {
-            to.symbol_hollow = from.symbol_hollow;
-            to.symbol_fill = from.symbol_fill;
-            to.symbol_edge = from.symbol_edge;
-        }
-        Prop::Hide => {}
+        Prop::Hollow => set_hollow(to, from.symbol_hollow),
+        Prop::Hide | Prop::Kind => {}
     }
 }
 
@@ -414,8 +507,18 @@ pub enum PlotEdit {
         before: Box<PlotStyle>,
         after: Box<PlotStyle>,
     },
+    /// The plot at `plot` changes its type, with the style the type gives it ([`retype`]).
+    Kind {
+        plot: usize,
+        before: Box<(PlotKind, PlotStyle)>,
+        after: Box<(PlotKind, PlotStyle)>,
+    },
     /// The plot at `plot` is left out of the graph (Origin's "Show" unticked), or put back.
     Hide { plot: usize, was: Box<Plot> },
+    /// A hidden plot is shown again at place `at` among the drawn ones, or hidden again.
+    Show { at: usize, plot: Box<Plot> },
+    /// A plot is added at place `at` (dropped from a worksheet column), or taken out again.
+    Add { at: usize, plot: Box<Plot> },
     /// The layer's texts and legend (`objects.rs`).
     Objects {
         before: Box<crate::objects::Objects>,
@@ -452,6 +555,26 @@ pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
             } => {
                 if let Some(p) = layer.plots.get_mut(*plot) {
                     p.style = (**if forward { after } else { before }).clone();
+                }
+            }
+            PlotEdit::Kind {
+                plot,
+                before,
+                after,
+            } => {
+                if let Some(p) = layer.plots.get_mut(*plot) {
+                    let (k, st) = (**if forward { after } else { before }).clone();
+                    p.kind = k;
+                    p.style = st;
+                }
+            }
+            PlotEdit::Show { at, plot } | PlotEdit::Add { at, plot } => {
+                if forward {
+                    layer
+                        .plots
+                        .insert((*at).min(layer.plots.len()), (**plot).clone());
+                } else if *at < layer.plots.len() {
+                    layer.plots.remove(*at);
                 }
             }
             PlotEdit::Objects { before, after } => {
@@ -573,10 +696,9 @@ mod tests {
         set_line_kind(&mut s, LineKind::None);
         assert_eq!(s.connect, Connect::NoLine);
         assert_eq!(line_kind(&s), Some(LineKind::None));
-        assert_eq!(file_code(&s), None);
         set_line_kind(&mut s, LineKind::Dot);
         assert_eq!(s.connect, Connect::Straight);
-        assert_eq!(file_code(&s), Some(2));
+        assert_eq!(dash_code(&s), Some(2));
     }
 
     #[test]
@@ -638,7 +760,10 @@ mod tests {
 
     #[test]
     fn the_writers_refusals_are_the_inspectors() {
-        let layer = Layer::default();
+        let layer = Layer {
+            plots: vec![Plot::default(), Plot::default()],
+            ..Layer::default()
+        };
         let file = Where {
             file: true,
             layer: &layer,
@@ -668,11 +793,19 @@ mod tests {
                 .contains("scatter")
         );
         assert_eq!(refusal(Prop::SymbolColor, &file, &ls), None);
-        assert!(refusal(Prop::Hollow, &file, &ls).is_some());
+        assert_eq!(refusal(Prop::Hollow, &file, &ls), None);
         assert_eq!(refusal(Prop::Hollow, &here, &ls), None);
-        assert!(no_line_refusal(&file, &line).is_some());
+        assert!(
+            refusal(Prop::Hollow, &file, &line)
+                .unwrap()
+                .contains("plot type")
+        );
+        assert_eq!(no_line_refusal(&file, &line), None);
+        assert_eq!(no_line_refusal(&file, &plot(PlotKind::Area)), None);
         assert_eq!(no_line_refusal(&here, &line), None);
         assert!(no_line_refusal(&here, &plot(PlotKind::Column)).is_some());
+        assert_eq!(refusal(Prop::Kind, &file, &line), None);
+        assert!(refusal(Prop::Kind, &file, &plot(PlotKind::Box)).is_some());
         let boxed = plot(PlotKind::Box);
         assert!(
             refusal(Prop::Line, &file, &boxed)
@@ -692,6 +825,20 @@ mod tests {
         };
         assert_eq!(refusal(Prop::Hide, &first, &line), None);
         assert_eq!(refusal(Prop::Hide, &file, &line), None);
+        let alone = Layer {
+            plots: vec![Plot::default()],
+            ..Layer::default()
+        };
+        assert!(
+            refusal(Prop::Hide, &file_like(&alone), &line)
+                .unwrap()
+                .contains("only plot")
+        );
+        let with_bars = Plot {
+            y_error: Some(ordinate_model::ColumnRef::default()),
+            ..Plot::default()
+        };
+        assert_eq!(refusal(Prop::Hide, &file, &with_bars), None);
         let fitted = Where {
             fits: true,
             ..file_like(&layer)
@@ -719,6 +866,7 @@ mod tests {
             ..Layer::default()
         };
         g.layers.push(l);
+        g.layers[0].plots = vec![Plot::default(), Plot::default()];
         let at = Where {
             file: true,
             layer: &g.layers[0],
@@ -790,6 +938,78 @@ mod tests {
         apply(&mut g, &change, true);
         assert_eq!(g.layers[0].plots.len(), 1);
         assert_eq!(g.layers[0].plots[0].style, red);
+        apply(&mut g, &change, false);
+        assert_eq!(g, before);
+    }
+
+    #[test]
+    fn a_type_change_follows_the_writers_rule_and_step_is_a_connection() {
+        let s = PlotStyle {
+            color: Rgba(1, 2, 3, 255),
+            connect: Connect::Spline,
+            ..PlotStyle::default()
+        };
+        let (k, t) = retype(PlotKind::LineSymbol, &s, PlotType::Scatter);
+        assert_eq!(k, PlotKind::Scatter);
+        assert_eq!(
+            t,
+            restyle_for_kind(&s, PlotKind::LineSymbol, PlotKind::Scatter)
+        );
+        let (k, step) = retype(PlotKind::LineSymbol, &s, PlotType::Step);
+        assert_eq!((k, step.connect), (PlotKind::Line, Connect::StepHorizontal));
+        assert_eq!(PlotType::of(k, &step), Some(PlotType::Step));
+        let (k, back) = retype(k, &step, PlotType::Line);
+        assert_eq!((k, back.connect), (PlotKind::Line, Connect::Straight));
+        assert_eq!(PlotType::of(k, &back), Some(PlotType::Line));
+        let (_, col) = retype(PlotKind::Line, &s, PlotType::Column);
+        assert_eq!(col.fill, Some(Rgba(1, 2, 3, 255)));
+        assert_eq!(PlotType::of(PlotKind::Box, &s), None);
+    }
+
+    #[test]
+    fn kind_show_and_add_are_applied_and_taken_back() {
+        let mut g = Graph::default();
+        let mut l = Layer::default();
+        for name in ["a", "b"] {
+            l.plots.push(Plot {
+                name: name.into(),
+                kind: PlotKind::Line,
+                ..Plot::default()
+            });
+        }
+        g.layers.push(l);
+        let before = g.clone();
+        let hidden = Plot {
+            name: "h".into(),
+            ..Plot::default()
+        };
+        let (k, st) = retype(PlotKind::Line, &PlotStyle::default(), PlotType::Column);
+        let change = StyleChange {
+            graph: 0,
+            layer: 0,
+            edits: vec![
+                PlotEdit::Kind {
+                    plot: 1,
+                    before: Box::new((PlotKind::Line, PlotStyle::default())),
+                    after: Box::new((k, st)),
+                },
+                PlotEdit::Show {
+                    at: 1,
+                    plot: Box::new(hidden.clone()),
+                },
+                PlotEdit::Add {
+                    at: 3,
+                    plot: Box::new(Plot {
+                        name: "n".into(),
+                        ..Plot::default()
+                    }),
+                },
+            ],
+        };
+        apply(&mut g, &change, true);
+        let names: Vec<&str> = g.layers[0].plots.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a", "h", "b", "n"]);
+        assert_eq!(g.layers[0].plots[2].kind, PlotKind::Column);
         apply(&mut g, &change, false);
         assert_eq!(g, before);
     }

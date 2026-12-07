@@ -42,7 +42,7 @@ fn kind_glyph(k: Kind) -> &'static str {
     }
 }
 
-fn plot_kind(k: PlotKind) -> &'static str {
+pub(crate) fn plot_kind(k: PlotKind) -> &'static str {
     match k {
         PlotKind::Line => "Line",
         PlotKind::Scatter => "Scatter",
@@ -772,7 +772,9 @@ impl Viewer {
             p.text(
                 body.x + 24.0,
                 body.y + 28.0,
-                &format!("Cannot lay out {}", self.rows[t].text),
+                &self
+                    .origin_headline(t)
+                    .unwrap_or_else(|| format!("Cannot lay out {}", self.rows[t].text)),
                 14.0,
                 true,
                 th.warn,
@@ -877,6 +879,7 @@ impl Viewer {
             None,
             Some(stroke(th.page_edge, 1.0)),
         );
+        self.draw_origin_badge(p, v, t);
 
         let Some(Window::Graph(graph)) = self.window(t) else {
             p.unclip();
@@ -1406,6 +1409,10 @@ impl Viewer {
 
     fn drop_overlay(&mut self, p: &mut Painter<'_>) {
         let th = p.th;
+        if matches!(self.drag, Drag::Columns { .. }) {
+            self.draw_col_drop(p);
+            return;
+        }
         let Drag::Moving { src, at } = self.drag else {
             return;
         };
@@ -1780,15 +1787,20 @@ impl Viewer {
         match self.window(t) {
             Some(Window::Graph(g)) => {
                 heading_wrapped(p, x, y, w, "GRAPH", &rows::display_name(&g.name, &g.label));
-                kv(
-                    p,
-                    x,
-                    y,
-                    w,
-                    "Page",
-                    &format!("{} x {} pt", num(g.width), num(g.height)),
-                );
-                kv(p, x, y, w, "Layers", &g.layers.len().to_string());
+                if let Some(why) = self.not_decoded(g) {
+                    kv(p, x, y, w, "Not decoded", &why);
+                } else {
+                    kv(
+                        p,
+                        x,
+                        y,
+                        w,
+                        "Page",
+                        &format!("{} x {} pt", num(g.width), num(g.height)),
+                    );
+                    kv(p, x, y, w, "Layers", &g.layers.len().to_string());
+                }
+                self.inspect_origin(p, x, y, w, t);
                 for (li, l) in g.layers.iter().enumerate() {
                     *y += 8.0;
                     p.hline(x, x + w, *y, th.line);
@@ -1850,6 +1862,7 @@ impl Viewer {
                             .borrow_mut()
                             .push((row, InsHit::Plot(li, pi)));
                     }
+                    self.draw_hidden_rows(p, x, y, w, t, li);
                     if l.plots.len() > 8 {
                         kv(
                             p,

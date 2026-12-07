@@ -1,0 +1,67 @@
+# file: corpus:17948755__Material_characterization.opju
+# Y2: Graph > Add Text does what T does (the next click on the page puts a text there and opens
+# it for typing); it is on with a graph pane and off with a worksheet. A text typed near the right
+# or the bottom edge of the pane, or on a page larger than the pane, is drawn inside the pane
+# while typing; its stored position does not change. Undo takes the text away.
+size 900 640
+open corpus:17948755__Material_characterization.opju
+# With the graph in focus the item is on.
+menus
+expect "Add Text                                                on"
+objects
+expect "layer 0 plots: 2"
+# Menu, then a click: the text opens for typing, the same path as the T key.
+menu "Add Text"
+click frame:0.5,0.12
+type Peak
+objfield
+expect "objfield inside"
+key return
+objects
+expect "Peak"
+shot y2-added
+# Undo removes it.
+menu Undo
+objects
+expectnot "text 1"
+# Near the right edge of the page the field would run past the pane: it is drawn inside.
+menu "Add Text"
+click frame:0.97,0.5
+type Right edge label
+objfield
+expect "objfield inside"
+shot y2-right-edge
+key return
+objects
+expect "at 0.970,0.500"
+menu Undo
+# Near the bottom edge.
+menu "Add Text"
+click frame:0.5,0.97
+type Bottom edge label
+objfield
+expect "objfield inside"
+shot y2-bottom-edge
+key return
+objects
+expect "at 0.500,0.970"
+menu Undo
+objects
+expectnot "text 1"
+# The corner, on a page zoomed larger than the pane.
+menu ZoomIn
+menu ZoomIn
+menu ZoomIn
+menu "Add Text"
+click frame:0.5,0.5
+type Zoomed
+objfield
+expect "objfield inside"
+shot y2-zoomed
+key esc
+objects
+expectnot "text 1"
+# With a worksheet in focus the item is off.
+click treerow:5
+menus
+expect "Add Text                                                off"

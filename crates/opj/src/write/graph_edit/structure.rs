@@ -45,6 +45,17 @@ pub(in crate::write) struct NewAnn {
     pub block2: Vec<u8>,
 }
 
+/// A curve added to a layer: a copy of the records of one the layer has, with the header's
+/// fields set (`plot_edit.rs`). Origin keeps a style block in the data record of every curve, so
+/// a new one carries the template's; in `.opj` only the header and data record exist.
+#[derive(Clone, Debug)]
+pub(in crate::write) struct NewCurve {
+    pub header: Vec<u8>,
+    pub storage: Vec<u8>,
+    pub data: Vec<u8>,
+    pub extra: Vec<u8>,
+}
+
 /// The objects added and deleted, by window, layer and the place the record has in its list.
 #[derive(Debug, Default)]
 pub(in crate::write) struct Structure {
@@ -53,8 +64,8 @@ pub(in crate::write) struct Structure {
     pub ann_del: BTreeSet<(usize, usize, usize)>,
     pub ann_new: BTreeMap<(usize, usize), Vec<NewAnn>>,
     pub cur_del: BTreeSet<(usize, usize, usize)>,
-    /// New curve headers; the curve's other records are empty.
-    pub cur_new: BTreeMap<(usize, usize), Vec<Vec<u8>>>,
+    /// The curves added.
+    pub cur_new: BTreeMap<(usize, usize), Vec<NewCurve>>,
 }
 
 impl GraphEdits {
@@ -102,7 +113,11 @@ impl GraphEdits {
         match loc {
             GRec::Curve(w, l, c) => {
                 let j = c.checked_sub(self.curve_orig(w, l))?;
-                self.st.cur_new.get(&(w, l))?.get(j).map(Vec::as_slice)
+                self.st
+                    .cur_new
+                    .get(&(w, l))?
+                    .get(j)
+                    .map(|n| n.header.as_slice())
             }
             GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                 let j = k.checked_sub(self.ann_orig(w, l))?;
@@ -129,7 +144,7 @@ impl GraphEdits {
 
 /// Which text object of a layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Obj {
+pub(super) enum Obj {
     Legend,
     Text(usize),
 }
@@ -164,7 +179,7 @@ impl ProjectEdit {
 
     /// Structural edits keep to layers without groups of objects (`.opj` only), whose members
     /// share their list's places.
-    fn no_groups(&self, wi: usize, layer: usize) -> Result<()> {
+    pub(super) fn no_groups(&self, wi: usize, layer: usize) -> Result<()> {
         let mut all = Vec::new();
         flat(
             &self.graph.windows[wi].layers[layer].annotations,
@@ -195,7 +210,7 @@ impl ProjectEdit {
     }
 
     /// The text objects of a layer that name plots by number, with the text as stored.
-    fn plot_naming_texts(
+    pub(super) fn plot_naming_texts(
         &self,
         wi: usize,
         li: usize,
@@ -233,7 +248,7 @@ impl ProjectEdit {
 
     /// For each layer, each curve of the file by its number (from 0, deleted ones left out) the
     /// model plot it is, as the reader numbers them (`renumber_legend`).
-    fn model_maps(&self, wi: usize, graph: WindowId) -> Result<Vec<Vec<Option<usize>>>> {
+    pub(super) fn model_maps(&self, wi: usize, graph: WindowId) -> Result<Vec<Vec<Option<usize>>>> {
         let g = match self.after.root.window(graph) {
             Some(Window::Graph(g)) => g,
             _ => return Err(refuse("not a graph")),
@@ -251,7 +266,7 @@ impl ProjectEdit {
         Ok(out)
     }
 
-    fn set_model_text(&mut self, graph: WindowId, layer: usize, o: Obj, text: String) {
+    pub(super) fn set_model_text(&mut self, graph: WindowId, layer: usize, o: Obj, text: String) {
         let l = self.layer_mut(graph, layer);
         match o {
             Obj::Legend => {
@@ -375,20 +390,24 @@ impl ProjectEdit {
                 order.extend((0..win.layers.len()).map(|l| (w, l)));
             }
         }
-        for (w, l) in order {
-            let slots = self.graph.slots(w, l);
-            let ks: Vec<usize> = if legend {
-                slots.legend.into_iter().collect()
-            } else {
-                slots.texts
-            };
-            let orig = self.graph.ann_orig(w, l);
-            if let Some(&k) = ks.iter().find(|&&k| k < orig && self.template_ok(w, l, k)) {
-                return Ok((w, l, k));
+        // A plain object of the wanted kind first; else the other kind (a text and a legend
+        // share one layout, `docs/format/graph-objects.md`), else a shown axis title.
+        for pass in 0..3 {
+            for &(w, l) in &order {
+                let slots = self.graph.slots(w, l);
+                let ks: Vec<usize> = match (pass, legend) {
+                    (0, true) | (1, false) => slots.legend.into_iter().collect(),
+                    (0, false) | (1, true) => slots.texts,
+                    _ => slots.titles.iter().map(|t| t.1).collect(),
+                };
+                let orig = self.graph.ann_orig(w, l);
+                if let Some(&k) = ks.iter().find(|&&k| k < orig && self.template_ok(w, l, k)) {
+                    return Ok((w, l, k));
+                }
             }
         }
         Err(refuse(format!(
-            "the file holds no plain {} to copy the layout of a new one from",
+            "the file holds no plain text, legend or axis title to copy the layout of a new {} from",
             if legend { "legend" } else { "text" }
         )))
     }
@@ -513,8 +532,21 @@ impl ProjectEdit {
         let (x, y) = ((left - fl) / (fr - fl), (top - ft) / (fb - ft));
         put(&mut h, ANN_FRAC, &x.to_le_bytes(), "text position")?;
         put(&mut h, ANN_FRAC + 8, &y.to_le_bytes(), "text position")?;
-        // Attached to the layer frame, shown.
-        h[ANN_ATTACH] &= 0xE0;
+        // Attached to the layer frame, shown. The bytes that tell a legend from a text (attach
+        // 0x20, block 1 0x09 = 0x40, fill 11 00 00 00 and 0x28 = 0xFA in the 196 to 208 legends
+        // of the corpus's large layouts; none of them in texts) follow the new object's kind
+        // when the template is of the other.
+        h[ANN_ATTACH] &= 0xC0;
+        if legend {
+            h[ANN_ATTACH] |= 0x20;
+            if b1.len() > 0x28 {
+                b1[0x09] = 0x40;
+                b1[B1_FILL..B1_FILL + 4].copy_from_slice(&[0x11, 0, 0, 0]);
+                b1[0x28] = 0xFA;
+            }
+        } else {
+            b1[0x09] = 0;
+        }
         // A name the layer does not have; the object id is 0, as 125 texts and 51 legends of
         // the corpus have.
         let name = if legend {
@@ -796,15 +828,20 @@ impl ProjectEdit {
         let (Some(l0), Some(t0), Some(r0), Some(b0)) = (r(0), r(1), r(2), r(3)) else {
             return Err(refuse("the object's header is too short for its rectangle"));
         };
-        // The two fractions beside the rectangle are Origin's copy of the same place: they must
-        // agree with what is shown, or the file means something the model does not hold.
-        let (sx, sy) = (f64_at(&h, ANN_FRAC), f64_at(&h, ANN_FRAC + 8));
-        let agree = |s: Option<f64>, v: f64| s.is_some_and(|s| (s - v).abs() < 1e-6);
-        if !agree(sx, shown_x) || !agree(sy, shown_y) {
-            return Err(refuse(format!(
-                "the stored position fractions ({sx:?}, {sy:?}) do not match the position shown ({shown_x:.4}, {shown_y:.4}); which one Origin takes is not known"
-            )));
-        }
+        // The two fractions beside the rectangle are Origin's own copy of the place. They agree
+        // with the rectangle in 46 % of the corpus's texts; the others differ by a constant
+        // that is mostly a whole number of page units (`docs/format/graph-objects.md`, "Stored
+        // position fractions"), stale from an earlier layout of the text box. Which of the two
+        // Origin takes is not known, so both move by the same step: the rectangle, which the
+        // reader shows, lands where asked, and the copy keeps its own offset from it.
+        let (sx, sy) = match (f64_at(&h, ANN_FRAC), f64_at(&h, ANN_FRAC + 8)) {
+            (Some(a), Some(b)) if a.is_finite() && b.is_finite() => (a, b),
+            _ => {
+                return Err(refuse(
+                    "the object's stored position fractions are not numbers; moving it is not written",
+                ));
+            }
+        };
         let left = (fl + x * (fr - fl)).round();
         let top = (ft + y * (fb - ft)).round();
         let (w, hh) = (r0 - l0, b0 - t0);
@@ -822,8 +859,18 @@ impl ProjectEdit {
             )?;
         }
         let (nx, ny) = ((left - fl) / (fr - fl), (top - ft) / (fb - ft));
-        put(&mut h, ANN_FRAC, &nx.to_le_bytes(), "position")?;
-        put(&mut h, ANN_FRAC + 8, &ny.to_le_bytes(), "position")?;
+        put(
+            &mut h,
+            ANN_FRAC,
+            &(sx + (nx - shown_x)).to_le_bytes(),
+            "position",
+        )?;
+        put(
+            &mut h,
+            ANN_FRAC + 8,
+            &(sy + (ny - shown_y)).to_le_bytes(),
+            "position",
+        )?;
         self.patch(graph, loc, h);
         Ok((nx, ny))
     }
@@ -990,11 +1037,11 @@ impl ProjectEdit {
                     .graph
                     .patches
                     .get(&GRec::Curve(w, l, c))
-                    .unwrap_or(n)
+                    .unwrap_or(&n.header)
                     .clone();
                 rf.windows[w].layers[l].curves.push(CurveRec {
                     header: Record::new(h),
-                    data: Record::new(Vec::new()),
+                    data: Record::new(n.data.clone()),
                 });
             }
         }
@@ -1082,15 +1129,15 @@ impl ProjectEdit {
                         .graph
                         .patches
                         .get(&GRec::Curve(w, l, c))
-                        .unwrap_or(n)
+                        .unwrap_or(&n.header)
                         .clone();
                     ch.insert(
                         at,
                         vec![
                             Item::Token(h),
-                            Item::Raw(Vec::new()),
-                            Item::Raw(Vec::new()),
-                            Item::Raw(Vec::new()),
+                            Item::Raw(n.storage.clone()),
+                            Item::Raw(n.data.clone()),
+                            Item::Raw(n.extra.clone()),
                         ],
                     );
                 }

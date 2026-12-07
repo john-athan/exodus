@@ -43,6 +43,8 @@ use std::path::Path;
 
 mod graph_edit;
 pub use graph_edit::{AxisSupport, GraphAxis};
+mod newwin;
+pub use newwin::{NewColumn, NewSheet};
 
 /// Dataset header: rows, first and last row of the range Origin uses (u32 each).
 const ROWS: usize = 0x19;
@@ -490,6 +492,8 @@ pub struct ProjectEdit {
     edited_books: HashSet<WindowId>,
     /// The file's graph records and the edits of them (`graph_edit.rs`).
     graph: graph_edit::GraphEdits,
+    /// New workbooks and sheets (`newwin.rs`).
+    news: newwin::News,
 }
 
 fn find_column<'a>(f: &'a Folder, c: &ColumnRef) -> Option<&'a Column> {
@@ -744,6 +748,7 @@ impl ProjectEdit {
             n_datasets,
             edited_books: HashSet::new(),
             graph,
+            news: newwin::News::default(),
         })
     }
 
@@ -1443,6 +1448,7 @@ impl ProjectEdit {
     ) -> Result<ColumnRef> {
         self.check_text_allowed("a new column")?;
         let book = &self.sheet_of(book_id, sheet, None)?;
+        self.refuse_in_new_window(book_id, sheet)?;
         if name.is_empty()
             || name.len() > CURVE_NAME_LEN - 1
             || !name.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -1592,6 +1598,11 @@ impl ProjectEdit {
     pub fn delete_column(&mut self, c: &ColumnRef) -> Result<()> {
         let c = &self.with_id(c)?;
         let i = self.placed(c)?;
+        if self.news.has_layer(self.cols[i].win, self.cols[i].layer) {
+            return Err(refuse(
+                "the column is in a window or sheet this edit adds; save first, then change it",
+            ));
+        }
         let live = self.n_datasets + self.cols.iter().filter(|x| x.new).count();
         let last_ds = (0..live)
             .rev()
@@ -1863,6 +1874,7 @@ impl ProjectEdit {
     /// The `.opj` record tree with the edits applied.
     fn opj_records(&self) -> Result<RecordFile> {
         let mut rf = RecordFile::parse(&self.bytes)?;
+        self.newwin_into_opj(&mut rf)?;
         let mut new_cols: Vec<&Col> = self.cols.iter().filter(|c| c.new).collect();
         new_cols.sort_by_key(|c| c.ds);
         for col in self.cols.iter().filter(|c| !c.new && !c.deleted) {
@@ -1891,6 +1903,9 @@ impl ProjectEdit {
                 data: Record::new(self.opj_data(col)),
                 mask: Record::new(Vec::new()),
             });
+            if self.news.has_layer(col.win, col.layer) {
+                continue;
+            }
             rf.windows[col.win].layers[col.layer].curves.push(CurveRec {
                 header: Record::new(col.curve_header.clone()),
                 data: Record::new(col.label.clone()),
@@ -1905,7 +1920,9 @@ impl ProjectEdit {
                 .remove(col.curve);
         }
         for (&(w, l), e) in &self.layers {
-            rf.windows[w].layers[l].header.payload = e.header.clone();
+            if !self.news.has_layer(w, l) {
+                rf.windows[w].layers[l].header.payload = e.header.clone();
+            }
         }
         self.graph_into_opj(&mut rf)?;
         Ok(rf)
@@ -1954,9 +1971,13 @@ impl ProjectEdit {
             }
         }
         for (&(w, l), e) in &self.layers {
+            if self.news.has_layer(w, l) {
+                continue;
+            }
             let h = &t.windows[w].layers[l].header;
             ch.put(h.offset, h.end, Item::Token(e.header.clone()));
         }
+        self.newwin_into_opju(o, &mut ch)?;
         self.graph_into_opju(t, &mut ch)?;
         let mut new_cols: Vec<&Col> = self.cols.iter().filter(|c| c.new).collect();
         new_cols.sort_by_key(|c| c.ds);
@@ -1988,6 +2009,9 @@ impl ProjectEdit {
                     Item::Raw(Vec::new()),
                 ],
             );
+            if self.news.has_layer(col.win, col.layer) {
+                continue;
+            }
             let layer = &t.windows[col.win].layers[col.layer];
             let at = layer
                 .curves
@@ -2166,6 +2190,7 @@ impl ProjectEdit {
                 .project
                 .root
                 .window(id)
+                .or_else(|| self.after.root.window(id))
                 .is_some_and(|w| w.name() == name)
         })
     }
@@ -2520,6 +2545,8 @@ enum Item {
     Label(Vec<u8>),
     /// Value blob bytes, unframed.
     Blob(Vec<u8>),
+    /// A group of records written as they are (a new window or sheet, `newwin.rs`).
+    Group(newwin::Group),
 }
 
 impl Item {
@@ -2530,6 +2557,7 @@ impl Item {
             Item::Label(p) if p.is_empty() => out.push(0),
             Item::Label(p) => out.extend(encode::raw_record(&encode::tokens(p))),
             Item::Blob(b) => out.extend_from_slice(b),
+            Item::Group(g) => out.extend_from_slice(&g.bytes),
         }
     }
 
@@ -2539,6 +2567,7 @@ impl Item {
             Item::Token(p) | Item::Raw(p) | Item::Blob(p) => Cow::Borrowed(p),
             Item::Label(p) if p.is_empty() => Cow::Borrowed(&[]),
             Item::Label(p) => Cow::Owned(encode::tokens(p)),
+            Item::Group(_) => Cow::Borrowed(&[]),
         }
     }
 }
@@ -2550,6 +2579,8 @@ struct Changes {
     put: std::collections::BTreeMap<usize, (usize, Vec<Item>)>,
     /// Records inserted at an offset (after the record that ends there), in order.
     insert: std::collections::BTreeMap<usize, Vec<Item>>,
+    /// New project tree entries: the folder (by place in the walk) and the entry's record.
+    leaves: Vec<(usize, Vec<u8>)>,
 }
 
 impl Changes {
@@ -2636,11 +2667,19 @@ fn flatten<'a>(
                     ]
                     .as_slice()
                 };
-                for (k, it) in items.iter().enumerate() {
+                let mut k = 0;
+                for it in items {
+                    if let Item::Group(g) = it {
+                        for (kind, p) in &g.recs {
+                            out.push((kind, Cow::Owned(p.clone())));
+                        }
+                        continue;
+                    }
                     out.push((
                         kinds[k % kinds.len()],
                         Cow::Owned(it.payload().into_owned()),
                     ));
+                    k += 1;
                 }
             }
         } else {
@@ -2730,18 +2769,29 @@ fn flatten<'a>(
             push_rec(&mut out, "note record", s, e, p);
         }
     }
-    fn folder<'a>(f: &'a FolderNode, out: &mut Vec<(&'static str, Cow<'a, [u8]>)>) {
+    fn folder<'a>(
+        f: &'a FolderNode,
+        out: &mut Vec<(&'static str, Cow<'a, [u8]>)>,
+        new: &'a [(usize, Vec<u8>)],
+        at: &mut usize,
+    ) {
+        let me = *at;
+        *at += 1;
         out.push(("folder", Cow::Borrowed(f.header.payload.as_slice())));
         out.push(("folder name", Cow::Borrowed(f.name.as_slice())));
         for r in f.props.iter().chain(&f.leaves) {
             out.push(("folder record", Cow::Borrowed(r.payload.as_slice())));
         }
+        for (_, p) in new.iter().filter(|(i, _)| *i == me) {
+            out.push(("folder record", Cow::Borrowed(p.as_slice())));
+        }
         for s in &f.folders {
-            folder(s, out);
+            folder(s, out, new, at);
         }
     }
     if let Some(r) = &t.root {
-        folder(r, &mut out);
+        let new: &[(usize, Vec<u8>)] = ch.map_or(&[], |c| c.leaves.as_slice());
+        folder(r, &mut out, new, &mut 0);
     }
     out
 }

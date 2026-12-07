@@ -8,6 +8,7 @@
 pub const MISSING: f64 = -1.23456789e-300;
 
 pub mod formula;
+pub mod plotkind;
 
 /// True for Origin's missing value, compared bit for bit.
 pub fn is_missing(v: f64) -> bool {

@@ -144,6 +144,10 @@ pub struct FolderNode {
     /// kind is `0x100000`), as in `.opj`.
     pub leaves: Vec<Rec>,
     pub folders: Vec<FolderNode>,
+    /// File offsets of the varint that counts the entries (`2n`), and where it ends.
+    pub leaf_count: (usize, usize),
+    /// File offset after the last entry (where the subfolder count starts).
+    pub leaves_end: usize,
 }
 
 /// Everything the walk read, in file order. When the walk stopped, `stopped` says where and
@@ -861,7 +865,9 @@ impl Walker<'_> {
         for _ in 0..2 * n {
             props.push(self.any()?);
         }
+        let count_at = self.at();
         let n = self.count("folder entries")?;
+        let leaf_count = (count_at, self.at());
         let mut leaves = Vec::new();
         for _ in 0..n {
             let pre = self.any()?;
@@ -875,6 +881,7 @@ impl Walker<'_> {
             }
             leaves.push(data);
         }
+        let leaves_end = self.at();
         let n = self.count("subfolders")?;
         let mut folders = Vec::new();
         for _ in 0..n {
@@ -886,6 +893,8 @@ impl Walker<'_> {
             props,
             leaves,
             folders,
+            leaf_count,
+            leaves_end,
         })
     }
 }

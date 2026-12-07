@@ -1,0 +1,69 @@
+# file: corpus:19241586__fig2c-SI.opju
+# Z1: plot type, hollow symbols, no line, show a hidden plot, hide, drag a column onto a graph;
+# one undo step each, Save writes them and a reopened file reads them back.
+open corpus:19241586__fig2c-SI.opju
+click tree:Graph2
+shot z1-before
+plotstyle
+expect "plotstyle L0 P0 I LineSymbol: colour #FF0000 width 1 line solid symbol TriangleUp size 6 symbol colour follows hollow yes"
+hidden
+expect "hidden L0: 1 plots"
+# Plot type: the first plot becomes a scatter plot (Square is for plots that had no symbols).
+click plotrow:0,0
+click style:type:1
+plotstyle
+expect "P0 I Scatter"
+# Hollow symbols become solid, and undo restores them.
+click style:filled
+plotstyle
+expect "P0 I Scatter: colour #FF0000 width 1 line solid symbol TriangleUp size 6 symbol colour follows hollow no"
+key esc
+# No line on the second plot.
+click plotrow:0,1
+click style:dash:4
+plotstyle
+expect "P1 C LineSymbol: colour #000000 width 0.5 line no line symbol Circle size 5 symbol colour #0000FF hollow yes connect NoLine"
+key esc
+# The hidden plot is shown again; Undo hides it, Redo shows it.
+click hiddenrow:0,0
+hidden
+expect "hidden L0: 0 plots"
+menu Undo
+hidden
+expect "hidden L0 K0 at 1: C LineSymbol"
+menu Redo
+hidden
+expect "hidden L0: 0 plots"
+# A column dragged from a worksheet pane onto the graph pane becomes a plot.
+key backslash cmd
+click tree:A2ndpellet
+click head:1
+dragcol head:1 pane:1,0.5,0.5
+expect "dragcol: plots 3 -> 4"
+click pane:1,0.05,0.05
+plotstyle
+expect "P3 B LineSymbol: colour #515151 width 0.5 line no line symbol Circle size 5 symbol colour follows hollow yes connect NoLine"
+shot z1-after
+# The last plot of the first book is hidden again (Hide no longer refuses a first plot).
+click plotrow:0,0
+click style:hide
+hidden
+expect "hidden L0 K0 at 0: I Scatter"
+state
+expect edited true
+filesave
+state
+expect edited false
+reopen
+click tree:Graph2
+plotstyle
+expect "plotstyle L0 P0 C LineSymbol: colour #A0E632 width 1 line solid symbol TriangleUp size 5 symbol colour follows hollow no"
+plotstyle
+expect "P1 C LineSymbol: colour #000000 width 0.5 line no line symbol Circle size 5 symbol colour #0000FF hollow yes connect NoLine"
+plotstyle
+expect "P2 B LineSymbol: colour #515151"
+hidden
+# The type change of a plot that is hidden is not written with it: the file shows it as it was.
+expect "hidden L0 K0 at 0: I LineSymbol"
+shot z1-reopened
+verify

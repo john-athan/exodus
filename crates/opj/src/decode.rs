@@ -11,7 +11,7 @@ use crate::fields::Fields;
 use crate::mask;
 use crate::records::{AnnotationRec, DatasetRec, NoteRec, RecordFile, WindowRec};
 use ordinate_model::{
-    Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, Mask, MatrixBook,
+    Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, Graph, Mask, MatrixBook,
     MatrixSheet, Note, Project, Window, WindowId, Workbook, Worksheet,
 };
 use std::collections::HashMap;
@@ -26,11 +26,34 @@ pub struct Warning {
     pub message: String,
 }
 
+/// A plot Origin keeps in a layer but does not draw: Plot Details, "Show" unticked (bit 0x40 of
+/// curve byte 0x26 clear).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HiddenPlot {
+    /// The curve's place in the layer's curve records.
+    pub curve: usize,
+    /// How many plots the layer draws before it: the place it takes among them when shown.
+    pub at: usize,
+    /// The plot as it would be read if it were shown.
+    pub plot: ordinate_model::Plot,
+}
+
+/// The hidden plots of one layer of one graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HiddenPlots {
+    pub graph: WindowId,
+    pub layer: usize,
+    pub plots: Vec<HiddenPlot>,
+}
+
 /// A decoded project plus what was left out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decoded {
     pub project: Project,
     pub warnings: Vec<Warning>,
+    /// The plots Origin keeps in a graph's layers but does not draw (Show unticked), decoded as
+    /// far as a plot goes; the writer's `show_plot` brings one back.
+    pub hidden_plots: Vec<HiddenPlots>,
     /// The values the point labels of graphs showed (see [`crate::graph_points`]): the
     /// writer reads its output with these, so a label that follows an edited cell is compared
     /// by what it says, not by the value it shows.
@@ -351,6 +374,11 @@ pub(crate) struct Decoder<'a> {
     pub cp: CodePage,
     pub ds: Vec<DsInfo<'a>>,
     pub warnings: Vec<Warning>,
+    /// The hidden plots of the graphs decoded so far, and of the graph being decoded
+    /// (`hidden_graph`, by layer; `hidden_layer` is the layer's, taken by the graph).
+    pub hidden: Vec<HiddenPlots>,
+    pub hidden_graph: Vec<(usize, Vec<HiddenPlot>)>,
+    pub hidden_layer: Vec<HiddenPlot>,
     /// Which workbook column each dataset index became.
     pub col_of_ds: HashMap<usize, ColumnRef>,
     /// Dataset index of each worksheet column, for edits.
@@ -427,6 +455,9 @@ impl<'a> Decoder<'a> {
             cp,
             ds,
             warnings: Vec::new(),
+            hidden: Vec::new(),
+            hidden_graph: Vec::new(),
+            hidden_layer: Vec::new(),
             col_of_ds: HashMap::new(),
             ds_of_col: HashMap::new(),
             matrix_of_ds: HashMap::new(),
@@ -524,10 +555,27 @@ impl<'a> Decoder<'a> {
         let loose = self.loose_workbooks(n_windows + n_notes)?;
         for (i, (w, (name, kind))) in self.rf.windows.iter().zip(&kinds).enumerate() {
             if *kind == WinKind::Other {
-                windows[i] = self.graph(w, name)?.map(|mut g| {
-                    g.id = window_id(i);
-                    Window::Graph(g)
+                // A window the reader cannot draw (3D, ternary, layout page ...) stays in the
+                // project as a graph without layers, so the app can show Origin's thumbnail of
+                // it (`fidelity`); its warning says why.
+                self.hidden_graph.clear();
+                let decoded = self.graph(w, name)?;
+                for (layer, plots) in std::mem::take(&mut self.hidden_graph) {
+                    if decoded.is_some() && !plots.is_empty() {
+                        self.hidden.push(HiddenPlots {
+                            graph: window_id(i),
+                            layer,
+                            plots,
+                        });
+                    }
+                }
+                let mut g = decoded.unwrap_or_else(|| Graph {
+                    name: name.clone(),
+                    label: self.window_label(w),
+                    ..Graph::default()
                 });
+                g.id = window_id(i);
+                windows[i] = Some(Window::Graph(g));
             }
         }
         let notes = self.notes(n_windows)?;

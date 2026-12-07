@@ -185,6 +185,11 @@ impl History {
         })
     }
 
+    /// The commands done and not undone, oldest first.
+    pub fn done(&self) -> impl Iterator<Item = &Command> {
+        self.undo.iter().map(|e| &e.cmd)
+    }
+
     /// Whether a done (not undone) command matches `f`.
     pub fn any_done(&self, f: impl Fn(&Command) -> bool) -> bool {
         self.undo.iter().any(|e| f(&e.cmd))

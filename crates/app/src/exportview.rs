@@ -64,7 +64,7 @@ impl Viewer {
     /// The page of the graph in the focused pane, with its tree row.
     fn focused_page(&self) -> Option<(usize, &Scene)> {
         let t = self.ws.focused().current()?;
-        if self.rows[t].kind != Kind::Graph {
+        if self.rows[t].kind != Kind::Graph || self.shows_origin_picture(t) {
             return None;
         }
         Some((t, self.graphs.get(&t)?.scene.as_ref()?))
@@ -77,7 +77,7 @@ impl Viewer {
     /// File > Export Graph...: opens the sheet on the focused graph.
     pub fn open_export(&mut self) {
         let Some((row, _)) = self.focused_page() else {
-            self.flash = Some("Export Graph needs a graph in focus".into());
+            self.flash = Some(self.export_refusal("Export Graph"));
             return;
         };
         self.export.row = Some(row);
@@ -86,7 +86,7 @@ impl Viewer {
     /// Edit > Copy Graph: the page as PDF and PNG for the pasteboard.
     pub fn copy_graph(&mut self) -> Vec<(&'static str, Vec<u8>)> {
         let Some((_, scene)) = self.focused_page() else {
-            self.flash = Some("Copy Graph needs a graph in focus".into());
+            self.flash = Some(self.export_refusal("Copy Graph"));
             return Vec::new();
         };
         match figexport::pasteboard_items(scene) {
@@ -497,8 +497,37 @@ impl Viewer {
         }
     }
 
-    /// Writes graph `row` as `spec` says to `target`; the note says what was written.
+    /// Why `what` (Export Graph or Copy Graph) does nothing now.
+    fn export_refusal(&self, what: &str) -> String {
+        match self.ws.focused().current() {
+            Some(t) if self.shows_origin_picture(t) => format!(
+                "{what} is off while the graph shows Origin's picture, because ordinate cannot draw it. Script `export` writes that picture as PNG."
+            ),
+            _ => format!("{what} needs a graph in focus"),
+        }
+    }
+
+    /// Writes graph `row` as `spec` says to `target`; the note says what was written. A graph
+    /// that shows Origin's picture exports that picture, as PNG only.
     pub fn export_to(&mut self, row: usize, spec: &Spec, target: &Path) -> Result<String, String> {
+        if self.shows_origin_picture(row) {
+            if spec.format != FigFormat::Png {
+                return Err(
+                    "ordinate cannot draw this graph; only Origin's picture of it exports, as PNG"
+                        .into(),
+                );
+            }
+            let png = self
+                .origin_png(row)
+                .ok_or("the file holds no picture of this graph")?
+                .to_vec();
+            crate::save::write_atomic(target, &png)
+                .map_err(|e| format!("{}: {e}", target.display()))?;
+            return Ok(format!(
+                "Exported Origin's own picture of the graph (not drawn by ordinate) as PNG to {}",
+                target.display()
+            ));
+        }
         let scene = self
             .graphs
             .get(&row)
@@ -517,7 +546,13 @@ impl Viewer {
 
     /// Exports the graph in focus (a script's `export`).
     pub fn export_focused(&mut self, spec: &Spec, target: &Path) -> Result<String, String> {
-        let (row, _) = self.focused_page().ok_or("no graph in focus")?;
+        let row = match self.focused_page() {
+            Some((row, _)) => row,
+            None => match self.ws.focused().current() {
+                Some(t) if self.shows_origin_picture(t) => t,
+                _ => return Err("no graph in focus".into()),
+            },
+        };
         self.export_to(row, spec, target)
     }
 }

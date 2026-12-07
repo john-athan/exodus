@@ -104,23 +104,13 @@ pub struct ImportState {
     pub multi: Option<Multi>,
 }
 
-const NEW_BOOK_WHY: &str = "the file writer cannot create a workbook in an Origin file yet; it only edits the workbooks a file holds";
-const NEW_SHEET_WHY: &str =
-    "the file writer cannot add a sheet to a workbook yet; it only edits the sheets a file holds";
 const DATES_WHY: &str = "the file writer cannot store a column's date format yet: the dates would come back as plain day numbers";
 
-fn project_has_sheet(p: &Project, id: WindowId, sheet: &str) -> bool {
-    matches!(p.root.window(id), Some(Window::Workbook(b)) if b.sheets.iter().any(|s| s.name == sheet))
-}
-
 impl ImportState {
-    /// Imported workbooks or sheets still in the project: what Save cannot write.
+    /// Whether an import made something Save writes without what the import set on it (the
+    /// date format of a column).
     pub fn has_unsaved(&self, p: &Project) -> bool {
-        self.made.iter().any(|m| match m {
-            Made::Book { id, .. } => p.root.window(*id).is_some(),
-            Made::Sheet { id, sheet, .. } => project_has_sheet(p, *id, sheet),
-            Made::Dates { .. } => false,
-        })
+        !self.unsaved(p).is_empty()
     }
 
     /// Everything an import made that Save cannot write, each with its reason.
@@ -129,24 +119,8 @@ impl ImportState {
         let mut out = Vec::new();
         for m in &self.made {
             match m {
-                Made::Book { id, source } => {
-                    if let Some(n) = name(*id) {
-                        out.push(Refused {
-                            subject: n,
-                            change: format!("new workbook imported from {source}"),
-                            why: NEW_BOOK_WHY.into(),
-                        });
-                    }
-                }
-                Made::Sheet { id, sheet, source } => {
-                    if let (true, Some(n)) = (project_has_sheet(p, *id, sheet), name(*id)) {
-                        out.push(Refused {
-                            subject: format!("{n}, {sheet}"),
-                            change: format!("new sheet imported from {source}"),
-                            why: NEW_SHEET_WHY.into(),
-                        });
-                    }
-                }
+                // A new workbook or sheet is written (`ProjectEdit::add_workbook`).
+                Made::Book { .. } | Made::Sheet { .. } => {}
                 Made::Dates {
                     id,
                     sheet,
@@ -1257,7 +1231,13 @@ impl Viewer {
         let folder = self.folder.clone();
         self.add_books(vec![book], &folder);
         for (s, c) in dates {
-            self.date_cols.insert((id, s, c));
+            self.date_cols.insert((id, s.clone(), c.clone()));
+            self.import.made.push(Made::Dates {
+                id,
+                sheet: s,
+                column: c,
+                source: source.clone(),
+            });
         }
         self.import.made.push(Made::Book {
             id,
@@ -1324,6 +1304,12 @@ impl Viewer {
             for ((ws, dates), (sname, src)) in sheets.iter().zip(&made) {
                 for c in dates {
                     self.date_cols.insert((id, ws.name.clone(), c.clone()));
+                    self.import.made.push(Made::Dates {
+                        id,
+                        sheet: ws.name.clone(),
+                        column: c.clone(),
+                        source: src.clone(),
+                    });
                 }
                 self.import.made.push(Made::Sheet {
                     id,
@@ -1348,6 +1334,12 @@ impl Viewer {
             for (ws, dates) in &sheets {
                 for c in dates {
                     self.date_cols.insert((id, ws.name.clone(), c.clone()));
+                    self.import.made.push(Made::Dates {
+                        id,
+                        sheet: ws.name.clone(),
+                        column: c.clone(),
+                        source: source.clone(),
+                    });
                 }
             }
             self.import.made.push(Made::Book {

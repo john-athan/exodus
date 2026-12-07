@@ -50,7 +50,8 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 | Changing, moving or removing a cell formula or link; inserting or deleting rows in a sheet with one | Origin recomputes them from row references |
 | Inserting or deleting rows in a sheet that a cell formula or link of another sheet or book reads by name (`=Spectra!B[D2]`, `cell://[GROWMG1655SDS]Sheet1!A[3]`) | the reference names a row: the rows under it would move, and whether Origin rewrites such references when it moves rows is not known |
 | In a date column (blob segments of kind 3): a run of fewer than four dates (it would be single items), or any edit when the column also stores plain numbers | how Origin stores a single date is not known; a changed cell's form could not be told |
-| Text edits (labels, text cells, new columns) in a file with the search index | the index lists names and labels; how Origin rebuilds it is not known |
+| New workbooks and sheets: a file with no worksheet to copy, with books of datasets that have no window, or a sheet name another record repeats and that is not of the same length | see [format/new-windows.md](format/new-windows.md) |
+| Text edits (labels, text cells, new columns, new workbooks and sheets) in a file with the search index | the index lists names and labels; how Origin rebuilds it is not known |
 | Deleting any dataset but the file's last, or one a graph plots | every dataset id after it would move |
 | Labels over 1 MiB, or with a NUL, `@${`, or a line break outside comments | they could not be stored or read back as given |
 | Text the `.opj` code page (Windows-1252) or cell size cannot hold | it would come back changed |
@@ -264,13 +265,11 @@ lines, holding the new range and title (`7393125__Fig8.opj` Graph7: x 0 to 2000 
 | A symbol shape on a plot whose points have their own styles | a point's open or filled state follows the plot's shape |
 | Style edits of colour-mapped plots and box chart line styles | their style is stored elsewhere |
 | Colours with transparency | Origin's plot colours have none |
-| Hiding the first plot, a plot with error bars, in a layer with a colour scale, or where a legend or text names plots by number | the axes' automatic colour, the error bars, the colour scale and every plot number after it would change too |
+| Hiding the layer's only plot, a function, in a layer with styled points or a colour map; showing a plot with error bars | the plot numbers of single points, the colour scale's place, and the error bars that would come back |
 | A record framed otherwise than Origin frames it there (an LZ4 text block) | none in the corpus; the writer writes only the frames Origin uses |
 
-**Not written:** new and deleted objects (a text label added or deleted, a plot added or
-deleted, a title where there is none), fits (a fit curve is a new plot), plot type changes,
-moving texts, fonts and sizes of texts, the axis fields the inspector does not edit. See
-"Structural edits" below for what deleting would need.
+**Not written:** fits (a fit curve is a new plot), moving rotated texts, fonts of texts, the axis
+fields the inspector does not edit. Structural edits and plot edits follow.
 
 **What Origin would see.** No file written this way has been opened in Origin, and that cannot
 be tested here. Origin would see, per edit and nothing else:
@@ -288,10 +287,38 @@ encoder reproduces Origin's bytes for every graph layer header and curve header 
 and the raw encoder for the 24 631 texts at a layer's top level (`graph_records_re_encode_to_origins_bytes`), so an
 edited record is framed the way Origin frames it.
 
+### Plot edits
+
+`plot_edit.rs`, layouts in [format/plots.md](format/plots.md). All patch curve header bytes (a
+new curve is a copy of the layer's last plot of the prevailing type), and the edited project holds
+the style the reader derives from the patched bytes.
+
+| Edit | API | Written (40-file sample) | Refused with a reason |
+|---|---|---|---|
+| Plot type: line, scatter, line + symbol, column, bar, area | `set_plot_kind` | 41 to 73 per target type | 7 of 73 bars (the reader drops x on a category axis) |
+| Line off, steps, splines | `set_plot_connect` | 60 and 60 | none |
+| Open and solid symbols | `set_plot_hollow` | 29 and 5 | none |
+| Hide (first plot, error bars, numbered legends allowed) | `hide_plot` | 46 first, 51 last | 2 to 7: styled points |
+| Hidden plots listed, shown | `hidden_plots`, `show_plot` | 40 hide and show again, identical to the original | 13: error bars would return, styled points |
+| Plot added from columns | `add_plot` | 21 | 3: styled points, no plot to copy |
+
+`crates/opj/tests/plot_edit.rs` runs them (40 files, 3 graphs each, `tools/re/memcap.sh 8000`): 0
+wrong, every record outside the layer's curves identical, every curve data record untouched.
+
 ### Structural edits
 
+**New workbooks and new sheets** are written in `.opj` and `.opju` (`write/newwin.rs`, layout in
+[format/new-windows.md](format/new-windows.md)): a copy of a worksheet window of the file, with
+the name, ids, long name, sheet names, columns, datasets and the tree entry set. In the app Save
+writes a workbook made in the window (an import, a fit curve book) and a sheet added to a file's
+workbook; the window then takes the ids the file gave. Not written: date formats of imported
+date columns (they come back as day numbers and Save says so), new graphs, fit reports. Test:
+`crates/opj/tests/new_windows.rs`, the script `n1-new-workbook-saved`. Origin itself has not
+opened such a file.
+
 Written (`structure.rs`, record layouts in [format/graph-objects.md](format/graph-objects.md)):
-adding a text or a legend, deleting either, moving and resizing either, and deleting a plot, in
+adding a text or a legend (from a text, a legend or an axis title of the file), deleting either,
+moving (the rectangle and the stored copy by the same step) and resizing either, and deleting a plot, in
 `.opj` and `.opju`. A new object is a copy of a plain object of the same file; the records of
 everything else stay byte for byte, and the read-back check compares the record trees and the
 model. Refused with a reason: no object to copy, a layer with groups, a rotated text, stored
@@ -326,9 +353,8 @@ Undoing past a save makes the window edited again; redoing back clears it. An ax
 graph the file holds (range, scale, major step, minor ticks, title) counts the same way
 (`History::dirty_with`); when a new step drops a saved one from the redo list, the window stays
 edited until the next Save, which finds the net change. A graphs companion file that could not
-be written also keeps the window edited until a later write succeeds. Fits and cells of fit
-curve books are not written into the file: graphs made here stay in their companion file, fits
-last for the session. Closing or quitting asks about those too (Close or Cancel when there is
+be written also keeps the window edited until a later write succeeds. Fits are not written into the file (their curve books are, as new workbooks): graphs made here
+stay in their companion file. Closing or quitting asks about those too (Close or Cancel when there is
 nothing Save could write), and a Save leaves them as they are.
 
 **Save (Cmd-S)** does not replay the history. It compares each worksheet with the same worksheet
