@@ -12,8 +12,10 @@
 //! field is not in use an edit only marks it stale, so editing a large sheet never pays for a
 //! rebuild per cell.
 
+use crate::animate::Overlay;
 use crate::gridsel::GridSel;
 use crate::layout::{self, Chrome};
+use crate::overlay::Look;
 use crate::paint::{self, Painter, sans, with_alpha};
 use crate::search::{At, Hit, Index, MAX_HITS, Query, Results};
 use crate::selection::Selection;
@@ -700,9 +702,12 @@ impl Viewer {
             },
             paint::stroke(ink, 1.8),
         );
-        if let Some(panel) = ch.results {
-            self.paint_results(p, panel);
-        }
+        let results = ch.results;
+        self.overlay(p, Overlay::Results, Look::Fade, |v, p| {
+            if let Some(panel) = results {
+                v.paint_results(p, panel);
+            }
+        });
     }
 
     fn paint_results(&mut self, p: &mut Painter<'_>, a: Rect) {

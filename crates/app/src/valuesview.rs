@@ -26,7 +26,7 @@ use exodus_scene::{Color, HAlign, Point, Rect};
 pub const PLACEHOLDER: &str = "col(A)*2 + 1";
 
 /// Shown under an empty formula field.
-const HINT: &str = "Write the value of each row. col(A) is column A in the same row, col(A)[k] its row k, i the row number.";
+const HINT: &str = "col(A) is column A in the same row, col(A)[k] its row k, i the row number.";
 
 /// The three fields of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

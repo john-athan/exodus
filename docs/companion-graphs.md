@@ -134,7 +134,7 @@ folder paths 256 deep, strings of 1 MiB. Past a ceiling the file is refused, not
   the tree. A folder that no longer exists puts the graph at the root; a name the Origin file
   already uses gets the next free `Graph<n>`.
 - The tree marks these graphs with a small ring on the right of the row; hovering it says
-  "Made in exodus: not in the Origin file yet" and names the file.
+  "Made in Exodus: not in the Origin file yet" and names the file.
 - The file is written whenever Exodus saves its window layout and the text changed (a graph
   made, edited, undone), through a temporary file renamed over the old one, and only while
   graphs made in Exodus exist. Undoing the last of them deletes the file.

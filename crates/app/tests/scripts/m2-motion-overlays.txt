@@ -1,0 +1,88 @@
+# file: corpus:17948755__Material_characterization.opju
+# Sheets and menus fade and move instead of snapping. With motion on a frame sampled mid-way
+# has an amount strictly between 0 and 1 (`overlay NAME` logs it and fails when it is not on
+# its way), a settled one is at rest and the window idle. Input never waits for a close: the
+# model has changed already, and a click or key during the fade acts on what is underneath.
+# With Reduce Motion the sheet dissolves in place, with no slide.
+size 1400 900
+click treerow:8
+shot m2-rest
+motion on
+animating no
+
+# The export sheet opens: backdrop dims from 0, the sheet fades in and slides down.
+menu ExportGraph
+expect "export sheet: Export Graph"
+animating yes
+wait 90
+overlay export slide
+shot m2-export-opening
+wait 400
+overlay export rest
+animating no
+shot m2-export-open
+
+# It closes: the reverse, and the next action acts at once on what is underneath.
+key esc
+expectnot "export sheet: Export Graph"
+wait 60
+overlay export mid
+animating yes
+shot m2-export-closing
+expectnot "XRDAnalysis · Sheet1"
+click treerow:2
+expect "XRDAnalysis · Sheet1"
+wait 400
+overlay export rest
+animating no
+
+# Reopened while it was still closing, it turns around from where it is.
+click treerow:8
+wait 400
+menu ExportGraph
+wait 50
+key esc
+wait 20
+overlay export mid
+wait 400
+animating no
+
+# A context menu pops in from the click point and fades out when dismissed.
+rclick treerow:8
+wait 40
+overlay menu slide
+shot m2-menu-opening
+wait 300
+overlay menu rest
+key esc
+wait 30
+overlay menu mid
+shot m2-menu-closing
+wait 300
+overlay menu rest
+animating no
+
+# Choosing an item closes the menu at once.
+rclick treerow:8
+wait 300
+choose "Export Graph..."
+overlay menu rest
+wait 400
+key esc
+wait 400
+animating no
+
+# Reduce Motion: a dissolve in place.
+reduce on
+menu ExportGraph
+wait 40
+overlay export noslide
+shot m2-export-reduced
+wait 300
+overlay export rest
+key esc
+wait 300
+animating no
+reduce off
+
+motion off

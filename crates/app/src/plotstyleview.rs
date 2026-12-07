@@ -627,7 +627,7 @@ impl Viewer {
             Ctl::SMinus => format!("Smaller by 0.5 pt.{many}"),
             Ctl::SPlus => format!("Larger by 0.5 pt.{many}"),
             Ctl::SField => format!("Symbol size in points: click, type, Return.{many}"),
-            Ctl::Filled => format!("Solid symbols.{many}"),
+            Ctl::Filled => format!("Symbols filled with their colour.{many}"),
             Ctl::Hollow => format!("Hollow symbols: an outline in the symbol colour.{many}"),
             Ctl::Hide => format!(
                 "Hide this plot. The file keeps it hidden; the graph inspector lists it, and Show brings it back.{many}"

@@ -955,7 +955,7 @@ impl Viewer {
                 // Not a fault of the file: said once, in the status bar only. The file is
                 // replaced the next time something worth saving changes.
                 self.status_note = Some(
-                    "Saved arrangement is from an older exodus: folders arranged afresh".into(),
+                    "Saved arrangement is from an older Exodus: folders arranged afresh".into(),
                 );
                 return;
             }

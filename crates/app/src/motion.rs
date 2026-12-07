@@ -41,6 +41,9 @@ pub enum Curve {
     /// Cubic ease-out over `duration` seconds: fast start, gentle arrival. A retarget blends
     /// from the current velocity (a cubic Hermite segment), so it never jerks.
     EaseOut { duration: f64 },
+    /// Cubic ease-in over `duration` seconds: slow start, fast departure. For things that
+    /// leave (a sheet closing); a retarget restarts at its own pace, like [`Curve::Linear`].
+    EaseIn { duration: f64 },
     /// Constant speed over `duration` seconds. For fades only: a retarget restarts the speed.
     Linear { duration: f64 },
 }
@@ -50,7 +53,9 @@ impl Curve {
     pub fn duration(self) -> f64 {
         let d = match self {
             Curve::Spring { settle } => settle,
-            Curve::EaseOut { duration } | Curve::Linear { duration } => duration,
+            Curve::EaseOut { duration }
+            | Curve::EaseIn { duration }
+            | Curve::Linear { duration } => duration,
         };
         if d.is_finite() { d.max(0.0) } else { 0.0 }
     }
@@ -60,6 +65,12 @@ impl Curve {
 pub fn ease_out_cubic(u: f64) -> f64 {
     let v = 1.0 - u.clamp(0.0, 1.0);
     1.0 - v * v * v
+}
+
+/// `u^3` for `u` clamped to 0..=1; exactly 0 at 0 and 1 at 1.
+pub fn ease_in_cubic(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * u
 }
 
 /// `u` clamped to 0..=1.
@@ -365,6 +376,11 @@ impl<T: Animatable> Anim<T> {
                 Curve::EaseOut { .. } => {
                     let (x, dx) = hermite(self.x0[i], self.v0[i] * d, self.x1[i], t / d);
                     (x, dx / d)
+                }
+                Curve::EaseIn { .. } => {
+                    let span = self.x1[i] - self.x0[i];
+                    let u = (t / d).clamp(0.0, 1.0);
+                    (self.x0[i] + span * ease_in_cubic(u), 3.0 * span * u * u / d)
                 }
                 Curve::Linear { .. } => {
                     let span = self.x1[i] - self.x0[i];

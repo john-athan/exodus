@@ -10,9 +10,10 @@
 use crate::edit::{AxisId, End};
 use crate::figure::Hit;
 use crate::motion::{Curve, FAST, NORMAL, Opacity, SLOW, Timeline};
+use crate::overlay::Look;
 use crate::split::PaneId;
 use exodus_scene::Rect;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub use crate::motion::{AxisRange, Warp};
 
@@ -30,6 +31,60 @@ pub const MARK_CURVE: Curve = Curve::EaseOut { duration: SLOW };
 pub const HOVER_IN: Curve = Curve::Linear { duration: FAST };
 pub const HOVER_OUT: Curve = Curve::Linear { duration: NORMAL };
 pub const SELECT_CURVE: Curve = Curve::EaseOut { duration: FAST };
+
+/// A sheet, menu or panel that fades in and out, or the inspector's tab crossfade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Overlay {
+    Export,
+    Import,
+    Save,
+    Strip,
+    Menu,
+    Warnings,
+    Results,
+    Flash,
+    /// The old inspector content fading out over the new one after a tab switch.
+    Inspector,
+}
+
+/// A sheet opens: the backdrop dims and the sheet fades in and slides down.
+pub const SHEET_IN: Curve = Curve::EaseOut { duration: 0.18 };
+/// And closes: the reverse, a little quicker.
+pub const SHEET_OUT: Curve = Curve::EaseIn { duration: 0.14 };
+/// A context menu pops in.
+pub const MENU_IN: Curve = Curve::EaseOut { duration: 0.10 };
+/// A dismissed context menu fades out (a chosen one is gone at once).
+pub const MENU_OUT: Curve = Curve::Linear { duration: 0.08 };
+/// The warnings panel and the search results panel.
+pub const PANEL_IN: Curve = Curve::EaseOut { duration: 0.15 };
+pub const PANEL_OUT: Curve = Curve::Linear { duration: 0.15 };
+/// A status message.
+pub const FLASH_IN: Curve = Curve::Linear { duration: FAST };
+pub const FLASH_OUT: Curve = Curve::Linear { duration: NORMAL };
+/// The inspector's Style and Fit tabs.
+pub const TAB_FADE: Curve = Curve::Linear { duration: FAST };
+
+impl Overlay {
+    /// The curves it opens and closes with.
+    pub fn curves(self) -> (Curve, Curve) {
+        match self {
+            Overlay::Export | Overlay::Import | Overlay::Save | Overlay::Strip => {
+                (SHEET_IN, SHEET_OUT)
+            }
+            Overlay::Menu => (MENU_IN, MENU_OUT),
+            Overlay::Warnings | Overlay::Results => (PANEL_IN, PANEL_OUT),
+            Overlay::Flash => (FLASH_IN, FLASH_OUT),
+            Overlay::Inspector => (TAB_FADE, TAB_FADE),
+        }
+    }
+}
+
+/// The last frame of an overlay, kept to fade out after the model closed it.
+#[derive(Clone, Debug)]
+pub struct Ghost {
+    pub items: Vec<exodus_scene::Item>,
+    pub look: Look,
+}
 
 /// Something an undo or redo changed, tinted for a moment so the eye finds it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +158,15 @@ pub struct Motion {
     pub marks: Timeline<Mark, Opacity>,
     pub hover: Timeline<HoverKey, Opacity>,
     pub select: Timeline<(), Opacity>,
+    /// Sheets, menus and panels opening (to 1) and closing (to 0).
+    pub overlays: Timeline<Overlay, Opacity>,
+    /// Which overlays the model has open, as of the last event.
+    pub open: BTreeSet<Overlay>,
+    /// The last frame drawn of each overlay that can fade out.
+    pub ghosts: HashMap<Overlay, Ghost>,
+    /// The status message as of the last event, and the one that is fading out.
+    pub flash_now: Option<String>,
+    pub flash_gone: Option<String>,
     /// Graphs (tree rows) whose frame took longer than the budget: their ranges jump.
     pub heavy: HashMap<usize, f64>,
     /// The budget of one frame of a glide, in milliseconds; [`GLIDE_BUDGET_MS`] when `None`.
@@ -120,6 +184,7 @@ impl Motion {
         self.marks.set_reduce_motion(on);
         self.hover.set_reduce_motion(on);
         self.select.set_reduce_motion(on);
+        self.overlays.set_reduce_motion(on);
     }
 
     /// Whether anything is still on its way: the window keeps its clock running while true.
@@ -133,7 +198,8 @@ impl Motion {
                 && self.folder.is_idle()
                 && self.marks.is_idle()
                 && self.hover.is_idle()
-                && self.select.is_idle())
+                && self.select.is_idle()
+                && self.overlays.is_idle())
     }
 
     /// Advances every timeline to `now`; true when the frame looks different (something moves,
@@ -149,6 +215,14 @@ impl Motion {
         self.marks.tick(now);
         self.hover.tick(now);
         self.select.tick(now);
+        self.overlays.tick(now);
+        let (open, overlays) = (&self.open, &self.overlays);
+        self.ghosts.retain(|o, _| {
+            *o == Overlay::Inspector || open.contains(o) || overlays.shown(o).is_some()
+        });
+        if overlays.shown(&Overlay::Flash).is_none() {
+            self.flash_gone = None;
+        }
         if self.folder.is_idle() {
             self.old_folder = None;
         }
@@ -168,6 +242,7 @@ impl Motion {
             + self.marks.keys().count()
             + self.hover.keys().count()
             + self.select.keys().count()
+            + self.overlays.keys().count()
     }
 
     fn moving(&self) -> bool {
@@ -180,6 +255,7 @@ impl Motion {
             || self.marks.moving()
             || self.hover.moving()
             || self.select.moving()
+            || self.overlays.moving()
     }
 
     /// Every animation at its end at once (a folder switch, a drag that takes over).
@@ -406,6 +482,49 @@ impl Motion {
         self.hover
             .keys()
             .filter_map(|k| Some((*k, self.hover.shown(k)?.0)))
+    }
+
+    /// `o` opens or closes (as the model has it now). A closing overlay fades out from where it
+    /// is; with `instant` it is gone at once (a menu item chosen).
+    pub fn overlay(&mut self, o: Overlay, open: bool, instant: bool, now: f64) {
+        if open {
+            self.open.insert(o);
+        } else {
+            self.open.remove(&o);
+        }
+        if self.off {
+            return;
+        }
+        let (curve_in, curve_out) = o.curves();
+        if open {
+            let shown = self.overlays.shown_or(&o, Opacity(0.0));
+            self.overlays.go(o, shown, Opacity(1.0), now, curve_in);
+        } else if instant {
+            self.overlays.finish(&o);
+        } else {
+            let shown = self.overlays.shown_or(&o, Opacity(1.0));
+            self.overlays.go(o, shown, Opacity(0.0), now, curve_out);
+        }
+    }
+
+    /// How much of `o` shows while it is on its way, or `None` at rest.
+    pub fn overlay_amount(&self, o: Overlay) -> Option<f64> {
+        self.overlays.shown(&o).map(|a| a.0)
+    }
+
+    /// The old inspector content fades out over the new, after a tab switch.
+    pub fn crossfade_inspector(&mut self, now: f64) {
+        if self.off || !self.ghosts.contains_key(&Overlay::Inspector) {
+            return;
+        }
+        self.overlays.finish(&Overlay::Inspector);
+        self.overlays.go(
+            Overlay::Inspector,
+            Opacity(1.0),
+            Opacity(0.0),
+            now,
+            TAB_FADE,
+        );
     }
 
     /// A selection made with the pointer appears.
@@ -809,6 +928,84 @@ mod tests {
         assert!(m.old_folder().is_none());
         assert!(m.old_folder.is_none());
         assert!(!m.animating());
+    }
+
+    #[test]
+    fn a_sheet_fades_in_and_out_and_rests() {
+        let mut m = Motion::default();
+        m.overlay(Overlay::Export, true, false, 1.0);
+        m.tick(1.09);
+        let a = m.overlay_amount(Overlay::Export).unwrap();
+        assert!(a > 0.0 && a < 1.0, "{a}");
+        assert!(m.animating());
+        m.tick(1.19);
+        assert_eq!(m.overlay_amount(Overlay::Export), None);
+        assert!(!m.animating());
+        // Closing runs 140 ms, slow first (ease-in): less than half gone at the midpoint.
+        m.overlay(Overlay::Export, false, false, 2.0);
+        m.tick(2.07);
+        let a = m.overlay_amount(Overlay::Export).unwrap();
+        assert!(a > 0.5 && a < 1.0, "{a}");
+        m.tick(2.15);
+        assert_eq!(m.overlay_amount(Overlay::Export), None);
+        assert!(!m.animating());
+    }
+
+    #[test]
+    fn a_chosen_menu_item_closes_the_menu_at_once() {
+        let mut m = Motion::default();
+        m.overlay(Overlay::Menu, true, false, 0.0);
+        m.tick(0.2);
+        m.overlay(Overlay::Menu, false, true, 0.3);
+        assert_eq!(m.overlay_amount(Overlay::Menu), None);
+        assert!(!m.animating());
+        // Dismissed, it fades for 80 ms.
+        m.overlay(Overlay::Menu, true, false, 1.0);
+        m.tick(1.2);
+        m.overlay(Overlay::Menu, false, false, 1.3);
+        m.tick(1.34);
+        assert!(m.overlay_amount(Overlay::Menu).is_some());
+        m.tick(1.39);
+        assert_eq!(m.overlay_amount(Overlay::Menu), None);
+    }
+
+    #[test]
+    fn a_reopened_sheet_turns_around_from_where_it_is() {
+        let mut m = Motion::default();
+        m.overlay(Overlay::Save, true, false, 0.0);
+        m.tick(0.05);
+        m.overlay(Overlay::Save, false, false, 0.05);
+        let a = m.overlay_amount(Overlay::Save).unwrap();
+        m.overlay(Overlay::Save, true, false, 0.06);
+        m.tick(0.061);
+        let b = m.overlay_amount(Overlay::Save).unwrap();
+        assert!((a - b).abs() < 0.05, "{a} {b}");
+    }
+
+    #[test]
+    fn reduce_motion_dissolves_a_sheet_in_100_ms() {
+        let mut m = Motion::default();
+        m.set_reduce_motion(true);
+        m.overlay(Overlay::Export, true, false, 0.0);
+        m.tick(0.05);
+        let a = m.overlay_amount(Overlay::Export).unwrap();
+        assert!((a - 0.5).abs() < 1e-9, "{a}");
+        m.tick(0.11);
+        assert_eq!(m.overlay_amount(Overlay::Export), None);
+    }
+
+    #[test]
+    fn a_ghost_goes_when_its_overlay_is_gone() {
+        let mut m = Motion::default();
+        let g = Ghost {
+            items: Vec::new(),
+            look: Look::Sheet,
+        };
+        m.ghosts.insert(Overlay::Export, g.clone());
+        m.ghosts.insert(Overlay::Inspector, g);
+        m.tick(1.0);
+        assert!(!m.ghosts.contains_key(&Overlay::Export));
+        assert!(m.ghosts.contains_key(&Overlay::Inspector));
     }
 
     #[test]

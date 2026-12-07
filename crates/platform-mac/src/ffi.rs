@@ -1010,7 +1010,7 @@ pub type Opener = Box<dyn FnMut(&Path) -> Result<Box<dyn Host>, String>>;
 
 /// How the application starts.
 pub struct Launch {
-    /// The application's name in its menus ("About exodus", "Quit exodus").
+    /// The application's name in its menus ("About Exodus", "Quit Exodus").
     pub name: String,
     /// File name extensions it opens, lower case without the dot: the open panel shows only
     /// these, and only these are taken when dropped on a window.

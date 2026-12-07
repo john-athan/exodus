@@ -117,7 +117,7 @@ impl Viewer {
                 serial: next_serial(),
                 scene: None,
                 error: Some(format!(
-                    "exodus cannot draw this graph yet ({}). {why}",
+                    "Exodus cannot draw this graph yet ({}). {why}",
                     prev.assessment.reason()
                 )),
                 warnings: Vec::new(),
@@ -241,7 +241,7 @@ impl Viewer {
             Fidelity::Faithful => ("Drawn as Origin stores it".to_string(), th.muted),
             Fidelity::Approximate => ("Drawn with stand-ins".to_string(), th.muted),
             Fidelity::Incomplete => ("Parts are not drawn".to_string(), th.warn),
-            Fidelity::Unsupported => ("Not drawn by exodus".to_string(), th.warn),
+            Fidelity::Unsupported => ("Not drawn by Exodus".to_string(), th.warn),
         };
         p.text(
             x,
@@ -273,7 +273,7 @@ impl Viewer {
             let on = self.origin.compare.contains(&id);
             p.round(seg, 6.0, Some(th.field), Some(th.line));
             let half = seg.width / 2.0;
-            for (i, label) in ["exodus", "Origin preview"].iter().enumerate() {
+            for (i, label) in ["Exodus", "Origin preview"].iter().enumerate() {
                 let cell = Rect {
                     x: seg.x + i as f64 * half,
                     width: half,

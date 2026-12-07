@@ -217,6 +217,19 @@ and a new selection fade in. Input always acts on the target state; with Reduce 
 movements arrive at once and fades last 100 ms. The clock stops at rest. Details and measured
 costs: [motion.md](motion.md).
 
+Sheets and menus fade too. The export, import, save and plot-strip sheets open in 180 ms
+(backdrop dims from 0, the sheet fades in and slides down 12 pt, the strip grows from 0.98) and
+close in 140 ms, ease-in. A context menu pops in 100 ms from its click point and fades out 80 ms
+when dismissed; choosing an item closes it at once. The warnings panel and the search results
+fade 150 ms, a status message 120 ms in and 160 ms out, and the inspector's Style and Fit tabs
+cross-fade 120 ms. Only drawing follows: a closed sheet is closed in the model, so a key or click
+during its fade acts on what is underneath, and the closing frame is a copy of its last one
+(`overlay.rs`, `Viewer::overlay`). With Reduce Motion these are 100 ms dissolves with no slide or
+growth. Not animated: native tooltips (AppKit draws them), the Origin preview toggle (the scene's
+pictures have no opacity), tree folder expand and collapse (rows have no per-row offset).
+`motion on` scripts sample a frame with `overlay NAME mid|slide|noslide|rest` and `animating
+yes|no`; see `m2-motion-overlays`.
+
 ## Custom fit model
 
 The fit card's ninth chip, Custom, takes a formula in x, such as `y = y0 + A*exp(-x/t)`

@@ -513,7 +513,7 @@ impl Viewer {
         if self.shows_origin_picture(row) {
             if spec.format != FigFormat::Png {
                 return Err(
-                    "exodus cannot draw this graph; only Origin's picture of it exports, as PNG"
+                    "Exodus cannot draw this graph; only Origin's picture of it exports, as PNG"
                         .into(),
                 );
             }

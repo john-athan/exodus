@@ -844,7 +844,7 @@ impl Viewer {
             _ => "kept for this session only".to_string(),
         };
         let lines = [
-            "Made in exodus: not in the Origin file yet".to_string(),
+            "Made in Exodus: not in the Origin file yet".to_string(),
             where_,
         ];
         let w = lines

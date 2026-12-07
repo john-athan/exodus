@@ -1,10 +1,12 @@
 //! Drawing the window: every pixel of chrome is a scene item.
 
+use crate::animate::Overlay;
 use crate::edit::{AxisId, Field};
 use crate::figure::{AxisKind, Hit, scale_name};
 use crate::interact::note_lines;
 use crate::layout::Slot;
 use crate::layout::{self, Grid};
+use crate::overlay::Look;
 use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
 use crate::plotstyleview::InsHit;
 use crate::rows::{self, Kind};
@@ -98,9 +100,8 @@ impl Viewer {
         let center = self.drawn_center();
         // The centre's ground is the divider colour; panes cover all of it but the dividers.
         p.fill(center, th.line);
-        if self.show_warnings {
-            self.warnings_panel(&mut p, center);
-        } else {
+        // The panes stay under the warnings panel while it fades in or out.
+        if !self.show_warnings || self.motion.overlay_amount(Overlay::Warnings).is_some() {
             // A scrolled workspace's panes reach past the work area: cut at its edges.
             p.clip(center);
             self.paint_center(&mut p, center);
@@ -108,6 +109,11 @@ impl Viewer {
             self.draw_old_folder(&mut p);
             p.unclip();
         }
+        self.overlay(&mut p, Overlay::Warnings, Look::Fade, |v, p| {
+            if v.show_warnings {
+                v.warnings_panel(p, center);
+            }
+        });
         self.tree(&mut p, ch.tree);
         self.paint_search(&mut p, &ch);
         p.vline(
@@ -122,18 +128,45 @@ impl Viewer {
                 width: w - ins.x,
                 ..ins
             });
+            let begin = p.items.len();
             self.inspector_panel(&mut p, ins);
+            self.inspector_crossfade(&mut p, begin);
             p.unclip();
         }
         self.title_strip(&mut p, ch.title);
         self.status_bar(&mut p, ch.status);
         self.draw_fit_tooltip(&mut p);
         self.draw_stat_tooltip(&mut p);
-        self.draw_context_menu(&mut p);
-        self.draw_plot_strip(&mut p);
-        self.draw_save_sheet(&mut p);
-        self.draw_export_sheet(&mut p);
-        self.draw_import_sheet(&mut p);
+        let menu = match &self.context_menu {
+            Some(m) => Look::Pop {
+                about: m.at,
+                from: 0.92,
+                backdrop: false,
+            },
+            None => Look::Fade,
+        };
+        self.overlay(&mut p, Overlay::Menu, menu, |v, p| v.draw_context_menu(p));
+        let strip = match self.strip_rects() {
+            Some(rs) => Look::Pop {
+                about: Point {
+                    x: rs.panel.x + rs.panel.width / 2.0,
+                    y: rs.panel.y + rs.panel.height / 2.0,
+                },
+                from: 0.98,
+                backdrop: true,
+            },
+            None => Look::Fade,
+        };
+        self.overlay(&mut p, Overlay::Strip, strip, |v, p| v.draw_plot_strip(p));
+        self.overlay(&mut p, Overlay::Save, Look::Sheet, |v, p| {
+            v.draw_save_sheet(p);
+        });
+        self.overlay(&mut p, Overlay::Export, Look::Sheet, |v, p| {
+            v.draw_export_sheet(p);
+        });
+        self.overlay(&mut p, Overlay::Import, Look::Sheet, |v, p| {
+            v.draw_import_sheet(p);
+        });
         // A tab or tree item being dragged with nowhere to land follows the pointer.
         if let Drag::Moving { src, at } = self.drag
             && self.drop_target(src, at).is_none()
@@ -329,8 +362,8 @@ impl Viewer {
         if let Some(n) = &self.status_note {
             lead.push((n.clone(), th.warn));
         }
-        if let Some(f) = &self.flash {
-            lead.push((f.clone(), th.text));
+        if let Some((f, a)) = self.flash_shown() {
+            lead.push((f.to_string(), with_alpha(th.text, a)));
         }
         if let Some(w) = &self.lost_note {
             lead.push((w.clone(), th.warn));
@@ -1685,7 +1718,6 @@ impl Viewer {
             &[
                 "Click a value to change it, or drag an axis end.",
                 "Double-click a title on the page to type there.",
-                "Cmd-Z undoes, Cmd-Shift-Z redoes.",
             ]
         };
         for h in hints {

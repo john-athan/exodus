@@ -17,6 +17,8 @@
 //! | `size W H` | resizes the window |
 //! | `theme dark\|light` | the system appearance |
 //! | `motion on\|off` | animations (off: targets at once); with on, `wait MS` moves the clock |
+//! | `overlay NAME mid\|slide\|noslide\|rest` | NAME is export, import, save, strip, menu, warnings, results, flash or inspector: logs its fade (`overlay export amount=0.43 dy=-6.8 scale=1.000`) and fails unless it is on its way (`mid`: amount strictly between 0 and 1), on its way and sliding (`slide`) or not sliding (`noslide`, Reduce Motion), or at rest |
+//! | `animating yes\|no` | fails unless the window asks for frames (yes) or is idle and would be drawn from its targets (no) |
 //! | `click T [mods]`, `dclick T`, `rclick T`, `hover T` | a click, double click, right click, move |
 //! | `down T [mods]`, `move T`, `up T` | the parts of a drag |
 //! | `drag T T [mods]`, `dragheld T T [mods]` | a drag in eight steps, released or still held |
@@ -1352,6 +1354,60 @@ impl Run {
                 self.v.motion.off = !on;
                 self.v.motion.fixed = on.then_some(self.clock_ms / 1000.0);
             }
+            "overlay" => {
+                use crate::animate::Overlay as O;
+                let name = rest.first().ok_or("overlay NAME mid|slide|noslide|rest")?;
+                let which = match name.as_str() {
+                    "export" => O::Export,
+                    "import" => O::Import,
+                    "save" => O::Save,
+                    "strip" => O::Strip,
+                    "menu" => O::Menu,
+                    "warnings" => O::Warnings,
+                    "results" => O::Results,
+                    "flash" => O::Flash,
+                    "inspector" => O::Inspector,
+                    _ => return Err(format!("overlay: no overlay {name:?}")),
+                };
+                let want = rest.get(1).map_or("", String::as_str);
+                // A frame first, so the last drawn look is the one asked about.
+                self.v.paint();
+                let amount = self.v.motion.overlay_amount(which);
+                let look = self.v.motion.ghosts.get(&which).map(|g| g.look);
+                let reduce = self.v.motion.overlays.reduce_motion();
+                let (dy, scale) = match (amount, look) {
+                    (Some(a), Some(l)) => crate::overlay::pose(l, a, reduce),
+                    _ => (0.0, 1.0),
+                };
+                match amount {
+                    Some(a) => self.note(&format!(
+                        "  overlay {name} amount={a:.4} dy={dy:.2} scale={scale:.4}"
+                    )),
+                    None => self.note(&format!("  overlay {name} at rest")),
+                }
+                let ok = match want {
+                    "mid" => amount.is_some_and(|a| a > 0.0 && a < 1.0),
+                    "slide" => {
+                        amount.is_some_and(|a| a > 0.0 && a < 1.0) && (dy != 0.0 || scale != 1.0)
+                    }
+                    "noslide" => {
+                        amount.is_some_and(|a| a > 0.0 && a < 1.0) && dy == 0.0 && scale == 1.0
+                    }
+                    "rest" => amount.is_none(),
+                    _ => return Err("overlay NAME mid|slide|noslide|rest".into()),
+                };
+                if !ok {
+                    return Err(format!(
+                        "overlay {name} {want}: amount {amount:?}, dy {dy}, scale {scale}"
+                    ));
+                }
+            }
+            "animating" => {
+                let want = rest.first().is_some_and(|s| s == "yes");
+                if self.v.motion.animating() != want {
+                    return Err(format!("animating: it is {}", !want));
+                }
+            }
             "reduce" => {
                 let on = rest.first().is_some_and(|s| s == "on");
                 self.handle(Event::ReduceMotionChanged(on));
@@ -2115,7 +2171,7 @@ impl Run {
                 self.note(&format!("  texts: {}", texts.join(" | ")));
             }
             "menus" => {
-                let s = exodus_platform_mac::menu_outline("exodus", Some(&mut self.v));
+                let s = exodus_platform_mac::menu_outline("Exodus", Some(&mut self.v));
                 self.note(&s);
             }
             "shown" => {

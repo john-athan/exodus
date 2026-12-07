@@ -2311,9 +2311,8 @@ impl Viewer {
             ]
         } else {
             &[
-                "Type or double-click to edit; Return edits too.",
-                "Shift-click or drag spans a range; Cmd-V pastes.",
-                "Right-click a header or a cell for more.",
+                "Shift-click or drag selects a range; Cmd-V pastes.",
+                "Right-click a header or a cell for its menu.",
             ]
         };
         for h in hints {

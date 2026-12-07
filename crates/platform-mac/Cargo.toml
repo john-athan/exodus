@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 exodus-scene = { path = "../scene" }
+exodus-shell = { path = "../shell" }
 
 [lints.rust]
 unsafe_code = "deny"

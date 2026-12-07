@@ -2180,7 +2180,7 @@ pub fn open_files(files: &[&str]) -> i32 {
         quit_after(secs);
     }
     let docs = Documents {
-        name: "exodus".into(),
+        name: "Exodus".into(),
         extensions: EXTENSIONS.iter().map(|e| e.to_string()).collect(),
         import_extensions: exodus_import::EXTENSIONS
             .iter()
@@ -2304,7 +2304,7 @@ fn split_warning(line: &str) -> (String, String, Option<String>) {
         _ => (line, None),
     };
     match rest.split_once(": ") {
-        Some((subject, msg)) if !subject.contains(" made in exodus") && subject.len() < 80 => {
+        Some((subject, msg)) if !subject.contains(" made in Exodus") && subject.len() < 80 => {
             (subject.to_string(), msg.to_string(), offset)
         }
         _ => (String::new(), rest.to_string(), offset),

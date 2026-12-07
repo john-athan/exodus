@@ -139,6 +139,7 @@ The 15 missing or partial items worth most, in order.
 | Full screen | partial | the system's green button only |
 | Light and dark appearance | done | `theme.rs` |
 | Reduce Motion respected | done | [motion.md](motion.md) |
+| Sheets, context menus, warnings, search results, status message and inspector tabs fade instead of snapping | done | 100 to 180 ms, Reduce Motion gives a dissolve without slide ([mac-app.md](mac-app.md) "Motion"); script `m2-motion-overlays`; open: Origin preview toggle, tree folder rows, native tooltips |
 | Zoom a graph page: Fit Page, Zoom In / Out, pinch, Cmd-scroll | done | `menus.rs`, `interact.rs` |
 | Zoom percentage shown | done | title bar (109 %) |
 | Type a zoom percentage | missing | the percentage is a label only |

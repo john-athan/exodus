@@ -597,7 +597,7 @@ impl Viewer {
             Ctl::Opposite(true) => "Show the line and ticks on the opposite side of the frame.".into(),
             Ctl::Opposite(false) => "Hide the line and ticks on the opposite side of the frame.".into(),
             Ctl::GridShown { major } => format!(
-                "Grid lines at the {} ticks: on or off.",
+                "Show or hide grid lines at the {} ticks.",
                 if major { "major" } else { "minor" }
             ),
             Ctl::GridStyle { .. } => "Grid line style: click for the next.".into(),

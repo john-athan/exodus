@@ -81,6 +81,8 @@ mod numfmt;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod objects;
 mod originview;
+#[cfg(target_os = "macos")]
+mod overlay;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod paint;
 #[cfg(target_os = "macos")]

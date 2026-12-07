@@ -2,8 +2,8 @@
 //! CoreGraphics and CoreText, measures text with the same fonts, renders offscreen to pixels or
 //! PNG, and runs a native window that reports input.
 //!
-//! Nothing here is public that mentions AppKit. An application implements [`App`]; a Windows or
-//! Linux crate can offer the same trait.
+//! Nothing here is public that mentions AppKit. An application implements [`App`] (defined in
+//! `exodus-shell`, which `exodus-platform-win` shares).
 #![cfg(target_os = "macos")]
 #![deny(unsafe_code)]
 
@@ -22,6 +22,7 @@ pub use app::{
     Action, App, Appearance, Cursor, Event, Fonts, Frame, Layer, Mapping, MenuState, Modifiers,
     MouseButton, Performed, Redraw, Request, ScrollPhase, Size, TitleDoubleClick,
 };
+pub use exodus_shell as shell;
 pub use draw::LayerCache;
 pub use ffi::{media_time, reduce_motion};
 pub use menu::menu_outline;
@@ -175,7 +176,7 @@ pub fn run(app: impl App + 'static) -> Result<(), Error> {
 
 /// How a document application starts: see [`run_documents`].
 pub struct Documents {
-    /// The application's name in its menus ("Quit exodus").
+    /// The application's name in its menus ("Quit Exodus").
     pub name: String,
     /// File name extensions it opens, lower case without the dot.
     pub extensions: Vec<String>,

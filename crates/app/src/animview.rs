@@ -4,12 +4,14 @@
 //! Input always acts on the target: hit testing, undo, saving and the layout file use the
 //! workspace and the project as they are. Only drawing asks the timelines what to show.
 
-use crate::animate::{HoverKey, Mark, PaneMove, Snapshot, warp_of};
+use crate::animate::{Ghost, HoverKey, Mark, Overlay, PaneMove, Snapshot, warp_of};
 use crate::edit::{AxisId, Change, Command};
 use crate::figure::{self, AxisKind, FigureGeom};
 use crate::folderview::FolderId;
 use crate::motion::{self, AxisRange};
+use crate::overlay::{self, Look};
 use crate::paint::{Painter, with_alpha};
+use crate::plotstyleview::PlotTab;
 use crate::rows::Kind;
 use crate::selection::Selection;
 use crate::sheetedit::Op;
@@ -31,6 +33,11 @@ pub struct Before {
     how: PaneMove,
     /// Panes on the panel ground (worksheets), so a closing one collapses in its own colour.
     panels: Vec<PaneId>,
+    /// The inspector's tab, for the crossfade of a switch.
+    tab: PlotTab,
+    /// The event picks an item of the open context menu (a click on it, Return): the menu is
+    /// gone at once instead of fading out.
+    choose: bool,
 }
 
 /// The hover look a [`Hover`] has, if it fades.
@@ -151,6 +158,8 @@ impl Viewer {
             sel: pointer.then(|| self.sel.clone()),
             how,
             panels: self.panel_panes(),
+            tab: self.style.tab,
+            choose: self.menu_choice(event),
         }
     }
 
@@ -164,6 +173,8 @@ impl Viewer {
             sel: None,
             how: PaneMove::Animate,
             panels: self.panel_panes(),
+            tab: self.style.tab,
+            choose: true,
         }
     }
 
@@ -177,6 +188,7 @@ impl Viewer {
             return;
         }
         let now = self.now();
+        self.overlay_sync(&before, now);
         if before.folder == self.folder && self.motion.drawn {
             let after = self.pane_targets();
             let panels = &before.panels;
@@ -196,6 +208,146 @@ impl Viewer {
             && self.sel != Selection::None
         {
             self.motion.select(now);
+        }
+    }
+
+    /// Whether `event` chooses an item of the open context menu.
+    fn menu_choice(&self, event: &Event) -> bool {
+        use crate::textedit::{KEY_ENTER, KEY_RETURN};
+        let Some(m) = &self.context_menu else {
+            return false;
+        };
+        let (w, h) = (self.size.width, self.size.height);
+        match event {
+            Event::KeyDown { key, .. } => *key == KEY_RETURN || *key == KEY_ENTER,
+            Event::MouseDown { pos, .. } | Event::MouseUp { pos, .. } => {
+                crate::layout::contains(m.rects(w, h).0, *pos)
+                    || m.sub_rects(w, h)
+                        .is_some_and(|(_, f, _)| crate::layout::contains(f, *pos))
+            }
+            _ => false,
+        }
+    }
+
+    /// The overlays the model has open now.
+    fn overlay_states(&self) -> [(Overlay, bool); 7] {
+        [
+            (Overlay::Export, self.export_open()),
+            (Overlay::Import, self.import_open()),
+            (Overlay::Save, self.save.sheet.is_some()),
+            (Overlay::Strip, self.newgraph.strip.is_some()),
+            (Overlay::Menu, self.context_menu.is_some()),
+            (Overlay::Warnings, self.show_warnings),
+            (Overlay::Results, self.chrome().results.is_some()),
+        ]
+    }
+
+    /// Starts the fades of what the event opened or closed: sheets, menus, panels, the status
+    /// message, the inspector's tab. The model has already changed; only drawing follows.
+    fn overlay_sync(&mut self, before: &Before, now: f64) {
+        let first = !self.motion.drawn;
+        for (o, open) in self.overlay_states() {
+            let was = self.motion.open.contains(&o);
+            if open == was {
+                continue;
+            }
+            if first {
+                // Nothing animates into the first frame.
+                if open {
+                    self.motion.open.insert(o);
+                } else {
+                    self.motion.open.remove(&o);
+                }
+                continue;
+            }
+            let instant = o == Overlay::Menu && before.choose;
+            self.motion.overlay(o, open, instant, now);
+        }
+        if self.flash != self.motion.flash_now {
+            let old = self.motion.flash_now.take();
+            if !first && !self.motion.off {
+                if self.flash.is_some() {
+                    self.motion.overlays.finish(&Overlay::Flash);
+                    self.motion.flash_gone = None;
+                    self.motion.overlay(Overlay::Flash, true, false, now);
+                } else if old.is_some() {
+                    self.motion.flash_gone = old;
+                    self.motion.overlay(Overlay::Flash, false, false, now);
+                }
+            }
+            self.motion.flash_now = self.flash.clone();
+        }
+        if before.tab != self.style.tab {
+            self.motion.crossfade_inspector(now);
+        }
+    }
+
+    /// Draws one overlay through `draw`, as far along its fade as it is. Open and settled it is
+    /// exactly what `draw` makes; while it fades in the items are dimmed (and slid or grown by
+    /// `look`); once the model closed it, a copy of its last frame fades out in its place.
+    pub fn overlay<F>(&mut self, p: &mut Painter<'_>, which: Overlay, look: Look, draw: F)
+    where
+        F: FnOnce(&mut Viewer, &mut Painter<'_>),
+    {
+        let begin = p.items.len();
+        draw(self, p);
+        if self.motion.off {
+            return;
+        }
+        let drawn = p.items.len() > begin;
+        let reduce = self.motion.overlays.reduce_motion();
+        let amount = self.motion.overlay_amount(which);
+        if drawn {
+            let items = p.items[begin..].to_vec();
+            if let Some(a) = amount {
+                overlay::apply(&mut p.items[begin..], look, a, reduce);
+            }
+            self.motion.ghosts.insert(which, Ghost { items, look });
+        } else if let Some(a) = amount
+            && let Some(g) = self.motion.ghosts.get(&which)
+        {
+            let mut items = g.items.clone();
+            overlay::apply(&mut items, g.look, a, reduce);
+            p.items.extend(items);
+        }
+    }
+
+    /// The old content of the inspector fading out over the new after a tab switch. `begin` is
+    /// where the inspector's items start in the painter. Between switches the last frame is
+    /// kept; while one fades it is not replaced.
+    pub fn inspector_crossfade(&mut self, p: &mut Painter<'_>, begin: usize) {
+        if self.motion.off {
+            return;
+        }
+        match self.motion.overlay_amount(Overlay::Inspector) {
+            Some(a) => {
+                let reduce = self.motion.overlays.reduce_motion();
+                if let Some(g) = self.motion.ghosts.get(&Overlay::Inspector) {
+                    let mut items = g.items.clone();
+                    overlay::apply(&mut items, Look::Fade, a, reduce);
+                    p.items.extend(items);
+                }
+            }
+            None => {
+                let items = p.items[begin..].to_vec();
+                self.motion.ghosts.insert(
+                    Overlay::Inspector,
+                    Ghost {
+                        items,
+                        look: Look::Fade,
+                    },
+                );
+            }
+        }
+    }
+
+    /// The status message and how much of it shows: it fades in, and out after it is gone.
+    pub fn flash_shown(&self) -> Option<(&str, f64)> {
+        let a = self.motion.overlay_amount(Overlay::Flash);
+        match (&self.flash, &self.motion.flash_gone) {
+            (Some(f), _) => Some((f, a.unwrap_or(1.0))),
+            (None, Some(g)) => Some((g, a?)),
+            _ => None,
         }
     }
 

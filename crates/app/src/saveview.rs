@@ -581,7 +581,7 @@ impl Viewer {
         }
         .map_err(|e| {
             failed(format!(
-                "exodus cannot write into this file: {e}. The file is unchanged."
+                "Exodus cannot write into this file: {e}. The file is unchanged."
             ))
         })?;
         // Imported workbooks, sheets and date columns: the writer cannot make them, so each is
@@ -737,7 +737,7 @@ impl Viewer {
                     &mut text,
                 );
                 para(
-                    "Changes to cells, rows, columns, labels and graph axes are lost if you don\u{2019}t save them.",
+                    "Your changes are lost if you don\u{2019}t save them.",
                     false,
                     true,
                     &mut text,
@@ -1219,7 +1219,7 @@ mod tests {
         v.run_sheet(b, s, sheetedit::insert_rows(&ws, 2, 2), "Insert Rows");
         let ws = v.worksheet(b, s).unwrap().clone();
         let meta = Meta {
-            long_name: "Saved by exodus".into(),
+            long_name: "Saved by Exodus".into(),
             units: "mV".into(),
             ..sheetedit::meta(&ws.columns[1])
         };

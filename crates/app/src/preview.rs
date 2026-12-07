@@ -1150,7 +1150,7 @@ fn frame_point(v: &mut Viewer, fx: f64, fy: f64) -> Option<Point> {
 fn outline(v: &mut Viewer, heading: &str) -> String {
     format!(
         "== {heading}\n{}\n",
-        exodus_platform_mac::menu_outline("exodus", Some(v))
+        exodus_platform_mac::menu_outline("Exodus", Some(v))
     )
 }
 
