@@ -5,13 +5,13 @@
 //! each edit on a fresh session. The written file is read back by a fresh reader and compared
 //! with the edited project, and every record outside the edited layer's curves must be the
 //! original's. Counts: written, refused with a reason (grouped), wrong (must be 0). Skips when the
-//! corpus is absent (`ORDINATE_REQUIRE_CORPUS=1` fails instead). Run under `tools/re/memcap.sh 8000`.
+//! corpus is absent (`EXODUS_REQUIRE_CORPUS=1` fails instead). Run under `tools/re/memcap.sh 8000`.
 
-use ordinate_model::{
+use exodus_model::{
     ColumnData, ColumnRef, Connect, Designation, Folder, Graph, PlotKind, Project, Rgba, Window,
     WindowId,
 };
-use ordinate_opj::{ProjectEdit, read_project, read_records};
+use exodus_opj::{ProjectEdit, read_project, read_records};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -20,15 +20,15 @@ const GRAPHS: usize = 3;
 const MAX_BYTES: u64 = 12_000_000;
 
 fn corpus_files() -> Option<Vec<PathBuf>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
         eprintln!("corpus absent: skipping");
         return None;
@@ -104,7 +104,7 @@ fn other_column(p: &Project, g: &Graph, layer: usize) -> Option<(Option<ColumnRe
     ))
 }
 
-type Run = fn(&mut ProjectEdit, &Graph, &Project) -> Option<(usize, ordinate_opj::Result<()>)>;
+type Run = fn(&mut ProjectEdit, &Graph, &Project) -> Option<(usize, exodus_opj::Result<()>)>;
 
 struct Case {
     name: String,
@@ -152,7 +152,7 @@ macro_rules! kind_case {
             name: $name.into(),
             run: |e, g, _| {
                 let (l, i) = first_plot(g, |k, _| {
-                    k != $to && ordinate_model::plotkind::CHANGEABLE.contains(&k)
+                    k != $to && exodus_model::plotkind::CHANGEABLE.contains(&k)
                 })?;
                 Some((l, e.set_plot_kind(g.id, l, i, $to)))
             },
@@ -335,9 +335,9 @@ fn cases() -> Vec<Case> {
                 let r = e.hide_plot(g.id, l, 0).and_then(|()| {
                     let (c, _, _) =
                         e.hidden_plots(g.id, l).into_iter().next().ok_or_else(|| {
-                            ordinate_opj::Error {
+                            exodus_opj::Error {
                                 offset: 0,
-                                kind: ordinate_opj::ErrorKind::Edit("not listed hidden".into()),
+                                kind: exodus_opj::ErrorKind::Edit("not listed hidden".into()),
                             }
                         })?;
                     e.show_plot(g.id, l, c).map(|_| ())
@@ -402,8 +402,8 @@ fn cases() -> Vec<Case> {
 /// Records outside the layer's curves are the original's; the curves left are in order, the
 /// headers differ in few bytes.
 fn check_records(
-    old: &ordinate_opj::RecordFile,
-    new: &ordinate_opj::RecordFile,
+    old: &exodus_opj::RecordFile,
+    new: &exodus_opj::RecordFile,
     w: usize,
     l: usize,
     added: usize,
@@ -460,7 +460,7 @@ struct Tally {
 #[test]
 fn plot_edits_are_written_and_read_back() {
     let Some(files) = corpus_files() else { return };
-    let only = std::env::var("ORDINATE_CASE").ok();
+    let only = std::env::var("EXODUS_CASE").ok();
     let cases = cases();
     let mut out: BTreeMap<String, Tally> = BTreeMap::new();
     for f in &files {

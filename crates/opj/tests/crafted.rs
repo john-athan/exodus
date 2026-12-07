@@ -1,8 +1,8 @@
 //! Crafted files: error paths, and bounds on every size or count read from a file. Each of
 //! these must return quickly with an error naming an offset and allocate nothing large.
 
-use ordinate_model::{ColumnData, ColumnRef};
-use ordinate_opj::{ErrorKind, Opj, RecordFile, parse_version_line, read_project};
+use exodus_model::{ColumnData, ColumnRef};
+use exodus_opj::{ErrorKind, Opj, RecordFile, parse_version_line, read_project};
 
 fn rec(out: &mut Vec<u8>, payload: &[u8]) {
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -185,7 +185,7 @@ fn row_counts_in_headers_do_not_drive_anything() {
     // No window: the column is loose, read from its 24 data bytes only.
     let d = read_project(&b).unwrap();
     let wb = match &d.project.root.windows[0] {
-        ordinate_model::Window::Workbook(w) => w,
+        exodus_model::Window::Workbook(w) => w,
         _ => panic!("expected a workbook"),
     };
     assert_eq!(

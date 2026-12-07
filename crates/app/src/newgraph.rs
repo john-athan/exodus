@@ -15,7 +15,7 @@
 //!   data alone it gives the stored range of 503 of 3050 corpus axes, more than any other rule
 //!   tried).
 
-use ordinate_model::{
+use exodus_model::{
     Axis, AxisLine, AxisSide, Categories, Column, ColumnData, ColumnRef, Designation, Folder,
     Graph, Layer, Plot, PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel,
     TickDir, Window, WindowId, is_missing,
@@ -305,7 +305,7 @@ fn clean(v: f64) -> f64 {
 /// A major step for `lo..hi` from the plot crate's tick rules (1, 2 or 5 times a power of ten,
 /// about six ticks).
 fn step_for(lo: f64, hi: f64) -> Option<f64> {
-    let t = ordinate_plot::ticks(Scale::Linear, lo, hi, None, 0, 6).ok()?;
+    let t = exodus_plot::ticks(Scale::Linear, lo, hi, None, 0, 6).ok()?;
     let m = &t.majors;
     if m.len() < 2 {
         return None;
@@ -375,7 +375,7 @@ impl Source<'_> {
             ColumnData::Mixed(cells) => cells
                 .iter()
                 .map(|c| match c {
-                    ordinate_model::Cell::Number(v) => ok(*v),
+                    exodus_model::Cell::Number(v) => ok(*v),
                     _ => None,
                 })
                 .collect(),
@@ -426,7 +426,7 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
         symbol_size: SYMBOL_SIZE,
         symbol_hollow: false,
         dash: Vec::new(),
-        connect: ordinate_model::Connect::Straight,
+        connect: exodus_model::Connect::Straight,
         fill: None,
         symbol_color: None,
         symbol_fill: None,
@@ -653,7 +653,7 @@ impl GraphChange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{Cell, Workbook, Worksheet};
+    use exodus_model::{Cell, Workbook, Worksheet};
 
     fn col(name: &str, d: Designation, data: ColumnData) -> Column {
         Column {
@@ -865,7 +865,7 @@ mod tests {
         );
         b.long_name = "Counts".into();
         let c = num("C", YError, &[0.5, 0.5, 1.0, 0.5]);
-        let d = num("D", Y, &[1.0, ordinate_model::MISSING, 3.0, 4.0]);
+        let d = num("D", Y, &[1.0, exodus_model::MISSING, 3.0, 4.0]);
         vec![x, b, c, d]
     }
 
@@ -995,18 +995,18 @@ mod tests {
             }],
         };
         let books = [book];
-        let data = ordinate_plot::ProjectData::from_workbooks(&books);
+        let data = exodus_plot::ProjectData::from_workbooks(&books);
         let p = plan(&cols, 0..4).unwrap();
         for k in KINDS {
             let g = build(&src(&cols), &p, k, "G");
-            let m = ordinate_scene::ApproxMetrics;
-            assert!(ordinate_plot::layout(&g, &data, &m).is_ok(), "{k:?}");
+            let m = exodus_scene::ApproxMetrics;
+            assert!(exodus_plot::layout(&g, &data, &m).is_ok(), "{k:?}");
         }
     }
 
     fn tree() -> Project {
         let note = |n: &str| {
-            Window::Note(ordinate_model::Note {
+            Window::Note(exodus_model::Note {
                 id: Default::default(),
                 name: n.into(),
                 text: String::new(),

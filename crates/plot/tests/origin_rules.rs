@@ -5,9 +5,9 @@
 
 mod common;
 use common::*;
-use ordinate_model::*;
-use ordinate_plot::*;
-use ordinate_scene::{ApproxMetrics, Item, PathCommand, Scene};
+use exodus_model::*;
+use exodus_plot::*;
+use exodus_scene::{ApproxMetrics, Item, PathCommand, Scene};
 
 fn graph(layers: Vec<Layer>) -> Graph {
     Graph {

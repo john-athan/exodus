@@ -1,8 +1,8 @@
 //! Kept bitmaps: a part of a frame drawn once and drawn again moved and stretched.
 #![cfg(target_os = "macos")]
 
-use ordinate_platform_mac::{Error, Frame, Image, Layer, LayerCache, Mapping, render_layers_rgba};
-use ordinate_scene::{Color, Item, PathCommand, Point, Rect, Scene};
+use exodus_platform_mac::{Error, Frame, Image, Layer, LayerCache, Mapping, render_layers_rgba};
+use exodus_scene::{Color, Item, PathCommand, Point, Rect, Scene};
 
 const RED: Color = Color {
     r: 220,

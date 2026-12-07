@@ -8,15 +8,15 @@
 //! no axis edit writes is the original. Counts: written and read back, refused with a reason,
 //! wrong (must be 0).
 //!
-//! Corpus tests skip when the corpus is absent; `ORDINATE_REQUIRE_CORPUS=1` makes them fail.
+//! Corpus tests skip when the corpus is absent; `EXODUS_REQUIRE_CORPUS=1` makes them fail.
 //! Run under `tools/re/memcap.sh 8000`.
 
-use ordinate_model::{
+use exodus_model::{
     Axis, AxisLine, Folder, Graph, GridLine, Notation, Project, Rgba, Window, WindowId,
     indexed_color,
 };
-use ordinate_opj::records::{RecordFile, WindowRec};
-use ordinate_opj::{GraphAxis, ProjectEdit, read_project, read_records};
+use exodus_opj::records::{RecordFile, WindowRec};
+use exodus_opj::{GraphAxis, ProjectEdit, read_project, read_records};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -33,17 +33,17 @@ const KNOWN: [&str; 5] = [
 ];
 
 fn corpus_files() -> Option<Vec<PathBuf>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let mut v = Vec::new();
@@ -121,14 +121,14 @@ const AXES: [GraphAxis; 2] = [GraphAxis::X, GraphAxis::Y];
 /// What one edit should read back as: the layer, the axis and a check of the read axis.
 type Want = (usize, GraphAxis, Box<dyn Fn(&Axis) -> bool>);
 
-type Battery = fn(&mut ProjectEdit, &Graph, &mut Vec<(Want, ordinate_opj::Result<()>)>);
+type Battery = fn(&mut ProjectEdit, &Graph, &mut Vec<(Want, exodus_opj::Result<()>)>);
 
 /// Runs `edit` on every axis of every layer; `holds` is what the read back axis must satisfy.
 fn each(
     e: &mut ProjectEdit,
     g: &Graph,
-    out: &mut Vec<(Want, ordinate_opj::Result<()>)>,
-    mut edit: impl FnMut(&mut ProjectEdit, usize, GraphAxis, &Axis) -> ordinate_opj::Result<()>,
+    out: &mut Vec<(Want, exodus_opj::Result<()>)>,
+    mut edit: impl FnMut(&mut ProjectEdit, usize, GraphAxis, &Axis) -> exodus_opj::Result<()>,
     holds: impl Fn(&Axis, &Axis) -> bool + Copy + 'static,
 ) {
     for (l, layer) in g.layers.iter().enumerate() {
@@ -222,8 +222,8 @@ fn battery() -> Vec<(&'static str, Battery)> {
                 |e, l, a, before| {
                     let line = AxisLine {
                         shown: before.line.shown,
-                        major: ordinate_model::TickDir::In,
-                        minor: ordinate_model::TickDir::Both,
+                        major: exodus_model::TickDir::In,
+                        minor: exodus_model::TickDir::Both,
                     };
                     e.set_axis_line(g.id, l, a, false, line)
                 },
@@ -231,8 +231,8 @@ fn battery() -> Vec<(&'static str, Battery)> {
                     r.line
                         == AxisLine {
                             shown: before.line.shown,
-                            major: ordinate_model::TickDir::In,
-                            minor: ordinate_model::TickDir::Both,
+                            major: exodus_model::TickDir::In,
+                            minor: exodus_model::TickDir::Both,
                         }
                 },
             )
@@ -245,8 +245,8 @@ fn battery() -> Vec<(&'static str, Battery)> {
                 |e, l, a, before| {
                     let line = AxisLine {
                         shown: !before.opposite.shown,
-                        major: ordinate_model::TickDir::Both,
-                        minor: ordinate_model::TickDir::In,
+                        major: exodus_model::TickDir::Both,
+                        minor: exodus_model::TickDir::In,
                     };
                     e.set_axis_line(g.id, l, a, true, line)
                 },
@@ -254,8 +254,8 @@ fn battery() -> Vec<(&'static str, Battery)> {
                     r.opposite
                         == AxisLine {
                             shown: !before.opposite.shown,
-                            major: ordinate_model::TickDir::Both,
-                            minor: ordinate_model::TickDir::In,
+                            major: exodus_model::TickDir::Both,
+                            minor: exodus_model::TickDir::In,
                         }
                 },
             )

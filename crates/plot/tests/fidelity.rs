@@ -2,9 +2,9 @@
 
 mod common;
 use common::*;
-use ordinate_model::*;
-use ordinate_plot::*;
-use ordinate_scene::{ApproxMetrics, Item, LineCap, PathCommand, Point, Scene};
+use exodus_model::*;
+use exodus_plot::*;
+use exodus_scene::{ApproxMetrics, Item, LineCap, PathCommand, Point, Scene};
 
 fn graph(layers: Vec<Layer>) -> Graph {
     Graph {
@@ -598,7 +598,7 @@ fn line_symbol_plots_draw_symbols_in_their_own_colour() {
         vec![p],
     );
     let out = lay(&graph(vec![l]), &books);
-    let blue = |c: &ordinate_scene::Color| (c.r, c.g, c.b) == (0, 0, 255);
+    let blue = |c: &exodus_scene::Color| (c.r, c.g, c.b) == (0, 0, 255);
     let (mut lines, mut symbols) = (0, 0);
     for it in &out.scene.items {
         if let Item::Path { stroke, fill, .. } = it {
@@ -630,7 +630,7 @@ fn legend_sample_length_and_width() {
         axis(0.0, 4.0, ""),
         vec![p],
     );
-    let sample = |l: &ordinate_model::Layer| {
+    let sample = |l: &exodus_model::Layer| {
         let out = lay(&graph(vec![l.clone()]), &books());
         out.scene
             .items

@@ -2,7 +2,7 @@
 //! that previews the first rows of a file as they will land, with every guess (encoding,
 //! delimiter, decimal separator, header lines, the type of each column) shown and open to a
 //! click, and what happens after: the new workbook, sheet or columns. The reading is
-//! `ordinate-import`; `docs/mac-app.md` ("Import") describes the sheet.
+//! `exodus-import`; `docs/mac-app.md` ("Import") describes the sheet.
 //!
 //! Imported workbooks and sheets are not written into the Origin file: the writer edits the
 //! windows a file holds and cannot create one. Save says so, naming each, and closing asks
@@ -15,12 +15,12 @@ use crate::save::Refused;
 use crate::sheetedit::{self, Op};
 use crate::textedit::{KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
-use ordinate_import::{
+use exodus_import::{
     ColType, Decimal, Delimiter, Encoding, HeaderRole, Limit, Loaded, Settings, Shown, Table,
 };
-use ordinate_model::{Cell, ColumnData, Folder, Project, Window, WindowId, Workbook, Worksheet};
-use ordinate_platform_mac::{Event, MouseButton, Redraw};
-use ordinate_scene::{Color, HAlign, Point, Rect, TextMetrics};
+use exodus_model::{Cell, ColumnData, Folder, Project, Window, WindowId, Workbook, Worksheet};
+use exodus_platform_mac::{Event, MouseButton, Redraw};
+use exodus_scene::{Color, HAlign, Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 
 const LINE: f64 = 17.0;
@@ -210,7 +210,7 @@ fn shown_text(c: Shown<'_>) -> (String, bool) {
         Shown::Missing => ("--".into(), false),
         Shown::Number(x) => (crate::numfmt::value(x), true),
         Shown::Date(x) => (
-            ordinate_import::value::format_day(x).unwrap_or_else(|| crate::numfmt::value(x)),
+            exodus_import::value::format_day(x).unwrap_or_else(|| crate::numfmt::value(x)),
             false,
         ),
         Shown::Text(s) => (s.chars().take(60).collect(), false),
@@ -236,11 +236,11 @@ impl Viewer {
         let total = paths.len();
         let mut files: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|p| ordinate_import::kind_of(p).is_some())
+            .filter(|p| exodus_import::kind_of(p).is_some())
             .collect();
         if files.is_empty() {
             self.flash = Some(
-                "Nothing to import: ordinate imports .csv, .tsv, .txt, .dat and .xlsx files".into(),
+                "Nothing to import: Exodus imports .csv, .tsv, .txt, .dat and .xlsx files".into(),
             );
             return;
         }
@@ -619,7 +619,7 @@ impl Viewer {
                 let mut x = left + GUTTER;
                 let mut cols_shown = 0;
                 for (ci, col) in t.columns.iter().enumerate() {
-                    let mut wd = tw(&ordinate_import::column_name(ci), 12.0, true)
+                    let mut wd = tw(&exodus_import::column_name(ci), 12.0, true)
                         .max(tw("Numeric", 11.0, false))
                         + 6.0;
                     for hl in &t.header {
@@ -638,7 +638,7 @@ impl Viewer {
                     paints.push(Paint::Text {
                         x: x + wd / 2.0,
                         y: y + 9.0,
-                        s: ordinate_import::column_name(ci),
+                        s: exodus_import::column_name(ci),
                         size: 12.0,
                         bold: true,
                         tone: Tone::Text,
@@ -1076,7 +1076,7 @@ impl Viewer {
         let mut problems: Vec<String> = Vec::new();
         let mut loaded: Vec<(PathBuf, Loaded)> = Vec::new();
         for f in &sheet.files {
-            match ordinate_import::load(f, &sheet.settings, Limit::FULL) {
+            match exodus_import::load(f, &sheet.settings, Limit::FULL) {
                 Ok(l) => loaded.push((f.clone(), l)),
                 Err(e) => problems.push(format!("{}: not imported: {e}", file_name(f))),
             }
@@ -1211,9 +1211,9 @@ impl Viewer {
         let mut dates: Vec<(String, String)> = Vec::new();
         for (name, t) in &l.tables {
             let base = if l.tables.len() == 1 {
-                ordinate_import::sheet_name_of(&stem)
+                exodus_import::sheet_name_of(&stem)
             } else {
-                ordinate_import::sheet_name_of(name)
+                exodus_import::sheet_name_of(name)
             };
             let sname = unique(&base, sheets.iter().map(|s| s.name.as_str()));
             let (ws, d) = t.worksheet(&sname, &t.roles());
@@ -1275,9 +1275,9 @@ impl Viewer {
                 .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
             for (name, t) in &l.tables {
                 let base = if l.tables.len() == 1 {
-                    ordinate_import::sheet_name_of(&stem)
+                    exodus_import::sheet_name_of(&stem)
                 } else {
-                    ordinate_import::sheet_name_of(&format!("{stem} {name}"))
+                    exodus_import::sheet_name_of(&format!("{stem} {name}"))
                 };
                 let sname = unique(&base, names.iter().map(String::as_str));
                 names.push(sname.clone());
@@ -1379,7 +1379,7 @@ impl Viewer {
                     c.data = ColumnData::Mixed(v.iter().map(|&x| Cell::Number(x)).collect());
                 }
                 // The first column of a table is X in a new book; beside others it is Y.
-                c.designation = ordinate_model::Designation::Y;
+                c.designation = exodus_model::Designation::Y;
                 ops.push(Op::InsertColumn { at, column: c });
                 at += 1;
             }
@@ -1451,7 +1451,7 @@ impl Viewer {
                     let (long, units, _) = t.labels(&t.roles(), i);
                     out.push_str(&format!(
                         "import column {}: {}{} \"{long}\" \"{units}\"\n",
-                        ordinate_import::column_name(i),
+                        exodus_import::column_name(i),
                         c.ty.label(),
                         if c.mixed { " (mixed)" } else { "" }
                     ));
@@ -1471,7 +1471,7 @@ impl Viewer {
 impl ImportSheet {
     fn reload(&mut self) {
         let f = &self.files[self.shown.min(self.files.len() - 1)];
-        self.loaded = ordinate_import::load(f, &self.settings, Limit::PREVIEW);
+        self.loaded = exodus_import::load(f, &self.settings, Limit::PREVIEW);
         if let Ok(l) = &self.loaded
             && self.sheet >= l.tables.len()
         {

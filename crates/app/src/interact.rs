@@ -11,10 +11,10 @@ use crate::rows::{self, Row};
 use crate::split::{Dir, PaneId};
 use crate::textedit::{Outcome, TextEdit};
 use crate::view::{Drag, Hover, Viewer};
-use ordinate_model::{Axis, Project, Scale, Window};
-use ordinate_platform_mac::{Cursor, Modifiers};
-use ordinate_plot::ProjectData;
-use ordinate_scene::{Point, Rect, TextMetrics};
+use exodus_model::{Axis, Project, Scale, Window};
+use exodus_platform_mac::{Cursor, Modifiers};
+use exodus_plot::ProjectData;
+use exodus_scene::{Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 
 /// The project's axes, by tree row, and its fits.
@@ -24,7 +24,7 @@ pub struct ProjectAxes<'a> {
     pub fits: &'a mut crate::fitting::FitBook,
 }
 
-fn pick(l: &ordinate_model::Layer, k: AxisKind) -> &Axis {
+fn pick(l: &exodus_model::Layer, k: AxisKind) -> &Axis {
     match k {
         AxisKind::X => &l.x,
         AxisKind::Y => &l.y,
@@ -97,7 +97,7 @@ impl AxisStore for ProjectAxes<'_> {
     fn apply_graph(&mut self, change: &crate::newgraph::GraphChange, forward: bool) {
         // Steps are made from the tree they apply to, so this is a bug if it happens: say so.
         if let Err(e) = change.apply(self.project, forward) {
-            eprintln!("ordinate: {}: {e}", if forward { "redo" } else { "undo" });
+            eprintln!("exodus: {}: {e}", if forward { "redo" } else { "undo" });
         }
     }
 
@@ -117,7 +117,7 @@ impl AxisStore for ProjectAxes<'_> {
         // Steps are made from the sheet they apply to, so this is a bug if it happens: say so.
         if let Err(e) = done {
             eprintln!(
-                "ordinate: {} {} {}: {e}",
+                "exodus: {} {} {}: {e}",
                 if forward { "redo" } else { "undo" },
                 change.book,
                 change.sheet_name
@@ -147,8 +147,8 @@ pub struct Refusal {
 /// The companion layout file of a project file.
 pub fn layout_path_for(file: &Path) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(".ordinate-layout");
-    file.with_file_name(name)
+    name.push(".exodus-layout");
+    crate::graphstore::legacy_or(file.with_file_name(name), file, ".ordinate-layout")
 }
 
 /// Lines a refusal takes in the inspector, at about 5.6 points per character of 11 pt text.
@@ -170,7 +170,7 @@ impl Viewer {
                 t,
                 11.0,
                 false,
-                ordinate_scene::Color::BLACK,
+                exodus_scene::Color::BLACK,
             ))
         };
         let max = width.max(40.0);
@@ -495,7 +495,7 @@ impl Viewer {
             &before,
             13.0,
             false,
-            ordinate_scene::Color::BLACK,
+            exodus_scene::Color::BLACK,
         ));
         (x - inner + 2.0).max(0.0)
     }
@@ -515,7 +515,7 @@ impl Viewer {
                     s,
                     13.0,
                     false,
-                    ordinate_scene::Color::BLACK,
+                    exodus_scene::Color::BLACK,
                 ))
             });
         }
@@ -806,12 +806,12 @@ impl Viewer {
         let axis = self.axis_of(id)?;
         let data = ProjectData::from_project(&self.project);
         let text = crate::figure::resolve_title(g, id.layer, &axis.title, &data);
-        let style = ordinate_plot::Style::new(
+        let style = exodus_plot::Style::new(
             12.0,
-            ordinate_scene::FontFamily::Sans,
-            ordinate_scene::Color::BLACK,
+            exodus_scene::FontFamily::Sans,
+            exodus_scene::Color::BLACK,
         );
-        let runs = ordinate_plot::parse_rich_text(&text, &style).runs;
+        let runs = exodus_plot::parse_rich_text(&text, &style).runs;
         let scene = self.graphs.get(&id.graph)?.scene.as_ref()?;
         crate::figure::find_text(&scene.items, &runs, &self.metrics)
     }
@@ -894,7 +894,7 @@ impl Viewer {
 
     /// The layout file's text: the folder shown, the linked graphs, and the workspace of every
     /// folder the user rearranged. A folder still in its automatic arrangement is left out, so
-    /// it is arranged afresh, by the rules of the ordinate that opens it, every time.
+    /// it is arranged afresh, by the rules of the Exodus that opens it, every time.
     pub fn layout_text(&self) -> String {
         let linked: Vec<usize> = self.linked_x.iter().copied().collect();
         let folders: Vec<(layoutfile::FolderPath, &crate::split::Workspace)> = self
@@ -922,7 +922,7 @@ impl Viewer {
             return;
         }
         // Written beside and renamed, so a crash never leaves half a file.
-        let tmp = path.with_extension("ordinate-layout.tmp");
+        let tmp = path.with_extension("exodus-layout.tmp");
         let res = std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, &path));
         match res {
             Ok(()) => self.saved_layout = text,
@@ -955,7 +955,7 @@ impl Viewer {
                 // Not a fault of the file: said once, in the status bar only. The file is
                 // replaced the next time something worth saving changes.
                 self.status_note = Some(
-                    "Saved arrangement is from an older ordinate: folders arranged afresh".into(),
+                    "Saved arrangement is from an older exodus: folders arranged afresh".into(),
                 );
                 return;
             }
@@ -968,7 +968,7 @@ impl Viewer {
         // otherwise (a version 3 file, a project changed since) by its name.
         let by_id = |n: &layoutfile::Named| {
             (n.id != 0)
-                .then(|| self.row_of(ordinate_model::WindowId(n.id)))
+                .then(|| self.row_of(exodus_model::WindowId(n.id)))
                 .flatten()
                 .filter(|&r| self.window_name(r).as_deref() == Some(n.name.as_str()))
         };
@@ -1068,6 +1068,6 @@ mod tests {
     #[test]
     fn the_layout_file_sits_beside_the_project() {
         let p = layout_path_for(Path::new("/data/run 3/R0-2.opj"));
-        assert_eq!(p, Path::new("/data/run 3/R0-2.opj.ordinate-layout"));
+        assert_eq!(p, Path::new("/data/run 3/R0-2.opj.exodus-layout"));
     }
 }

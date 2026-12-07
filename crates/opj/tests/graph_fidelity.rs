@@ -1,23 +1,23 @@
 //! Graph fidelity on real corpus files: axis factors, per-plot offsets, symbols, colours,
 //! legends, axis sides. Each test skips with a notice when the corpus is absent and fails when
-//! `ORDINATE_REQUIRE_CORPUS=1`.
+//! `EXODUS_REQUIRE_CORPUS=1`.
 
-use ordinate_model::{AxisPosition, AxisSide, Folder, Graph, Rgba, Symbol, Window};
-use ordinate_opj::{Decoded, read_project};
+use exodus_model::{AxisPosition, AxisSide, Folder, Graph, Rgba, Symbol, Window};
+use exodus_opj::{Decoded, read_project};
 use std::path::PathBuf;
 
 fn corpus_file(name: &str) -> Option<Decoded> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -179,17 +179,17 @@ fn line_plots_have_no_symbol_and_open_symbols_are_hollow() {
 /// every factor annotation the corpus holds evaluates.
 #[test]
 fn palette_and_factors_resolve_across_the_corpus() {
-    let Some(dir) = std::env::var_os("ORDINATE_CORPUS")
+    let Some(dir) = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir())
     else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return;
     };
     let mut n = 0;
@@ -254,17 +254,17 @@ fn error_bars_find_their_plot_and_legends_follow_the_model_numbering() {
 
 /// Every .opj of the corpus, decoded (top level and reader-tests); `None` when it is absent.
 fn whole_corpus() -> Option<Vec<(PathBuf, Decoded)>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let mut out = Vec::new();
@@ -435,8 +435,8 @@ fn dashes_breaks_and_ternary_across_the_corpus() {
             .collect();
         assert!(messages.iter().any(|m| m.contains("ternary")), "{name}");
         assert_eq!(
-            ordinate_opj::fidelity::classify(g, &messages).level,
-            ordinate_opj::fidelity::Fidelity::Unsupported,
+            exodus_opj::fidelity::classify(g, &messages).level,
+            exodus_opj::fidelity::Fidelity::Unsupported,
             "{name}"
         );
     }
@@ -467,7 +467,7 @@ fn loose_sheets_have_distinct_names_and_every_plot_resolves() {
     let Some(d) = corpus_file("16144462__Nonlinear_AC_response-revised_figures.opj") else {
         return;
     };
-    fn books<'a>(f: &'a Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
+    fn books<'a>(f: &'a Folder, out: &mut Vec<&'a exodus_model::Workbook>) {
         for w in &f.windows {
             if let Window::Workbook(b) = w {
                 out.push(b);
@@ -497,7 +497,7 @@ fn loose_sheets_have_distinct_names_and_every_plot_resolves() {
         names.dedup();
         assert_eq!(names.len(), n, "{}", b.name);
     }
-    let resolves = |r: &ordinate_model::ColumnRef| {
+    let resolves = |r: &exodus_model::ColumnRef| {
         bs.iter().any(|b| {
             b.name == r.book
                 && b.sheets
@@ -570,7 +570,7 @@ fn axis_lines_and_tick_directions() {
     let l = &graph(&d, "jCOvsE").layers[0];
     for a in [&l.x, &l.y] {
         assert!(a.line.shown);
-        assert_eq!(a.line.major, ordinate_model::TickDir::Out);
+        assert_eq!(a.line.major, exodus_model::TickDir::Out);
         assert!(!a.opposite.shown);
     }
 }
@@ -596,7 +596,7 @@ fn categorical_axes() {
     if let Some(d) = corpus_file("24713672__C-Yield.opju") {
         let l = &graph(&d, "Graph1").layers[0];
         assert!(
-            matches!(l.x.categories, Some(ordinate_model::Categories::Column(_))),
+            matches!(l.x.categories, Some(exodus_model::Categories::Column(_))),
             "{:?}",
             l.x.categories
         );
@@ -604,7 +604,7 @@ fn categorical_axes() {
     if let Some(d) = corpus_file("19055200__SEC_Data_Figure_6_.opju") {
         let g = graph(&d, "Graph1");
         let at = g.layers.iter().find_map(|l| match &l.x.categories {
-            Some(ordinate_model::Categories::AtValues { at, labels }) => Some((at, labels)),
+            Some(exodus_model::Categories::AtValues { at, labels }) => Some((at, labels)),
             _ => None,
         });
         let (at, labels) = at.expect("a tick-indexed top axis");
@@ -637,7 +637,7 @@ fn label_variables_of_line_objects() {
 /// with their fill (0xC2).
 #[test]
 fn connections_boxes_and_stacks() {
-    use ordinate_model::{Connect, PlotKind};
+    use exodus_model::{Connect, PlotKind};
     if let Some(d) = corpus_file("10715905__FigureS6.opju") {
         let l = &graph(&d, "Graph1").layers[0];
         assert!(l.plots.iter().any(|p| p.style.connect == Connect::BSpline));
@@ -667,7 +667,7 @@ fn connections_boxes_and_stacks() {
 /// thousands "-250,000" of 20995634 Graph2.
 #[test]
 fn tick_label_notation() {
-    use ordinate_model::{Notation, Scale};
+    use exodus_model::{Notation, Scale};
     let cases: [(&str, &str, usize, bool, Notation); 5] = [
         (
             "19055200__All_Other_Data_All_Other_Figures_.opju",
@@ -724,7 +724,7 @@ fn tick_label_notation() {
 /// columns of 22937353 Graph33 and the filled circles of 19342723 Graph4.
 #[test]
 fn drawn_objects() {
-    use ordinate_model::{Anchor, ArrowHead, ShapeKind};
+    use exodus_model::{Anchor, ArrowHead, ShapeKind};
     let Some(d) = corpus_file("22643708__AlGaAs_data.opju") else {
         return;
     };
@@ -903,7 +903,7 @@ fn plot_ranges_and_point_colours() {
 /// the curve's data record, and the colour scale's box.
 #[test]
 fn colour_maps_of_matrices() {
-    use ordinate_model::PlotKind;
+    use exodus_model::PlotKind;
     if let Some(d) = corpus_file("22643708__AlGaAs_data.opju") {
         let l = &graph(&d, "figure4c1").layers[0];
         let p = &l.plots[0];
@@ -1030,7 +1030,7 @@ fn tick_label_formulas() {
 /// A text's stored box: outline width and colour and fill from its block 1.
 #[test]
 fn text_frames() {
-    use ordinate_model::{Rgba, TextFrame};
+    use exodus_model::{Rgba, TextFrame};
     let Some(d) = corpus_file("13959907__NF_GapRadDam_Data.opju") else {
         return;
     };
@@ -1093,7 +1093,7 @@ fn undecoded_objects_are_named() {
 /// The integration tool's area is a light grey polygon in axis values under the curve.
 #[test]
 fn integration_areas() {
-    use ordinate_model::{Anchor, ShapeKind};
+    use exodus_model::{Anchor, ShapeKind};
     let Some(d) = corpus_file("13959907__NF_GapRadDam_Data.opju") else {
         return;
     };
@@ -1140,7 +1140,7 @@ fn symbol_colours_of_their_own() {
     assert_eq!(p.style.symbol_color, Some(Rgba(0, 0, 255, 255)));
 }
 
-fn find_book<'a>(f: &'a Folder, name: &str) -> Option<&'a ordinate_model::Workbook> {
+fn find_book<'a>(f: &'a Folder, name: &str) -> Option<&'a exodus_model::Workbook> {
     f.windows
         .iter()
         .find_map(|w| match w {
@@ -1225,7 +1225,7 @@ fn point_labels_show_their_values() {
 /// one.
 #[test]
 fn tick_label_notations_and_separator() {
-    use ordinate_model::Notation;
+    use exodus_model::Notation;
     let Some(d) = corpus_file("24104431__Agg-SSDPRollout_Fig7.opju") else {
         return;
     };
@@ -1321,7 +1321,7 @@ fn polar_graphs_are_marked_polar() {
         return;
     };
     let l = &graph(&d, "REV_E_Z").layers[0];
-    assert_eq!(l.polar, Some(ordinate_model::Polar::default()));
+    assert_eq!(l.polar, Some(exodus_model::Polar::default()));
     assert_eq!((l.x.from, l.x.to, l.x.major_step), (0.0, 360.0, Some(15.0)));
     assert_eq!((l.y.from, l.y.to, l.y.major_step), (0.0, 12.0, Some(2.0)));
     assert!(graph(&d, "EZ").layers[0].polar.is_none());

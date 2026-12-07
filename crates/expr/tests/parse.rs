@@ -1,6 +1,6 @@
 //! Parser: the precedence table, number syntax, and errors with spans.
 
-use ordinate_expr::{Expr, parse, parse_formula};
+use exodus_expr::{Expr, parse, parse_formula};
 
 fn p(src: &str) -> Expr {
     parse(src).unwrap_or_else(|e| panic!("{src}: {e}"))
@@ -77,7 +77,7 @@ trait NumForTest {
 impl NumForTest for Expr {
     fn as_num_for_test(&self) -> Option<f64> {
         match self.node {
-            ordinate_expr::Node::Num(v) => Some(v),
+            exodus_expr::Node::Num(v) => Some(v),
             _ => None,
         }
     }

@@ -1,5 +1,5 @@
 //! Scripted interaction for checking by eye and for regression tests:
-//! `ordinate --script <file.opj|synth:RxC> <script.txt> <outdir>`.
+//! `exodus --script <file.opj|synth:RxC> <script.txt> <outdir>`.
 //!
 //! An offscreen window replays a small text script through the same event handler the real
 //! window uses and renders PNGs at `shot` lines. Nothing here touches the screen, the
@@ -47,7 +47,7 @@
 //! | `state`, `tree`, `cell R C`, `col BOOKROW SHEET COL [N]`, `menus` | writes what is in the window to the log |
 //! | `repeat N` ... `end` | the lines between, N times |
 //! | `paintbench N` | paints N frames and logs mean and max |
-//! | `save PATH` | writes the worksheet edits through `ordinate_opj::ProjectEdit` to PATH (never under `~/Downloads`, never the file opened), reads it back and compares |
+//! | `save PATH` | writes the worksheet edits through `exodus_opj::ProjectEdit` to PATH (never under `~/Downloads`, never the file opened), reads it back and compares |
 //! | `open PATH`, `open corpus:NAME`, `reopen` | opens a file in the window (a corpus file as a copy in the output folder), or reads the document again |
 //! | `filesave`, `filesaveas`, `panel PATH [OPEN...]`, `button NAME`, `close` | File > Save and Save As on the document (never one under `~/Downloads`), the save panel's answer (with the files open elsewhere), a sheet button, a window close |
 //! | `verify [PATH]` | reads the document (or PATH) back and compares every worksheet cell, name, designation and label with the window, column kinds included |
@@ -67,9 +67,9 @@
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
 use crate::view::Viewer;
-use ordinate_model::{Cell, ColumnData, ColumnRef, Project, Window};
-use ordinate_platform_mac::{Action, App, Event, Modifiers, MouseButton, Size, render_frame_png};
-use ordinate_scene::{Point, Rect};
+use exodus_model::{Cell, ColumnData, ColumnRef, Project, Window};
+use exodus_platform_mac::{Action, App, Event, Modifiers, MouseButton, Size, render_frame_png};
+use exodus_scene::{Point, Rect};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
@@ -258,7 +258,7 @@ fn pair(s: &str) -> Option<(f64, f64)> {
 }
 
 fn synth(spec: &str) -> Option<Project> {
-    use ordinate_model::{Column, Designation, Folder, Workbook, Worksheet};
+    use exodus_model::{Column, Designation, Folder, Workbook, Worksheet};
     let (r, c) = spec.split_once('x')?;
     let (rows, cols): (usize, usize) = (r.parse().ok()?, c.parse().ok()?);
     let mut taken = std::collections::BTreeSet::new();
@@ -646,7 +646,7 @@ impl Run {
                     .map(|(b, _)| mid(*b))
             }
             "origintoggle" => {
-                // Either half of the Origin comparison toggle: `ordinate` or `origin`.
+                // Either half of the Origin comparison toggle: `exodus` or `origin`.
                 let b = self.v.origin.toggle.get()?;
                 Some(Point {
                     x: b.x + b.width * if arg == "origin" { 0.75 } else { 0.25 },
@@ -809,7 +809,7 @@ impl Run {
             .heads
             .iter()
             .map(|h| {
-                ordinate_scene::TextMetrics::width(
+                exodus_scene::TextMetrics::width(
                     &self.v.ui,
                     &crate::paint::sans(&crate::table::head_label(h), 12.0, false, th.text),
                 )
@@ -1295,7 +1295,7 @@ impl Run {
                 let th = self.v.theme();
                 let ui = self.v.ui;
                 let w = |s: &str| {
-                    ordinate_scene::TextMetrics::width(
+                    exodus_scene::TextMetrics::width(
                         &ui,
                         &crate::paint::sans(s, 13.0, false, th.text),
                     )
@@ -1367,7 +1367,7 @@ impl Run {
                 let _ = writeln!(self.log, "  objfield inside");
             }
             "origin" => {
-                // How far ordinate draws the focused graph faithfully, and whether the pane
+                // How far Exodus draws the focused graph faithfully, and whether the pane
                 // shows Origin's own picture of it.
                 let t = self.v.ws.focused().current().ok_or("no window")?;
                 let Some(Window::Graph(g)) = self.v.window(t) else {
@@ -1379,7 +1379,7 @@ impl Run {
                         let size = pv
                             .png
                             .as_deref()
-                            .and_then(ordinate_opj::fidelity::png_size)
+                            .and_then(exodus_opj::fidelity::png_size)
                             .map_or("none".to_string(), |(w, h)| format!("{w}x{h}"));
                         let _ = writeln!(
                             self.log,
@@ -1401,7 +1401,7 @@ impl Run {
                 let Some(Window::Graph(g)) = self.v.window(t) else {
                     return Err("the focused window is no graph".into());
                 };
-                let data = ordinate_plot::ProjectData::from_project(&self.v.project);
+                let data = exodus_plot::ProjectData::from_project(&self.v.project);
                 for (li, l) in g.layers.iter().enumerate() {
                     let _ = writeln!(
                         self.log,
@@ -1597,13 +1597,13 @@ impl Run {
                     precise: !tail.iter().any(|s| s == "lines"),
                     mods: m,
                     phase: if tail.iter().any(|s| s == "begin") {
-                        ordinate_platform_mac::ScrollPhase::Begin
+                        exodus_platform_mac::ScrollPhase::Begin
                     } else if tail.iter().any(|s| s == "fingers") {
-                        ordinate_platform_mac::ScrollPhase::Fingers
+                        exodus_platform_mac::ScrollPhase::Fingers
                     } else if tail.iter().any(|s| s == "momentum") {
-                        ordinate_platform_mac::ScrollPhase::Momentum
+                        exodus_platform_mac::ScrollPhase::Momentum
                     } else {
-                        ordinate_platform_mac::ScrollPhase::None
+                        exodus_platform_mac::ScrollPhase::None
                     },
                 });
             }
@@ -1753,7 +1753,7 @@ impl Run {
 <row r="3"><c r="A3" s="1"><v>45000</v></c><c r="B3"><v>1.5</v></c><c r="C3"><f>B3*2</f><v>3</v></c></row>
 <row r="4"><c r="A4" s="1"><v>45001</v></c><c r="B4"><v>2.5</v></c><c r="C4"><f>B4*2</f><v>5</v></c></row>"#;
                 let second = r#"<row r="1"><c r="A1"><v>7</v></c></row><row r="2"><c r="A2"><v>8</v></c></row>"#;
-                let bytes = ordinate_import::xlsx::build(
+                let bytes = exodus_import::xlsx::build(
                     &[("Run", first), ("Extra", second)],
                     &["When", "Signal", "Double", "date", "mV"],
                 );
@@ -1774,7 +1774,7 @@ impl Run {
                 // decimal, comments, headers (a number), role N, type C (numeric|text|date),
                 // dest (book|sheet|append), multi (book|sheet), file N, sheet N.
                 use crate::importview::{Chip, Dest, Multi};
-                use ordinate_import::{Decimal, Delimiter, Encoding};
+                use exodus_import::{Decimal, Delimiter, Encoding};
                 let key = rest.first().ok_or("importset KEY VALUE")?.as_str();
                 let val = rest.get(1).map(String::as_str).unwrap_or("");
                 let num = || {
@@ -1914,7 +1914,7 @@ impl Run {
                     .items
                     .iter()
                     .filter_map(|i| match i {
-                        ordinate_scene::Item::Text { runs, .. } => {
+                        exodus_scene::Item::Text { runs, .. } => {
                             Some(runs.iter().map(|r| r.text.as_str()).collect::<String>())
                         }
                         _ => None,
@@ -1923,7 +1923,7 @@ impl Run {
                 self.note(&format!("  texts: {}", texts.join(" | ")));
             }
             "menus" => {
-                let s = ordinate_platform_mac::menu_outline("ordinate", Some(&mut self.v));
+                let s = exodus_platform_mac::menu_outline("exodus", Some(&mut self.v));
                 self.note(&s);
             }
             "shown" => {
@@ -2231,7 +2231,7 @@ impl Run {
     /// label with what the window holds.
     fn verify(&self, p: &Path) -> Result<String, String> {
         let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let dec = ordinate_opj::read_project(&bytes).map_err(|e| e.to_string())?;
+        let dec = exodus_opj::read_project(&bytes).map_err(|e| e.to_string())?;
         let mut ours = Vec::new();
         collect_books(&self.v.project.root, &mut ours);
         let mut theirs = Vec::new();
@@ -2351,7 +2351,7 @@ impl Run {
             return Err("refusing to write over the file opened".into());
         }
         let bytes = std::fs::read(&self.file).map_err(|e| e.to_string())?;
-        let mut edit = ordinate_opj::ProjectEdit::open(bytes).map_err(|e| e.to_string())?;
+        let mut edit = exodus_opj::ProjectEdit::open(bytes).map_err(|e| e.to_string())?;
         let before = edit.project().clone();
         let mut log = Vec::new();
         let mut refused = Vec::new();
@@ -2426,7 +2426,7 @@ impl Run {
             .map_err(|e| format!("save refused: {e}"))?;
         let save_ms = t0.elapsed().as_secs_f64() * 1e3;
         let back = std::fs::read(path).map_err(|e| e.to_string())?;
-        let dec = ordinate_opj::read_project(&back).map_err(|e| e.to_string())?;
+        let dec = exodus_opj::read_project(&back).map_err(|e| e.to_string())?;
         let mut back_books = Vec::new();
         collect_books(&dec.project.root, &mut back_books);
         let mut diffs = Vec::new();
@@ -2487,7 +2487,7 @@ fn writable(path: &str) -> Result<std::path::PathBuf, String> {
             return Err("refusing a path under ~/Downloads".into());
         }
     }
-    if let Ok(private) = std::env::var("ORDINATE_PRIVATE_OPJU")
+    if let Ok(private) = std::env::var("EXODUS_PRIVATE_OPJU")
         && !private.is_empty()
         && full.file_name() == Path::new(&private).file_name()
     {
@@ -2537,7 +2537,7 @@ fn first_diff(a: &ColumnData, b: &ColumnData) -> String {
     format!("{} vs {} (same cells)", kind(a), kind(b))
 }
 
-fn collect_books<'a>(f: &'a ordinate_model::Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
+fn collect_books<'a>(f: &'a exodus_model::Folder, out: &mut Vec<&'a exodus_model::Workbook>) {
     for w in &f.windows {
         if let Window::Workbook(b) = w {
             out.push(b);
@@ -2549,10 +2549,10 @@ fn collect_books<'a>(f: &'a ordinate_model::Folder, out: &mut Vec<&'a ordinate_m
 }
 
 /// Runs `script` on `file` with output in `dir`; the number of lines that failed.
-/// The corpus of real Origin files: `ORDINATE_CORPUS`, else `~/Downloads/opju-corpus`. Only
+/// The corpus of real Origin files: `EXODUS_CORPUS`, else `~/Downloads/opju-corpus`. Only
 /// ever read.
 fn corpus_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("ORDINATE_CORPUS")
+    std::env::var_os("EXODUS_CORPUS")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME")
@@ -2561,7 +2561,7 @@ fn corpus_dir() -> Option<std::path::PathBuf> {
 }
 
 fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
-    if let Ok(private) = std::env::var("ORDINATE_PRIVATE_OPJU")
+    if let Ok(private) = std::env::var("EXODUS_PRIVATE_OPJU")
         && !private.is_empty()
         && Path::new(file).file_name() == Path::new(&private).file_name()
     {
@@ -2671,7 +2671,7 @@ pub fn run(file: &str, script: &str, dir: &str) -> i32 {
         Ok(0) => 0,
         Ok(_) => 1,
         Err(e) => {
-            eprintln!("ordinate: {e}");
+            eprintln!("exodus: {e}");
             1
         }
     }
@@ -2683,7 +2683,7 @@ mod tests {
     use std::path::PathBuf;
 
     /// The project a regression script names on its first line: `# file: synth:RxC` or
-    /// `# file: corpus:NAME` (read only, from `ORDINATE_CORPUS` or `~/Downloads/opju-corpus`).
+    /// `# file: corpus:NAME` (read only, from `EXODUS_CORPUS` or `~/Downloads/opju-corpus`).
     /// `None` when it is a corpus file that is not there.
     fn source(script: &str) -> Option<String> {
         let first = script.lines().next().unwrap_or("");
@@ -2710,13 +2710,13 @@ mod tests {
             .collect();
         scripts.sort();
         assert!(!scripts.is_empty());
-        let out = std::env::temp_dir().join(format!("ordinate-scripts-{}", std::process::id()));
+        let out = std::env::temp_dir().join(format!("exodus-scripts-{}", std::process::id()));
         let mut failed = Vec::new();
         for path in &scripts {
             let text = std::fs::read_to_string(path).unwrap();
             let Some(file) = source(&text) else {
                 assert!(
-                    std::env::var_os("ORDINATE_REQUIRE_CORPUS").is_none(),
+                    std::env::var_os("EXODUS_REQUIRE_CORPUS").is_none(),
                     "corpus file of {} absent",
                     path.display()
                 );

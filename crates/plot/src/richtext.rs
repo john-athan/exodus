@@ -9,7 +9,7 @@
 //! (the Symbol font's are mapped, those of other fonts are kept as typed); groups nest. `\\` is a literal backslash. Any other escape stays in the
 //! text as typed and is reported in [`RichText::warnings`].
 
-use ordinate_scene::{Color, FontFamily, Shift, TextRun};
+use exodus_scene::{Color, FontFamily, Shift, TextRun};
 
 /// The style text starts in; escapes change a copy of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -835,11 +835,11 @@ impl Parser {
 /// `19055200__All_Other_Data_All_Other_Figures_.opju` Graph4 `\\c32989288` blue (104, 96,
 /// 247) and `\\c33514702` violet (206, 100, 255). 799 escapes of the corpus are in this range,
 /// none between 25 and 2^24.
-fn escape_color(n: i64) -> Option<ordinate_model::Rgba> {
+fn escape_color(n: i64) -> Option<exodus_model::Rgba> {
     const RGB: i64 = 1 << 24;
     if (RGB..2 * RGB).contains(&n) {
         let v = n - RGB;
-        return Some(ordinate_model::Rgba(
+        return Some(exodus_model::Rgba(
             (v & 0xFF) as u8,
             ((v >> 8) & 0xFF) as u8,
             (v >> 16) as u8,
@@ -849,7 +849,7 @@ fn escape_color(n: i64) -> Option<ordinate_model::Rgba> {
     u8::try_from(n)
         .ok()
         .and_then(|n| n.checked_sub(1))
-        .and_then(ordinate_model::indexed_color)
+        .and_then(exodus_model::indexed_color)
 }
 
 fn family_of_font(name: &str) -> Option<FontFamily> {
@@ -1091,13 +1091,13 @@ mod tests {
     fn rgb_colour_escapes() {
         assert_eq!(
             escape_color(20724987),
-            Some(ordinate_model::Rgba(251, 60, 60, 255))
+            Some(exodus_model::Rgba(251, 60, 60, 255))
         );
         assert_eq!(
             escape_color(33529857),
-            Some(ordinate_model::Rgba(1, 160, 255, 255))
+            Some(exodus_model::Rgba(1, 160, 255, 255))
         );
-        assert_eq!(escape_color(2), ordinate_model::indexed_color(1));
+        assert_eq!(escape_color(2), exodus_model::indexed_color(1));
         for n in [0, -8, 300, 1 << 25, i64::MAX] {
             assert_eq!(escape_color(n), None, "{n}");
         }

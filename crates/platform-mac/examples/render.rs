@@ -3,7 +3,7 @@
 
 mod common;
 
-use ordinate_platform_mac::render_png;
+use exodus_platform_mac::render_png;
 
 fn main() {
     let mut args = std::env::args().skip(1);

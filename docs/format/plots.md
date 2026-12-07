@@ -21,7 +21,7 @@ before and after an edit, so the proof is "the reader and the records agree", no
 **Type change.** The writer sets 0x4C and the fields above so that the plot keeps its colour, width
 and dashes, and derives the model's new style by running the reader's own function on the patched
 bytes (`graph.rs` `derive_plot_style`). The window follows one rule for the same change
-(`ordinate_model::plotkind::restyle_for_kind`); when the two disagree the edit is refused with the
+(`exodus_model::plotkind::restyle_for_kind`); when the two disagree the edit is refused with the
 field named. A column's connection byte is copied from a column of the file, else 0x61.
 
 **Curve records.** In `.opju` a graph curve is header, storage (empty in 3 652 of 3 801 sampled line

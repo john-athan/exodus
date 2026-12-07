@@ -8,9 +8,9 @@ use crate::rows::Kind;
 use crate::saveview::Purpose;
 use crate::textedit::{KEY_BACKSPACE, KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
-use ordinate_model::Window;
-use ordinate_platform_mac::{Event, MouseButton, Redraw, Request};
-use ordinate_scene::{Color, HAlign, Point, Rect, Scene, TextMetrics};
+use exodus_model::Window;
+use exodus_platform_mac::{Event, MouseButton, Redraw, Request};
+use exodus_scene::{Color, HAlign, Point, Rect, Scene, TextMetrics};
 use std::path::{Path, PathBuf};
 
 const WIDTH: f64 = 520.0;
@@ -501,7 +501,7 @@ impl Viewer {
     fn export_refusal(&self, what: &str) -> String {
         match self.ws.focused().current() {
             Some(t) if self.shows_origin_picture(t) => format!(
-                "{what} is off while the graph shows Origin's picture, because ordinate cannot draw it. Script `export` writes that picture as PNG."
+                "{what} is off while the graph shows Origin's picture, because Exodus cannot draw it. Script `export` writes that picture as PNG."
             ),
             _ => format!("{what} needs a graph in focus"),
         }
@@ -513,7 +513,7 @@ impl Viewer {
         if self.shows_origin_picture(row) {
             if spec.format != FigFormat::Png {
                 return Err(
-                    "ordinate cannot draw this graph; only Origin's picture of it exports, as PNG"
+                    "exodus cannot draw this graph; only Origin's picture of it exports, as PNG"
                         .into(),
                 );
             }
@@ -524,7 +524,7 @@ impl Viewer {
             crate::save::write_atomic(target, &png)
                 .map_err(|e| format!("{}: {e}", target.display()))?;
             return Ok(format!(
-                "Exported Origin's own picture of the graph (not drawn by ordinate) as PNG to {}",
+                "Exported Origin's own picture of the graph (not drawn by Exodus) as PNG to {}",
                 target.display()
             ));
         }

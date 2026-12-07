@@ -4,8 +4,8 @@
 //! by repeated addition, so 0.1 + 0.2 style noise cannot reach a label.
 
 use crate::error::PlotError;
-use ordinate_model::Scale;
-use ordinate_scene::{Color, FontFamily, Shift, TextRun};
+use exodus_model::Scale;
+use exodus_scene::{Color, FontFamily, Shift, TextRun};
 
 const MINUS: char = '\u{2212}';
 const MAX_TICKS: f64 = 2000.0;
@@ -421,10 +421,10 @@ pub fn date_step(span: f64, target: usize) -> f64 {
 pub fn format_labels(
     ticks: &mut [Tick],
     scale_by: f64,
-    format: &ordinate_model::NumberFormat,
+    format: &exodus_model::NumberFormat,
     log: bool,
 ) {
-    use ordinate_model::Notation;
+    use exodus_model::Notation;
     let values: Vec<f64> = ticks
         .iter()
         .map(|t| round_sig(t.value / scale_by))
@@ -774,21 +774,16 @@ mod date_tests {
                 exponent: None,
             },
         }];
-        let f = |n| ordinate_model::NumberFormat {
+        let f = |n| exodus_model::NumberFormat {
             notation: n,
             ..Default::default()
         };
-        format_labels(
-            &mut t,
-            1.0,
-            &f(ordinate_model::Notation::DateMonthDay),
-            false,
-        );
+        format_labels(&mut t, 1.0, &f(exodus_model::Notation::DateMonthDay), false);
         assert_eq!(t[0].label.text, "6/8");
         format_labels(
             &mut t,
             1.0,
-            &f(ordinate_model::Notation::DateYearMonthDay),
+            &f(exodus_model::Notation::DateYearMonthDay),
             false,
         );
         assert_eq!(t[0].label.text, "2023/6/8");
@@ -998,7 +993,7 @@ mod tests {
 
     #[test]
     fn decimal_log_labels_past_the_decimal_range_take_an_e() {
-        use ordinate_model::Notation as N;
+        use exodus_model::Notation as N;
         let m = |s: &str| s.replace('-', "\u{2212}");
         assert_eq!(
             formatted(Scale::Log10, 1e-18, 1e-10, N::Decimal, None),
@@ -1028,11 +1023,11 @@ mod tests {
         scale: Scale,
         from: f64,
         to: f64,
-        notation: ordinate_model::Notation,
+        notation: exodus_model::Notation,
         decimals: Option<u8>,
     ) -> Vec<String> {
         let mut t = ticks(scale, from, to, None, 0, 6).unwrap();
-        let f = ordinate_model::NumberFormat {
+        let f = exodus_model::NumberFormat {
             decimals,
             decimal_comma: false,
             notation,
@@ -1049,9 +1044,9 @@ mod tests {
 
     #[test]
     fn fixed_decimals_round_halves_away_from_zero() {
-        use ordinate_model::Notation as N;
+        use exodus_model::Notation as N;
         let mut t = ticks(Scale::Linear, -0.5, 0.5, Some(0.5), 0, 3).unwrap();
-        let f = ordinate_model::NumberFormat {
+        let f = exodus_model::NumberFormat {
             decimals: Some(0),
             decimal_comma: false,
             notation: N::Decimal,
@@ -1067,7 +1062,7 @@ mod tests {
 
     #[test]
     fn scientific_with_e_as_origin_writes_it() {
-        use ordinate_model::Notation as N;
+        use exodus_model::Notation as N;
         // `24104431__Agg-SSDPRollout_Fig7.opju` Graph3, two fixed decimals.
         assert_eq!(
             formatted(Scale::Linear, 1.0e9, 4.0e9, N::ScientificE, Some(2)),
@@ -1089,7 +1084,7 @@ mod tests {
 
     #[test]
     fn notations_of_origin_tick_labels() {
-        use ordinate_model::Notation as N;
+        use exodus_model::Notation as N;
         // Decimal on a log axis writes every decade as a decimal, also beyond 1000.
         assert_eq!(
             formatted(Scale::Log10, 0.1, 1e4, N::Decimal, None),

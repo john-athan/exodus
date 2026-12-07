@@ -30,7 +30,7 @@ use crate::fontcp::decode_annotation_text;
 use crate::graph::{Colour, colour, dash_pattern, scale_of, symbol_of};
 use crate::opju_tree::{Frame, Tree};
 use crate::records::{AnnotationRec, Block2, RecordFile, WindowRec};
-use ordinate_model::{
+use exodus_model::{
     AxisSide, Folder, Layer, PlotKind, Rgba, Scale, Symbol, Window, WindowId, indexed_color,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,7 +129,7 @@ pub(super) struct GraphEdits {
     /// Objects added and deleted (`graph_edit/structure.rs`).
     pub(super) st: structure::Structure,
     /// Plots hidden in this session by window, layer and curve, as they were drawn.
-    pub(super) hidden_now: BTreeMap<(usize, usize, usize), ordinate_model::Plot>,
+    pub(super) hidden_now: BTreeMap<(usize, usize, usize), exodus_model::Plot>,
 }
 
 /// The annotations of a layer depth first, with whether each sits inside a group.
@@ -468,7 +468,7 @@ impl ProjectEdit {
                 g.layers.len()
             ))),
             _ => Err(refuse(format!(
-                "window {} is not a graph the file holds (a graph made in ordinate stays in its companion file)",
+                "window {} is not a graph the file holds (a graph made in Exodus stays in its companion file)",
                 graph.0
             ))),
         }

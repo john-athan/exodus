@@ -6,29 +6,29 @@
 //! * c: the encoders reproduce Origin's bytes (blobs, checksums, token records);
 //! * e: crafted edge cases.
 //!
-//! Corpus tests skip when the corpus is absent; `ORDINATE_REQUIRE_CORPUS=1` makes them fail.
+//! Corpus tests skip when the corpus is absent; `EXODUS_REQUIRE_CORPUS=1` makes them fail.
 //! Run them under `tools/re/memcap.sh 4096`.
 
-use ordinate_model::{
+use exodus_model::{
     Cell, Column, ColumnData, ColumnRef, Designation, Folder, MISSING, Project, Window,
 };
-use ordinate_opj::blob::{self, Layout, Stored};
-use ordinate_opj::{Opju, ProjectEdit, encode, read_project};
+use exodus_opj::blob::{self, Layout, Stored};
+use exodus_opj::{Opju, ProjectEdit, encode, read_project};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn corpus_files() -> Option<Vec<PathBuf>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let mut v = Vec::new();
@@ -192,7 +192,7 @@ fn check(
     // The stored texts, read once a difference needs them.
     let mut stored: Option<(BTreeMap<String, Column>, BTreeMap<String, Column>)> = None;
     let read_stored = |b: &[u8]| -> Result<BTreeMap<String, Column>, String> {
-        let p = ordinate_opj::read_project_stored(b)
+        let p = exodus_opj::read_project_stored(b)
             .map_err(|e| format!("does not read back unevaluated: {e}"))?
             .project;
         Ok(all_columns(&p)
@@ -339,7 +339,7 @@ fn every_corpus_file_writes_back_unchanged() {
 }
 
 type EditFn =
-    fn(&mut ProjectEdit, &Project, &ColumnRef, &Column) -> Result<Vec<Expect>, ordinate_opj::Error>;
+    fn(&mut ProjectEdit, &Project, &ColumnRef, &Column) -> Result<Vec<Expect>, exodus_opj::Error>;
 
 /// Every column of the sheet `r` is in, with the cells `f` makes of its cells.
 /// (A book may hold two sheets of one name: the one that holds `r` is meant.)
@@ -493,9 +493,9 @@ fn edits() -> Vec<(&'static str, EditFn)> {
         }),
         ("insert 2 rows at 1", |e, p, r, _| {
             if !e.has_column_record(r) {
-                return Err(ordinate_opj::Error::new(
+                return Err(exodus_opj::Error::new(
                     0,
-                    ordinate_opj::ErrorKind::Edit("no column record".into()),
+                    exodus_opj::ErrorKind::Edit("no column record".into()),
                 ));
             }
             e.insert_rows(r.book_id, &r.sheet, 1, 2)?;
@@ -508,9 +508,9 @@ fn edits() -> Vec<(&'static str, EditFn)> {
         }),
         ("delete row 0", |e, p, r, _| {
             if !e.has_column_record(r) {
-                return Err(ordinate_opj::Error::new(
+                return Err(exodus_opj::Error::new(
                     0,
-                    ordinate_opj::ErrorKind::Edit("no column record".into()),
+                    exodus_opj::ErrorKind::Edit("no column record".into()),
                 ));
             }
             e.delete_rows(r.book_id, &r.sheet, 0, 1)?;
@@ -739,8 +739,8 @@ fn encoders_reproduce_origin_bytes() {
             for l in &w.layers {
                 for cu in &l.curves {
                     let d = &cu.data;
-                    if d.frame == ordinate_opj::opju_tree::Frame::Raw {
-                        let text = ordinate_opj::opju_tree::tokens(&d.payload, d.offset).unwrap();
+                    if d.frame == exodus_opj::opju_tree::Frame::Raw {
+                        let text = exodus_opj::opju_tree::tokens(&d.payload, d.offset).unwrap();
                         if b[d.offset..d.end] == encode::raw_record(&encode::tokens(&text))[..] {
                             *c.entry("column label record reproduced").or_default() += 1;
                         } else {
@@ -1057,7 +1057,7 @@ fn rows_inserted_and_deleted_keep_every_other_cell() {
 #[test]
 fn save_never_truncates_and_replaces_in_one_step() {
     let Some(b) = base(OPJU_BASE) else { return };
-    let dir = std::env::temp_dir().join(format!("ordinate-write-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("exodus-write-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (r, c) = placed(&b)[0].clone();
     let mut e = ProjectEdit::open(b.clone()).unwrap();
@@ -1325,7 +1325,7 @@ fn empty_cells_read_back_as_empty_cells() {
 }
 
 /// The value layout a dataset header names (both formats keep it at the same offsets).
-fn layouts(b: &[u8]) -> Vec<Result<Layout, ordinate_opj::Skip>> {
+fn layouts(b: &[u8]) -> Vec<Result<Layout, exodus_opj::Skip>> {
     match Opju::parse(b) {
         Ok(o) => o
             .tree()
@@ -1333,7 +1333,7 @@ fn layouts(b: &[u8]) -> Vec<Result<Layout, ordinate_opj::Skip>> {
             .iter()
             .map(|d| Layout::of_header(&d.header.payload))
             .collect(),
-        Err(_) => ordinate_opj::RecordFile::parse(b)
+        Err(_) => exodus_opj::RecordFile::parse(b)
             .unwrap()
             .datasets
             .iter()
@@ -1452,7 +1452,7 @@ fn edits_that_names_cannot_place_are_refused() {
 }
 
 /// The corpus files with two workbooks of one name (in any case), each with those books' ids.
-fn duplicate_books() -> Vec<(PathBuf, Vec<Vec<ordinate_model::WindowId>>)> {
+fn duplicate_books() -> Vec<(PathBuf, Vec<Vec<exodus_model::WindowId>>)> {
     let Some(files) = corpus_files() else {
         return Vec::new();
     };
@@ -1461,7 +1461,7 @@ fn duplicate_books() -> Vec<(PathBuf, Vec<Vec<ordinate_model::WindowId>>)> {
         let Ok(d) = read_project(&std::fs::read(&p).unwrap()) else {
             continue;
         };
-        let mut by_name: BTreeMap<String, Vec<ordinate_model::WindowId>> = BTreeMap::new();
+        let mut by_name: BTreeMap<String, Vec<exodus_model::WindowId>> = BTreeMap::new();
         for w in d.project.root.all_windows() {
             if let Window::Workbook(b) = w {
                 by_name.entry(b.name.to_lowercase()).or_default().push(b.id);
@@ -1494,7 +1494,7 @@ fn edits_by_id_reach_only_their_book() {
             };
             let mut e = ProjectEdit::open(b.clone()).unwrap();
             let before = e.project().clone();
-            type Edit = Box<dyn Fn(&mut ProjectEdit) -> Result<Vec<Expect>, ordinate_opj::Error>>;
+            type Edit = Box<dyn Fn(&mut ProjectEdit) -> Result<Vec<Expect>, exodus_opj::Error>>;
             let edits: Vec<(&str, Edit)> = vec![
                 ("cell", {
                     let (r, c) = (r.clone(), c.clone());
@@ -1667,7 +1667,7 @@ const POINT_LABELS: &str = "15485514__Abs_Spectrum_of_LAB_in_c-hex_25.6_mM_3.2_m
 
 /// The texts of a graph, in order.
 fn graph_texts(p: &Project, name: &str) -> Vec<String> {
-    fn find<'a>(f: &'a Folder, name: &str) -> Option<&'a ordinate_model::Graph> {
+    fn find<'a>(f: &'a Folder, name: &str) -> Option<&'a exodus_model::Graph> {
         f.windows
             .iter()
             .find_map(|w| match w {
@@ -1820,7 +1820,7 @@ fn date_columns_are_named() {
     let Some(b) = base("24531040__10_haikui.opju") else {
         return;
     };
-    let dates = ordinate_opj::write::date_columns(&b);
+    let dates = exodus_opj::write::date_columns(&b);
     let names: Vec<(&str, &str)> = dates
         .iter()
         .map(|c| (c.book.as_str(), c.column.as_str()))
@@ -1828,7 +1828,7 @@ fn date_columns_are_named() {
     assert_eq!(names, vec![("Book1", "A")]);
     assert_eq!(date_blobs(&b).iter().filter(|&&d| d).count(), 1);
     if let Some(opj) = base(OPJ_BASE) {
-        assert!(ordinate_opj::write::date_columns(&opj).is_empty());
+        assert!(exodus_opj::write::date_columns(&opj).is_empty());
     }
 }
 
@@ -1882,7 +1882,7 @@ fn links_to_edited_cells_follow_them() {
         "the link follows the edit"
     );
     let stored = |b: &[u8]| {
-        ordinate_opj::read_project_stored(b)
+        exodus_opj::read_project_stored(b)
             .unwrap()
             .project
             .root

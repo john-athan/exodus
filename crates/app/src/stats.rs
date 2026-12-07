@@ -6,7 +6,7 @@
 //! as missing. Sums are compensated (Neumaier), the variance is the two-pass sample variance
 //! (divided by N - 1), so a column of large, close values keeps its digits.
 
-use ordinate_model::{Cell, ColumnData, Mask, is_missing};
+use exodus_model::{Cell, ColumnData, Mask, is_missing};
 use std::ops::Range;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -142,7 +142,7 @@ pub fn of_column(data: &ColumnData, rows: Range<usize>, mask: &Mask) -> Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::MISSING;
+    use exodus_model::MISSING;
 
     fn close(a: Option<f64>, b: f64) -> bool {
         a.is_some_and(|a| (a - b).abs() <= 1e-12 * b.abs().max(1.0))
@@ -152,7 +152,7 @@ mod tests {
     fn masked_cells_are_left_out_and_counted_apart() {
         // 1 2 3 4 100: with the 100 (row 5) and the missing cell (row 3) masked, the rest is
         // 1 2 4: mean 7/3; the missing cell is not counted as missing but as masked.
-        let d = ColumnData::Numeric(vec![1.0, 2.0, ordinate_model::MISSING, 4.0, 100.0]);
+        let d = ColumnData::Numeric(vec![1.0, 2.0, exodus_model::MISSING, 4.0, 100.0]);
         let m = Mask::new(vec![2, 4]);
         let s = of_column(&d, 0..5, &m);
         assert_eq!((s.n, s.missing, s.masked), (3, 0, 2));

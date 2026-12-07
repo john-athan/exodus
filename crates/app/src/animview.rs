@@ -15,10 +15,10 @@ use crate::selection::Selection;
 use crate::sheetedit::Op;
 use crate::split::PaneId;
 use crate::view::{Hover, Viewer};
-use ordinate_model::{Axis, ColumnData, Window};
-use ordinate_platform_mac::{Event, Redraw, media_time};
-use ordinate_plot::{ProjectData, layout_with_warnings};
-use ordinate_scene::{Color, Item, Rect, Scene};
+use exodus_model::{Axis, ColumnData, Window};
+use exodus_platform_mac::{Event, Redraw, media_time};
+use exodus_plot::{ProjectData, layout_with_warnings};
+use exodus_scene::{Color, Item, Rect, Scene};
 
 /// What the window looked like before an event, for the transitions it starts.
 pub struct Before {
@@ -428,7 +428,7 @@ impl Viewer {
     }
 
     /// The scene and geometry of `g` over the open project, fitted curves not selectable.
-    pub fn build_graph(&self, g: &ordinate_model::Graph) -> Option<(Scene, FigureGeom)> {
+    pub fn build_graph(&self, g: &exodus_model::Graph) -> Option<(Scene, FigureGeom)> {
         let data = ProjectData::from_project(&self.project);
         let scene = layout_with_warnings(g, &data, &self.metrics).ok()?.scene;
         let mut geom = figure::geometry(g, &data);
@@ -473,7 +473,7 @@ impl Viewer {
         &self,
         p: &mut Painter<'_>,
         t: usize,
-        graph: &ordinate_model::Graph,
+        graph: &exodus_model::Graph,
         geom: &FigureGeom,
         pl: &figure::Placement,
     ) {
@@ -493,8 +493,8 @@ impl Viewer {
                     let band = geom.frames.get(id.layer).map(|f| label_band(ax, *f));
                     if let Some(b) = band {
                         let (a, c) = (
-                            pl.to_screen(ordinate_scene::Point { x: b.x, y: b.y }),
-                            pl.to_screen(ordinate_scene::Point {
+                            pl.to_screen(exodus_scene::Point { x: b.x, y: b.y }),
+                            pl.to_screen(exodus_scene::Point {
                                 x: b.x + b.width,
                                 y: b.y + b.height,
                             }),
@@ -527,9 +527,9 @@ impl Viewer {
                         for (i, q) in c.at.iter().enumerate() {
                             let s = pl.to_screen(*q);
                             cmds.push(if i == 0 {
-                                ordinate_scene::PathCommand::MoveTo(s)
+                                exodus_scene::PathCommand::MoveTo(s)
                             } else {
-                                ordinate_scene::PathCommand::LineTo(s)
+                                exodus_scene::PathCommand::LineTo(s)
                             });
                         }
                         p.path(
@@ -582,7 +582,7 @@ mod tests {
     use super::*;
     use crate::edit::Field;
     use crate::layout::Slot;
-    use ordinate_platform_mac::{App, Modifiers, Size};
+    use exodus_platform_mac::{App, Modifiers, Size};
 
     const KEY_BACKSLASH: u16 = 42;
     const KEY_I: u16 = 34;
@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(drawn(&mut v), targets(&mut v));
         // Moving the pointer over nothing that hovers starts nothing.
         v.handle(Event::MouseMove {
-            pos: ordinate_scene::Point { x: 2.0, y: 2.0 },
+            pos: exodus_scene::Point { x: 2.0, y: 2.0 },
             mods: Modifiers::default(),
         });
         assert!(!v.animating());

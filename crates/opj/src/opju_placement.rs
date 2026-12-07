@@ -10,7 +10,7 @@
 use crate::codepage::CodePage;
 use crate::opju_tree::{FolderNode, Tree};
 use crate::records::{FolderRec, RecordFile};
-use ordinate_model::WindowId;
+use exodus_model::WindowId;
 
 /// The window rectangle in pixels of Origin's MDI client area, as stored: for a minimized or
 /// maximized window this is the rectangle it returns to (Windows keeps the restore

@@ -6,7 +6,7 @@ click tree:Book1
 click cell:2,1
 type 11\r
 filesave
-expect flash: Saved 1482093__R0-2.opj; the file as it was is kept as 1482093__R0-2.opj.ordinate-backup
+expect flash: Saved 1482093__R0-2.opj; the file as it was is kept as 1482093__R0-2.opj.exodus-backup
 expectnot status_note
 click cell:3,1
-expectnot ordinate-backup
+expectnot exodus-backup

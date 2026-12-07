@@ -5,8 +5,8 @@ use crate::data::DataSource;
 use crate::error::PlotError;
 use crate::richtext::{self, Style};
 use crate::ticks::{self, Tick, TickLabel, TickSet};
-use ordinate_model as m;
-use ordinate_scene::{
+use exodus_model as m;
+use exodus_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Shift,
     Stroke, TextMetrics, TextRun, VAlign,
 };
@@ -3627,7 +3627,7 @@ mod symbol_tests {
 #[cfg(test)]
 mod axis_format_tests {
     use super::{grid_dash, tick_lengths};
-    use ordinate_model::Axis;
+    use exodus_model::Axis;
 
     #[test]
     fn tick_length_scales_the_defaults_and_zero_keeps_them() {
@@ -3654,7 +3654,7 @@ mod line_tests {
     #[test]
     fn filled_heads_end_the_line_at_their_base() {
         use super::{arrow_head, pt, trim_for_head};
-        use ordinate_model::ArrowHead;
+        use exodus_model::ArrowHead;
         let head = ArrowHead::Filled {
             width: 4.0,
             length: 6.0,
@@ -3667,17 +3667,17 @@ mod line_tests {
             pt(10.0, 0.0),
             pt(0.0, 0.0),
             head,
-            ordinate_scene::Color::BLACK,
+            exodus_scene::Color::BLACK,
             1.0,
         );
-        let ordinate_scene::Item::Path { commands, fill, .. } = &items[0] else {
+        let exodus_scene::Item::Path { commands, fill, .. } = &items[0] else {
             panic!("{items:?}");
         };
         assert!(fill.is_some());
         let ys: Vec<f64> = commands
             .iter()
             .filter_map(|c| match c {
-                ordinate_scene::PathCommand::LineTo(p) => Some(p.y),
+                exodus_scene::PathCommand::LineTo(p) => Some(p.y),
                 _ => None,
             })
             .collect();

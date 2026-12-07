@@ -1,23 +1,23 @@
 //! `.opju` reading: corpus measurement (read only, skipped when the corpus is absent) and
 //! crafted files for every bound on a size, count or level read from a file.
 
-use ordinate_model::ColumnData;
-use ordinate_opj::{ErrorKind, Framing, Opj, Opju, OpjuFraming, Skip};
+use exodus_model::ColumnData;
+use exodus_opj::{ErrorKind, Framing, Opj, Opju, OpjuFraming, Skip};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn corpus_dir() -> Option<PathBuf> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     if dir.is_none() {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
     }
     dir
 }
@@ -45,7 +45,7 @@ fn corpus_measurement() {
     let Some(dir) = corpus_dir() else { return };
     let mut files = opju_files(&dir);
     // Private research data: named only by this variable, read in place, nothing printed from it.
-    let private = std::env::var_os("ORDINATE_PRIVATE_OPJU").map(PathBuf::from);
+    let private = std::env::var_os("EXODUS_PRIVATE_OPJU").map(PathBuf::from);
     if let Some(p) = private.filter(|p| p.is_file()) {
         files.push(p);
     }
@@ -144,7 +144,7 @@ fn numeric<'a>(o: &'a Opju, name: &str) -> &'a [f64] {
 }
 
 fn is_missing(v: f64) -> bool {
-    v.to_bits() == ordinate_model::MISSING.to_bits()
+    v.to_bits() == exodus_model::MISSING.to_bits()
 }
 
 /// Single cells (`00 00 <value code>`): the fitted Tm 70.0302925682178 stands in the
@@ -481,13 +481,13 @@ fn read_project_file_is_both_reads_in_one() {
     for p in files.iter().filter(|p| p.is_file()) {
         let b = std::fs::read(p).unwrap();
         let (Ok(d), Ok(pl)) = (
-            ordinate_opj::read_project(&b),
-            ordinate_opj::read_placements(&b),
+            exodus_opj::read_project(&b),
+            exodus_opj::read_placements(&b),
         ) else {
-            assert!(ordinate_opj::read_project_file(&b).is_err());
+            assert!(exodus_opj::read_project_file(&b).is_err());
             continue;
         };
-        let f = ordinate_opj::read_project_file(&b).unwrap();
+        let f = exodus_opj::read_project_file(&b).unwrap();
         assert_eq!(
             format!("{:?}", f.decoded),
             format!("{d:?}"),

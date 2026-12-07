@@ -1,22 +1,22 @@
 //! Tests over the real corpus (read only). They skip with a notice when it is absent and fail
-//! when `ORDINATE_REQUIRE_CORPUS=1`.
+//! when `EXODUS_REQUIRE_CORPUS=1`.
 
-use ordinate_model::{ColumnData, ColumnRef, MISSING, Window};
-use ordinate_opj::{Opj, RecordFile, read_project};
+use exodus_model::{ColumnData, ColumnRef, MISSING, Window};
+use exodus_opj::{Opj, RecordFile, read_project};
 use std::path::PathBuf;
 
 fn corpus_files() -> Option<Vec<PathBuf>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let mut v = Vec::new();
@@ -67,7 +67,7 @@ fn editing_a_column_touches_only_its_dataset() {
         let before = Opj::parse(&b).unwrap();
         let proj = before.project().unwrap().project;
         let mut target = None;
-        fn find(f: &ordinate_model::Folder, out: &mut Option<(ColumnRef, Vec<f64>)>) {
+        fn find(f: &exodus_model::Folder, out: &mut Option<(ColumnRef, Vec<f64>)>) {
             for w in &f.windows {
                 if let Window::Workbook(wb) = w {
                     for s in &wb.sheets {

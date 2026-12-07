@@ -1,10 +1,10 @@
-//! Golden SVGs, compared byte for byte. `ORDINATE_UPDATE_GOLDEN=1 cargo test` rewrites them.
+//! Golden SVGs, compared byte for byte. `EXODUS_UPDATE_GOLDEN=1 cargo test` rewrites them.
 
 mod common;
 use common::*;
-use ordinate_model::*;
-use ordinate_plot::*;
-use ordinate_scene::ApproxMetrics;
+use exodus_model::*;
+use exodus_plot::*;
+use exodus_scene::ApproxMetrics;
 use std::path::PathBuf;
 
 fn check(name: &str, g: &Graph, books: &[Workbook]) -> Vec<Warning> {
@@ -14,12 +14,12 @@ fn check(name: &str, g: &Graph, books: &[Workbook]) -> Vec<Warning> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(format!("{name}.svg"));
-    if std::env::var("ORDINATE_UPDATE_GOLDEN").is_ok() {
+    if std::env::var("EXODUS_UPDATE_GOLDEN").is_ok() {
         std::fs::write(&path, &svg).unwrap();
         return out.warnings;
     }
     let want = std::fs::read_to_string(&path)
-        .unwrap_or_else(|_| panic!("missing golden {path:?}; run with ORDINATE_UPDATE_GOLDEN=1"));
+        .unwrap_or_else(|_| panic!("missing golden {path:?}; run with EXODUS_UPDATE_GOLDEN=1"));
     assert!(svg == want, "{name}: SVG differs from {path:?}");
     out.warnings
 }

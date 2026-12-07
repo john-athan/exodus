@@ -1,13 +1,13 @@
 //! Masked points: what the reader finds in the corpus, and what the writer does with them
 //! (`docs/format/mask.md`). Corpus tests skip when the corpus is absent;
-//! `ORDINATE_REQUIRE_CORPUS=1` makes them fail.
+//! `EXODUS_REQUIRE_CORPUS=1` makes them fail.
 
-use ordinate_model::{Column, ColumnData, ColumnRef, Folder, Window};
-use ordinate_opj::{ProjectEdit, RecordFile, read_project};
+use exodus_model::{Column, ColumnData, ColumnRef, Folder, Window};
+use exodus_opj::{ProjectEdit, RecordFile, read_project};
 use std::path::PathBuf;
 
 fn corpus_file(prefix: &str) -> Option<Vec<u8>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
@@ -26,8 +26,8 @@ fn corpus_file(prefix: &str) -> Option<Vec<u8>> {
     match found {
         Some(p) => Some(std::fs::read(p).unwrap()),
         None => {
-            if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-                panic!("ORDINATE_REQUIRE_CORPUS=1 but {prefix} is absent");
+            if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+                panic!("EXODUS_REQUIRE_CORPUS=1 but {prefix} is absent");
             }
             eprintln!("{prefix}: corpus file absent, skipping");
             None
@@ -126,7 +126,7 @@ fn an_edit_that_keeps_the_rows_keeps_the_mask_block_and_the_mask() {
             let ColumnData::Mixed(mut cells) = col.data.clone() else {
                 panic!("a numeric or mixed column")
             };
-            cells[0] = ordinate_model::Cell::Number(123.5);
+            cells[0] = exodus_model::Cell::Number(123.5);
             let mut pe = ProjectEdit::open(b.clone()).unwrap();
             pe.set_values(&r, &ColumnData::Mixed(cells)).unwrap();
             let out = pe.to_bytes().unwrap();
@@ -175,7 +175,7 @@ fn a_mask_block_of_a_form_not_known_is_a_warning_and_an_unreadable_mask() {
         .iter()
         .find(|d| !d.mask.payload.is_empty() && d.mask.payload.contains(&1))
         .unwrap();
-    let at = ds.mask.payload_offset() + ordinate_opj::mask::HEAD + 3;
+    let at = ds.mask.payload_offset() + exodus_opj::mask::HEAD + 3;
     b[at] = 7;
     let d = read_project(&b).unwrap();
     let w: Vec<_> = d

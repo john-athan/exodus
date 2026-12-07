@@ -7,7 +7,7 @@
 
 use crate::blob::{CODE_MISSING, CODE_ZERO, Stored};
 use crate::fpc;
-use ordinate_model::MISSING;
+use exodus_model::MISSING;
 
 /// FPC table level Origin writes in every corpus file.
 pub const FPC_LEVEL: u8 = 12;

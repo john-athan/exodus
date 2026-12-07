@@ -1,5 +1,5 @@
 //! The companion file that keeps a project's pane layout, one arrangement per folder:
-//! `<file name>.ordinate-layout` next to the project. Plain text, versioned; the format is
+//! `<file name>.exodus-layout` next to the project. Plain text, versioned; the format is
 //! described in `docs/layout-file.md`. Version 4 is written; versions 3 and 4 are read.
 //! Versions 1 and 2 were written while a folder's automatic arrangement merged overlapping
 //! windows into tabs, and saved every folder visited; they are recognised and ignored, so those
@@ -12,12 +12,14 @@
 use crate::split::{Dir, Node, Pane, PaneId, Workspace};
 use std::collections::BTreeMap;
 
-pub const MAGIC: &str = "ordinate-layout";
+pub const MAGIC: &str = "exodus-layout";
+/// The first word files had before the app was renamed from ordinate; still read.
+pub const LEGACY_MAGIC: &str = "ordinate-layout";
 pub const VERSION: u32 = 4;
 /// The oldest version still read: version 3 is version 4 without window ids and `max-group`.
 const OLDEST_READ: u32 = 3;
 
-/// A window in the file: its id (`ordinate_model::WindowId`, 0 when the file has none) and its
+/// A window in the file: its id (`exodus_model::WindowId`, 0 when the file has none) and its
 /// name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
@@ -79,7 +81,7 @@ pub struct Saved {
 /// Why a layout file is not used.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unusable {
-    /// Written by an earlier ordinate in this version, whose arrangements no longer apply.
+    /// Written by an earlier Exodus in this version, whose arrangements no longer apply.
     Older(u32),
     /// Not a layout file, or one that breaks the format: what and where.
     Broken(String),
@@ -443,7 +445,7 @@ pub fn parse(text: &str) -> Result<Saved, Unusable> {
     };
     let (_, head) = ls.next().ok_or("the file is empty")?;
     let (magic, ver) = word(head);
-    if magic != MAGIC {
+    if magic != MAGIC && magic != LEGACY_MAGIC {
         return Err(format!("not a layout file (first line {head:?})").into());
     }
     let saved = match ver.trim().parse::<u32>() {
@@ -454,7 +456,7 @@ pub fn parse(text: &str) -> Result<Saved, Unusable> {
         Ok(v @ 1..OLDEST_READ) => return Err(Unusable::Older(v)),
         _ => {
             return Err(Unusable::Broken(format!(
-                "unknown layout version {:?} (this ordinate reads {VERSION})",
+                "unknown layout version {:?} (this Exodus reads {VERSION})",
                 ver.trim()
             )));
         }
@@ -518,7 +520,7 @@ pub fn save_folder(ws: &Workspace, name_of: NameOf<'_>) -> FolderLayout {
 }
 
 /// The whole file: the folder shown, the linked graphs and the workspaces of those `folders`
-/// the user rearranged. A folder in its automatic arrangement is left out, so the next ordinate
+/// the user rearranged. A folder in its automatic arrangement is left out, so the next Exodus
 /// arranges it by its own rules.
 pub fn save(
     active: FolderPath,
@@ -678,7 +680,7 @@ mod tests {
     fn print_then_parse_gives_the_same_layout() {
         let s = sample();
         let text = print(&s);
-        assert!(text.starts_with("ordinate-layout 4\n"));
+        assert!(text.starts_with("exodus-layout 4\n"));
         assert_eq!(parse(&text).unwrap(), s);
         // Ratios survive exactly.
         let mut odd = sample();
@@ -706,20 +708,20 @@ mod tests {
 
     #[test]
     fn files_of_an_older_version_are_recognised_and_not_used() {
-        let v1 = "ordinate-layout 1\nfocus 1\nrow 0.25\n  pane 0\n    tab Graph1\n  pane 0\n    tab Book1\n";
+        let v1 = "exodus-layout 1\nfocus 1\nrow 0.25\n  pane 0\n    tab Graph1\n  pane 0\n    tab Book1\n";
         assert_eq!(parse(v1), Err(Unusable::Older(1)));
         let v2 = "# by hand\nordinate-layout 2\nactive /\nfolder /\n  focus 0\n  pane 0\n    tab Book1\n";
         assert_eq!(parse(v2), Err(Unusable::Older(2)));
         // Whatever follows the first line: an older file is not read at all.
         assert_eq!(
-            parse("ordinate-layout 2\nnonsense\n"),
+            parse("exodus-layout 2\nnonsense\n"),
             Err(Unusable::Older(2))
         );
         // A newer or unknown version is broken, not older.
         for v in [
-            "ordinate-layout 5\n",
-            "ordinate-layout 0\n",
-            "ordinate-layout x\n",
+            "exodus-layout 5\n",
+            "exodus-layout 0\n",
+            "exodus-layout x\n",
         ] {
             assert!(matches!(parse(v), Err(Unusable::Broken(_))), "{v}");
         }
@@ -733,10 +735,10 @@ mod tests {
             folders: Vec::new(),
         };
         let text = print(&s);
-        assert_eq!(text, "ordinate-layout 4\nactive /Raw\nlink-x 4 Graph1\n");
+        assert_eq!(text, "exodus-layout 4\nactive /Raw\nlink-x 4 Graph1\n");
         assert_eq!(parse(&text).unwrap(), s);
-        assert_eq!(parse("ordinate-layout 4\n").unwrap().folders.len(), 0);
-        assert_eq!(parse("ordinate-layout 3\n").unwrap().folders.len(), 0);
+        assert_eq!(parse("exodus-layout 4\n").unwrap().folders.len(), 0);
+        assert_eq!(parse("exodus-layout 3\n").unwrap().folders.len(), 0);
     }
 
     #[test]
@@ -767,7 +769,7 @@ mod tests {
         );
         let (ws2, missing) = restore(&back.folders[0].1, &row_of).unwrap();
         assert!(missing.is_empty());
-        let area = ordinate_scene::Rect {
+        let area = exodus_scene::Rect {
             x: 0.0,
             y: 0.0,
             width: 1000.0,
@@ -801,7 +803,7 @@ mod tests {
         let doc = include_str!("../../../docs/layout-file.md");
         let ex = doc
             .split("```\n")
-            .find(|b| b.starts_with("ordinate-layout 4"))
+            .find(|b| b.starts_with("exodus-layout 4"))
             .expect("the document shows a version 4 file");
         let l = parse(ex).expect("the example reads");
         assert_eq!(l.folders.len(), 3);
@@ -812,30 +814,30 @@ mod tests {
         let broken = |s: &str| matches!(parse(s), Err(Unusable::Broken(_)));
         assert!(broken(""));
         assert!(broken("something else 3\npane 0\n"));
-        let Err(Unusable::Broken(v)) = parse("ordinate-layout 7\npane 0\n") else {
+        let Err(Unusable::Broken(v)) = parse("exodus-layout 7\npane 0\n") else {
             panic!("version 7 is not ours");
         };
         assert!(v.contains("unknown layout version"), "{v}");
-        let deep = format!("ordinate-layout 3\nfolder /\n{}", "row 0.5\n".repeat(100));
+        let deep = format!("exodus-layout 3\nfolder /\n{}", "row 0.5\n".repeat(100));
         assert!(broken(&deep));
         for v3 in [
             // A tree outside a folder, a folder twice, bad paths, bad heads and trees.
-            "ordinate-layout 3\npane 0\n",
-            "ordinate-layout 3\nfolder /\npane 0\nfolder /\npane 0\n",
-            "ordinate-layout 3\nfolder Raw\npane 0\n",
-            "ordinate-layout 3\nfolder /Raw//x\npane 0\n",
-            "ordinate-layout 3\nfolder /Raw\\q\npane 0\n",
-            "ordinate-layout 3\nactive Raw\nfolder /\npane 0\n",
-            "ordinate-layout 3\nfolder /\nfocus 1\npane 0\n",
-            "ordinate-layout 3\nfolder /\nmaximized 2\npane 0\n",
-            "ordinate-layout 3\nfolder /\nrow-min 0\npane 0\n",
-            "ordinate-layout 3\nfolder /\nrow-min x\npane 0\n",
-            "ordinate-layout 3\nfolder /\n",
-            "ordinate-layout 3\nfolder /\nrow 0.5\npane 0\n",
-            "ordinate-layout 3\nfolder /\nrow 1.5\npane 0\npane 0\n",
-            "ordinate-layout 3\nfolder /\npane x\n",
-            "ordinate-layout 3\nfolder /\npane 0\n  tab a\\q\n",
-            "ordinate-layout 3\nfolder /\npane 0\nlink-x Graph1\n",
+            "exodus-layout 3\npane 0\n",
+            "exodus-layout 3\nfolder /\npane 0\nfolder /\npane 0\n",
+            "exodus-layout 3\nfolder Raw\npane 0\n",
+            "exodus-layout 3\nfolder /Raw//x\npane 0\n",
+            "exodus-layout 3\nfolder /Raw\\q\npane 0\n",
+            "exodus-layout 3\nactive Raw\nfolder /\npane 0\n",
+            "exodus-layout 3\nfolder /\nfocus 1\npane 0\n",
+            "exodus-layout 3\nfolder /\nmaximized 2\npane 0\n",
+            "exodus-layout 3\nfolder /\nrow-min 0\npane 0\n",
+            "exodus-layout 3\nfolder /\nrow-min x\npane 0\n",
+            "exodus-layout 3\nfolder /\n",
+            "exodus-layout 3\nfolder /\nrow 0.5\npane 0\n",
+            "exodus-layout 3\nfolder /\nrow 1.5\npane 0\npane 0\n",
+            "exodus-layout 3\nfolder /\npane x\n",
+            "exodus-layout 3\nfolder /\npane 0\n  tab a\\q\n",
+            "exodus-layout 3\nfolder /\npane 0\nlink-x Graph1\n",
         ] {
             assert!(broken(v3), "{v3}");
         }
@@ -878,7 +880,7 @@ mod tests {
         assert_eq!(kept, vec![&vec!["B".to_string()]]);
         // Nothing rearranged: the folder shown is all there is.
         let saved = save(vec![], &[(vec![], &auto)], &[], &name_of);
-        assert_eq!(print(&saved), "ordinate-layout 4\nactive /\n");
+        assert_eq!(print(&saved), "exodus-layout 4\nactive /\n");
     }
 
     #[test]
@@ -909,8 +911,8 @@ mod tests {
         );
         assert_eq!(parse(&text).unwrap(), s);
         // Version 3 named windows only: they read with id 0, and by name.
-        let v3 = parse("ordinate-layout 3\nlink-x Graph 1\nfolder /\n  pane 0\n    tab Book 1\n")
-            .unwrap();
+        let v3 =
+            parse("exodus-layout 3\nlink-x Graph 1\nfolder /\n  pane 0\n    tab Book 1\n").unwrap();
         assert_eq!(v3.linked_x, vec![Named::new(0, "Graph 1")]);
         assert_eq!(
             v3.folders[0].1.root,
@@ -920,8 +922,8 @@ mod tests {
             }
         );
         // In version 4 the id is required, and max-group is not a version 3 line.
-        assert!(parse("ordinate-layout 4\nfolder /\n  pane 0\n    tab Book1\n").is_err());
-        assert!(parse("ordinate-layout 3\nfolder /\n  max-group 0\n  pane 0\n").is_err());
+        assert!(parse("exodus-layout 4\nfolder /\n  pane 0\n    tab Book1\n").is_err());
+        assert!(parse("exodus-layout 3\nfolder /\n  max-group 0\n  pane 0\n").is_err());
     }
 
     #[test]

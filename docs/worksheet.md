@@ -46,9 +46,9 @@ question back with the text. So nothing typed is stored or lost behind the perso
 text directly.
 
 **What the file cannot hold is refused while typing**, in the writer's words, with the field left
-open: a sheet over the 2^22 rows the reader reads (`ordinate_opj::blob::MAX_ROWS`; typing, paste,
+open: a sheet over the 2^22 rows the reader reads (`exodus_opj::blob::MAX_ROWS`; typing, paste,
 inserted rows and formulas alike), and in an `.opj` a text cell or a long name, units or comments
-with characters outside its code page (`ordinate_opj::write::cell_text_refusal`,
+with characters outside its code page (`exodus_opj::write::cell_text_refusal`,
 `label_refusal`). An `.opju` holds UTF-8. The cell size of a particular `.opj` column is still
 checked only when saving.
 
@@ -67,7 +67,7 @@ a fit whose data changed is marked stale in the status bar.
 
 Origin computes some cells when it opens a project: cell formulas (`=2*B1`) and cell links
 (`cell://[Book1]Sheet1!Y[4]`). The file stores only their text. The window reads it again on
-open (`ordinate_opj::cellformula::formula_cells`) and recomputes every such cell after each
+open (`exodus_opj::cellformula::formula_cells`) and recomputes every such cell after each
 edit, undo and redo with the reader's own evaluator (`cellformula::recompute`), in its book and
 in any other, so a link never shows a value its source no longer has. A formula the evaluator
 cannot compute shows its text, as on open; one that read a column's parameter row (`B[D2]`, not
@@ -78,7 +78,7 @@ and Solubility_Output D, G to L of all 55 books into missing values. Code: `link
 
 They are drawn with a small muted triangle in their top right corner (at the left it sat against the right-aligned numbers of the column before and read as theirs). The writer cannot change them,
 so the window refuses at edit time: typing into one ("B[1] not changed: this cell is a link to
-[v5Disp7BEnv1]Sheet1!Y[4]; ordinate cannot write it"), a paste, clear or Set Column Values over
+[v5Disp7BEnv1]Sheet1!Y[4]; Exodus cannot write it"), a paste, clear or Set Column Values over
 one, and inserting or deleting rows where the writer refuses it (asked of the writer itself) or
 where they would move. Save compares them by their stored text; the file written gives their
 new values.
@@ -117,7 +117,7 @@ links in the public corpus 150 094 resolve; 24 083 are muted. Links to a cell ad
 ## Dates
 
 A column holds dates when the file stores its numbers as dates (`.opju` blob segments of kind
-3, `ordinate_opj::write::date_columns`) or a graph plots it as X on an axis labelled with dates
+3, `exodus_opj::write::date_columns`) or a graph plots it as X on an axis labelled with dates
 (`24531040__10_haikui.opju` Book2 and Book3 A; the file's own column format is not decoded).
 Its cells are Origin's day numbers (2451544 is 2000-01-01, the fraction the time of day) and
 show as `2023/9/1`, `2023/9/1 12:30` or with seconds; a column whose dates fall in one year
@@ -135,7 +135,7 @@ an Auto major step is a calendar unit that suits the range (seconds, minutes, ho
 weeks, then 1, 2 or 5 times a power of ten days: an hour is ticked every 10 minutes); ticks
 between midnights show the time, the first and those at midnight with the date
 (`date_step` in `crates/plot/src/ticks.rs`). The statistics of a date column show Mean, Minimum, Maximum and Median as dates in the same format (`2023/8/31 00:01`, with the time when the column has one), SD and SE of mean as a duration of at most two units (`2 h 15 min`, `2 d 14 h`), and Sum as n/a; the tooltip still has the day number. Code: `dates.rs`, the day origin from
-`ordinate_plot::civil_date`.
+`exodus_plot::civil_date`.
 
 ## Sheets
 
@@ -205,7 +205,7 @@ changes.
 With one column selected, the inspector's "Set Column Values..." button or the same item of the
 header's context menu replaces the column's fields with a form: a formula, the first and last
 row (empty means the first and the last row of the sheet), Apply and Cancel. Return applies,
-Tab moves between the fields, Esc closes. The formula is compiled by `ordinate-expr`
+Tab moves between the fields, Esc closes. The formula is compiled by `exodus-expr`
 (`ColumnFormula`) as you type: a mistake shows under the field and its span is underlined in
 it. Apply writes the values through `sheetedit::set_cells`, so it is one undoable command with
 the rules of a paste, graphs that plot from the column lay out again, and Cmd-Z restores the
@@ -228,13 +228,13 @@ again. Code: `formula.rs` (pure, tested), `valuesview.rs` (form, keys, drawing).
 
 A paste is read column by column straight from the pasted text (`sheetedit::Tsv`), on several
 threads for a large block, without copying the sheet; a copy writes the rows on several threads.
-Measured with `ordinate --script` (release, Apple silicon): pasting 1,000,000 x 20 cells (178 MB)
+Measured with `exodus --script` (release, Apple silicon): pasting 1,000,000 x 20 cells (178 MB)
 takes 0.33 s and 0.54 GB peak for the whole run (was 2.7 s and 1.6 GB; QA saw 3.4 s and 4.9 GB
 with the old binary under its harness), copying 1,000,000 x 20 cells 0.15 s (was 1.9 s). Both are
 below a second, so no progress is shown; either applies whole or not at all.
 
 Only the rows and columns on screen are drawn, however long the sheet. Measured with
-`ORDINATE_UI_ONLY=sheet ordinate --ui <file> <dir>` (release build, Apple silicon, 1440 x 900
+`EXODUS_UI_ONLY=sheet exodus --ui <file> <dir>` (release build, Apple silicon, 1440 x 900
 window) on a sheet of 1,000,000 rows by 20 columns, scrolling a new screenful every frame:
 building a frame takes 2.6 ms (p95 2.9 ms), drawing it offscreen at 2x 4 to 5 ms; statistics of
 a million-value column take about 35 ms once, then come from the cache.

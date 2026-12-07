@@ -2,7 +2,7 @@
 //! (the workbook by a zip tool, so its entries are deflated, which the unit tests' stored
 //! archives are not).
 
-use ordinate_import::{
+use exodus_import::{
     ColType, Decimal, Delimiter, Encoding, HeaderRole, Limit, Settings, Shown, load,
 };
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn one(name: &str, s: &Settings) -> ordinate_import::Table {
+fn one(name: &str, s: &Settings) -> exodus_import::Table {
     let mut l = load(&fixture(name), s, Limit::FULL).unwrap();
     assert_eq!(l.tables.len(), 1);
     l.tables.remove(0).1
@@ -116,7 +116,7 @@ fn a_workbook_preview_stops_early_and_a_broken_one_is_refused() {
     assert!(l.tables[0].1.truncated);
     // Cut in half: a zip with no end record.
     let b = std::fs::read(fixture("deflated.xlsx")).unwrap();
-    let cut = std::env::temp_dir().join(format!("ordinate-cut-{}.xlsx", std::process::id()));
+    let cut = std::env::temp_dir().join(format!("exodus-cut-{}.xlsx", std::process::id()));
     std::fs::write(&cut, &b[..b.len() / 2]).unwrap();
     let e = load(&cut, &Settings::default(), Limit::FULL).unwrap_err();
     let _ = std::fs::remove_file(&cut);

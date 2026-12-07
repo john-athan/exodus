@@ -1,12 +1,12 @@
 //! Offscreen renders of the window in fixed states, for checking the drawing by eye:
-//! `ordinate --ui <file.opj> <outdir>`. Every state is reached through the same event
+//! `exodus --ui <file.opj> <outdir>`. Every state is reached through the same event
 //! handler the window uses, so the renders also exercise clicks, drags and keys.
 
 use crate::figure::AxisKind;
 use crate::rows::Kind;
 use crate::view::Viewer;
-use ordinate_platform_mac::{Event, Modifiers, MouseButton, Size, render_frame_png};
-use ordinate_scene::Point;
+use exodus_platform_mac::{Event, Modifiers, MouseButton, Size, render_frame_png};
+use exodus_scene::Point;
 use std::path::Path;
 
 const KEY_I: u16 = 34;
@@ -71,7 +71,7 @@ fn cmd() -> Modifiers {
     }
 }
 
-fn mid(r: ordinate_scene::Rect) -> Point {
+fn mid(r: exodus_scene::Rect) -> Point {
     Point {
         x: r.x + r.width / 2.0,
         y: r.y + r.height / 2.0,
@@ -86,7 +86,7 @@ fn field_point(v: &Viewer, f: crate::edit::Field) -> Option<Point> {
 }
 
 /// The segmented control cell of `scale` for the selected axis.
-fn scale_point(v: &Viewer, scale: ordinate_model::Scale) -> Option<Point> {
+fn scale_point(v: &Viewer, scale: exodus_model::Scale) -> Option<Point> {
     let ins = v.chrome().inspector?;
     let id = v.selected_axis()?;
     let axis = v.axis_of(id)?.clone();
@@ -220,43 +220,43 @@ fn fresh(file: &str, dark: bool) -> Result<Viewer, String> {
 
 fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    // ORDINATE_UI_ONLY=fit renders only the fit states.
-    let only_fit = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "fit");
-    // ORDINATE_UI_ONLY=folders renders only the folder states.
-    let only_folders = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "folders");
-    // ORDINATE_UI_ONLY=mac renders only the Mac states: menus, zoom rectangle, input methods.
-    let only_mac = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "mac");
-    // ORDINATE_UI_ONLY=sheet renders only the worksheet states (and measures a long sheet).
-    let only_sheet = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "sheet");
-    // ORDINATE_UI_ONLY=formula renders only the formula states: Set Column Values and the
+    // EXODUS_UI_ONLY=fit renders only the fit states.
+    let only_fit = std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "fit");
+    // EXODUS_UI_ONLY=folders renders only the folder states.
+    let only_folders = std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "folders");
+    // EXODUS_UI_ONLY=mac renders only the Mac states: menus, zoom rectangle, input methods.
+    let only_mac = std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "mac");
+    // EXODUS_UI_ONLY=sheet renders only the worksheet states (and measures a long sheet).
+    let only_sheet = std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "sheet");
+    // EXODUS_UI_ONLY=formula renders only the formula states: Set Column Values and the
     // custom fit model.
-    let only_formula = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "formula");
-    // ORDINATE_UI_ONLY=arrange renders only the first arrangement of synthetic folders of 2, 4,
+    let only_formula = std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "formula");
+    // EXODUS_UI_ONLY=arrange renders only the first arrangement of synthetic folders of 2, 4,
     // 7 and 15 overlapping windows.
-    let only_arrange = std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "arrange");
-    // ORDINATE_UI_ONLY=newgraph renders only plotting from the sheet: columns, the plot strip,
+    let only_arrange = std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "arrange");
+    // EXODUS_UI_ONLY=newgraph renders only plotting from the sheet: columns, the plot strip,
     // the new graph beside the sheet, the tree marker, undo, the companion file read back.
-    if std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "newgraph") {
+    if std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "newgraph") {
         for dark in [false, true] {
             newgraph_states(file, dir, dark, if dark { "dark" } else { "light" })?;
         }
         return Ok(());
     }
-    // ORDINATE_UI_ONLY=save renders saving: the edited title, the close question, a refused
+    // EXODUS_UI_ONLY=save renders saving: the edited title, the close question, a refused
     // save; on a copy of the file next to `dir` (the file itself is never written).
-    if std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "save") {
+    if std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "save") {
         for dark in [false, true] {
             crate::saveview::preview_states(file, dir, dark)?;
         }
         return Ok(());
     }
-    // ORDINATE_UI_ONLY=glide measures what one frame of an axis glide costs for every graph.
-    if std::env::var("ORDINATE_UI_ONLY").is_ok_and(|v| v == "glide") {
+    // EXODUS_UI_ONLY=glide measures what one frame of an axis glide costs for every graph.
+    if std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "glide") {
         return glide_costs(file);
     }
-    // ORDINATE_UI_AT_MS=40,80,160 renders only moments of transitions: that many milliseconds
+    // EXODUS_UI_AT_MS=40,80,160 renders only moments of transitions: that many milliseconds
     // after a split, a zoom, a folder switch and an undo.
-    if let Ok(list) = std::env::var("ORDINATE_UI_AT_MS") {
+    if let Ok(list) = std::env::var("EXODUS_UI_AT_MS") {
         let at: Vec<f64> = list
             .split(',')
             .filter_map(|s| s.trim().parse::<f64>().ok())
@@ -456,7 +456,7 @@ fn edit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), Str
         key(&mut v, crate::textedit::KEY_ESC, Modifiers::default());
     }
     // A log scale over a range that reaches 0 or below: refused, nothing clamped.
-    if let Some(s) = scale_point(&v, ordinate_model::Scale::Log10) {
+    if let Some(s) = scale_point(&v, exodus_model::Scale::Log10) {
         click(&mut v, s);
         save(&mut v, dir, &format!("13-refused-log-{tone}"))?;
     }
@@ -539,7 +539,7 @@ fn linked_states(
             dy: 60.0,
             precise: true,
             mods: cmd(),
-            phase: ordinate_platform_mac::ScrollPhase::None,
+            phase: exodus_platform_mac::ScrollPhase::None,
         });
         v.handle(Event::Magnify {
             pos: at,
@@ -552,7 +552,7 @@ fn linked_states(
             dy: -30.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: ordinate_platform_mac::ScrollPhase::None,
+            phase: exodus_platform_mac::ScrollPhase::None,
         });
         save(&mut v, dir, &format!("20-zoomed-{tone}"))?;
         // What the pointer shows over the divider and a tab, for the log.
@@ -571,7 +571,7 @@ fn linked_states(
 }
 
 fn layout_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
-    let path = dir.join(format!("layout-{tone}.ordinate-layout"));
+    let path = dir.join(format!("layout-{tone}.exodus-layout"));
     let _ = std::fs::remove_file(&path);
     let mut v = fresh(file, dark)?;
     v.layout_path = Some(path.clone());
@@ -603,8 +603,8 @@ fn layout_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     back.read_layout(&path);
     save(&mut back, dir, &format!("22-layout-restored-{tone}"))?;
     // A file of an unknown version is ignored and named in the status bar.
-    let bad = dir.join(format!("bad-{tone}.ordinate-layout"));
-    std::fs::write(&bad, "ordinate-layout 9\npane 0\n").map_err(|e| e.to_string())?;
+    let bad = dir.join(format!("bad-{tone}.exodus-layout"));
+    std::fs::write(&bad, "exodus-layout 9\npane 0\n").map_err(|e| e.to_string())?;
     let mut ignored = fresh(file, dark)?;
     ignored.read_layout(&bad);
     save(&mut ignored, dir, &format!("23-layout-ignored-{tone}"))?;
@@ -673,7 +673,7 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
             dy: 50.0,
             precise: true,
             mods: cmd(),
-            phase: ordinate_platform_mac::ScrollPhase::None,
+            phase: exodus_platform_mac::ScrollPhase::None,
         });
     }
     save(&mut v, dir, &format!("50-folder-arranged-{tone}"))?;
@@ -721,7 +721,7 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
         click(&mut v, mid(g));
     }
     // Saved and read back by a new window: both folders as they were left.
-    let path = dir.join(format!("folders-{tone}.ordinate-layout"));
+    let path = dir.join(format!("folders-{tone}.exodus-layout"));
     v.layout_path = Some(path.clone());
     v.saved_layout.clear();
     v.persist_layout();
@@ -765,9 +765,9 @@ fn scattered_rects(n: usize, seed: u64) -> Vec<(f64, f64, f64, f64)> {
 /// Folders of 2, 4, 7 and 15 graphs (copies of the file's graphs) placed as Origin users leave
 /// them, each shown as `folders::arrange` first arranges it; the 15 also scrolled.
 fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
-    use ordinate_model::{Folder, Window};
+    use exodus_model::{Folder, Window};
     let base = Viewer::load(file)?;
-    fn graphs_in(f: &Folder, out: &mut Vec<ordinate_model::Graph>) {
+    fn graphs_in(f: &Folder, out: &mut Vec<exodus_model::Graph>) {
         for w in &f.windows {
             if let Window::Graph(g) = w {
                 out.push(g.clone());
@@ -813,7 +813,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
             let mut g = graphs[k % graphs.len()].clone();
             k += 1;
             g.name = format!("{name}{}", i + 1);
-            g.id = ordinate_model::WindowId(next_id);
+            g.id = exodus_model::WindowId(next_id);
             next_id += 1;
             placements.insert(
                 g.id,
@@ -863,7 +863,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
         dy: -600.0,
         precise: true,
         mods: alt(),
-        phase: ordinate_platform_mac::ScrollPhase::None,
+        phase: exodus_platform_mac::ScrollPhase::None,
     });
     eprintln!("Option-scrolled to {:.0}", v.ws.scroll);
     save(&mut v, dir, &format!("a15-scrolled-{tone}"))?;
@@ -882,7 +882,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
             dy: 5000.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: ordinate_platform_mac::ScrollPhase::None,
+            phase: exodus_platform_mac::ScrollPhase::None,
         });
     }
     eprintln!("scrolled over a tab bar to {:.0}", v.ws.scroll);
@@ -1106,7 +1106,7 @@ fn fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), Stri
             dy: -400.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: ordinate_platform_mac::ScrollPhase::None,
+            phase: exodus_platform_mac::ScrollPhase::None,
         });
         save(&mut v, dir, &format!("43-report-scrolled-{tone}"))?;
     }
@@ -1117,7 +1117,7 @@ pub fn run(file: &str, dir: &str) -> i32 {
     match run_all(file, Path::new(dir)) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("ordinate: {e}");
+            eprintln!("exodus: {e}");
             1
         }
     }
@@ -1136,7 +1136,7 @@ fn frame_point(v: &mut Viewer, fx: f64, fy: f64) -> Option<Point> {
     let pv = views.iter().find(|p| p.focused)?;
     let t = pv.tab?;
     let pl = v.placement(pv.id, t, pv.parts.body)?;
-    let Some(ordinate_model::Window::Graph(g)) = v.window(t) else {
+    let Some(exodus_model::Window::Graph(g)) = v.window(t) else {
         return None;
     };
     let f = g.layers.first()?.frame;
@@ -1150,7 +1150,7 @@ fn frame_point(v: &mut Viewer, fx: f64, fy: f64) -> Option<Point> {
 fn outline(v: &mut Viewer, heading: &str) -> String {
     format!(
         "== {heading}\n{}\n",
-        ordinate_platform_mac::menu_outline("ordinate", Some(v))
+        exodus_platform_mac::menu_outline("exodus", Some(v))
     )
 }
 
@@ -1158,7 +1158,7 @@ fn outline(v: &mut Viewer, heading: &str) -> String {
 /// zooming with an Option-drag rectangle and back with a double click, Select All and Copy on
 /// a worksheet, and text from input methods (a dead key, a Japanese composition) in a field.
 fn mac_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
-    use ordinate_platform_mac::{Action, App};
+    use exodus_platform_mac::{Action, App};
     let mut menus = String::new();
     let mut v = fresh(file, dark)?;
     menus.push_str(&outline(&mut v, "as the project opens"));
@@ -1334,14 +1334,14 @@ fn shift() -> Modifiers {
 /// column's index in its sheet.
 fn plotted_column(v: &Viewer) -> Option<(usize, usize, usize)> {
     for g in 0..v.rows.len() {
-        let Some(ordinate_model::Window::Graph(gr)) = v.window(g) else {
+        let Some(exodus_model::Window::Graph(gr)) = v.window(g) else {
             continue;
         };
         let Some(p) = gr.layers.iter().find_map(|l| l.plots.first()) else {
             continue;
         };
         let b = v.ref_row(&p.y)?;
-        let Some(ordinate_model::Window::Workbook(wb)) = v.window(b) else {
+        let Some(exodus_model::Window::Workbook(wb)) = v.window(b) else {
             continue;
         };
         let s = wb.sheets.iter().position(|s| s.name == p.y.sheet)?;
@@ -1357,9 +1357,7 @@ fn plotted_column(v: &Viewer) -> Option<(usize, usize, usize)> {
 /// The name of column `col` of the workbook at tree row `book`, first sheet.
 fn column_name(v: &Viewer, book: usize, col: usize) -> Option<String> {
     match v.window(book)? {
-        ordinate_model::Window::Workbook(b) => {
-            Some(b.sheets.first()?.columns.get(col)?.name.clone())
-        }
+        exodus_model::Window::Workbook(b) => Some(b.sheets.first()?.columns.get(col)?.name.clone()),
         _ => None,
     }
 }
@@ -1518,7 +1516,7 @@ fn custom_fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(
 
 fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
     use crate::textedit::{KEY_ESC, KEY_RETURN};
-    use ordinate_platform_mac::{Action, App};
+    use exodus_platform_mac::{Action, App};
     let mut v = fresh(file, dark)?;
     let Some((graph, book, col)) = plotted_column(&v) else {
         eprintln!("{file} has no graph plotted from a workbook: no sheet states");
@@ -1654,7 +1652,7 @@ fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), St
                 dy: -1.0e6,
                 precise: true,
                 mods: Modifiers::default(),
-                phase: ordinate_platform_mac::ScrollPhase::None,
+                phase: exodus_platform_mac::ScrollPhase::None,
             });
             v.paint();
         }
@@ -1692,8 +1690,8 @@ fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), St
 }
 
 /// A workbook of `rows` rows and `cols` numeric columns, made in memory.
-fn long_project(rows: usize, cols: usize) -> ordinate_model::Project {
-    use ordinate_model::{
+fn long_project(rows: usize, cols: usize) -> exodus_model::Project {
+    use exodus_model::{
         Column, ColumnData, Designation, Folder, Project, Window, Workbook, Worksheet,
     };
     let mut taken = std::collections::BTreeSet::new();
@@ -1772,7 +1770,7 @@ fn long_sheet(dir: &Path) -> Result<(), String> {
             dy: -4100.0 - (i as f64) * 3.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: ordinate_platform_mac::ScrollPhase::None,
+            phase: exodus_platform_mac::ScrollPhase::None,
         });
         let t = Instant::now();
         let frame = v.paint();
@@ -1822,8 +1820,8 @@ fn long_sheet(dir: &Path) -> Result<(), String> {
 }
 
 /// Draws a frame offscreen and throws the pixels away: the time it takes is the drawing.
-fn render_rgba_frame(frame: &ordinate_platform_mac::Frame) -> Result<(), String> {
-    ordinate_platform_mac::render_rgba(&frame.scene, 2.0)
+fn render_rgba_frame(frame: &exodus_platform_mac::Frame) -> Result<(), String> {
+    exodus_platform_mac::render_rgba(&frame.scene, 2.0)
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
@@ -1839,7 +1837,7 @@ fn moving(file: &str, dark: bool) -> Result<Viewer, String> {
 
 /// The clock at `ms` milliseconds, one display frame there.
 fn moment(v: &mut Viewer, ms: f64) {
-    use ordinate_platform_mac::App;
+    use exodus_platform_mac::App;
     let t = ms / 1000.0;
     v.motion.fixed = Some(t);
     v.advance(t);
@@ -1862,7 +1860,7 @@ fn zoom_rect(v: &mut Viewer) {
     }
 }
 
-/// Moments of the transitions (`ORDINATE_UI_AT_MS`): a split, a zoom gliding with its tick
+/// Moments of the transitions (`EXODUS_UI_AT_MS`): a split, a zoom gliding with its tick
 /// labels, a folder cross-fading, an undo glide and its highlight, a cell edit undone.
 fn motion_states(file: &str, dir: &Path, dark: bool, tone: &str, at: &[f64]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -1956,7 +1954,7 @@ fn glide_costs(file: &str) -> Result<(), String> {
         let first = t0.elapsed().as_secs_f64() * 1000.0;
         let Some(gv) = v.graphs.get(&t) else { continue };
         let points = gv.geom.points.len();
-        let Some(ordinate_model::Window::Graph(g)) = v.window(t) else {
+        let Some(exodus_model::Window::Graph(g)) = v.window(t) else {
             continue;
         };
         let mut g = g.clone();
@@ -1995,7 +1993,7 @@ fn glide_costs(file: &str) -> Result<(), String> {
 /// The first workbook sheet with an X column and a Y column after it: tree row of the book,
 /// and the columns from the X to the last numeric column of the sheet.
 fn plottable_sheet(v: &Viewer) -> Option<(usize, usize)> {
-    use ordinate_model::{ColumnData, Designation, Window};
+    use exodus_model::{ColumnData, Designation, Window};
     (0..v.rows.len()).find_map(|r| {
         let Some(Window::Workbook(b)) = v.window(r) else {
             return None;
@@ -2014,20 +2012,20 @@ fn plottable_sheet(v: &Viewer) -> Option<(usize, usize)> {
 
 fn newgraph_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
     use crate::textedit::KEY_RETURN;
-    use ordinate_model::Designation;
+    use exodus_model::Designation;
     const KEY_P: u16 = 35;
     let mut v = fresh(file, dark)?;
     let Some((book, end)) = plottable_sheet(&v) else {
         eprintln!("{file} has no sheet with X and Y columns: no new-graph states");
         return Ok(());
     };
-    let companion = dir.join(format!("newgraph-{tone}.ordinate-graphs"));
+    let companion = dir.join(format!("newgraph-{tone}.exodus-graphs"));
     let _ = std::fs::remove_file(&companion);
     v.newgraph.path = Some(companion.clone());
     // The book alone in the work area, its columns from the X on selected.
     v.ws.open(book);
     let first = match v.window(book) {
-        Some(ordinate_model::Window::Workbook(b)) => b.sheets[0]
+        Some(exodus_model::Window::Workbook(b)) => b.sheets[0]
             .columns
             .iter()
             .position(|c| c.designation == Designation::X)
@@ -2101,7 +2099,7 @@ fn newgraph_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(),
         }
     }
     save(&mut w, dir, &format!("ng9-reopened-{tone}"))?;
-    if std::env::var_os("ORDINATE_UI_KEEP").is_none() {
+    if std::env::var_os("EXODUS_UI_KEEP").is_none() {
         let _ = std::fs::remove_file(&companion);
     }
     Ok(())

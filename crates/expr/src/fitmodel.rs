@@ -1,12 +1,12 @@
-//! The bridge to `ordinate-fit`: a user formula as a [`Model`] with an
+//! The bridge to `exodus-fit`: a user formula as a [`Model`] with an
 //! analytic Jacobian.
 
 use crate::ast::{Expr, Span};
 use crate::compile::{Program, Scope, compile};
 use crate::error::{Error, closest};
 use crate::parse::parse_formula;
-use ordinate_fit::Model;
-use ordinate_model::is_missing;
+use exodus_fit::Model;
+use exodus_model::is_missing;
 
 /// A fit model from a formula such as `y = y0 + A*exp(-(x-xc)^2/(2*w^2))`,
 /// with the independent variables and parameters named in order.

@@ -2,22 +2,22 @@
 //! bounded sample of corpus files, write, read back, and compare with the model.
 //!
 //! Run under `tools/re/memcap.sh 8000`. Skips when the corpus is absent
-//! (`ORDINATE_REQUIRE_CORPUS=1` makes that a failure).
+//! (`EXODUS_REQUIRE_CORPUS=1` makes that a failure).
 
-use ordinate_model::{Cell, ColumnData, Designation, MISSING, Window, WindowId};
-use ordinate_opj::{NewColumn, NewSheet, ProjectEdit, read_project};
+use exodus_model::{Cell, ColumnData, Designation, MISSING, Window, WindowId};
+use exodus_opj::{NewColumn, NewSheet, ProjectEdit, read_project};
 use std::path::PathBuf;
 
 fn corpus() -> Option<Vec<PathBuf>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
         return None;
     };
@@ -91,7 +91,7 @@ fn same(a: &ColumnData, b: &ColumnData) -> bool {
 }
 
 fn check_book(
-    back: &ordinate_model::Project,
+    back: &exodus_model::Project,
     id: WindowId,
     name: &str,
     label: &str,

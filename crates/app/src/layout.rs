@@ -1,7 +1,7 @@
 //! Where the regions of the window are. Pure geometry: the drawing and the event handling
 //! both ask here, so a click lands on what was drawn.
 
-use ordinate_scene::{Point, Rect};
+use exodus_scene::{Point, Rect};
 
 pub const TITLE_H: f64 = 40.0;
 pub const STATUS_H: f64 = 26.0;

@@ -2,10 +2,10 @@
 // file, name, rows, status (num, text, mixed or the skip reason), header hex, blob hex,
 // record offset. The input of blobs.py, layout.py and truth.py.
 // Build it outside the repo: a scratch cargo package whose dependencies are
-// ordinate-opj and ordinate-model by path, this file as its src/main.rs. Run it under
+// exodus-opj and exodus-model by path, this file as its src/main.rs. Run it under
 // memcap.sh: dump <corpus dir> <out.tsv>. It reads only the corpus folder, never the
 // private file.
-use ordinate_opj::Opju;
+use exodus_opj::Opju;
 use std::io::Write;
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 fn main() {
@@ -26,7 +26,7 @@ fn main() {
         let fname = p.file_name().unwrap().to_string_lossy().to_string();
         for c in o.columns() {
             let blob = &b[c.blob_offset..c.blob_offset + c.blob_len];
-            let st = match &c.data { Ok(d) => match d { ordinate_model::ColumnData::Numeric(_) => "num".to_string(), ordinate_model::ColumnData::Text(_) => "text".to_string(), _ => "mixed".to_string() }, Err(s) => s.reason().to_string() };
+            let st = match &c.data { Ok(d) => match d { exodus_model::ColumnData::Numeric(_) => "num".to_string(), exodus_model::ColumnData::Text(_) => "text".to_string(), _ => "mixed".to_string() }, Err(s) => s.reason().to_string() };
             writeln!(f, "{}\t{}\t{}\t{}\t{}\t{}\t{}", fname, c.name, c.rows, st, hex(&c.header), hex(blob), c.offset).unwrap();
         }
     }

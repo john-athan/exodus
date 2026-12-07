@@ -2,7 +2,7 @@
 //! nonlinear, 11 linear and 9 univariate datasets, as log relative error.
 //! Run with `-- --nocapture` to see the tables.
 
-use ordinate_fit::{
+use exodus_fit::{
     Data, FitSettings, LinearOptions, Param, Precision, Termination, Weighting, fit, linear_fit,
     summarize, summarize_wide,
 };
@@ -483,7 +483,7 @@ fn univariate_suite() {
             }
         }
         assert!(cert.iter().all(|v| v.is_finite()), "{name}: {cert:?}");
-        let lres = |s: ordinate_fit::Summary| {
+        let lres = |s: exodus_fit::Summary| {
             [
                 lre(s.mean, cert[0]),
                 lre(s.std_dev.unwrap(), cert[1]),

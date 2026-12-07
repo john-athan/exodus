@@ -27,7 +27,7 @@ bytes 4..8, and hold only 0 and 1. The header's row count can exceed the cells t
 
 ## What the reader does
 
-`ordinate_opj::mask::read` returns the masked rows, or why the block is not certain: shorter
+`exodus_opj::mask::read` returns the masked rows, or why the block is not certain: shorter
 than 44 bytes, a length field that is not the block's length, fewer rows than the column has,
 a byte other than 0 or 1. Then the column's mask is `Mask::unreadable()`, a warning names the
 column ("the mask block is not understood (...); masked points, if any, are drawn and fitted

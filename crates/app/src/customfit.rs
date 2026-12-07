@@ -1,12 +1,12 @@
 //! A fit model the user typed: `y = y0 + A*exp(-x/t)`. Pure: no drawing, no window.
 //!
-//! The expression engine compiles it with an analytic Jacobian ([`ordinate_expr::FitModel`]).
+//! The expression engine compiles it with an analytic Jacobian ([`exodus_expr::FitModel`]).
 //! This file decides what the formula means for the card: the independent variable is `x`, every
 //! other name is a parameter, listed in the order it first appears in the text, and an error is
 //! a sentence plus the characters to underline ([`Diag`]).
 
 use crate::formula::Diag;
-use ordinate_expr::{FitModel, parse_formula};
+use exodus_expr::{FitModel, parse_formula};
 use std::hash::{Hash, Hasher};
 
 /// The independent variable.
@@ -71,11 +71,11 @@ impl CustomModel {
     }
 
     pub fn eval(&self, x: f64, p: &[f64]) -> f64 {
-        ordinate_fit::Model::eval(&self.model, &[x], p)
+        exodus_fit::Model::eval(&self.model, &[x], p)
     }
 
     pub fn jacobian(&self, x: f64, p: &[f64], out: &mut [f64]) {
-        ordinate_fit::Model::jacobian(&self.model, &[x], p, out);
+        exodus_fit::Model::jacobian(&self.model, &[x], p, out);
     }
 }
 

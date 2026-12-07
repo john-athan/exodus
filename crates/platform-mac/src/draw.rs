@@ -4,7 +4,7 @@ use crate::Error;
 use crate::app::{Fonts, Frame, Layer, Size};
 use crate::ffi::{Bitmap, CgImage, Context};
 use crate::text::draw_text;
-use ordinate_scene::{Color, Item, PathCommand, Point, Rect, Scene, Stroke};
+use exodus_scene::{Color, Item, PathCommand, Point, Rect, Scene, Stroke};
 use std::collections::HashMap;
 use std::ops::Range;
 

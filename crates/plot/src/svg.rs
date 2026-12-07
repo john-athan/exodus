@@ -1,6 +1,6 @@
 //! SVG writer. Same scene, same bytes: fixed number format, fixed attribute order, no locale.
 
-use ordinate_scene::{
+use exodus_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, SHIFT_SCALE, Scene, Shift,
     TextRun, VAlign,
 };
@@ -88,7 +88,7 @@ fn write_path(out: &mut String, commands: &[PathCommand]) {
 
 fn write_text(
     out: &mut String,
-    at: ordinate_scene::Point,
+    at: exodus_scene::Point,
     runs: &[TextRun],
     h: HAlign,
     v: VAlign,
@@ -391,7 +391,7 @@ mod tests {
             height: 10.0,
             background: None,
             items: vec![Item::Image {
-                rect: ordinate_scene::Rect {
+                rect: exodus_scene::Rect {
                     x: 1.0,
                     y: 2.0,
                     width: 3.0,

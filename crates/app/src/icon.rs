@@ -1,10 +1,10 @@
 //! The application icon, drawn with the scene like everything else: a sheet of paper with an
-//! ordinate axis, a fitted peak and the measured points it runs through. `ordinate --icon
+//! Exodus axis, a fitted peak and the measured points it runs through. `exodus --icon
 //! <dir.iconset>` writes it at every size `iconutil` wants; `tools/bundle.sh` makes the .icns.
 
 use crate::paint::{circle_path, round_path};
-use ordinate_platform_mac::render_png;
-use ordinate_scene::{Color, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Stroke};
+use exodus_platform_mac::render_png;
+use exodus_scene::{Color, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Stroke};
 use std::path::Path;
 
 /// The icon's own units: a 1024 square, with the body on Apple's 824 grid.
@@ -115,7 +115,7 @@ pub fn scene() -> Scene {
         fill: None,
     });
 
-    // The ordinate with its ticks, and the abscissa, in ink.
+    // The Exodus with its ticks, and the abscissa, in ink.
     for y in [380.0, 512.0, 644.0] {
         items.push(Item::Path {
             commands: polyline(&[pt(x0 - 40.0, y), pt(x0, y)]),
@@ -160,7 +160,7 @@ const SIZES: [u32; 5] = [16, 32, 128, 256, 512];
 pub fn run(dir: &str) -> i32 {
     let dir = Path::new(dir);
     if let Err(e) = std::fs::create_dir_all(dir) {
-        eprintln!("ordinate: cannot make {}: {e}", dir.display());
+        eprintln!("exodus: cannot make {}: {e}", dir.display());
         return 1;
     }
     let s = scene();
@@ -171,12 +171,12 @@ pub fn run(dir: &str) -> i32 {
             let png = match render_png(&s, px / SIDE) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("ordinate: {name}: {e}");
+                    eprintln!("exodus: {name}: {e}");
                     return 1;
                 }
             };
             if let Err(e) = std::fs::write(dir.join(&name), png) {
-                eprintln!("ordinate: {name}: {e}");
+                eprintln!("exodus: {name}: {e}");
                 return 1;
             }
         }

@@ -1,6 +1,6 @@
 //! Formulas on the worksheet: "Set Column Values". Pure: no drawing, no window.
 //!
-//! The expression engine (`ordinate_expr`) compiles the text and evaluates it row by row; this
+//! The expression engine (`exodus_expr`) compiles the text and evaluates it row by row; this
 //! file joins it to the sheet: the sheet as the engine's [`Columns`], the row range, the values
 //! as [`Value`]s for [`sheetedit::set_cells`] (so a formula writes with the same rules as a
 //! paste, as one undoable command), and the engine's errors as a message plus the characters
@@ -13,14 +13,14 @@
 //! read at all.
 
 use crate::sheetedit::{self, Op, Value};
-use ordinate_expr::{ColumnFormula, ColumnRef, Columns, Error};
-use ordinate_model::{Cell, ColumnData, MISSING, Worksheet, is_missing};
+use exodus_expr::{ColumnFormula, ColumnRef, Columns, Error};
+use exodus_model::{Cell, ColumnData, MISSING, Worksheet, is_missing};
 use std::ops::Range;
 
 /// Most rows a formula writes at once: the one limit of the reader and writer
-/// ([`ordinate_opj::blob::MAX_ROWS`]), so a typo of an extra zero is caught here with the same
+/// ([`exodus_opj::blob::MAX_ROWS`]), so a typo of an extra zero is caught here with the same
 /// number the editor names.
-pub const MAX_ROWS: usize = ordinate_opj::blob::MAX_ROWS as usize;
+pub const MAX_ROWS: usize = exodus_opj::blob::MAX_ROWS as usize;
 
 /// What is wrong with a formula's text and which part of it to underline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -243,7 +243,7 @@ pub fn ops(ws: &Worksheet, col: usize, p: &Plan) -> Result<Vec<Op>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{Column, Designation};
+    use exodus_model::{Column, Designation};
 
     fn col(name: &str, long: &str, data: ColumnData) -> Column {
         Column {

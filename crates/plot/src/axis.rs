@@ -1,7 +1,7 @@
 //! Axis geometry: data values to a position along the axis, with scales and breaks.
 
 use crate::error::PlotError;
-use ordinate_model::{Axis, Scale};
+use exodus_model::{Axis, Scale};
 
 /// Width in points of the gap an axis break leaves.
 pub const BREAK_GAP: f64 = 6.0;
@@ -173,7 +173,7 @@ impl AxisMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::AxisBreak;
+    use exodus_model::AxisBreak;
 
     fn axis(from: f64, to: f64) -> Axis {
         Axis {

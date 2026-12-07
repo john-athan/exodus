@@ -1,6 +1,6 @@
 //! Evaluation against hand-computed values, missing values, column formulas.
 
-use ordinate_expr::{ColumnFormula, ColumnRef, Columns, MISSING, Scope, compile, parse};
+use exodus_expr::{ColumnFormula, ColumnRef, Columns, MISSING, Scope, compile, parse};
 use std::f64::consts::PI;
 
 const VARS: [&str; 3] = ["x", "y", "z"];
@@ -41,7 +41,7 @@ fn is_missing(v: f64) -> bool {
 #[test]
 fn missing_constant_is_bit_equal_to_the_model() {
     assert_eq!(MISSING.to_bits(), (-1.23456789e-300f64).to_bits());
-    assert_eq!(MISSING.to_bits(), ordinate_model::MISSING.to_bits());
+    assert_eq!(MISSING.to_bits(), exodus_model::MISSING.to_bits());
 }
 
 #[test]

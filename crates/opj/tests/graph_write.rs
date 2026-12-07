@@ -10,27 +10,27 @@
 //! curve headers and text records is byte for byte the original. Counts: written and read back,
 //! refused with a reason, wrong (must be 0).
 //!
-//! Corpus tests skip when the corpus is absent; `ORDINATE_REQUIRE_CORPUS=1` makes them fail.
+//! Corpus tests skip when the corpus is absent; `EXODUS_REQUIRE_CORPUS=1` makes them fail.
 //! Run them under `tools/re/memcap.sh 4096`.
 
-use ordinate_model::{Folder, Graph, Project, Rgba, Scale, Symbol, Window, WindowId};
-use ordinate_opj::records::{AnnotationRec, Block2, RecordFile, WindowRec};
-use ordinate_opj::{GraphAxis, ProjectEdit, read_project, read_records};
+use exodus_model::{Folder, Graph, Project, Rgba, Scale, Symbol, Window, WindowId};
+use exodus_opj::records::{AnnotationRec, Block2, RecordFile, WindowRec};
+use exodus_opj::{GraphAxis, ProjectEdit, read_project, read_records};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 fn corpus_files() -> Option<Vec<PathBuf>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let mut v = Vec::new();
@@ -106,7 +106,7 @@ enum Want {
     Plots(usize, usize),
 }
 
-fn axis(g: &Graph, l: usize, a: GraphAxis) -> &ordinate_model::Axis {
+fn axis(g: &Graph, l: usize, a: GraphAxis) -> &exodus_model::Axis {
     match a {
         GraphAxis::X => &g.layers[l].x,
         GraphAxis::Y => &g.layers[l].y,
@@ -140,7 +140,7 @@ fn holds(g: &Graph, w: &Want) -> bool {
     }
 }
 
-type Battery = fn(&mut ProjectEdit, &Graph, &mut Vec<(Want, ordinate_opj::Result<()>)>);
+type Battery = fn(&mut ProjectEdit, &Graph, &mut Vec<(Want, exodus_opj::Result<()>)>);
 
 const AXES: [GraphAxis; 2] = [GraphAxis::X, GraphAxis::Y];
 
@@ -307,7 +307,7 @@ fn battery() -> Vec<(&'static str, Battery)> {
         ("text, longer", |e, g, out| {
             for (l, layer) in g.layers.iter().enumerate() {
                 for (i, t) in layer.texts.iter().enumerate() {
-                    let s = format!("{} (edited in ordinate, 25 \u{b0}C)", t.text);
+                    let s = format!("{} (edited in Exodus, 25 \u{b0}C)", t.text);
                     out.push((Want::Text(l, i, s.clone()), e.set_text(g.id, l, i, &s)));
                 }
             }
@@ -535,8 +535,8 @@ fn corpus_graph_edits_read_back_as_edited() {
 /// gives the bytes Origin wrote. An edited record is written with the same encoder.
 #[test]
 fn graph_records_re_encode_to_origins_bytes() {
-    use ordinate_opj::encode;
-    use ordinate_opj::opju_tree::Frame;
+    use exodus_opj::encode;
+    use exodus_opj::opju_tree::Frame;
     let Some(files) = corpus_files() else { return };
     let step = if cfg!(debug_assertions) { 8 } else { 1 };
     let (mut same, mut other) = (BTreeMap::<&str, usize>::new(), Vec::new());
@@ -548,7 +548,7 @@ fn graph_records_re_encode_to_origins_bytes() {
             continue;
         }
         let b = std::fs::read(p).unwrap();
-        let Ok(o) = ordinate_opj::Opju::parse(&b) else {
+        let Ok(o) = exodus_opj::Opju::parse(&b) else {
             continue;
         };
         for w in &o.tree().windows {

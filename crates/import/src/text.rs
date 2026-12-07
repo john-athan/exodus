@@ -11,7 +11,7 @@ use crate::value::{
 use crate::{
     ColType, Decimal, Delimiter, HeaderRole, Limit, Resolved, Settings, Table, TableColumn,
 };
-use ordinate_model::{Cell, ColumnData, MISSING};
+use exodus_model::{Cell, ColumnData, MISSING};
 use std::io::Read;
 
 /// A source that can be opened again: the two passes each read the file from its start.
@@ -462,7 +462,7 @@ pub fn read(open: Opener<'_>, s: &Settings, limit: Limit) -> Result<Table, Strin
         }
         let prospective = rows + 1;
         if prospective.saturating_mul(census.len().max(1)) > limit.cells
-            || prospective as u64 > ordinate_opj::blob::MAX_ROWS
+            || prospective as u64 > exodus_opj::blob::MAX_ROWS
             || text_bytes > crate::MAX_TEXT_BYTES
         {
             return false;
@@ -502,7 +502,7 @@ pub fn read(open: Opener<'_>, s: &Settings, limit: Limit) -> Result<Table, Strin
                 format!("only the first {rows} rows were read")
             } else {
                 format!("stopped after {rows} rows: a sheet holds at most {} rows, or {} cells, or {} MiB of text",
-                    ordinate_opj::blob::MAX_ROWS, limit.cells, crate::MAX_TEXT_BYTES >> 20)
+                    exodus_opj::blob::MAX_ROWS, limit.cells, crate::MAX_TEXT_BYTES >> 20)
             },
         );
     }

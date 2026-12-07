@@ -18,9 +18,9 @@ use crate::paint::{Painter, sans};
 use crate::sheetedit;
 use crate::textedit::{Outcome, TextEdit};
 use crate::view::Viewer;
-use ordinate_model::Worksheet;
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{Color, HAlign, Point, Rect};
+use exodus_model::Worksheet;
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{Color, HAlign, Point, Rect};
 
 /// Shown in an empty formula field.
 pub const PLACEHOLDER: &str = "col(A)*2 + 1";
@@ -388,7 +388,7 @@ impl Viewer {
             if let Some(f) = self.set_values.as_mut() {
                 f.focus = slot;
                 f.fields[slot as usize].place(pos.x - (b.x + 9.0) + shift, &|s: &str| {
-                    ordinate_scene::TextMetrics::width(
+                    exodus_scene::TextMetrics::width(
                         &ui,
                         &crate::paint::sans(s, 13.0, false, Color::BLACK),
                     )
@@ -514,7 +514,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{Column, ColumnData, Designation};
+    use exodus_model::{Column, ColumnData, Designation};
 
     fn sheet() -> Worksheet {
         let col = |name: &str, d: ColumnData| Column {

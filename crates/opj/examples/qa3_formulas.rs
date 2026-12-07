@@ -1,7 +1,7 @@
 //! QA probe: the cells a file stores as cell formulas or links, with the text stored and the
 //! value the reader computes, so a script can edit a source cell and look at its dependents.
-use ordinate_model::{Cell, ColumnData, Folder, Window};
-use ordinate_opj::{read_project, read_project_stored};
+use exodus_model::{Cell, ColumnData, Folder, Window};
+use exodus_opj::{read_project, read_project_stored};
 
 fn text(d: &ColumnData, r: usize) -> String {
     match d {

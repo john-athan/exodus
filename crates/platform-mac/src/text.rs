@@ -3,7 +3,7 @@
 use crate::Error;
 use crate::app::Fonts;
 use crate::ffi::{Context, Font, Line, UiFace};
-use ordinate_scene::{
+use exodus_scene::{
     ApproxMetrics, Color, FontFamily, HAlign, Point, Rect, SHIFT_SCALE, Shift, TextMetrics,
     TextRun, VAlign,
 };

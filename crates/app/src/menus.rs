@@ -8,9 +8,9 @@ use crate::selection::Selection;
 use crate::table;
 use crate::textedit::TextEdit;
 use crate::view::Viewer;
-use ordinate_model::Window;
-use ordinate_platform_mac::{Action, MenuState, Performed};
-use ordinate_scene::{Color, Rect, TextMetrics};
+use exodus_model::Window;
+use exodus_platform_mac::{Action, MenuState, Performed};
+use exodus_scene::{Color, Rect, TextMetrics};
 
 fn on(enabled: bool) -> MenuState {
     MenuState {
@@ -346,7 +346,7 @@ impl Viewer {
                 let views = self.pane_views();
                 if let Some(v) = views.iter().find(|v| v.focused) {
                     let b = v.parts.body;
-                    let mid = ordinate_scene::Point {
+                    let mid = exodus_scene::Point {
                         x: b.x + b.width / 2.0,
                         y: b.y + b.height / 2.0,
                     };

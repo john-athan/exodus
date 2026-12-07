@@ -1,15 +1,15 @@
 //! Writes an edited copy of each `.opj` or `.opju` given, for checks outside this crate (proof
 //! d of `docs/saving.md`: liborigin reads the written `.opj` files).
 //!
-//!   cargo run --release -p ordinate-opj --example write_edits -- OUT_DIR FILE...
+//!   cargo run --release -p exodus-opj --example write_edits -- OUT_DIR FILE...
 //!
 //! Each file gets one edit set on the first column the writer can edit: cell 1 becomes 42.5,
 //! two rows are appended (1.5 and the missing value), long name and units become "Zeit" and
 //! "s", and a column `ZZ` of three values is added after the sheet's last column. A file the
 //! writer refuses is reported and skipped. Copies keep the file name; the inputs are only read.
 
-use ordinate_model::{Cell, ColumnData, ColumnRef, Designation, Folder, MISSING, Window};
-use ordinate_opj::ProjectEdit;
+use exodus_model::{Cell, ColumnData, ColumnRef, Designation, Folder, MISSING, Window};
+use exodus_opj::ProjectEdit;
 use std::path::PathBuf;
 
 fn columns(f: &Folder, out: &mut Vec<(ColumnRef, ColumnData)>) {

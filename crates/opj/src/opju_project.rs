@@ -26,7 +26,7 @@ use crate::records::{
     AnnotationRec, Block2, CurveRec, DatasetRec, FolderRec, LayerRec, LeafRec, NoteRec, Parameter,
     Record, RecordFile, TreeRec, WindowRec,
 };
-use ordinate_model::{ColumnData, ColumnRef, Folder, Window};
+use exodus_model::{ColumnData, ColumnRef, Folder, Window};
 use std::collections::HashMap;
 
 /// Where the `.opj` decoder reads a window's label.

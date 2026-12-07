@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
-use ordinate_model::*;
-use ordinate_plot::ProjectData;
+use exodus_model::*;
+use exodus_plot::ProjectData;
 
 pub fn col(name: &str, designation: Designation, data: Vec<f64>) -> Column {
     Column {

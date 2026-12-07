@@ -126,7 +126,7 @@ The project opens in the folder that holds its first graph.
   synthetic placements (cascades of 1376 x 562 windows 32 apart, scattered windows).
 - `crates/app/src/folderview.rs`: the shown folder, the shelf of the others, switching.
   `Viewer::placement_of` is the seam for Origin's window placement: it looks the window up by
-  name in what `ordinate_opj::read_placements` gave when the project was read
+  name in what `exodus_opj::read_placements` gave when the project was read
   (`folders::from_origin`). Origin stores no stacking order, so the window modified last counts
   as the front; a hidden flag beats any state; a maximized window's stored rectangle is the
   one it returns to, and the area it fills is the whole work area.

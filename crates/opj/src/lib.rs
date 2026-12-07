@@ -6,7 +6,7 @@
 //!   bytes, and writes it back. An unchanged tree reproduces the input byte for byte; whatever
 //!   the codec does not understand (attachments at the end of the file, every header field it
 //!   does not read) is kept as it was.
-//! * [`Opj`] wraps a `RecordFile` and decodes it into an [`ordinate_model::Project`], and lets
+//! * [`Opj`] wraps a `RecordFile` and decodes it into an [`exodus_model::Project`], and lets
 //!   a column's values be replaced so that only that column's dataset records change.
 //!
 //! The record framing is a seam ([`Framing`]): `.opj` frames records raw, `.opju` uses the
@@ -59,7 +59,7 @@ pub fn inflate_raw(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, 
 }
 
 use decode::{Decoder, DsKind};
-use ordinate_model::{ColumnData, ColumnRef, MISSING};
+use exodus_model::{ColumnData, ColumnRef, MISSING};
 
 /// A parsed `.opj` file.
 #[derive(Debug)]
@@ -220,7 +220,7 @@ pub fn read_records(bytes: &[u8]) -> Result<RecordFile> {
 pub struct ProjectFile {
     pub decoded: Decoded,
     pub placements: Vec<WindowPlacement>,
-    /// Every graph window with how far ordinate draws it faithfully and Origin's own thumbnail
+    /// Every graph window with how far Exodus draws it faithfully and Origin's own thumbnail
     /// of it ([`fidelity`]).
     pub previews: Vec<fidelity::GraphPreview>,
 }

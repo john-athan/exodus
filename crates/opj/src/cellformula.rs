@@ -20,7 +20,7 @@
 //! many cells were left.
 
 use crate::decode::Warning;
-use ordinate_model::{
+use exodus_model::{
     Categories, Cell, ColumnData, ColumnRef, Folder, Graph, MISSING, PlotKind, Project, Window,
     WindowId, Workbook,
 };
@@ -1200,7 +1200,7 @@ pub fn recompute(project: &Project, cells: &[FormulaCell]) -> Vec<Option<Cell>> 
         .collect()
 }
 
-fn column_ref<'a>(p: &'a Project, c: &FormulaCell) -> Option<&'a ordinate_model::Column> {
+fn column_ref<'a>(p: &'a Project, c: &FormulaCell) -> Option<&'a exodus_model::Column> {
     let Some(Window::Workbook(wb)) = p.root.window(c.book) else {
         return None;
     };
@@ -1227,7 +1227,7 @@ fn column_mut<'a>(p: &'a mut Project, c: &FormulaCell) -> Option<&'a mut ColumnD
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{Column, Worksheet};
+    use exodus_model::{Column, Worksheet};
 
     fn col(name: &str, data: ColumnData) -> Column {
         Column {

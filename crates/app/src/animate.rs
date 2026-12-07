@@ -11,7 +11,7 @@ use crate::edit::{AxisId, End};
 use crate::figure::Hit;
 use crate::motion::{Curve, FAST, NORMAL, Opacity, SLOW, Timeline};
 use crate::split::PaneId;
-use ordinate_scene::Rect;
+use exodus_scene::Rect;
 use std::collections::HashMap;
 
 pub use crate::motion::{AxisRange, Warp};
@@ -70,7 +70,7 @@ pub enum PaneMove {
 /// The center items of the folder shown before a switch, drawn fading out over the new one.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    pub items: Vec<ordinate_scene::Item>,
+    pub items: Vec<exodus_scene::Item>,
     /// Ranges of `items` in the document's fonts.
     pub doc: Vec<std::ops::Range<usize>>,
     pub clip: Rect,
@@ -467,8 +467,8 @@ pub fn collapse(inner: Rect, outer: Rect) -> Option<Rect> {
 }
 
 /// The space an axis of `scale` moves in, or `None` for a scale whose ranges do not glide.
-pub fn warp_of(scale: ordinate_model::Scale) -> Option<Warp> {
-    use ordinate_model::Scale;
+pub fn warp_of(scale: exodus_model::Scale) -> Option<Warp> {
+    use exodus_model::Scale;
     match scale {
         Scale::Linear => Some(Warp::Linear),
         Scale::Log10 | Scale::Ln | Scale::Log2 => Some(Warp::Log),

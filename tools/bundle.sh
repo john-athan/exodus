@@ -1,11 +1,11 @@
 #!/bin/bash
-# Build ordinate.app and install it.
+# Build Exodus.app and install it.
 #
-#   tools/bundle.sh                build release, assemble target/bundle/ordinate.app, install
+#   tools/bundle.sh                build release, assemble target/bundle/Exodus.app, install
 #   tools/bundle.sh --no-install   only build and assemble
 #
-# The icon is drawn by ordinate itself (`ordinate --icon`) and packed by iconutil. The app
-# declares .opj and .opju as documents it views. Role Viewer although ordinate saves sheet
+# The icon is drawn by Exodus itself (`exodus --icon`) and packed by iconutil. The app
+# declares .opj and .opju as documents it views. Role Viewer although Exodus saves sheet
 # edits (docs/saving.md): the close, quit and save panel paths with unsaved changes have not
 # been checked in a live window yet; Editor once they have.
 # Installing goes through the fleet's tools/install-app.sh from oss-kit (signs with this
@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 INSTALL=yes
 [ "${1:-}" = "--no-install" ] && INSTALL=no
-DEST_DIR=${ORDINATE_APP_DIR:-$HOME/Applications}
+DEST_DIR=${EXODUS_APP_DIR:-$HOME/Applications}
 OSS_KIT=${OSS_KIT:-$HOME/sideprojects/oss-kit}
 FLEET_INSTALL="$OSS_KIT/templates/shared/swift/tools/install-app.sh"
 
@@ -25,33 +25,33 @@ VERSION=$(sed -nE 's/^version = "([^"]+)"/\1/p' crates/app/Cargo.toml | head -1)
 [ -n "$VERSION" ] || { echo "no version in crates/app/Cargo.toml" >&2; exit 1; }
 
 echo "▸ building release"
-tools/re/memcap.sh 8000 cargo build --release -p ordinate-app --quiet
+tools/re/memcap.sh 8000 cargo build --release -p exodus-app --quiet
 
-BIN="${CARGO_TARGET_DIR:-target}/release/ordinate"
+BIN="${CARGO_TARGET_DIR:-target}/release/exodus"
 OUT=target/bundle
-APP="$OUT/ordinate.app"
-rm -rf "$APP" "$OUT/ordinate.iconset"
+APP="$OUT/Exodus.app"
+rm -rf "$APP" "$OUT/exodus.iconset"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/ordinate"
+cp "$BIN" "$APP/Contents/MacOS/exodus"
 
 echo "▸ drawing the icon"
-"$BIN" --icon "$OUT/ordinate.iconset"
-iconutil -c icns "$OUT/ordinate.iconset" -o "$APP/Contents/Resources/ordinate.icns"
-rm -rf "$OUT/ordinate.iconset"
+"$BIN" --icon "$OUT/exodus.iconset"
+iconutil -c icns "$OUT/exodus.iconset" -o "$APP/Contents/Resources/exodus.icns"
+rm -rf "$OUT/exodus.iconset"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>ordinate</string>
-  <key>CFBundleDisplayName</key><string>ordinate</string>
-  <key>CFBundleExecutable</key><string>ordinate</string>
-  <key>CFBundleIdentifier</key><string>dev.kaleve.ordinate</string>
+  <key>CFBundleName</key><string>Exodus</string>
+  <key>CFBundleDisplayName</key><string>Exodus</string>
+  <key>CFBundleExecutable</key><string>exodus</string>
+  <key>CFBundleIdentifier</key><string>dev.kaleve.exodus</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>CFBundleIconFile</key><string>ordinate</string>
+  <key>CFBundleIconFile</key><string>exodus</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
@@ -104,8 +104,8 @@ else
   echo "▸ $FLEET_INSTALL not found: signing here and moving into $DEST_DIR"
   if [ -x tools/sign-app.sh ]; then tools/sign-app.sh "$APP"; else codesign --force --sign - "$APP"; fi
   mkdir -p "$DEST_DIR"
-  rm -rf "$DEST_DIR/ordinate.app"
-  mv "$APP" "$DEST_DIR/ordinate.app"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST_DIR/ordinate.app"
-  echo "▸ installed $DEST_DIR/ordinate.app"
+  rm -rf "$DEST_DIR/Exodus.app"
+  mv "$APP" "$DEST_DIR/Exodus.app"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST_DIR/Exodus.app"
+  echo "▸ installed $DEST_DIR/Exodus.app"
 fi

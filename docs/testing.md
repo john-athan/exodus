@@ -1,6 +1,6 @@
 # Testing the app by script
 
-`ordinate --script <file.opj|synth:ROWSxCOLS> <script.txt> <outdir>` opens the file (or a
+`exodus --script <file.opj|synth:ROWSxCOLS> <script.txt> <outdir>` opens the file (or a
 generated sheet) in an offscreen window and replays a script through the same event handler the
 real window uses: clicks, drags, keys, typed text, menu items, pastes. `shot NAME` renders
 `<outdir>/NAME.png`; every line is timed into `<outdir>/log.txt`, a handler or frame over 16 ms
@@ -17,7 +17,7 @@ Every command that writes refuses a path under `~/Downloads`; the corpus is only
 
 `crates/app/tests/scripts/*.txt` replay in `cargo test` (`script::tests`). The first line names
 the project: `# file: synth:RxC`, or `# file: corpus:NAME` from the corpus (skipped when absent,
-a failure with `ORDINATE_REQUIRE_CORPUS`). `expect TEXT` fails unless TEXT was logged since the
+a failure with `EXODUS_REQUIRE_CORPUS`). `expect TEXT` fails unless TEXT was logged since the
 last `expect` or is in the window's state; `expectnot TEXT` fails if it is in the state. Each
 script reproduces one QA finding and proves its fix:
 
@@ -69,4 +69,4 @@ script reproduces one QA finding and proves its fix:
 | `m1-masked-points` | masked points: the graph inspector counts them (`graphinfo`), a fit leaves them out and its report says "N points masked, excluded" (`noteinfo` logs `note line:` each), cells of masked rows are red (`shown`) |
 | `z1-plot-edit-opju`, `z1-plot-edit-opj` | plot type (scatter, line + symbol, step), hollow symbols, no line, a hidden plot shown (Undo and Redo), a plot hidden, a column header dragged onto a graph pane (`dragcol`, `hidden`, `hiddenrow:L,K`, `style:type:K`); one undo step each, Save and reopen read them back |
 | `y2-add-text-menu` | Graph > Add Text is on with a graph pane and off with a worksheet; menu then click puts a text there and opens it like T; a text typed near the right or bottom edge or on a zoomed page is drawn inside its pane while its stored position stays (`objfield` logs the field against the pane); Undo removes it |
-| `o1-origin-preview` | a graph ordinate cannot draw shows Origin's thumbnail with a badge and the inspector says "Not decoded: <reason>"; Export Graph and Copy Graph are off for it and `export png` writes the stored picture; a drawn graph has a toggle between the two (`origin`, `originbadge`, `origintoggle:`) |
+| `o1-origin-preview` | a graph Exodus cannot draw shows Origin's thumbnail with a badge and the inspector says "Not decoded: <reason>"; Export Graph and Copy Graph are off for it and `export png` writes the stored picture; a drawn graph has a toggle between the two (`origin`, `originbadge`, `origintoggle:`) |

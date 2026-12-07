@@ -1,4 +1,4 @@
-use ordinate_model::{
+use exodus_model::{
     Cell, ColumnData, ColumnRef, Folder, MISSING, Mask, MatrixBook, MatrixSheet, Project, Window,
     Workbook,
 };
@@ -71,7 +71,7 @@ impl<'a> ProjectData<'a> {
         ProjectData { books, matrices }
     }
 
-    fn find(&self, r: &ColumnRef) -> Option<&'a ordinate_model::Column> {
+    fn find(&self, r: &ColumnRef) -> Option<&'a exodus_model::Column> {
         // By the book id; a reference without one looks in every book of its name.
         self.books
             .iter()
@@ -114,7 +114,7 @@ impl DataSource for ProjectData<'_> {
 
     fn texts(&self, column: &ColumnRef) -> Option<Vec<String>> {
         let num = |v: f64| {
-            if ordinate_model::is_missing(v) || !v.is_finite() {
+            if exodus_model::is_missing(v) || !v.is_finite() {
                 String::new()
             } else {
                 format!("{v}")

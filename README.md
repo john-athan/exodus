@@ -1,4 +1,4 @@
-# ordinate
+# Exodus
 
 A fast native app for scientific plotting and curve fitting that reads and writes Origin
 projects (`.opj`, `.opju`). No dependencies: Rust's standard library and the system's own

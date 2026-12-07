@@ -13,12 +13,12 @@
 //!   only changed differs in the bytes the edit sets.
 //!
 //! Counts: written and read back, refused with a reason (grouped), wrong (must be 0). Corpus
-//! tests skip when the corpus is absent; `ORDINATE_REQUIRE_CORPUS=1` makes them fail. Run them
+//! tests skip when the corpus is absent; `EXODUS_REQUIRE_CORPUS=1` makes them fail. Run them
 //! under `tools/re/memcap.sh 8000`.
 
-use ordinate_model::{ColumnRef, Folder, Graph, Plot, Project, Rgba, TextLabel, Window, WindowId};
-use ordinate_opj::records::{AnnotationRec, Block2, RecordFile};
-use ordinate_opj::{ProjectEdit, read_project, read_records};
+use exodus_model::{ColumnRef, Folder, Graph, Plot, Project, Rgba, TextLabel, Window, WindowId};
+use exodus_opj::records::{AnnotationRec, Block2, RecordFile};
+use exodus_opj::{ProjectEdit, read_project, read_records};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -30,17 +30,17 @@ const GRAPHS: usize = 3;
 const MAX_BYTES: u64 = 12_000_000;
 
 fn corpus_files() -> Option<Vec<PathBuf>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let mut v = Vec::new();
@@ -221,7 +221,7 @@ fn check_records(
 }
 
 /// What an edit made: the layer it touched, the rule it falls under, and the writer's answer.
-type Made = (usize, Rule, ordinate_opj::Result<()>);
+type Made = (usize, Rule, exodus_opj::Result<()>);
 
 /// One edit and what it must read back as: a checker over the graph before and after.
 struct Case {
@@ -234,8 +234,8 @@ struct Case {
 
 fn first_layer_with(
     g: &Graph,
-    f: impl Fn(&ordinate_model::Layer) -> bool,
-) -> Option<(usize, &ordinate_model::Layer)> {
+    f: impl Fn(&exodus_model::Layer) -> bool,
+) -> Option<(usize, &exodus_model::Layer)> {
     g.layers.iter().enumerate().find(|(_, l)| f(l))
 }
 
@@ -640,7 +640,7 @@ fn report(tally: &BTreeMap<&'static str, Tally>) {
 
 #[test]
 fn texts_and_legends_are_written_and_read_back() {
-    let only = std::env::var("ORDINATE_CASE").ok();
+    let only = std::env::var("EXODUS_CASE").ok();
     let Some(tally) = run_cases(only.as_deref()) else {
         return;
     };

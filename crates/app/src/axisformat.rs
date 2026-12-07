@@ -2,7 +2,7 @@
 //! written, their sizes, the tick marks, the opposite axis, grid lines, reversing, rescaling
 //! and axis breaks. Every click is one command (`Viewer::run_axis`), so it applies live, undoes
 //! in one step and reaches the file through the writer (`save.rs`). What the writer cannot
-//! store is disabled, with its reason as the tooltip (`ordinate_opj::AxisSupport`).
+//! store is disabled, with its reason as the tooltip (`exodus_opj::AxisSupport`).
 
 use crate::edit::AxisId;
 use crate::figure::AxisKind;
@@ -10,10 +10,10 @@ use crate::layout::{INSPECTOR_PAD, Slot};
 use crate::paint::{Painter, inset, with_alpha};
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::Viewer;
-use ordinate_model::{Axis, AxisBreak, GridLine, Notation, Rgba, TickDir, Window};
-use ordinate_opj::{AxisSupport, GraphAxis};
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{Color, HAlign, Point, Rect};
+use exodus_model::{Axis, AxisBreak, GridLine, Notation, Rgba, TickDir, Window};
+use exodus_opj::{AxisSupport, GraphAxis};
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{Color, HAlign, Point, Rect};
 
 const ROW_H: f64 = 28.0;
 const BOX_H: f64 = 22.0;
@@ -225,7 +225,7 @@ const DIRS: [TickDir; 4] = [TickDir::In, TickDir::Out, TickDir::Both, TickDir::N
 
 /// The next of `GRID_COLORS` after `c`, and the colour at an index.
 fn grid_color(i: u8) -> Rgba {
-    ordinate_model::indexed_color(i).unwrap_or_default()
+    exodus_model::indexed_color(i).unwrap_or_default()
 }
 
 fn next_grid_color(c: Rgba) -> Rgba {
@@ -899,7 +899,7 @@ impl Viewer {
                     });
                     return;
                 };
-                let (lo, hi) = if axis.scale != ordinate_model::Scale::Linear {
+                let (lo, hi) = if axis.scale != exodus_model::Scale::Linear {
                     // A log axis is rounded in its own decades.
                     (lo / 1.5, hi * 1.5)
                 } else {
@@ -967,9 +967,9 @@ impl Viewer {
         };
         let layer = g.layers.get(id.layer)?;
         let axis = self.axis_of(id)?;
-        let log = !matches!(axis.scale, ordinate_model::Scale::Linear);
-        let data = ordinate_plot::ProjectData::from_project(&self.project);
-        use ordinate_plot::DataSource;
+        let log = !matches!(axis.scale, exodus_model::Scale::Linear);
+        let data = exodus_plot::ProjectData::from_project(&self.project);
+        use exodus_plot::DataSource;
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut see = |v: f64| {
             if v.is_finite() && (!log || v > 0.0) {
@@ -993,7 +993,7 @@ impl Viewer {
             };
             // A bar plot runs its x values along the layer's y axis and its y values along the x
             // axis, so the axis that shows the plot's x is the other one.
-            if (id.kind == AxisKind::X) != (pl.kind == ordinate_model::PlotKind::Bar) {
+            if (id.kind == AxisKind::X) != (pl.kind == exodus_model::PlotKind::Bar) {
                 match &pl.x {
                     Some(c) => {
                         if let Some(v) = data.values(c) {
@@ -1047,7 +1047,7 @@ impl Viewer {
             );
         }
         let to_frac = |v: f64| {
-            if matches!(axis.scale, ordinate_model::Scale::Linear) || lo <= 0.0 {
+            if matches!(axis.scale, exodus_model::Scale::Linear) || lo <= 0.0 {
                 (v - lo) / (hi - lo)
             } else {
                 (v.ln() - lo.ln()) / (hi.ln() - lo.ln())

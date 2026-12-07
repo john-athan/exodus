@@ -100,9 +100,7 @@ impl<'a> Reader<'a> {
                 return Ok(Some(Tok::Text(Cow::Borrowed(&r[..end]))));
             }
             if rest.starts_with("<!") {
-                return Err(
-                    "the XML has a document type declaration, which ordinate refuses".into(),
-                );
+                return Err("the XML has a document type declaration, which Exodus refuses".into());
             }
             if let Some(r) = rest.strip_prefix("<?") {
                 let end = r.find("?>").ok_or("an XML declaration is never closed")?;

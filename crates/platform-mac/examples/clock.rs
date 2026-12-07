@@ -1,10 +1,10 @@
 //! The frame clock: a square glides across the window for 0.6 s on the display's own frames,
 //! then the window rests. A thread reports how many frames came while moving and while at
 //! rest (which must be none), and the process quits after 3.5 s.
-//! `cargo run -p ordinate-platform-mac --example clock`
+//! `cargo run -p exodus-platform-mac --example clock`
 
-use ordinate_platform_mac::{App, Event, Frame, Redraw, Size, media_time};
-use ordinate_scene::{Color, Item, PathCommand, Point, Scene};
+use exodus_platform_mac::{App, Event, Frame, Redraw, Size, media_time};
+use exodus_scene::{Color, Item, PathCommand, Point, Scene};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -93,7 +93,7 @@ impl App for Glide {
     }
 
     fn title(&self) -> String {
-        "ordinate clock".to_string()
+        "exodus clock".to_string()
     }
 
     fn initial_size(&self) -> Size {
@@ -127,13 +127,13 @@ fn main() {
             draws - draws_then
         );
     });
-    ordinate_platform_mac::quit_after(3.5);
+    exodus_platform_mac::quit_after(3.5);
     let app = Glide {
         start: None,
         now: 0.0,
         done: false,
     };
-    if let Err(e) = ordinate_platform_mac::run(app) {
+    if let Err(e) = exodus_platform_mac::run(app) {
         eprintln!("clock: {e}");
         std::process::exit(1);
     }

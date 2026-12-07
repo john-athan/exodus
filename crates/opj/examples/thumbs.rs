@@ -28,7 +28,7 @@ fn main() {
         std::process::exit(2);
     };
     let bytes = std::fs::read(file).expect("read the file");
-    let thumbs = match ordinate_opj::read_thumbnails(&bytes) {
+    let thumbs = match exodus_opj::read_thumbnails(&bytes) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("thumbs: {file}: {e}");

@@ -1,6 +1,6 @@
 # Architecture
 
-ordinate is a fast native replacement for Origin Pro. Its users put its numbers and figures
+Exodus is a fast native replacement for Origin Pro. Its users put its numbers and figures
 into papers, so every boundary below exists to make one kind of silent error impossible.
 
 ## Crates
@@ -46,7 +46,7 @@ knows which OS it runs on, so adding one touches no other crate.
 - `tools/validate.sh` runs fmt, clippy (deny all) and every crate's tests. CI runs it, and so
   does every agent before reporting.
 - The corpus of real Origin files lives outside the repo (licences, and one private project):
-  `ORDINATE_CORPUS`, default `~/Downloads/opju-corpus`. Corpus tests skip with a printed notice
+  `EXODUS_CORPUS`, default `~/Downloads/opju-corpus`. Corpus tests skip with a printed notice
   when it is absent; `tools/validate.sh --corpus` makes its absence a failure.
 - The format notes are in `docs/format/`. A claim there names the corpus file it was seen in.
 - `docs/features.md` lists every feature against Origin with its status; a change that adds or

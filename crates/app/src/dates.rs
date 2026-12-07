@@ -1,16 +1,16 @@
 //! Date cells and date axes: Origin's day numbers shown and typed as dates (`docs/worksheet.md`,
 //! "Dates"). A value is the day number with the time of day as its fraction; the day origin is
-//! the plot crate's ([`ordinate_plot::civil_date`]: day 2451544 is 2000-01-01). Pure.
+//! the plot crate's ([`exodus_plot::civil_date`]: day 2451544 is 2000-01-01). Pure.
 
-use ordinate_model::{Project, Window, WindowId};
+use exodus_model::{Project, Window, WindowId};
 use std::collections::HashSet;
 
 /// The worksheet columns that hold dates, by book id, sheet and column name: those the file
-/// stores as dates ([`ordinate_opj::write::date_columns`]), and those a graph plots as X on an
+/// stores as dates ([`exodus_opj::write::date_columns`]), and those a graph plots as X on an
 /// axis it labels with dates (`24531040__10_haikui.opju` Book2 and Book3 A, whose blobs hold
 /// plain numbers; the file's column format is not decoded).
 pub fn columns(bytes: &[u8], project: &Project) -> HashSet<(WindowId, String, String)> {
-    let mut out: HashSet<(WindowId, String, String)> = ordinate_opj::write::date_columns(bytes)
+    let mut out: HashSet<(WindowId, String, String)> = exodus_opj::write::date_columns(bytes)
         .into_iter()
         .map(|c| (c.book_id, c.sheet, c.column))
         .collect();
@@ -40,14 +40,14 @@ pub fn columns(bytes: &[u8], project: &Project) -> HashSet<(WindowId, String, St
 }
 
 /// Whether `axis` labels its ticks with dates.
-pub fn is_date_axis(axis: &ordinate_model::Axis) -> bool {
+pub fn is_date_axis(axis: &exodus_model::Axis) -> bool {
     matches!(
         axis.format.notation,
-        ordinate_model::Notation::DateYearMonthDay | ordinate_model::Notation::DateMonthDay
+        exodus_model::Notation::DateYearMonthDay | exodus_model::Notation::DateMonthDay
     )
 }
 
-/// The day number of `y`/`m`/`d`, the inverse of [`ordinate_plot::civil_date`]: days since
+/// The day number of `y`/`m`/`d`, the inverse of [`exodus_plot::civil_date`]: days since
 /// 1970-01-01 (Howard Hinnant's `days_from_civil`) moved to Origin's origin.
 fn day_number(y: i64, m: u32, d: u32) -> Option<f64> {
     if !(1..=12).contains(&m) || d == 0 || d > 31 {
@@ -61,7 +61,7 @@ fn day_number(y: i64, m: u32, d: u32) -> Option<f64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let day = (era * 146_097 + doe - 719_468 + 2_440_587) as f64;
     // 2023/2/30 is no date: the day must come back as written.
-    (ordinate_plot::civil_date(day) == Some((y, m, d))).then_some(day)
+    (exodus_plot::civil_date(day) == Some((y, m, d))).then_some(day)
 }
 
 /// A day number as Origin writes it in a date column: `2023/9/1`, with `13:05` or `13:05:30`
@@ -73,7 +73,7 @@ pub fn format(v: f64) -> Option<String> {
 
 /// Whether `v` has a time of day other than midnight (as [`format`] would show it).
 pub fn has_time(v: f64) -> bool {
-    ordinate_plot::civil_date(v).is_some() && day_secs(v) != 0
+    exodus_plot::civil_date(v).is_some() && day_secs(v) != 0
 }
 
 fn day_secs(v: f64) -> u32 {
@@ -84,7 +84,7 @@ fn day_secs(v: f64) -> u32 {
 /// [`format`], with `00:00` shown for a whole day when `time` is set: a column where any row
 /// has a time shows it on every row.
 pub fn format_with(v: f64, time: bool) -> Option<String> {
-    let (y, m, d) = ordinate_plot::civil_date(v)?;
+    let (y, m, d) = exodus_plot::civil_date(v)?;
     let secs = day_secs(v);
     // Four digits always (`0999/12/31`): what is shown can be typed back, and a typed year is
     // never two digits that might mean another century.

@@ -12,9 +12,9 @@ use crate::selection::Selection;
 use crate::split::{Edge, PaneId};
 use crate::table::{self, number};
 use crate::view::{Drag, DragSrc, GridKey, Hover, PaneView, Viewer, tab_label};
-use ordinate_model::{Designation, PlotKind, Window};
-use ordinate_platform_mac::Frame;
-use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextRun};
+use exodus_model::{Designation, PlotKind, Window};
+use exodus_platform_mac::Frame;
+use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextRun};
 use std::collections::BTreeSet;
 
 const PAD: f64 = 16.0;
@@ -495,10 +495,10 @@ impl Viewer {
                 };
                 p.path(
                     vec![
-                        ordinate_scene::PathCommand::MoveTo(tri[0]),
-                        ordinate_scene::PathCommand::LineTo(tri[1]),
-                        ordinate_scene::PathCommand::LineTo(tri[2]),
-                        ordinate_scene::PathCommand::Close,
+                        exodus_scene::PathCommand::MoveTo(tri[0]),
+                        exodus_scene::PathCommand::LineTo(tri[1]),
+                        exodus_scene::PathCommand::LineTo(tri[2]),
+                        exodus_scene::PathCommand::Close,
                     ],
                     Some(glyph_fg),
                     None,
@@ -517,7 +517,7 @@ impl Viewer {
                     cy,
                     vec![paint::run(
                         kind_glyph(row.kind),
-                        ordinate_scene::FontFamily::Mono,
+                        exodus_scene::FontFamily::Mono,
                         10.0,
                         true,
                         glyph_fg,
@@ -848,7 +848,7 @@ impl Viewer {
         let heavy = glide.is_none()
             && (scene.items.len() > HEAVY_ITEMS
                 || scene.items.iter().any(|i| match i {
-                    ordinate_scene::Item::Path { commands, .. } => commands.len() > HEAVY_COMMANDS,
+                    exodus_scene::Item::Path { commands, .. } => commands.len() > HEAVY_COMMANDS,
                     _ => false,
                 }));
         if heavy {
@@ -1533,7 +1533,7 @@ impl Viewer {
         } else {
             side.to_string()
         };
-        let data = ordinate_plot::ProjectData::from_project(&self.project);
+        let data = exodus_plot::ProjectData::from_project(&self.project);
         let resolved = crate::figure::resolve_title(g, id.layer, &axis.title, &data);
         heading(p, x, &mut y, "AXIS", &title);
         let panel = self.axis_panel_rects(ins, id);
@@ -1569,16 +1569,13 @@ impl Viewer {
                     };
                     p.round(b, 6.0, Some(th.field), Some(border));
                     let runs = if f == Field::Title {
-                        let style = ordinate_plot::Style::new(
-                            13.0,
-                            ordinate_scene::FontFamily::Sans,
-                            th.text,
-                        );
+                        let style =
+                            exodus_plot::Style::new(13.0, exodus_scene::FontFamily::Sans, th.text);
                         // Sizes in the title are the page's; a field shows every run at 13.
-                        ordinate_plot::parse_rich_text(&resolved, &style)
+                        exodus_plot::parse_rich_text(&resolved, &style)
                             .runs
                             .into_iter()
-                            .map(|r| ordinate_scene::TextRun {
+                            .map(|r| exodus_scene::TextRun {
                                 size: 13.0,
                                 color: th.text,
                                 ..r
@@ -1687,7 +1684,7 @@ impl Viewer {
         x: f64,
         y: &mut f64,
         w: f64,
-        book: ordinate_model::WindowId,
+        book: exodus_model::WindowId,
         sheet: &str,
         rows: &BTreeSet<usize>,
     ) {
@@ -1823,7 +1820,7 @@ impl Viewer {
                             .borrow_mut()
                             .push((r(x - 6.0, top, w + 12.0, *y - top), InsHit::Axis(li, kind)));
                     }
-                    let data = ordinate_plot::ProjectData::from_project(&self.project);
+                    let data = exodus_plot::ProjectData::from_project(&self.project);
                     for (pi, pl) in l.plots.iter().enumerate().take(8) {
                         let row_top = *y;
                         let book = self.ref_label(&pl.y);
@@ -1918,9 +1915,9 @@ impl Viewer {
                         .columns
                         .iter()
                         .map(|c| match &c.data {
-                            ordinate_model::ColumnData::Numeric(v) => v.len(),
-                            ordinate_model::ColumnData::Text(v) => v.len(),
-                            ordinate_model::ColumnData::Mixed(v) => v.len(),
+                            exodus_model::ColumnData::Numeric(v) => v.len(),
+                            exodus_model::ColumnData::Text(v) => v.len(),
+                            exodus_model::ColumnData::Mixed(v) => v.len(),
                         })
                         .max()
                         .unwrap_or(0);
@@ -2094,21 +2091,21 @@ fn blend(base: Color, over: Color) -> Color {
 }
 
 /// A cell of a two-cell control: rounded on its outer side.
-pub fn half_round(c: Rect, k: f64, left: bool) -> Vec<ordinate_scene::PathCommand> {
+pub fn half_round(c: Rect, k: f64, left: bool) -> Vec<exodus_scene::PathCommand> {
     corner_path(c, k, left)
 }
 
-fn left_round(c: Rect, k: f64) -> Vec<ordinate_scene::PathCommand> {
+fn left_round(c: Rect, k: f64) -> Vec<exodus_scene::PathCommand> {
     corner_path(c, k, true)
 }
 
-fn right_round(c: Rect, k: f64) -> Vec<ordinate_scene::PathCommand> {
+fn right_round(c: Rect, k: f64) -> Vec<exodus_scene::PathCommand> {
     corner_path(c, k, false)
 }
 
 /// A rectangle rounded on its left or right side only, for the ends of a segmented control.
-fn corner_path(c: Rect, k: f64, left: bool) -> Vec<ordinate_scene::PathCommand> {
-    use ordinate_scene::PathCommand::{Close, CubicTo, LineTo, MoveTo};
+fn corner_path(c: Rect, k: f64, left: bool) -> Vec<exodus_scene::PathCommand> {
+    use exodus_scene::PathCommand::{Close, CubicTo, LineTo, MoveTo};
     let q = k * 0.552_284_749_8;
     let (x0, y0, x1, y1) = (c.x, c.y, c.x + c.width, c.y + c.height);
     let p = |x: f64, y: f64| Point { x, y };
@@ -2157,7 +2154,7 @@ thread_local! {
 /// reuses it instead of looking every point up in the selection again.
 fn selected_rings(
     sel: &Selection,
-    graph: &ordinate_model::Graph,
+    graph: &exodus_model::Graph,
     geom: &crate::figure::FigureGeom,
     geom_serial: Option<u64>,
     pl: crate::figure::Placement,
@@ -2213,7 +2210,7 @@ fn selected_rings(
 
 fn make_rings(
     sel: &Selection,
-    graph: &ordinate_model::Graph,
+    graph: &exodus_model::Graph,
     geom: &crate::figure::FigureGeom,
     pl: crate::figure::Placement,
     view: Rect,
@@ -2344,7 +2341,7 @@ pub(crate) fn wrap_rows_height(lines: usize) -> f64 {
 }
 
 /// A line of a graph's range: low to high, with "reversed" when the axis stores it high to low.
-pub(crate) fn range_text(a: &ordinate_model::Axis) -> String {
+pub(crate) fn range_text(a: &exodus_model::Axis) -> String {
     let (lo, hi) = if a.from <= a.to {
         (a.from, a.to)
     } else {
@@ -2365,11 +2362,11 @@ pub(crate) fn range_text(a: &ordinate_model::Axis) -> String {
 
 /// How many points a plot draws, or why it draws none; the bool is false for the latter.
 pub(crate) fn plot_points(
-    data: &ordinate_plot::ProjectData<'_>,
-    pl: &ordinate_model::Plot,
+    data: &exodus_plot::ProjectData<'_>,
+    pl: &exodus_model::Plot,
 ) -> (String, bool) {
-    use ordinate_model::is_missing;
-    use ordinate_plot::DataSource;
+    use exodus_model::is_missing;
+    use exodus_plot::DataSource;
     if let Some(f) = &pl.function {
         let n =
             f.x.iter()
@@ -2392,7 +2389,7 @@ pub(crate) fn plot_points(
             None => v.to_vec(),
         }
     };
-    let why = |c: &ordinate_model::ColumnRef, what: &str| -> String {
+    let why = |c: &exodus_model::ColumnRef, what: &str| -> String {
         if data.texts(c).is_some() {
             format!("{what} column {} is text", c.column)
         } else {
@@ -2506,7 +2503,7 @@ mod ring_tests {
 
     fn rows(rows: impl Iterator<Item = usize>) -> Selection {
         Selection::Rows {
-            book: ordinate_model::WindowId(1),
+            book: exodus_model::WindowId(1),
             sheet: "Sheet1".into(),
             rows: rows.collect(),
         }

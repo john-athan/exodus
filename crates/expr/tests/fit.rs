@@ -2,8 +2,8 @@
 //! fit crate's own model closures (copied from `crates/fit/tests/nist.rs`)
 //! on the certified parameters, and fit to the certified values.
 
-use ordinate_expr::FitModel;
-use ordinate_fit::{Data, FitSettings, Model, Param, Termination, Weighting, fit};
+use exodus_expr::FitModel;
+use exodus_fit::{Data, FitSettings, Model, Param, Termination, Weighting, fit};
 use std::f64::consts::PI;
 use std::path::PathBuf;
 
@@ -231,9 +231,9 @@ fn missing_becomes_nan_in_a_fit() {
     let m = FitModel::new("a*ismissing(x) + a", &["x"], &["a"]).unwrap();
     assert_eq!(m.eval(&[1.0], &[2.0]), 2.0);
     let m = FitModel::new("a*x", &["x"], &["a"]).unwrap();
-    assert!(m.eval(&[ordinate_expr::MISSING], &[2.0]).is_nan());
+    assert!(m.eval(&[exodus_expr::MISSING], &[2.0]).is_nan());
     let mut j = [0.0];
-    m.jacobian(&[ordinate_expr::MISSING], &[2.0], &mut j);
+    m.jacobian(&[exodus_expr::MISSING], &[2.0], &mut j);
     assert!(j[0].is_nan());
     // A model that is NaN at the start stops loudly.
     let data = Data::new(vec![1.0, 2.0, 3.0], vec![1.0, 2.0, 3.0]);

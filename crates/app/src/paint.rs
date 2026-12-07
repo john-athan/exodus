@@ -1,7 +1,7 @@
 //! Drawing primitives for the chrome: everything goes into a scene item list.
 
 use crate::theme::Theme;
-use ordinate_scene::{
+use exodus_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Shift, Stroke,
     TextMetrics, TextRun, VAlign,
 };
@@ -475,7 +475,7 @@ pub fn wrap_width(s: &str, max: f64, width: &dyn Fn(&str) -> f64) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_scene::ApproxMetrics;
+    use exodus_scene::ApproxMetrics;
 
     #[test]
     fn measured_wrap_keeps_every_line_inside_the_width() {

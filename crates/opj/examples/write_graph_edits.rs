@@ -1,16 +1,16 @@
 //! Writes a copy of each `.opj` or `.opju` given with graph edits, for checks outside this
-//! crate: the renderer draws the edits (`ordinate --png` on the copy), liborigin reads the
+//! crate: the renderer draws the edits (`exodus --png` on the copy), liborigin reads the
 //! written `.opj` files (`docs/saving.md`, "Graphs").
 //!
-//!   cargo run --release -p ordinate-opj --example write_graph_edits -- OUT_DIR FILE...
+//!   cargo run --release -p exodus-opj --example write_graph_edits -- OUT_DIR FILE...
 //!
 //! In every graph, each edit the writer takes: the first layer's x range cut to its middle
 //! half, its x title followed by " (edited)", the first plot red with a 3 pt dashed line, the
 //! first free text followed by " (edited)". Edits the writer refuses are left out and counted.
 //! Copies keep the file name; the inputs are only read.
 
-use ordinate_model::{Folder, Graph, Rgba, Window};
-use ordinate_opj::{GraphAxis, ProjectEdit};
+use exodus_model::{Folder, Graph, Rgba, Window};
+use exodus_opj::{GraphAxis, ProjectEdit};
 use std::path::PathBuf;
 
 fn graphs(f: &Folder, out: &mut Vec<Graph>) {

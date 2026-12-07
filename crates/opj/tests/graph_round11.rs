@@ -1,24 +1,24 @@
 //! Graph fidelity, round eleven: opposite-side tick labels, fills, contours, polar graphs and
 //! embedded pictures, each against Origin's thumbnails. Each test skips with a notice when the
 //! corpus is absent and fails when
-//! `ORDINATE_REQUIRE_CORPUS=1`.
+//! `EXODUS_REQUIRE_CORPUS=1`.
 
-use ordinate_model::{Folder, Graph, Window};
-use ordinate_opj::{Decoded, read_project};
+use exodus_model::{Folder, Graph, Window};
+use exodus_opj::{Decoded, read_project};
 use std::path::PathBuf;
 
 fn corpus_file(name: &str) -> Option<Decoded> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         return None;
     };
     let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -107,7 +107,7 @@ fn embedded_png_pictures_are_decoded() {
 /// cloud low and right of the centre in its thumbnail.
 #[test]
 fn polar_layers_turn_as_their_header_says() {
-    use ordinate_model::Polar;
+    use exodus_model::Polar;
     let Some(d) = corpus_file("19151575__Fig4.opju") else {
         return;
     };

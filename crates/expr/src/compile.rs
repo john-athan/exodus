@@ -4,7 +4,7 @@
 use crate::ast::{BinOp, ColumnRef, Expr, Node, Span, UnOp};
 use crate::error::{Error, closest};
 use crate::func::{Func, pow};
-use ordinate_model::MISSING;
+use exodus_model::MISSING;
 
 const MISSING_BITS: u64 = MISSING.to_bits();
 

@@ -1,7 +1,7 @@
 //! Lists the corpus files that hold two windows of one name, and for each the dataset names
 //! the file holds more than once.
-use ordinate_model::{Folder, Window};
-use ordinate_opj::{CodePage, read_project, read_records};
+use exodus_model::{Folder, Window};
+use exodus_opj::{CodePage, read_project, read_records};
 use std::collections::HashMap;
 
 fn walk(f: &Folder, path: &str, out: &mut Vec<(String, String, &'static str)>) {

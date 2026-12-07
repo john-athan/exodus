@@ -19,9 +19,9 @@ use crate::selection::Selection;
 use crate::split::PaneId;
 use crate::textedit::{self, Outcome, TextEdit};
 use crate::view::{Drag, Viewer};
-use ordinate_model::{Graph, Layer, Rgba, TextLabel, Window};
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{Point, Rect};
+use exodus_model::{Graph, Layer, Rgba, TextLabel, Window};
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{Point, Rect};
 
 /// The pilcrow stands for a line break in the one-line field.
 const BREAK: &str = "\u{b6}";
@@ -39,10 +39,10 @@ pub enum Which {
 
 /// The layers (by graph id) whose texts or legend the person changed. Save compares only those:
 /// a layer's texts also hold point labels, which follow the cells and are not edits.
-static TOUCHED: std::sync::Mutex<std::collections::BTreeSet<(ordinate_model::WindowId, usize)>> =
+static TOUCHED: std::sync::Mutex<std::collections::BTreeSet<(exodus_model::WindowId, usize)>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-fn touched(id: ordinate_model::WindowId, layer: usize) -> bool {
+fn touched(id: exodus_model::WindowId, layer: usize) -> bool {
     TOUCHED.lock().is_ok_and(|t| t.contains(&(id, layer)))
 }
 
@@ -219,12 +219,12 @@ impl Viewer {
         }
         // A text the page drew: its rectangle from the scene.
         if let Some(scene) = self.graphs.get(&row).and_then(|g| g.scene.as_ref()) {
-            let style = ordinate_plot::Style::new(
+            let style = exodus_plot::Style::new(
                 if t.size > 0.0 { t.size } else { NEW_SIZE },
-                ordinate_scene::FontFamily::Sans,
-                ordinate_scene::Color::BLACK,
+                exodus_scene::FontFamily::Sans,
+                exodus_scene::Color::BLACK,
             );
-            let runs = ordinate_plot::parse_rich_text(&t.text, &style).runs;
+            let runs = exodus_plot::parse_rich_text(&t.text, &style).runs;
             if let Some(r) = figure::find_text(&scene.items, &runs, &self.metrics) {
                 return Some(r);
             }
@@ -823,7 +823,7 @@ impl Viewer {
                     12.0,
                     false,
                     th.text,
-                    ordinate_scene::HAlign::Center,
+                    exodus_scene::HAlign::Center,
                 );
                 self.objs.buttons.borrow_mut().push((r, *b));
             }
@@ -882,7 +882,7 @@ impl Viewer {
         p: &mut crate::paint::Painter<'_>,
         pl: &figure::Placement,
         row: usize,
-        accent: ordinate_scene::Color,
+        accent: exodus_scene::Color,
     ) {
         let Selection::Object {
             graph,

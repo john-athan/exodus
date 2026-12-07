@@ -7,7 +7,7 @@
 //! limits. Nothing here draws or asks: the application shows [`Loaded`] and builds worksheets
 //! from it with [`Table::worksheet`].
 //!
-//! Zero dependencies: the zip reader is `zip.rs`, inflating is `ordinate_opj::inflate_raw`.
+//! Zero dependencies: the zip reader is `zip.rs`, inflating is `exodus_opj::inflate_raw`.
 
 pub mod lines;
 pub mod text;
@@ -16,7 +16,7 @@ pub mod xlsx;
 pub mod xml;
 pub mod zip;
 
-use ordinate_model::{Cell, Column, ColumnData, Designation, MISSING, Worksheet, is_missing};
+use exodus_model::{Cell, Column, ColumnData, Designation, MISSING, Worksheet, is_missing};
 use std::io::Read;
 use std::path::Path;
 
@@ -382,7 +382,7 @@ pub fn load(path: &Path, settings: &Settings, limit: Limit) -> Result<Loaded, St
                 notes: Vec::new(),
             })
         }
-        None => Err("ordinate imports .csv, .tsv, .txt, .dat and .xlsx files".into()),
+        None => Err("exodus imports .csv, .tsv, .txt, .dat and .xlsx files".into()),
     }
 }
 

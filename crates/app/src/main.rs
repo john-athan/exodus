@@ -1,14 +1,14 @@
-//! `ordinate`: opens an Origin `.opj` project and shows its graphs.
+//! `exodus`: opens an Origin `.opj` project and shows its graphs.
 //!
-//!   ordinate <file.opj> [more.opju ...]  a window for each file
-//!   ordinate                            (in ordinate.app only) the open panel
-//!   ordinate --svg <file.opj> <outdir>  every graph as SVG
-//!   ordinate --png <file.opj> <outdir>  every graph as PNG at scale 2
-//!   ordinate --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking),
+//!   Exodus <file.opj> [more.opju ...]  a window for each file
+//!   Exodus                            (in exodus.app only) the open panel
+//!   exodus --svg <file.opj> <outdir>  every graph as SVG
+//!   exodus --png <file.opj> <outdir>  every graph as PNG at scale 2
+//!   exodus --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking),
 //!                                       and the menu bar as text
-//!   ordinate --script <file.opj|synth:RxC> <script.txt> <outdir>
+//!   exodus --script <file.opj|synth:RxC> <script.txt> <outdir>
 //!                                       events replayed from a script, PNGs at its shots
-//!   ordinate --icon <dir.iconset>       the application icon at every size, for iconutil
+//!   exodus --icon <dir.iconset>       the application icon at every size, for iconutil
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod animate;
@@ -140,7 +140,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: ordinate <file.opj> [more.opj ...]\n       ordinate --svg <file.opj> <outdir>\n       ordinate --png <file.opj> <outdir>\n       ordinate --ui <file.opj> <outdir>\n       ordinate --script <file.opj|synth:RxC> <script.txt> <outdir>\n       ordinate --icon <dir.iconset>"
+                "usage: exodus <file.opj> [more.opj ...]\n       exodus --svg <file.opj> <outdir>\n       exodus --png <file.opj> <outdir>\n       exodus --ui <file.opj> <outdir>\n       exodus --script <file.opj|synth:RxC> <script.txt> <outdir>\n       exodus --icon <dir.iconset>"
             );
             2
         }
@@ -150,6 +150,6 @@ fn main() {
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    eprintln!("ordinate runs on macOS only so far");
+    eprintln!("exodus runs on macOS only so far");
     std::process::exit(1);
 }

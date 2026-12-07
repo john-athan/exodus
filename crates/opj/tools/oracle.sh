@@ -13,7 +13,7 @@ root=$(cd "$here/../../.." && pwd)
 full=""
 if [ "${1:-}" = "--full" ]; then full="--full"; shift; fi
 lib=${1:-${LIBORIGIN:-$here/liborigin}}
-corpus=${ORDINATE_CORPUS:-$HOME/Downloads/opju-corpus}
+corpus=${EXODUS_CORPUS:-$HOME/Downloads/opju-corpus}
 work=${ORACLE_WORK:-$(mktemp -d)}
 [ -d "$lib" ] || { echo "liborigin clone not found at $lib (set LIBORIGIN)" >&2; exit 2; }
 [ -d "$corpus" ] || { echo "corpus not found at $corpus" >&2; exit 2; }
@@ -30,7 +30,7 @@ if [ ! -x "$work/oracle_dump" ]; then
     "$here/oracle_dump.cpp" "$lib/OriginFile.cpp" "$lib/OriginParser.cpp" "$lib/OriginAnyParser.cpp"
 fi
 if [ -n "${ORACLE_OURS:-}" ]; then ours=$ORACLE_OURS; else
-  (cd "$root" && cargo build -q --release -p ordinate-opj --example oracle_dump)
+  (cd "$root" && cargo build -q --release -p exodus-opj --example oracle_dump)
   ours="$root/target/release/examples/oracle_dump"
 fi
 total=0; match=0; order_diff=0; : > "$work/report.txt"

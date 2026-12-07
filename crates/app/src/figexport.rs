@@ -3,8 +3,8 @@
 //! never the window around it. Vector formats keep text as text; the size is the page's width
 //! in millimetres, its height follows the page's aspect.
 
-use ordinate_platform_mac::{Raster, render_pdf, render_png, render_raster};
-use ordinate_scene::{Color, Item, SHIFT_SCALE, Scene, Shift};
+use exodus_platform_mac::{Raster, render_pdf, render_png, render_raster};
+use exodus_scene::{Color, Item, SHIFT_SCALE, Scene, Shift};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FigFormat {
@@ -157,16 +157,16 @@ pub fn smallest_text_pt(scene: &Scene, width_mm: f64) -> Option<f64> {
 
 /// The SVG with its width and height in millimetres (the view box stays in points).
 fn svg(scene: &Scene, spec: &Spec) -> Vec<u8> {
-    let text = ordinate_plot::to_svg(scene);
+    let text = exodus_plot::to_svg(scene);
     let (w, h) = (
-        ordinate_plot::svg_number(scene.width),
-        ordinate_plot::svg_number(scene.height),
+        exodus_plot::svg_number(scene.width),
+        exodus_plot::svg_number(scene.height),
     );
     let from = format!("width=\"{w}\" height=\"{h}\" viewBox");
     let to = format!(
         "width=\"{}mm\" height=\"{}mm\" viewBox",
-        ordinate_plot::svg_number(spec.width_mm),
-        ordinate_plot::svg_number(height_mm(scene, spec.width_mm))
+        exodus_plot::svg_number(spec.width_mm),
+        exodus_plot::svg_number(height_mm(scene, spec.width_mm))
     );
     text.replacen(&from, &to, 1).into_bytes()
 }
@@ -255,7 +255,7 @@ pub fn readability(scene: &Scene, width_mm: f64) -> Option<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_scene::{FontFamily, HAlign, Point, TextRun, VAlign};
+    use exodus_scene::{FontFamily, HAlign, Point, TextRun, VAlign};
 
     fn run(size: f64, shift: Shift) -> TextRun {
         TextRun {

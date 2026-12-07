@@ -1,7 +1,7 @@
 //! The hand-built scene the examples show.
 #![allow(dead_code)]
 
-use ordinate_scene::{
+use exodus_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Shift,
     Stroke, TextRun, VAlign,
 };

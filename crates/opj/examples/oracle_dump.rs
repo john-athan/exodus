@@ -1,9 +1,9 @@
 //! Prints our decoding in the canonical line format of tools/oracle_dump.cpp, so the two can
 //! be diffed. Test tool: see tools/oracle.sh.
 
-use ordinate_model::{Cell, ColumnData, Folder, Window};
-use ordinate_opj::records::{AnnotationRec, Block2};
-use ordinate_opj::{CodePage, RecordFile, read_project};
+use exodus_model::{Cell, ColumnData, Folder, Window};
+use exodus_opj::records::{AnnotationRec, Block2};
+use exodus_opj::{CodePage, RecordFile, read_project};
 use std::collections::HashMap;
 
 /// Shown titles of the near sides (`XB`, `YL`) by graph name and layer. Liborigin prints these
@@ -94,8 +94,8 @@ fn esc(s: &str) -> String {
     o
 }
 
-fn desig(d: ordinate_model::Designation) -> &'static str {
-    use ordinate_model::Designation::*;
+fn desig(d: exodus_model::Designation) -> &'static str {
+    use exodus_model::Designation::*;
     match d {
         X => "X",
         Y => "Y",
@@ -246,8 +246,8 @@ fn walk(f: &Folder, path: &str, full: bool, titles: &NearTitles) {
                         .get(&(g.name.clone(), l))
                         .cloned()
                         .unwrap_or_default();
-                    let code = |s: ordinate_model::Scale| {
-                        use ordinate_model::Scale::*;
+                    let code = |s: exodus_model::Scale| {
+                        use exodus_model::Scale::*;
                         match s {
                             Linear => 0,
                             Log10 => 1,
@@ -276,7 +276,7 @@ fn walk(f: &Folder, path: &str, full: bool, titles: &NearTitles) {
                         esc(&yt)
                     );
                     for (c, p) in ly.plots.iter().enumerate() {
-                        use ordinate_model::PlotKind::*;
+                        use exodus_model::PlotKind::*;
                         let ty = match p.kind {
                             Line => 200,
                             Scatter => 201,

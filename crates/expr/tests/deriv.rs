@@ -1,6 +1,6 @@
 //! Symbolic derivatives against central finite differences on random points.
 
-use ordinate_expr::{Scope, compile, parse};
+use exodus_expr::{Scope, compile, parse};
 
 const VARS: [&str; 1] = ["x"];
 const PARAMS: [&str; 4] = ["a", "b", "c", "d"];
@@ -46,7 +46,7 @@ const EXPRESSIONS: [&str; 22] = [
     "a*b*c*d*x - (a - x)*(b - x)*(c - x)*(d - x) / (1 + x^2)^2",
 ];
 
-fn eval_with(prog: &ordinate_expr::Program, point: &[f64; 5]) -> f64 {
+fn eval_with(prog: &exodus_expr::Program, point: &[f64; 5]) -> f64 {
     prog.eval(&point[..1], &point[1..])
 }
 
@@ -152,5 +152,5 @@ fn derivative_limits() {
     }
     let e = parse(&src).unwrap();
     let d = e.derivative("x").unwrap();
-    assert!(d.size() < ordinate_expr::MAX_DERIVATIVE_NODES);
+    assert!(d.size() < exodus_expr::MAX_DERIVATIVE_NODES);
 }

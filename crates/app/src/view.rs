@@ -11,15 +11,15 @@ use crate::selection::{Click, Selection};
 use crate::split::{self, Divider, Edge, PaneId, Workspace};
 use crate::table;
 use crate::theme::{Mode, Theme};
-use ordinate_model::Axis;
-use ordinate_model::{Project, Window};
-use ordinate_platform_mac::{
+use exodus_model::Axis;
+use exodus_model::{Project, Window};
+use exodus_platform_mac::{
     Action, App, Appearance, CoreTextMetrics, Cursor, Documents, Event, Frame, MenuState,
     Modifiers, MouseButton, Performed, Redraw, Request, ScrollPhase, Size, quit_after,
     run_documents,
 };
-use ordinate_plot::{DataSource, ProjectData, layout_with_warnings};
-use ordinate_scene::{Point, Rect, Scene, TextMetrics};
+use exodus_plot::{DataSource, ProjectData, layout_with_warnings};
+use exodus_scene::{Point, Rect, Scene, TextMetrics};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
@@ -49,7 +49,7 @@ pub(crate) fn next_serial() -> u64 {
 /// them (one memory move) instead of scaling every point again.
 pub struct PlacedFigure {
     pub key: (u64, u64, u64, u64),
-    pub items: Vec<ordinate_scene::Item>,
+    pub items: Vec<exodus_scene::Item>,
 }
 
 /// A laid-out graph, kept while the project is open.
@@ -196,10 +196,10 @@ pub struct Viewer {
     pub point_count: std::cell::RefCell<Option<(u64, Selection, usize)>>,
     /// The plot strip's graphs and scenes by type, for the strip open now.
     /// The type whose graph and scene the open strip holds now.
-    pub strip_shown: Option<ordinate_model::PlotKind>,
+    pub strip_shown: Option<exodus_model::PlotKind>,
     pub strip_cache: Vec<(
-        ordinate_model::PlotKind,
-        ordinate_model::Graph,
+        exodus_model::PlotKind,
+        exodus_model::Graph,
         Result<Scene, String>,
     )>,
     pub new_graph_from: std::collections::HashMap<String, PaneId>,
@@ -276,10 +276,10 @@ pub struct Viewer {
     /// The folder whose workspace is shown (`folderview.rs`).
     pub folder: crate::folderview::FolderId,
     /// Where Origin left each window, by window name, for a folder's first arrangement.
-    pub placements: HashMap<ordinate_model::WindowId, crate::folders::Placement>,
+    pub placements: HashMap<exodus_model::WindowId, crate::folders::Placement>,
     /// The plots each layer of the file's graphs kept hidden when it was opened; the hidden
     /// plots now are these with the history's hides and shows (`coldrop.rs`).
-    pub hidden0: Vec<ordinate_opj::HiddenPlots>,
+    pub hidden0: Vec<exodus_opj::HiddenPlots>,
     /// The other folders' workspaces, as they were left.
     pub shelved: std::collections::BTreeMap<crate::folderview::FolderId, crate::folderview::Shelf>,
     /// Every axis range as the file has it, for a double click that resets a zoom.
@@ -295,7 +295,7 @@ pub struct Viewer {
     pub lost_note: Option<String>,
     /// The sheet each workbook shows when the selection is elsewhere, by window id: the one
     /// last chosen by its tab, the inspector or the keyboard. Absent: the first.
-    pub shown_sheets: HashMap<ordinate_model::WindowId, usize>,
+    pub shown_sheets: HashMap<exodus_model::WindowId, usize>,
     /// The grid's context menu, while it is open.
     pub context_menu: Option<crate::sheetview::ContextMenu>,
     /// Counts changes to worksheet data, so cached statistics know when they are stale.
@@ -325,10 +325,10 @@ pub struct Viewer {
     pub computed: crate::links::Computed,
     /// The analysis report trees the cell links of the file point into (`docs/worksheet.md`,
     /// "Report links").
-    pub reports: ordinate_opj::report::Reports,
+    pub reports: exodus_opj::report::Reports,
     /// The worksheet columns that hold dates (book, sheet, column): shown and typed as dates
     /// (`dates.rs`).
-    pub date_cols: std::collections::HashSet<(ordinate_model::WindowId, String, String)>,
+    pub date_cols: std::collections::HashSet<(exodus_model::WindowId, String, String)>,
     /// Per date column (book, sheet, column): whether all its dates fall in one year, as of
     /// [`Viewer::data_rev`]; the grid leaves the year out then (`dates::short`).
     pub one_year: OneYear,
@@ -345,12 +345,11 @@ pub struct Viewer {
 /// Per date column (book, sheet, column index): the data revision and the most characters a
 /// cell shows.
 pub type DateChars =
-    std::cell::RefCell<HashMap<(ordinate_model::WindowId, usize, usize), (u64, usize)>>;
+    std::cell::RefCell<HashMap<(exodus_model::WindowId, usize, usize), (u64, usize)>>;
 
 /// Per date column (book, sheet, column index): the data revision and whether its dates fall in
 /// one year.
-pub type OneYear =
-    std::cell::RefCell<HashMap<(ordinate_model::WindowId, usize, usize), (u64, bool)>>;
+pub type OneYear = std::cell::RefCell<HashMap<(exodus_model::WindowId, usize, usize), (u64, bool)>>;
 
 pub fn tab_label(project: &Project, row: &Row) -> String {
     let Some(w) = rows::window(project, row) else {
@@ -370,8 +369,8 @@ pub fn tab_label(project: &Project, row: &Row) -> String {
 /// name (Origin allows that; copies of a book in other folders are common), numbered by file
 /// order (window id). Title bar, tabs, the grid's caption, the inspector, undo labels and the
 /// plots listed for a graph all use it, so two books of one name never look alike.
-pub fn shown_name(project: &Project, id: ordinate_model::WindowId, name: &str) -> String {
-    let mut ids: Vec<ordinate_model::WindowId> = project
+pub fn shown_name(project: &Project, id: exodus_model::WindowId, name: &str) -> String {
+    let mut ids: Vec<exodus_model::WindowId> = project
         .root
         .all_windows()
         .into_iter()
@@ -403,11 +402,11 @@ impl Viewer {
     pub fn load_keeping(file: &str) -> Result<(Viewer, Vec<u8>), String> {
         let t0 = std::time::Instant::now();
         let bytes = std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
-        let ordinate_opj::ProjectFile {
+        let exodus_opj::ProjectFile {
             decoded,
             placements,
             previews,
-        } = ordinate_opj::read_project_file(&bytes)
+        } = exodus_opj::read_project_file(&bytes)
             .map_err(|e| format!("cannot read {file}: {e}"))?;
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let reader_warnings = warning_lines(
@@ -432,7 +431,7 @@ impl Viewer {
         file: String,
         reader_warnings: Vec<String>,
         read_ms: f64,
-        placements: HashMap<ordinate_model::WindowId, crate::folders::Placement>,
+        placements: HashMap<exodus_model::WindowId, crate::folders::Placement>,
     ) -> Viewer {
         // Every window has an id (a file's from the reader; one made in memory gets the next
         // free one), and every plot points at its book by id.
@@ -462,7 +461,7 @@ impl Viewer {
                 height: 900.0,
             },
             system_dark: false,
-            mode: Mode::from_setting(std::env::var("ORDINATE_APPEARANCE").ok().as_deref()),
+            mode: Mode::from_setting(std::env::var("EXODUS_APPEARANCE").ok().as_deref()),
             tree_scroll: 0.0,
             scroll: HashMap::new(),
             inspector: true,
@@ -521,7 +520,7 @@ impl Viewer {
             export: crate::exportview::ExportState::default(),
             import: crate::importview::ImportState::default(),
             computed: crate::links::Computed::default(),
-            reports: ordinate_opj::report::Reports::default(),
+            reports: exodus_opj::report::Reports::default(),
             date_cols: std::collections::HashSet::new(),
             one_year: std::cell::RefCell::new(HashMap::new()),
             has_time: std::cell::RefCell::new(HashMap::new()),
@@ -542,7 +541,7 @@ impl Viewer {
         // Both read the file again, each on its own: side by side.
         let (computed, dates, reports) = std::thread::scope(|s| {
             let c = s.spawn(|| crate::links::Computed::read(&bytes, &v.project));
-            let r = s.spawn(|| ordinate_opj::report::read_reports(&bytes));
+            let r = s.spawn(|| exodus_opj::report::read_reports(&bytes));
             let d = crate::dates::columns(&bytes, &v.project);
             (
                 c.join().unwrap_or_default(),
@@ -559,7 +558,7 @@ impl Viewer {
         });
         v.history
             .set_file_sheets(crate::save::sheet_names(&v.project));
-        // Graphs made in ordinate join the tree before the layout file names them.
+        // Graphs made in Exodus join the tree before the layout file names them.
         v.load_companion(&crate::graphstore::path_for(std::path::Path::new(file)));
         let path = crate::interact::layout_path_for(std::path::Path::new(file));
         // What is on screen now counts as saved: the file is written only once the layout
@@ -589,17 +588,17 @@ impl Viewer {
     }
 
     /// The id of the window at tree row `row` ([`WindowId::NONE`] for a folder or no row).
-    pub fn window_id(&self, row: usize) -> ordinate_model::WindowId {
+    pub fn window_id(&self, row: usize) -> exodus_model::WindowId {
         self.window(row).map(Window::id).unwrap_or_default()
     }
 
     /// The tree row of the window with id `id`.
-    pub fn row_of(&self, id: ordinate_model::WindowId) -> Option<usize> {
+    pub fn row_of(&self, id: exodus_model::WindowId) -> Option<usize> {
         rows::find_window(&self.project, &self.rows, id)
     }
 
     /// The book a column reference points into, by its shown name ([`shown_name`]).
-    pub fn ref_label(&self, r: &ordinate_model::ColumnRef) -> String {
+    pub fn ref_label(&self, r: &exodus_model::ColumnRef) -> String {
         match self.ref_row(r).and_then(|row| self.window(row)) {
             Some(w) => shown_name(&self.project, w.id(), w.name()),
             None => r.book.clone(),
@@ -608,7 +607,7 @@ impl Viewer {
 
     /// The tree row of the window a column reference points into: by its book id, or for a
     /// reference without one (made before ids, `docs/companion-graphs.md`) the first of its name.
-    pub fn ref_row(&self, r: &ordinate_model::ColumnRef) -> Option<usize> {
+    pub fn ref_row(&self, r: &exodus_model::ColumnRef) -> Option<usize> {
         if !r.book_id.is_none() {
             return self.row_of(r.book_id);
         }
@@ -2103,7 +2102,7 @@ pub fn bundled() -> bool {
         .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
 }
 
-/// The file name extensions ordinate opens.
+/// The file name extensions Exodus opens.
 pub const EXTENSIONS: [&str; 2] = ["opj", "opju"];
 
 /// Opens each of `files` in a window of its own and runs until the last window is closed (or
@@ -2117,22 +2116,22 @@ pub fn open_files(files: &[&str]) -> i32 {
         match Viewer::open_with_layout(file) {
             Ok(v) => initial.push((PathBuf::from(file), Box::new(v))),
             Err(e) => {
-                eprintln!("ordinate: {e}");
+                eprintln!("exodus: {e}");
                 return 1;
             }
         }
     }
     // For checks that must not leave a window open.
-    if let Some(secs) = std::env::var("ORDINATE_QUIT_AFTER")
+    if let Some(secs) = std::env::var("EXODUS_QUIT_AFTER")
         .ok()
         .and_then(|s| s.parse::<f64>().ok())
     {
         quit_after(secs);
     }
     let docs = Documents {
-        name: "ordinate".into(),
+        name: "exodus".into(),
         extensions: EXTENSIONS.iter().map(|e| e.to_string()).collect(),
-        import_extensions: ordinate_import::EXTENSIONS
+        import_extensions: exodus_import::EXTENSIONS
             .iter()
             .map(|e| e.to_string())
             .collect(),
@@ -2145,7 +2144,7 @@ pub fn open_files(files: &[&str]) -> i32 {
     match run_documents(docs, open) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("ordinate: {e}");
+            eprintln!("exodus: {e}");
             1
         }
     }
@@ -2251,7 +2250,7 @@ fn split_warning(line: &str) -> (String, String, Option<String>) {
         _ => (line, None),
     };
     match rest.split_once(": ") {
-        Some((subject, msg)) if !subject.contains(" made in ordinate") && subject.len() < 80 => {
+        Some((subject, msg)) if !subject.contains(" made in exodus") && subject.len() < 80 => {
             (subject.to_string(), msg.to_string(), offset)
         }
         _ => (String::new(), rest.to_string(), offset),

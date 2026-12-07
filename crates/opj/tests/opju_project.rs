@@ -1,23 +1,23 @@
 //! `.opju` as a whole project: the record grammar walked over the corpus, and the project
 //! assembled from it. Read only; skipped when the corpus is absent.
 
-use ordinate_model::{Folder, Window};
-use ordinate_opj::Opju;
+use exodus_model::{Folder, Window};
+use exodus_opj::Opju;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 fn corpus_dir() -> Option<PathBuf> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     if dir.is_none() {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
-        eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+        eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
     }
     dir
 }
@@ -58,11 +58,11 @@ fn shape(s: &str) -> String {
     out
 }
 
-/// `ORDINATE_DUMP=<part of a file name>`: lists the datasets and windows the walk found.
+/// `EXODUS_DUMP=<part of a file name>`: lists the datasets and windows the walk found.
 #[test]
 fn dump_one_file() {
     let Some(dir) = corpus_dir() else { return };
-    let Ok(want) = std::env::var("ORDINATE_DUMP") else {
+    let Ok(want) = std::env::var("EXODUS_DUMP") else {
         return;
     };
     for p in opju_files(&dir) {
@@ -87,7 +87,7 @@ fn dump_one_file() {
                 d.blob.1
             );
         }
-        if let Ok(dsn) = std::env::var("ORDINATE_DUMP_DS") {
+        if let Ok(dsn) = std::env::var("EXODUS_DUMP_DS") {
             for d in &t.datasets {
                 if name(&d.header.payload, 0x58) != dsn {
                     continue;
@@ -105,7 +105,7 @@ fn dump_one_file() {
                 }
             }
         }
-        if std::env::var_os("ORDINATE_DUMP_WHDR").is_some() {
+        if std::env::var_os("EXODUS_DUMP_WHDR").is_some() {
             for n in &t.notes {
                 eprintln!(
                     "nhdr {:20} {}",
@@ -147,7 +147,7 @@ fn dump_one_file() {
                 w.header.payload.len()
             );
         }
-        fn leaves(f: &ordinate_opj::opju_tree::FolderNode, depth: usize) {
+        fn leaves(f: &exodus_opj::opju_tree::FolderNode, depth: usize) {
             let ids: Vec<String> = f
                 .leaves
                 .iter()
@@ -165,7 +165,7 @@ fn dump_one_file() {
         if let Some(r) = &t.root {
             leaves(r, 0);
         }
-        let d = ordinate_opj::read_project(&b).unwrap();
+        let d = exodus_opj::read_project(&b).unwrap();
         show(&d.project.root, 0);
         for w in &d.warnings {
             eprintln!("warning @{:#x} {}: {}", w.offset, w.subject, w.message);
@@ -182,17 +182,17 @@ fn show(f: &Folder, depth: usize) {
                 for s in &b.sheets {
                     for c in &s.columns {
                         let n = match &c.data {
-                            ordinate_model::ColumnData::Numeric(v) => {
+                            exodus_model::ColumnData::Numeric(v) => {
                                 format!(
                                     "{} numbers {:?}",
                                     v.len(),
                                     v.iter().take(2).collect::<Vec<_>>()
                                 )
                             }
-                            ordinate_model::ColumnData::Text(v) => {
+                            exodus_model::ColumnData::Text(v) => {
                                 format!("{} texts {:?}", v.len(), &v[..v.len().min(8)])
                             }
-                            ordinate_model::ColumnData::Mixed(v) => format!("{} mixed", v.len()),
+                            exodus_model::ColumnData::Mixed(v) => format!("{} mixed", v.len()),
                         };
                         eprintln!(
                             "{:depth$}    {}!{} {:?} {:?} {:?} {:?} {n}",
@@ -265,7 +265,7 @@ fn the_grammar_walks_the_corpus() {
             Some(e) => {
                 let k = shape(&e.to_string());
                 let name = p.file_name().unwrap().to_string_lossy().to_string();
-                if std::env::var_os("ORDINATE_SHOW_STOPS").is_some() {
+                if std::env::var_os("EXODUS_SHOW_STOPS").is_some() {
                     let last = t.datasets.last().map(|d| (d.header.offset, d.blob));
                     let next: Vec<usize> = o
                         .columns()
@@ -325,7 +325,7 @@ fn the_corpus_opens_as_projects() {
     let mut warn: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for p in &files {
         let b = std::fs::read(p).unwrap();
-        let d = match ordinate_opj::read_project(&b) {
+        let d = match exodus_opj::read_project(&b) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("FAIL {}: {e}", p.file_name().unwrap().to_string_lossy());
@@ -351,22 +351,22 @@ fn the_corpus_opens_as_projects() {
     assert_eq!(opened, files.len());
 }
 
-/// A file outside the corpus, named by `ORDINATE_PRIVATE_OPJU`, must open too. Nothing of it
+/// A file outside the corpus, named by `EXODUS_PRIVATE_OPJU`, must open too. Nothing of it
 /// is printed.
 #[test]
 fn the_private_file_opens_when_given() {
-    let Some(p) = std::env::var_os("ORDINATE_PRIVATE_OPJU") else {
+    let Some(p) = std::env::var_os("EXODUS_PRIVATE_OPJU") else {
         return;
     };
-    let b = std::fs::read(p).expect("ORDINATE_PRIVATE_OPJU names a readable file");
-    assert!(ordinate_opj::read_project(&b).is_ok());
+    let b = std::fs::read(p).expect("EXODUS_PRIVATE_OPJU names a readable file");
+    assert!(exodus_opj::read_project(&b).is_ok());
 }
 
-/// `ORDINATE_SURVEY_04=1`: what the first record after each codec 04 blob holds.
+/// `EXODUS_SURVEY_04=1`: what the first record after each codec 04 blob holds.
 #[test]
 fn survey_codec_04() {
     let Some(dir) = corpus_dir() else { return };
-    if std::env::var_os("ORDINATE_SURVEY_04").is_none() {
+    if std::env::var_os("EXODUS_SURVEY_04").is_none() {
         return;
     }
     let mut kinds: BTreeMap<String, (usize, String)> = BTreeMap::new();
@@ -391,7 +391,7 @@ fn survey_codec_04() {
                 marks.push("none");
             }
             let n = p.file_name().unwrap().to_string_lossy().to_string();
-            if let Ok(f) = std::env::var("ORDINATE_SURVEY_FILE")
+            if let Ok(f) = std::env::var("EXODUS_SURVEY_FILE")
                 && n.contains(&f)
             {
                 let m = b"_MSER_STRINGS_PSET";
@@ -416,7 +416,7 @@ fn survey_codec_04() {
     }
 }
 
-fn all_columns(f: &Folder, out: &mut Vec<(String, String, ordinate_model::Column)>) {
+fn all_columns(f: &Folder, out: &mut Vec<(String, String, exodus_model::Column)>) {
     for w in &f.windows {
         if let Window::Workbook(b) = w {
             for s in &b.sheets {
@@ -431,14 +431,14 @@ fn all_columns(f: &Folder, out: &mut Vec<(String, String, ordinate_model::Column
     }
 }
 
-fn open(dir: &std::path::Path, name: &str) -> ordinate_opj::Decoded {
+fn open(dir: &std::path::Path, name: &str) -> exodus_opj::Decoded {
     let b = std::fs::read(dir.join(name)).unwrap();
-    ordinate_opj::read_project(&b).unwrap()
+    exodus_opj::read_project(&b).unwrap()
 }
 
-fn texts(c: &ordinate_model::Column) -> Vec<String> {
+fn texts(c: &exodus_model::Column) -> Vec<String> {
     match &c.data {
-        ordinate_model::ColumnData::Text(v) => v.clone(),
+        exodus_model::ColumnData::Text(v) => v.clone(),
         other => panic!("{}: not text: {other:?}", c.name),
     }
 }
@@ -467,7 +467,7 @@ fn proving_files_decode_as_documented() {
     all_columns(&d.project.root, &mut cols);
     let big: Vec<_> = cols
         .iter()
-        .filter(|(_, _, c)| matches!(&c.data, ordinate_model::ColumnData::Text(v) if v.first().is_some_and(|s| s == "Bigaussian")))
+        .filter(|(_, _, c)| matches!(&c.data, exodus_model::ColumnData::Text(v) if v.first().is_some_and(|s| s == "Bigaussian")))
         .collect();
     let shapes: Vec<(usize, usize)> = big
         .iter()
@@ -484,12 +484,12 @@ fn proving_files_decode_as_documented() {
     all_columns(&d.project.root, &mut cols);
     let want = ["1 min", "27 min", "35 min", "60 min", "24 hrs"];
     assert!(cols.iter().any(|(_, _, c)| matches!(&c.data,
-        ordinate_model::ColumnData::Text(v) if v.len() == 32 && v[..5] == want && v[5..].iter().all(String::is_empty))));
+        exodus_model::ColumnData::Text(v) if v.len() == 32 && v[..5] == want && v[5..].iter().all(String::is_empty))));
 
     // Graphs come through graph.rs: the layer, its axis titles and three plots.
     let d = open(&dir, "10715905__Fig2b.opju");
     let mut graphs = Vec::new();
-    fn find(f: &Folder, g: &mut Vec<ordinate_model::Graph>) {
+    fn find(f: &Folder, g: &mut Vec<exodus_model::Graph>) {
         for w in &f.windows {
             if let Window::Graph(x) = w {
                 g.push(x.clone());
@@ -513,11 +513,11 @@ fn proving_files_decode_as_documented() {
     assert!(c.get("notes").copied().unwrap_or(0) >= 7, "{c:?}");
 }
 
-/// `ORDINATE_SURVEY_WIN=<hex offsets>`: the values of window header bytes across the corpus.
+/// `EXODUS_SURVEY_WIN=<hex offsets>`: the values of window header bytes across the corpus.
 #[test]
 fn survey_window_bytes() {
     let Some(dir) = corpus_dir() else { return };
-    let Ok(offs) = std::env::var("ORDINATE_SURVEY_WIN") else {
+    let Ok(offs) = std::env::var("EXODUS_SURVEY_WIN") else {
         return;
     };
     let offs: Vec<usize> = offs
@@ -570,16 +570,16 @@ fn all_files(dir: &std::path::Path) -> Vec<PathBuf> {
 /// tree, the rectangles and the dates.
 #[test]
 fn window_placement_over_the_corpus() {
-    use ordinate_opj::{PlacedKind, WindowState};
+    use exodus_opj::{PlacedKind, WindowState};
     let Some(dir) = corpus_dir() else { return };
     let mut t: BTreeMap<String, usize> = BTreeMap::new();
     let mut example: BTreeMap<String, String> = BTreeMap::new();
-    let show = std::env::var("ORDINATE_SHOW_PLACEMENT").ok();
+    let show = std::env::var("EXODUS_SHOW_PLACEMENT").ok();
     for p in all_files(&dir) {
         let b = std::fs::read(&p).unwrap();
         let f = p.file_name().unwrap().to_string_lossy().to_string();
         let ext = if f.ends_with(".opju") { "opju" } else { "opj" };
-        let Ok(pl) = ordinate_opj::read_placements(&b) else {
+        let Ok(pl) = exodus_opj::read_placements(&b) else {
             *t.entry(format!("{ext} unreadable")).or_default() += 1;
             continue;
         };
@@ -641,10 +641,9 @@ fn window_placement_over_the_corpus() {
 /// Placement facts of `docs/format/opju.md`, on the files that show them.
 #[test]
 fn window_placement_on_proving_files() {
-    use ordinate_opj::{PixelRect, PlacedKind, WindowState};
+    use exodus_opj::{PixelRect, PlacedKind, WindowState};
     let Some(dir) = corpus_dir() else { return };
-    let read =
-        |n: &str| ordinate_opj::read_placements(&std::fs::read(dir.join(n)).unwrap()).unwrap();
+    let read = |n: &str| exodus_opj::read_placements(&std::fs::read(dir.join(n)).unwrap()).unwrap();
     let pl = read("10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit.opju");
     let get = |n: &str| pl.iter().find(|p| p.name == n).unwrap();
     let g2 = get("Graph2");
@@ -709,7 +708,7 @@ fn window_placement_on_proving_files() {
 fn window_thumbnails_come_from_the_walk() {
     let Some(dir) = corpus_dir() else { return };
     let b = std::fs::read(dir.join("13959907__NF_GapRadDam_Data.opju")).unwrap();
-    let t = ordinate_opj::read_thumbnails(&b).unwrap();
+    let t = exodus_opj::read_thumbnails(&b).unwrap();
     assert_eq!(t.len(), 97);
     assert!(t.iter().any(|(n, _)| n == "Fig6b_Rh_Rh3d"));
     for (n, png) in &t {
@@ -723,14 +722,14 @@ fn window_thumbnails_come_from_the_walk() {
     }
     // An .opj stores none.
     let opj = std::fs::read(dir.join("reader-tests/labplot__2graphs.opj")).unwrap();
-    assert!(ordinate_opj::read_thumbnails(&opj).unwrap().is_empty());
+    assert!(exodus_opj::read_thumbnails(&opj).unwrap().is_empty());
 }
 
 fn column<'a>(
-    cols: &'a [(String, String, ordinate_model::Column)],
+    cols: &'a [(String, String, exodus_model::Column)],
     sheet: &str,
     name: &str,
-) -> &'a ordinate_model::ColumnData {
+) -> &'a exodus_model::ColumnData {
     &cols
         .iter()
         .find(|(_, s, c)| s == sheet && c.name == name)
@@ -739,9 +738,9 @@ fn column<'a>(
         .data
 }
 
-fn numbers(d: &ordinate_model::ColumnData) -> &[f64] {
+fn numbers(d: &exodus_model::ColumnData) -> &[f64] {
     match d {
-        ordinate_model::ColumnData::Numeric(v) => v,
+        exodus_model::ColumnData::Numeric(v) => v,
         other => panic!("not numeric: {other:?}"),
     }
 }
@@ -754,7 +753,7 @@ fn values_and_formulas_as_origin_shows_them() {
     let books = |name: &str, book: &str| {
         let d = open(&dir, name);
         let mut out = Vec::new();
-        fn go(f: &Folder, book: &str, out: &mut Vec<(String, String, ordinate_model::Column)>) {
+        fn go(f: &Folder, book: &str, out: &mut Vec<(String, String, exodus_model::Column)>) {
             for w in &f.windows {
                 if let Window::Workbook(b) = w
                     && b.name == book
@@ -777,7 +776,7 @@ fn values_and_formulas_as_origin_shows_them() {
     // A text column without items: one `<len> <bytes>` per row.
     let (_, cols) = books("15300633__Carbon_Trends_Paper_Data.opju", "Book1");
     match column(&cols, "Average Values", "A") {
-        ordinate_model::ColumnData::Text(v) => {
+        exodus_model::ColumnData::Text(v) => {
             assert_eq!(v.len(), 32);
             assert_eq!(v[0], "For voltage window of 1.0 V");
             assert_eq!(&v[1..3], ["YP-80F", "AWC 2-700"]);
@@ -790,8 +789,8 @@ fn values_and_formulas_as_origin_shows_them() {
     let mean = h[..6].iter().sum::<f64>() / 6.0;
     assert!((h[6] - mean).abs() < 1e-12, "{} vs {mean}", h[6]);
     match column(&cols, "Average Values", "D") {
-        ordinate_model::ColumnData::Mixed(c) => {
-            assert_eq!(c[1], ordinate_model::Cell::Number(h[6]))
+        exodus_model::ColumnData::Mixed(c) => {
+            assert_eq!(c[1], exodus_model::Cell::Number(h[6]))
         }
         other => panic!("{other:?}"),
     }
@@ -802,12 +801,8 @@ fn values_and_formulas_as_origin_shows_them() {
     let c = numbers(column(&cols, "TiYP60 Voltage", "C"));
     assert_eq!(c.len(), 202);
     for (x, y) in b.iter().zip(c) {
-        if *x == ordinate_model::MISSING {
-            assert_eq!(
-                *y,
-                ordinate_model::MISSING,
-                "a missing operand gives missing"
-            );
+        if *x == exodus_model::MISSING {
+            assert_eq!(*y, exodus_model::MISSING, "a missing operand gives missing");
         } else {
             assert_eq!(*y, 100.0 * x / 0.0035);
         }
@@ -828,15 +823,15 @@ fn values_and_formulas_as_origin_shows_them() {
     // length (the walk reads its length without the set).
     let (_, cols) = books("24147135__OB_data_for_Li_and_Mg_salts.opju", "Book1");
     assert!(matches!(column(&cols, "Sheet1", "B"),
-        ordinate_model::ColumnData::Text(v) if v[0] == "500 \u{b0}C"));
+        exodus_model::ColumnData::Text(v) if v[0] == "500 \u{b0}C"));
     let (_, cols) = books("24455445__Figure_3d_3rd_layer_retention.opju", "Book5");
     assert!(matches!(column(&cols, "Sheet1", "B"),
-        ordinate_model::ColumnData::Mixed(v) if v[1] == ordinate_model::Cell::Text("\u{c624}\u{c804} 1:06:00".into())));
+        exodus_model::ColumnData::Mixed(v) if v[1] == exodus_model::Cell::Text("\u{c624}\u{c804} 1:06:00".into())));
 
     // A matrix of doubles without items: 190 x 523 values of a normalized field.
     let d = open(&dir, "22643708__AlGaAs_data.opju");
     let mut found = None;
-    fn mats(f: &Folder, out: &mut Option<ordinate_model::MatrixSheet>) {
+    fn mats(f: &Folder, out: &mut Option<exodus_model::MatrixSheet>) {
         for w in &f.windows {
             if let Window::Matrix(m) = w
                 && m.name == "MBook31"
@@ -868,7 +863,7 @@ fn values_and_formulas_as_origin_shows_them() {
     );
 }
 
-fn all_graphs(f: &Folder, out: &mut Vec<ordinate_model::Graph>) {
+fn all_graphs(f: &Folder, out: &mut Vec<exodus_model::Graph>) {
     for w in &f.windows {
         if let Window::Graph(g) = w {
             out.push(g.clone());
@@ -891,7 +886,7 @@ fn every_plot_names_a_column_of_numbers() {
     let mut bad = Vec::new();
     let mut plots = 0;
     for p in opju_files(&dir) {
-        let d = ordinate_opj::read_project(&std::fs::read(&p).unwrap()).unwrap();
+        let d = exodus_opj::read_project(&std::fs::read(&p).unwrap()).unwrap();
         let mut cols = BTreeMap::new();
         fn go(f: &Folder, out: &mut BTreeMap<(String, String, String), bool>) {
             for w in &f.windows {
@@ -899,7 +894,7 @@ fn every_plot_names_a_column_of_numbers() {
                     for s in &b.sheets {
                         for c in &s.columns {
                             let numeric = match &c.data {
-                                ordinate_model::ColumnData::Text(t) => {
+                                exodus_model::ColumnData::Text(t) => {
                                     t.iter()
                                         .filter(|x| !x.is_empty())
                                         .all(|x| x.starts_with('=') || x.starts_with("cell://"))
@@ -997,7 +992,7 @@ fn legend_numbers_as_origin_keeps_them() {
     );
 }
 
-fn graph(d: &ordinate_opj::Decoded, name: &str) -> ordinate_model::Graph {
+fn graph(d: &exodus_opj::Decoded, name: &str) -> exodus_model::Graph {
     let mut gs = Vec::new();
     all_graphs(&d.project.root, &mut gs);
     gs.into_iter()
@@ -1012,7 +1007,7 @@ fn graph(d: &ordinate_opj::Decoded, name: &str) -> ordinate_model::Graph {
 #[test]
 fn graphs_as_origin_draws_them() {
     let Some(dir) = corpus_dir() else { return };
-    let col = |d: &ordinate_opj::Decoded, book: &str, sheet: &str, name: &str| {
+    let col = |d: &exodus_opj::Decoded, book: &str, sheet: &str, name: &str| {
         let mut out = Vec::new();
         all_columns(&d.project.root, &mut out);
         out.into_iter()
@@ -1048,14 +1043,14 @@ fn graphs_as_origin_draws_them() {
     let g = graph(&d, "Slitarea_figure");
     let l = &g.layers[0];
     assert!(matches!(&l.x.categories,
-        Some(ordinate_model::Categories::Column(r)) if r.book == "Slitarea" && r.column == "A"));
+        Some(exodus_model::Categories::Column(r)) if r.book == "Slitarea" && r.column == "A"));
     // An open symbol keeps the colour of its inside at 0x12E: blue circles in Graph21.
     let g = graph(&d, "Graph21");
     let s = &g.layers[0].plots[0].style;
     assert!(s.symbol_hollow);
     assert_eq!(
         s.symbol_fill,
-        Some(ordinate_model::Rgba(0x1e, 0x3c, 0xff, 255))
+        Some(exodus_model::Rgba(0x1e, 0x3c, 0xff, 255))
     );
 
     // Plot type 214 is a stacked area.
@@ -1065,7 +1060,7 @@ fn graphs_as_origin_draws_them() {
         g.layers
             .iter()
             .flat_map(|l| &l.plots)
-            .any(|p| p.kind == ordinate_model::PlotKind::StackedArea)
+            .any(|p| p.kind == exodus_model::PlotKind::StackedArea)
     );
 
     // A date column (segment kind 3) holds Origin's day numbers, and tick label type 3 shows
@@ -1078,12 +1073,12 @@ fn graphs_as_origin_draws_them() {
     let g = graph(&d, "Graph1");
     assert_eq!(
         g.layers[0].x.format.notation,
-        ordinate_model::Notation::DateYearMonthDay
+        exodus_model::Notation::DateYearMonthDay
     );
     let d = open(&dir, "23487298__FA_AA_FIRST_SECOND.opju");
     let g = graph(&d, "TRHsummer");
     assert_eq!(
         g.layers[0].x.format.notation,
-        ordinate_model::Notation::DateMonthDay
+        exodus_model::Notation::DateMonthDay
     );
 }

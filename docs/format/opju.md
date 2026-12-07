@@ -123,11 +123,11 @@ without a length.
 Every window ends in a raw tail record: a 24-byte head and then one PNG (200 px wide), Origin's own thumbnail of the window (workbooks and graphs alike). The PNG is
 exactly `signature .. IEND` (chunk lengths walked, none past the file end), and the tail
 record that holds it is the one the grammar walk assigns to that window header, so the
-image to window association is structural, not guessed. `ordinate_opj::read_thumbnails`
+image to window association is structural, not guessed. `exodus_opj::read_thumbnails`
 (`crates/opj/src/opju_thumbs.rs`) takes them from the Rust walk, which also reads the files
 the Python grammar stops on (a raw record of 128k bytes, the raw retry); bounds: the PNG ends
 inside its record, every chunk length is checked against the bytes left, at most 10 000
-images. `cargo run --release -p ordinate-opj --example thumbs <file> <outdir>` writes
+images. `cargo run --release -p exodus-opj --example thumbs <file> <outdir>` writes
 `<NNN>_<window>.png` (the same names `tools/re/thumbs.py` wrote: identical files for
 `13959907__NF_GapRadDam_Data.opju`); `tools/re/compare.sh <file> <outdir>` puts them next to our
 `--png` render (`side/<window>.png`, Origin left, ours right). Proof:
@@ -136,7 +136,7 @@ tail; `Fig6b_Rh_Rh3d` shows the `(b) [Rh(COD)Cl]2 / Rh 3d` graph that window hol
 
 ## As a project
 
-`ordinate_opj::read_project` reads `.opju` (first line `CPYUA`) through
+`exodus_opj::read_project` reads `.opju` (first line `CPYUA`) through
 `crates/opj/src/opju_project.rs`: the walk becomes the `.opj` record types and the `.opj`
 decoder reads them with the UTF-8 code page, so workbooks, matrices, graphs (`graph.rs`),
 notes and folders come out the same way. What is bridged: the label goes where `.opj` keeps
@@ -165,7 +165,7 @@ project tree (`Table1` in `11181663__LocakThickness.opju`); they go to the root 
 
 ## Window placement
 
-`ordinate_opj::read_placements(bytes)` (`crates/opj/src/opju_placement.rs`) gives, for every
+`exodus_opj::read_placements(bytes)` (`crates/opj/src/opju_placement.rs`) gives, for every
 window and note of an `.opj` or `.opju`, its rectangle, state, hidden flag, title mode, dates
 and folder path. The window header fields are those of `.opj` (liborigin,
 `getWindowProperties`), checked on the corpus:

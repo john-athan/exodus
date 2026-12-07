@@ -1,7 +1,7 @@
-//! Counts the graphs of project files by how faithfully ordinate draws them (`fidelity`) and
+//! Counts the graphs of project files by how faithfully Exodus draws them (`fidelity`) and
 //! whether the file holds Origin's thumbnail of them. Prints one line per graph that is not
 //! faithful with `--list`, then the totals. Usage: fidelity [--list] <file | @listfile>...
-use ordinate_opj::fidelity::{Fidelity, png_size};
+use exodus_opj::fidelity::{Fidelity, png_size};
 
 fn main() {
     let mut list = false;
@@ -32,7 +32,7 @@ fn main() {
         let name = std::path::Path::new(&arg)
             .file_name()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        let Ok(f) = ordinate_opj::read_project_file(&bytes) else {
+        let Ok(f) = exodus_opj::read_project_file(&bytes) else {
             failed += 1;
             continue;
         };

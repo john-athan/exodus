@@ -1,14 +1,14 @@
 //! The built-in fit models: their formulas in Origin's form (so a parameter means what it
 //! means in an Origin report), analytic Jacobians, and the start values the app proposes.
-//! Pure and tested; the fitting itself is `ordinate_fit`.
+//! Pure and tested; the fitting itself is `exodus_fit`.
 //!
-//! `ordinate_fit` has no initial-guess logic, so each model has a small heuristic here, read
+//! `exodus_fit` has no initial-guess logic, so each model has a small heuristic here, read
 //! off the data the way a person would (baseline from the ends, height from the extreme,
 //! width from the half-height crossings). The heuristics only start the iteration: a fit that
 //! does not converge from them says so, and every start value can be typed over.
 
 use crate::customfit::CustomModel;
-use ordinate_fit::{Data, FitSettings, Model, Param, Weighting, fit, linear_fit};
+use exodus_fit::{Data, FitSettings, Model, Param, Weighting, fit, linear_fit};
 use std::sync::Arc;
 
 /// Most significant digits of a polynomial order the card offers.
@@ -272,7 +272,7 @@ impl ModelKind {
         match self {
             ModelKind::Linear | ModelKind::Poly(_) => {
                 let order = n - 1;
-                let fit = ordinate_fit::polynomial_fit(&x, &y, order, &Default::default())
+                let fit = exodus_fit::polynomial_fit(&x, &y, order, &Default::default())
                     .map_err(|e| format!("no starting line: {e}"))?;
                 Ok(fit.coefficients)
             }
@@ -321,7 +321,7 @@ fn logistic(z: f64) -> f64 {
     }
 }
 
-/// The model in the form `ordinate_fit` takes, with its analytic Jacobian.
+/// The model in the form `exodus_fit` takes, with its analytic Jacobian.
 pub struct FitModel<'a>(pub &'a ModelKind);
 
 impl Model for FitModel<'_> {

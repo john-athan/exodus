@@ -1,15 +1,15 @@
-//! Origin's own thumbnail of a graph, shown where ordinate cannot draw the graph faithfully
-//! (`ordinate_opj::fidelity`): 3D, pie, ternary and layout windows, and graphs whose plots
-//! were all left out. A graph that is only partly drawable keeps ordinate's drawing; the
+//! Origin's own thumbnail of a graph, shown where Exodus cannot draw the graph faithfully
+//! (`exodus_opj::fidelity`): 3D, pie, ternary and layout windows, and graphs whose plots
+//! were all left out. A graph that is only partly drawable keeps Exodus's drawing; the
 //! inspector's toggle puts Origin's picture beside it as a fidelity check. `docs/features.md`,
 //! "Reading fidelity".
 
 use crate::paint::{self, Painter, with_alpha};
 use crate::split::PaneId;
 use crate::view::{GraphView, PaneView, Viewer, next_serial};
-use ordinate_model::{Graph, Window, WindowId};
-use ordinate_opj::fidelity::{Fidelity, GraphPreview, decode_preview};
-use ordinate_scene::{HAlign, Item, Rect, Scene};
+use exodus_model::{Graph, Window, WindowId};
+use exodus_opj::fidelity::{Fidelity, GraphPreview, decode_preview};
+use exodus_scene::{HAlign, Item, Rect, Scene};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ const SHARP_WIDTH: u32 = 1200;
 #[derive(Default)]
 pub struct OriginState {
     pub previews: HashMap<WindowId, GraphPreview>,
-    /// Graphs with the toggle on: Origin's picture instead of ordinate's drawing.
+    /// Graphs with the toggle on: Origin's picture instead of Exodus's drawing.
     pub compare: BTreeSet<WindowId>,
     /// The toggle of the inspector as drawn in the last frame.
     pub toggle: Cell<Option<Rect>>,
@@ -87,7 +87,7 @@ pub fn picture_scene(rgba: Vec<u8>, w: u32, h: u32, page_w: f64, page_h: f64) ->
 }
 
 impl Viewer {
-    /// Whether the pane shows Origin's picture of graph `id`: always for a graph ordinate cannot
+    /// Whether the pane shows Origin's picture of graph `id`: always for a graph Exodus cannot
     /// draw, for the others while the inspector's toggle is on.
     pub fn origin_shown(&self, id: WindowId) -> bool {
         match self.origin.previews.get(&id) {
@@ -100,7 +100,7 @@ impl Viewer {
     }
 
     /// The view of a graph that shows Origin's picture: a page with that picture, or, for a
-    /// graph ordinate cannot draw and the file holds no picture of, the reason.
+    /// graph Exodus cannot draw and the file holds no picture of, the reason.
     pub(crate) fn origin_view(&self, g: &Graph) -> Option<GraphView> {
         if !self.origin_shown(g.id) {
             return None;
@@ -117,7 +117,7 @@ impl Viewer {
                 serial: next_serial(),
                 scene: None,
                 error: Some(format!(
-                    "ordinate cannot draw this graph yet ({}). {why}",
+                    "exodus cannot draw this graph yet ({}). {why}",
                     prev.assessment.reason()
                 )),
                 warnings: Vec::new(),
@@ -205,8 +205,8 @@ impl Viewer {
         self.origin.badges.borrow_mut().insert(v.id, (id, b));
     }
 
-    /// The tooltip of the badge under `pos` in pane `v`: what ordinate cannot draw yet.
-    pub fn origin_badge_tip(&self, v: &PaneView, pos: ordinate_scene::Point) -> Option<String> {
+    /// The tooltip of the badge under `pos` in pane `v`: what Exodus cannot draw yet.
+    pub fn origin_badge_tip(&self, v: &PaneView, pos: exodus_scene::Point) -> Option<String> {
         let t = v.tab?;
         let id = self.graph_id(t)?;
         let (bid, b) = *self.origin.badges.borrow().get(&v.id)?;
@@ -215,7 +215,7 @@ impl Viewer {
         }
         let a = &self.origin.previews.get(&id)?.assessment;
         Some(format!(
-            "This is Origin's own picture of the graph, as stored in the file. ordinate cannot draw these parts yet:\n{}",
+            "This is Origin's own picture of the graph, as stored in the file. Exodus cannot draw these parts yet:\n{}",
             a.explanation()
         ))
     }
@@ -241,7 +241,7 @@ impl Viewer {
             Fidelity::Faithful => ("Drawn as Origin stores it".to_string(), th.muted),
             Fidelity::Approximate => ("Drawn with stand-ins".to_string(), th.muted),
             Fidelity::Incomplete => ("Parts are not drawn".to_string(), th.warn),
-            Fidelity::Unsupported => ("Not drawn by ordinate".to_string(), th.warn),
+            Fidelity::Unsupported => ("Not drawn by exodus".to_string(), th.warn),
         };
         p.text(
             x,
@@ -273,7 +273,7 @@ impl Viewer {
             let on = self.origin.compare.contains(&id);
             p.round(seg, 6.0, Some(th.field), Some(th.line));
             let half = seg.width / 2.0;
-            for (i, label) in ["ordinate", "Origin preview"].iter().enumerate() {
+            for (i, label) in ["exodus", "Origin preview"].iter().enumerate() {
                 let cell = Rect {
                     x: seg.x + i as f64 * half,
                     width: half,
@@ -313,9 +313,9 @@ impl Viewer {
         *y += 8.0;
     }
 
-    /// A press on the comparison toggle: flips the graph between ordinate's drawing and
+    /// A press on the comparison toggle: flips the graph between Exodus's drawing and
     /// Origin's picture.
-    pub fn press_origin_toggle(&mut self, pos: ordinate_scene::Point) -> bool {
+    pub fn press_origin_toggle(&mut self, pos: exodus_scene::Point) -> bool {
         let Some(seg) = self.origin.toggle.get() else {
             return false;
         };

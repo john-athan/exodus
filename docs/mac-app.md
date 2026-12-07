@@ -1,4 +1,4 @@
-# ordinate as a Mac app
+# Exodus as a Mac app
 
 Everything in the window is drawn through `scene`. Native are the menu bar, the open and save panels,
 the alert for a file that cannot be opened, and text input.
@@ -6,7 +6,7 @@ the alert for a file that cannot be opened, and text input.
 ## Menus
 
 The menu bar is data in `crates/platform-mac/src/menu.rs`; AppKit builds it from there and
-`ordinate --ui` prints it with each item's state into `menus.txt`, since menus cannot be
+`exodus --ui` prints it with each item's state into `menus.txt`, since menus cannot be
 rendered offscreen. Items that act on a window go to `App::menu_state` and `App::perform`
 (`crates/app/src/menus.rs`).
 
@@ -51,7 +51,7 @@ window yet.
 ## Import
 
 File > Import... and a data file dropped on a window open the import sheet (`importview.rs`, reading
-by the `ordinate-import` crate). The sheet previews the first 2000 rows as they will land and shows
+by the `exodus-import` crate). The sheet previews the first 2000 rows as they will land and shows
 every guess as an outlined chip: encoding (UTF-8, UTF-16 with a byte order mark, Latin-1 read as
 Windows-1252), delimiter (comma, tab, semicolon, whitespace), decimal point or comma, the header
 lines with the role of each (long name, units, comments, skipped), and the type of each column
@@ -72,7 +72,7 @@ file's name is the book's comment.
 
 Each file is its own window. More open from File > Open, Open Recent, the Finder, the Dock
 icon and a file dropped on a window; a file that is already open brings its window forward.
-From a shell, `ordinate a.opj b.opju` opens both; a file that cannot be read stops the process
+From a shell, `exodus a.opj b.opju` opens both; a file that cannot be read stops the process
 with its reason, as before. Started from the Finder with no file, the open panel asks for one.
 
 Closing a window or quitting with unsaved sheet or graph axis changes asks first, in a sheet
@@ -103,7 +103,7 @@ no tooltip). Today two controls answer (`Viewer::tooltip_at`):
   on) and whether it is on; the icon takes an accent tint when on. A click flips it.
 - **The dot at the right of a tree row.** It means the window is open in a view other than the
   focused one. A name ends in an ellipsis before the dot (and before the ring of a graph made in
-  ordinate that the file does not hold yet).
+  Exodus that the file does not hold yet).
 
 `tooltip T` in a script logs what the pointer at T would show. Offscreen runs cannot show the
 native tooltip itself.
@@ -142,7 +142,7 @@ costs: [motion.md](motion.md).
 The fit card's ninth chip, Custom, takes a formula in x, such as `y = y0 + A*exp(-x/t)`
 (`customfit.rs`, `fitcustom.rs`). The independent variable is `x`; every other name is a
 parameter, listed in the order it first appears, each with a start value (1 until typed over,
-by name). The formula goes through `ordinate_expr::FitModel`, so the fit uses the analytic
+by name). The formula goes through `exodus_expr::FitModel`, so the fit uses the analytic
 Jacobian. A mistake shows under the field with its span underlined. The result, the badge
 ("Converged, poorly determined" and the others), locks, report, residuals and undo are those of
 the built-in models, because a typed model is the same kind of fit record. Rows with a missing
@@ -155,8 +155,8 @@ formula (a division by zero, a log outside its range), else the start values.
 
 ## The bundle
 
-`tools/bundle.sh` builds release, draws the icon with `ordinate --icon` (an ordinate axis, a
+`tools/bundle.sh` builds release, draws the icon with `exodus --icon` (an Exodus axis, a
 peak and its points), packs it with `iconutil`, writes `Info.plist` (bundle id
-`dev.kaleve.ordinate`; .opj and .opju as imported types `com.originlab.opj` and
+`dev.kaleve.exodus`; .opj and .opju as imported types `com.originlab.opj` and
 `com.originlab.opju`, role Viewer: saving works, but its close, quit and save panel paths have not been checked in a live window yet) and installs into
 `~/Applications` through the fleet's `install-app.sh` from oss-kit.

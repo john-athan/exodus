@@ -6,8 +6,8 @@
 
 use crate::figure::AxisKind;
 use crate::table::number;
-use ordinate_model::{Axis, Scale};
-use ordinate_plot::{AxisMap, transform};
+use exodus_model::{Axis, Scale};
+use exodus_plot::{AxisMap, transform};
 use std::collections::BTreeSet;
 
 /// One axis of one layer of the graph shown by tree row `graph`.
@@ -163,13 +163,13 @@ pub struct History {
     next: u64,
     saved: Saved,
     /// The sheets (book id, sheet name) the file holds; `None`: every sheet counts as the file's.
-    file_sheets: Option<BTreeSet<(ordinate_model::WindowId, String)>>,
+    file_sheets: Option<BTreeSet<(exodus_model::WindowId, String)>>,
 }
 
 impl History {
     /// Names the sheets the file holds: changes to any other (a fit's curve book) are not
     /// written by Save and do not make the window edited.
-    pub fn set_file_sheets(&mut self, sheets: BTreeSet<(ordinate_model::WindowId, String)>) {
+    pub fn set_file_sheets(&mut self, sheets: BTreeSet<(exodus_model::WindowId, String)>) {
         self.file_sheets = Some(sheets);
     }
 
@@ -363,7 +363,7 @@ pub fn validate(axis: &Axis) -> Result<(), String> {
     // Whatever the plot crate still refuses (a break the new range leaves outside, a step
     // that makes too many ticks) is refused here too, in its words.
     AxisMap::new(axis, 100.0).map_err(|e| e.to_string())?;
-    ordinate_plot::ticks(
+    exodus_plot::ticks(
         axis.scale,
         axis.from,
         axis.to,
@@ -456,9 +456,9 @@ pub fn with_field(axis: &Axis, f: Field, text: &str) -> Result<Axis, String> {
                 && s.is_finite()
                 && s > 0.0
             {
-                ordinate_plot::ticks(Scale::Linear, a.from, a.to, Some(s), 0, 6).map_err(|e| {
+                exodus_plot::ticks(Scale::Linear, a.from, a.to, Some(s), 0, 6).map_err(|e| {
                     let why = match e {
-                        ordinate_plot::PlotError::TooManyTicks { count } => {
+                        exodus_plot::PlotError::TooManyTicks { count } => {
                             format!("it would give about {} ticks", number(count))
                         }
                         e => e.to_string(),
@@ -793,7 +793,7 @@ mod tests {
             sheet: Some(Box::new(SheetChange {
                 book_row: 0,
                 sheet: 0,
-                book_id: ordinate_model::WindowId(1),
+                book_id: exodus_model::WindowId(1),
                 book: "Book1".into(),
                 sheet_name: "Sheet1".into(),
                 ops: vec![Op::Meta {
@@ -874,14 +874,14 @@ mod tests {
         let mut s = store();
         let mut h = History::default();
         h.set_file_sheets(BTreeSet::from([(
-            ordinate_model::WindowId(1),
+            exodus_model::WindowId(1),
             "Sheet1".to_string(),
         )]));
         // A cell of a fit's curve book: Save does not write it, so it never counts as saved.
         let mut fit = sheet_step("curve");
         if let Some(c) = fit.sheet.as_mut() {
             c.book = "FitCurve1".into();
-            c.book_id = ordinate_model::WindowId(9);
+            c.book_id = exodus_model::WindowId(9);
         }
         h.record(fit);
         assert!(!h.dirty());
@@ -1087,7 +1087,7 @@ mod tests {
             to: 2_460_155.5,
             ..Axis::default()
         };
-        axis.format.notation = ordinate_model::Notation::DateYearMonthDay;
+        axis.format.notation = exodus_model::Notation::DateYearMonthDay;
         assert_eq!(field_text(&axis, Field::From), "2023/7/27");
         assert_eq!(field_text(&axis, Field::To), "2023/7/30 12:00");
         let a = with_field(&axis, Field::To, "2023/8/1 06:00").unwrap();
@@ -1100,7 +1100,7 @@ mod tests {
         let e = with_field(&axis, Field::From, "July").unwrap_err();
         assert!(e.contains("2023/9/1"), "{e}");
         // On a plain axis a date is not a number.
-        axis.format.notation = ordinate_model::Notation::Auto;
+        axis.format.notation = exodus_model::Notation::Auto;
         assert!(with_field(&axis, Field::From, "2023/7/27").is_err());
     }
 }

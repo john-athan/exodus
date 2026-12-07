@@ -19,7 +19,7 @@
 use super::*;
 use crate::graph::{renumber_legend, text_frame};
 use crate::records::{CurveRec, Record};
-use ordinate_model::TextLabel;
+use exodus_model::TextLabel;
 
 // Annotation header fields (all texts and legends of the corpus: header at least 0x6B bytes).
 const ANN_RECT: usize = 0x03;

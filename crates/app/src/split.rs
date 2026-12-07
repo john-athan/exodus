@@ -7,7 +7,7 @@
 //! deepest stack of panes, and scrolls vertically through the work area; the split tree, its
 //! ratios, dividers and drops work the same, in the scrolled coordinates.
 
-use ordinate_scene::{Point, Rect};
+use exodus_scene::{Point, Rect};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type PaneId = u32;

@@ -1,26 +1,26 @@
 [package]
-name = "ordinate-app"
+name = "exodus-app"
 version = "0.1.0"
-description = "ordinate: open an Origin project and show its graphs"
+description = "Exodus: open an Origin project and show its graphs"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "ordinate"
+name = "exodus"
 path = "src/main.rs"
 
 [dependencies]
-ordinate-model = { path = "../model" }
-ordinate-scene = { path = "../scene" }
-ordinate-opj = { path = "../opj" }
-ordinate-plot = { path = "../plot" }
-ordinate-fit = { path = "../fit" }
-ordinate-expr = { path = "../expr" }
-ordinate-import = { path = "../import" }
+exodus-model = { path = "../model" }
+exodus-scene = { path = "../scene" }
+exodus-opj = { path = "../opj" }
+exodus-plot = { path = "../plot" }
+exodus-fit = { path = "../fit" }
+exodus-expr = { path = "../expr" }
+exodus-import = { path = "../import" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-ordinate-platform-mac = { path = "../platform-mac" }
+exodus-platform-mac = { path = "../platform-mac" }
 
 [lints]
 workspace = true

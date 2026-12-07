@@ -15,16 +15,16 @@
 //! and no curve; errors that are not there have a reason ([`Outcome::errors_absent`]).
 
 use crate::fitmodel::{FitModel, ModelKind, Unit};
-use ordinate_fit::{
+use exodus_fit::{
     Data, FitReport, FitSettings, LinearOptions, Matrix, Param, ParamState, Precision, Termination,
     Weighting, fit, polynomial_fit,
 };
-use ordinate_model::{
+use exodus_model::{
     Axis, Column, ColumnData, ColumnRef, Designation, Folder, Graph, Layer, MISSING, Note, Plot,
     PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel, Window, WindowId, Workbook,
     Worksheet, is_missing,
 };
-use ordinate_plot::{DataSource, ProjectData};
+use exodus_plot::{DataSource, ProjectData};
 use std::collections::BTreeSet;
 
 /// The fitted curve's colour: the mockup's orange, on the page in both palettes.
@@ -379,7 +379,7 @@ impl Outcome {
     }
 }
 
-/// Settings every fit of the app uses: `ordinate_fit`'s defaults, Origin's conventions.
+/// Settings every fit of the app uses: `exodus_fit`'s defaults, Origin's conventions.
 pub fn settings() -> FitSettings {
     FitSettings {
         confidence_level: CONFIDENCE,
@@ -431,7 +431,7 @@ pub fn points(
     if weights == Weights::Instrumental {
         read.extend(plot.y_error.as_ref());
     }
-    let masks: Vec<&ordinate_model::Mask> = read.into_iter().filter_map(|r| data.mask(r)).collect();
+    let masks: Vec<&exodus_model::Mask> = read.into_iter().filter_map(|r| data.mask(r)).collect();
     let mut out = Points {
         rows: Vec::new(),
         x: Vec::new(),
@@ -482,7 +482,7 @@ pub fn points(
     Ok(out)
 }
 
-/// The residual is at rounding level of the data, as `ordinate_fit` defines its noise floor.
+/// The residual is at rounding level of the data, as `exodus_fit` defines its noise floor.
 fn at_noise_floor(residuals: &[f64], y: &[f64]) -> bool {
     let norm = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
     norm(residuals) <= 1e4 * f64::EPSILON * norm(y)
@@ -555,13 +555,13 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
         // The check compares slopes with finite differences at the start, down to steps of a
         // thousand units in the last place; a start where even those disagree (overflow far
         // from the data) is the user's to change.
-        ordinate_fit::FitError::InvalidJacobian { param } => format!(
+        exodus_fit::FitError::InvalidJacobian { param } => format!(
             "Cannot start: at these start values the slope check fails for {}. A start value is far from the data; change it",
             m.params().get(param).map_or("a parameter".to_string(), |p| p.0.clone())
         ),
         e => fit_error_text(&e),
     })?;
-    // `ordinate_fit` withholds the errors of a residual at its noise floor on every path.
+    // `exodus_fit` withholds the errors of a residual at its noise floor on every path.
     let mut o = from_report(report, starts, locked, pts.sigma.is_some());
     o.x_extent = XExtent::of(&pts.x);
     o.masked = pts.masked;
@@ -610,19 +610,19 @@ fn non_finite_start(m: &ModelKind, pts: &Points, starts: &[f64]) -> Option<Strin
     })
 }
 
-/// An error of `ordinate_fit` in plain words. A missing value reaching the fit is the one the
-/// fit refuses by name ([`ordinate_fit::FitError::MissingInput`]): [`points`] leaves such rows
+/// An error of `exodus_fit` in plain words. A missing value reaching the fit is the one the
+/// fit refuses by name ([`exodus_fit::FitError::MissingInput`]): [`points`] leaves such rows
 /// out, so seeing it means a row slipped past, and the sentence says what to do.
-pub fn fit_error_text(e: &ordinate_fit::FitError) -> String {
+pub fn fit_error_text(e: &exodus_fit::FitError) -> String {
     match e {
-        ordinate_fit::FitError::MissingInput(what) => format!(
+        exodus_fit::FitError::MissingInput(what) => format!(
             "Cannot fit: a {what} value is missing (an empty cell). Rows with a missing x or y are left out of a fit, so select the rows that hold values"
         ),
         e => format!("Cannot fit: {e}"),
     }
 }
 
-/// A report of `ordinate_fit` as the card shows it.
+/// A report of `exodus_fit` as the card shows it.
 pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: bool) -> Outcome {
     // A fit whose chi-square or statistics overflowed (a model near 1e300 squared) has no
     // result: "Converged" with Inf beside it would be a lie.
@@ -701,7 +701,7 @@ fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
         ..LinearOptions::default()
     };
     let r = polynomial_fit(&pts.x, &pts.y, order, &opts).map_err(|e| match e {
-        ordinate_fit::FitError::RankDeficient { .. } => format!(
+        exodus_fit::FitError::RankDeficient { .. } => format!(
             "The data cannot determine a polynomial of order {order}: {e}. Choose a lower order"
         ),
         e => fit_error_text(&e),
@@ -784,7 +784,7 @@ fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
 pub struct Source {
     pub book: String,
     /// The book's window id: two books of one name are told apart by it.
-    pub book_id: ordinate_model::WindowId,
+    pub book_id: exodus_model::WindowId,
     pub sheet: String,
     pub x_name: String,
     pub y_name: String,
@@ -1455,7 +1455,7 @@ fn pts_len(project: &Project, plot: &Plot) -> usize {
 /// labels and title (a source that hides its Y labels leaves no room for them). The right
 /// edge stays, so the plot area still lines up with the source's on the right.
 fn residual_frame(frame: Rect, y: &Axis, r_lim: f64) -> Rect {
-    if y.side == ordinate_model::AxisSide::Right {
+    if y.side == exodus_model::AxisSide::Right {
         return frame;
     }
     let size = |v: f64, d: f64| if v > 0.0 && v.is_finite() { v } else { d };
@@ -1553,7 +1553,7 @@ pub fn report_text(rec: &FitRecord) -> String {
 pub(crate) mod tests {
     use super::*;
     use crate::figure::tests::{col, cref};
-    use ordinate_model::{Axis, Rect as MRect};
+    use exodus_model::{Axis, Rect as MRect};
 
     /// Deterministic noise in about [-1, 1]: a fixed linear congruential sequence.
     pub fn noise(n: usize, seed: u64) -> Vec<f64> {
@@ -1579,7 +1579,7 @@ pub(crate) mod tests {
             cols.push(c);
         }
         let book = Workbook {
-            id: ordinate_model::WindowId(1),
+            id: exodus_model::WindowId(1),
             name: "Book1".into(),
             label: String::new(),
             sheets: vec![Worksheet {
@@ -1590,7 +1590,7 @@ pub(crate) mod tests {
         let lo = x.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let graph = Graph {
-            id: ordinate_model::WindowId(2),
+            id: exodus_model::WindowId(2),
             name: "Graph1".into(),
             label: String::new(),
             width: 600.0,
@@ -1733,7 +1733,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let w: Vec<f64> = sigma.iter().map(|s| 1.0 / (s * s)).collect();
-        let direct = ordinate_fit::polynomial_fit(
+        let direct = exodus_fit::polynomial_fit(
             &x,
             &y,
             1,
@@ -1780,10 +1780,10 @@ pub(crate) mod tests {
             .column
             .clone();
         for w in &mut project.root.windows {
-            if let ordinate_model::Window::Workbook(b) = w {
+            if let exodus_model::Window::Workbook(b) = w {
                 for c in b.sheets.iter_mut().flat_map(|s| s.columns.iter_mut()) {
                     if c.name == y {
-                        c.mask = ordinate_model::Mask::new(rows.to_vec());
+                        c.mask = exodus_model::Mask::new(rows.to_vec());
                     }
                 }
             }
@@ -2453,12 +2453,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_fits_missing_value_refusal_is_a_plain_sentence() {
-        let e = fit_error_text(&ordinate_fit::FitError::MissingInput("x"));
+        let e = fit_error_text(&exodus_fit::FitError::MissingInput("x"));
         assert!(e.starts_with("Cannot fit: a x value is missing"), "{e}");
         assert!(e.contains("left out"), "{e}");
         assert!(!e.contains("MissingInput"));
         // Every other error keeps the fit crate's own words.
-        let e = fit_error_text(&ordinate_fit::FitError::EmptyData);
+        let e = fit_error_text(&exodus_fit::FitError::EmptyData);
         assert_eq!(e, "Cannot fit: no data");
     }
 

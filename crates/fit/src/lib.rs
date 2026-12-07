@@ -1,4 +1,4 @@
-//! Numerics core of ordinate.
+//! Numerics core of exodus.
 //!
 //! The one thing this crate must never do is return a wrong number that
 //! looks right. Hence:

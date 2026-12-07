@@ -16,7 +16,7 @@
 //! them over as [`Value`]s and gets one undoable command, like a paste.
 
 use crate::edit::parse_number;
-use ordinate_model::{Cell, Column, ColumnData, Designation, MISSING, Mask, Worksheet, is_missing};
+use exodus_model::{Cell, Column, ColumnData, Designation, MISSING, Mask, Worksheet, is_missing};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -350,7 +350,7 @@ pub struct SheetChange {
     pub book_row: usize,
     pub sheet: usize,
     /// The workbook's window id: what Save and undo find it by when names repeat.
-    pub book_id: ordinate_model::WindowId,
+    pub book_id: exodus_model::WindowId,
     pub book: String,
     pub sheet_name: String,
     pub ops: Vec<Op>,
@@ -708,10 +708,10 @@ pub fn cell_name(ws: &Worksheet, row: usize, col: usize) -> String {
 }
 
 /// Why a sheet of `rows` rows cannot be saved, in the writer's words, or `None`. The limit is
-/// the reader's ([`ordinate_opj::blob::MAX_ROWS`]): the writer refuses more, so the editor does
+/// the reader's ([`exodus_opj::blob::MAX_ROWS`]): the writer refuses more, so the editor does
 /// too, before anything changes.
 pub fn rows_refusal(rows: usize) -> Option<String> {
-    let max = ordinate_opj::blob::MAX_ROWS;
+    let max = exodus_opj::blob::MAX_ROWS;
     (rows as u64 > max).then(|| format!("{rows} rows; the reader reads at most {max}"))
 }
 
@@ -775,7 +775,7 @@ fn read_column(
     kind: Option<Kind>,
     opju: bool,
 ) -> Result<Built, Bad> {
-    let writable = |i: usize, t: &str| match ordinate_opj::write::cell_text_refusal(t, opju) {
+    let writable = |i: usize, t: &str| match exodus_opj::write::cell_text_refusal(t, opju) {
         Some(why) => Err((first + i, Why::Unwritable(why))),
         None => Ok(()),
     };
@@ -1376,7 +1376,7 @@ mod tests {
         let ws = sheet();
         let taken: BTreeSet<String> = ws.columns.iter().map(|c| c.name.clone()).collect();
         // Past the rows the reader reads: refused before a cell is read.
-        let max = ordinate_opj::blob::MAX_ROWS as usize;
+        let max = exodus_opj::blob::MAX_ROWS as usize;
         let e = paste(&ws, max, 0, &Tsv::parse("1\n"), &taken, true, true).unwrap_err();
         assert!(e.contains(&max.to_string()), "{e}");
         assert!(paste(&ws, max - 1, 0, &Tsv::parse("1\n"), &taken, true, true).is_ok());

@@ -186,7 +186,7 @@ impl Func {
             Func::Lgamma => special::lgamma(x),
             Func::Digamma => special::digamma(x),
             Func::Trigamma => special::trigamma(x),
-            Func::IsMissing => f64::from(u8::from(ordinate_model::is_missing(x))),
+            Func::IsMissing => f64::from(u8::from(exodus_model::is_missing(x))),
             Func::Atan2
             | Func::Pow
             | Func::Min

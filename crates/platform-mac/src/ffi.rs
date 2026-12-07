@@ -14,7 +14,7 @@ use crate::app::{
     Action, Appearance, Event, MenuState, Modifiers, MouseButton, Performed, Redraw, Request, Size,
 };
 use crate::menu;
-use ordinate_scene::{Color, LineCap, LineJoin, Point, Rect};
+use exodus_scene::{Color, LineCap, LineJoin, Point, Rect};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_void};
 use std::marker::PhantomData;
@@ -1010,7 +1010,7 @@ pub type Opener = Box<dyn FnMut(&Path) -> Result<Box<dyn Host>, String>>;
 
 /// How the application starts.
 pub struct Launch {
-    /// The application's name in its menus ("About ordinate", "Quit ordinate").
+    /// The application's name in its menus ("About exodus", "Quit exodus").
     pub name: String,
     /// File name extensions it opens, lower case without the dot: the open panel shows only
     /// these, and only these are taken when dropped on a window.
@@ -1320,14 +1320,14 @@ fn start_clock(view: Id) -> Clock {
         return start_timer(view);
     }
     // SAFETY: macOS 14 and later; the method returns an autoreleased CADisplayLink that calls
-    // `ordinateFrame:` on the view, which the view class defines. We retain it.
+    // `exodusFrame:` on the view, which the view class defines. We retain it.
     let link = unsafe {
         let link = msg!(
             Id,
             view,
             "displayLinkWithTarget:selector:",
             Id => view,
-            Sel => sel("ordinateFrame:\0")
+            Sel => sel("exodusFrame:\0")
         );
         if link.is_null() {
             return start_timer(view);
@@ -1343,7 +1343,7 @@ fn start_clock(view: Id) -> Clock {
 
 fn start_timer(view: Id) -> Clock {
     // SAFETY: the unscheduled timer retains its target (the view) and is retained once by us;
-    // it calls `ordinateFrame:` with itself as the argument.
+    // it calls `exodusFrame:` with itself as the argument.
     let timer = unsafe {
         let t = msg!(
             Id,
@@ -1351,7 +1351,7 @@ fn start_timer(view: Id) -> Clock {
             "timerWithTimeInterval:target:selector:userInfo:repeats:",
             f64 => TIMER_INTERVAL,
             Id => view,
-            Sel => sel("ordinateFrame:\0"),
+            Sel => sel("exodusFrame:\0"),
             Id => ptr::null_mut(),
             bool => true
         );
@@ -2018,7 +2018,7 @@ fn build_menus(app: Id, name: &str, delegate: Id) -> Result<(), Error> {
                 menu::Item::Open => {
                     let it = new_item(
                         "Open\u{2026}",
-                        sel("ordinateOpen:\0"),
+                        sel("exodusOpen:\0"),
                         Some(menu::Key {
                             key: "o",
                             cmd: true,
@@ -2033,7 +2033,7 @@ fn build_menus(app: Id, name: &str, delegate: Id) -> Result<(), Error> {
                 menu::Item::Import => {
                     let it = new_item(
                         "Import\u{2026}",
-                        sel("ordinateImport:\0"),
+                        sel("exodusImport:\0"),
                         Some(menu::Key {
                             key: "i",
                             cmd: true,
@@ -2133,7 +2133,7 @@ extern "C" fn menu_needs_update(this: Id, _sel: Sel, menu: Id) {
     for url in &urls {
         // SAFETY: `url` is an NSURL; lastPathComponent is an NSString.
         let name = ns_string(unsafe { msg!(Id, *url, "lastPathComponent") });
-        let Ok(item) = new_item(&name, sel("ordinateOpenRecent:\0"), None) else {
+        let Ok(item) = new_item(&name, sel("exodusOpenRecent:\0"), None) else {
             continue;
         };
         // SAFETY: `item` is fresh; the item retains its represented object; the menu retains
@@ -2521,9 +2521,9 @@ extern "C" fn window_will_close(_this: Id, _sel: Sel, note: Id) {
 // -- classes ---------------------------------------------------------------------------------
 
 fn make_view_class() -> Class {
-    let (cls, fresh) = subclass("NSView\0", "OrdinateView\0");
+    let (cls, fresh) = subclass("NSView\0", "ExodusView\0");
     if fresh {
-        add_method!(cls, "ordinateFrame:", "v@:@", frame_tick, EvFn);
+        add_method!(cls, "exodusFrame:", "v@:@", frame_tick, EvFn);
         add_method!(
             cls,
             "drawRect:",
@@ -2705,7 +2705,7 @@ fn make_view_class() -> Class {
 }
 
 fn make_delegate_class() -> Class {
-    let (cls, fresh) = subclass("NSObject\0", "OrdinateDelegate\0");
+    let (cls, fresh) = subclass("NSObject\0", "ExodusDelegate\0");
     if fresh {
         add_method!(
             cls,
@@ -2770,13 +2770,13 @@ fn make_delegate_class() -> Class {
             did_finish_launching,
             extern "C" fn(Id, Sel, Id)
         );
-        add_method!(cls, "ordinateOpen:", "v@:@", open_action, EvFn);
-        add_method!(cls, "ordinateImport:", "v@:@", import_action, EvFn);
-        add_method!(cls, "ordinateOpenRecent:", "v@:@", open_recent, EvFn);
+        add_method!(cls, "exodusOpen:", "v@:@", open_action, EvFn);
+        add_method!(cls, "exodusImport:", "v@:@", import_action, EvFn);
+        add_method!(cls, "exodusOpenRecent:", "v@:@", open_recent, EvFn);
         add_method!(cls, "menuNeedsUpdate:", "v@:@", menu_needs_update, EvFn);
         add_method!(
             cls,
-            "ordinateDisplayOptionsChanged:",
+            "exodusDisplayOptionsChanged:",
             "v@:@",
             display_options_changed,
             EvFn
@@ -2957,7 +2957,7 @@ pub fn run(
             center,
             "addObserver:selector:name:object:",
             Id => delegate,
-            Sel => sel("ordinateDisplayOptionsChanged:\0"),
+            Sel => sel("exodusDisplayOptionsChanged:\0"),
             Id => NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
             Id => ptr::null_mut()
         );

@@ -1,9 +1,9 @@
 //! Headless export: every graph of a project as SVG or PNG, with timings.
 
 use crate::rows;
-use ordinate_platform_mac::{CoreTextMetrics, render_png};
-use ordinate_plot::{ProjectData, layout_with_warnings, to_svg};
-use ordinate_scene::Color;
+use exodus_platform_mac::{CoreTextMetrics, render_png};
+use exodus_plot::{ProjectData, layout_with_warnings, to_svg};
+use exodus_scene::Color;
 use std::path::Path;
 use std::time::Instant;
 
@@ -30,21 +30,21 @@ pub fn run(file: &str, dir: &str, format: Format) -> i32 {
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("ordinate: cannot read {file}: {e}");
+            eprintln!("exodus: cannot read {file}: {e}");
             return 1;
         }
     };
     let t_read = t0.elapsed();
-    let decoded = match ordinate_opj::read_project(&bytes) {
+    let decoded = match exodus_opj::read_project(&bytes) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("ordinate: cannot read {file}: {e}");
+            eprintln!("exodus: cannot read {file}: {e}");
             return 1;
         }
     };
     let t_decode = t0.elapsed();
     if let Err(e) = std::fs::create_dir_all(dir) {
-        eprintln!("ordinate: cannot create {dir}: {e}");
+        eprintln!("exodus: cannot create {dir}: {e}");
         return 1;
     }
     for w in &decoded.warnings {

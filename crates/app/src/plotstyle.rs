@@ -5,11 +5,11 @@
 //! writes plot colour, line width and style, symbol shape, size and colour, open symbols, the
 //! plot type and how its line runs, hides and shows a plot and adds one. Every other choice is
 //! refused for such a graph, with a reason the inspector shows on the disabled control. Graphs
-//! made in ordinate keep their whole style in the companion file, so only what the drawing
+//! made in Exodus keep their whole style in the companion file, so only what the drawing
 //! cannot show is refused there.
 
-use ordinate_model::plotkind::{CHANGEABLE, draws_line, draws_symbols, restyle_for_kind};
-use ordinate_model::{Connect, Graph, Layer, Plot, PlotKind, PlotStyle, Rgba, Symbol};
+use exodus_model::plotkind::{CHANGEABLE, draws_line, draws_symbols, restyle_for_kind};
+use exodus_model::{Connect, Graph, Layer, Plot, PlotKind, PlotStyle, Rgba, Symbol};
 
 /// A plot type of the inspector: the six types of [`CHANGEABLE`] and Step, which is a line plot
 /// whose line runs in steps (Origin's "Step" plot type).
@@ -130,7 +130,7 @@ impl LineKind {
     }
 }
 
-/// Origin's line styles as dash and gap lengths in line widths (`ordinate_opj`'s
+/// Origin's line styles as dash and gap lengths in line widths (`exodus_opj`'s
 /// `dash_pattern`, which is private there; the script `x1-plot-style` reads each back).
 const PATTERNS: [&[f64]; 8] = [
     &[],
@@ -835,7 +835,7 @@ mod tests {
                 .contains("only plot")
         );
         let with_bars = Plot {
-            y_error: Some(ordinate_model::ColumnRef::default()),
+            y_error: Some(exodus_model::ColumnRef::default()),
             ..Plot::default()
         };
         assert_eq!(refusal(Prop::Hide, &file, &with_bars), None);
@@ -859,7 +859,7 @@ mod tests {
     fn a_legend_naming_plots_does_not_block_deleting() {
         let mut g = Graph::default();
         let l = Layer {
-            legend: Some(ordinate_model::TextLabel {
+            legend: Some(exodus_model::TextLabel {
                 text: "\\l(1) %(1)".into(),
                 ..Default::default()
             }),

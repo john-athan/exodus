@@ -1,17 +1,17 @@
 #!/bin/bash
 # Compare Origin's own window thumbnails with our render of the same graphs.
-# Usage: tools/re/compare.sh <file.opju> <outdir> [ordinate binary]
+# Usage: tools/re/compare.sh <file.opju> <outdir> [Exodus binary]
 # Writes <outdir>/thumbs/, <outdir>/ours/ and <outdir>/side/<window>.png (Origin left, ours
-# right). Build the binary first: cargo build --release -p ordinate-app. The thumbnails come
+# right). Build the binary first: cargo build --release -p exodus-app. The thumbnails come
 # from the Rust walk (crates/opj/examples/thumbs.rs), built here.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 file="$1"
 out="$2"
-bin="${3:-$here/../../target/release/ordinate}"
+bin="${3:-$here/../../target/release/exodus}"
 mkdir -p "$out/thumbs" "$out/ours" "$out/side"
 rm -f "$out"/thumbs/*.png "$out"/ours/*.png "$out"/side/*.png
-( cd "$here/../.." && cargo build --quiet --release -p ordinate-opj --example thumbs )
+( cd "$here/../.." && cargo build --quiet --release -p exodus-opj --example thumbs )
 "$here/memcap.sh" 4096 "$here/../../target/release/examples/thumbs" "$file" "$out/thumbs" > "$out/thumbs.tsv"
 "$here/memcap.sh" 4096 "$bin" --png "$file" "$out/ours" > "$out/ours.log" 2>&1 || true
 n=0

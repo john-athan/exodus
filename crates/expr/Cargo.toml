@@ -1,14 +1,14 @@
 [package]
-name = "ordinate-expr"
+name = "exodus-expr"
 version = "0.1.0"
-description = "Expression engine of ordinate: Origin-compatible formulas for fit models and column values, compiled, with symbolic derivatives"
+description = "Expression engine of Exodus: Origin-compatible formulas for fit models and column values, compiled, with symbolic derivatives"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-ordinate-fit = { path = "../fit" }
-ordinate-model = { path = "../model" }
+exodus-fit = { path = "../fit" }
+exodus-model = { path = "../model" }
 
 [lints]
 workspace = true

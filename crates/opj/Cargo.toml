@@ -1,5 +1,5 @@
 [package]
-name = "ordinate-opj"
+name = "exodus-opj"
 version = "0.1.0"
 description = "Lossless reader and writer for Origin .opj project files"
 edition.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-ordinate-model = { path = "../model" }
+exodus-model = { path = "../model" }
 
 [lints]
 workspace = true

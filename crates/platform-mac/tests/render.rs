@@ -1,9 +1,9 @@
 //! Renders scenes offscreen and checks pixels.
 
-use ordinate_platform_mac::{
+use exodus_platform_mac::{
     CoreTextMetrics, Error, Frame, Image, render_frame_png, render_png, render_rgba,
 };
-use ordinate_scene::{
+use exodus_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Shift,
     Stroke, TextMetrics, TextRun, VAlign,
 };
@@ -327,7 +327,7 @@ fn metrics_scale_and_shift() {
     };
     let ratio = m.width(&sup) / m.width(&base);
     assert!(
-        (ratio - ordinate_scene::SHIFT_SCALE).abs() < 0.01,
+        (ratio - exodus_scene::SHIFT_SCALE).abs() < 0.01,
         "ratio {ratio}"
     );
     assert!(m.ascent(&sup) > m.ascent(&sub));
@@ -567,8 +567,8 @@ fn interface_text_uses_the_system_font_and_figures_keep_theirs() {
     };
     let png = render_frame_png(&frame, 1.0).unwrap();
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-    assert_eq!(frame.fonts_of(0), ordinate_platform_mac::Fonts::Interface);
-    assert_eq!(frame.fonts_of(1), ordinate_platform_mac::Fonts::Document);
+    assert_eq!(frame.fonts_of(0), exodus_platform_mac::Fonts::Interface);
+    assert_eq!(frame.fonts_of(1), exodus_platform_mac::Fonts::Document);
 }
 
 /// A horizontal stroke through `n` points along the middle of pixel row 5, 1 px wide.

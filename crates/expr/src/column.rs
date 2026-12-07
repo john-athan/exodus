@@ -4,7 +4,7 @@ use crate::ast::{ColumnRef, Span};
 use crate::compile::{Inputs, Program, Scope, compile};
 use crate::error::Error;
 use crate::parse::parse;
-use ordinate_model::MISSING;
+use exodus_model::MISSING;
 
 /// The worksheet a column formula reads. The app implements this.
 pub trait Columns {

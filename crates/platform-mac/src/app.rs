@@ -1,7 +1,7 @@
 //! The platform-neutral side of the crate: what an application implements and what it is told.
 //! No AppKit type appears here, so a Windows or Linux platform crate can offer the same trait.
 
-use ordinate_scene::{Point, Rect, Scene};
+use exodus_scene::{Point, Rect, Scene};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -353,11 +353,11 @@ pub trait App {
     }
     /// The tooltip for the point `at` of the window, in points from its top left corner; asked
     /// when the pointer rests there.
-    fn tooltip(&mut self, _at: ordinate_scene::Point) -> Option<String> {
+    fn tooltip(&mut self, _at: exodus_scene::Point) -> Option<String> {
         None
     }
     fn title(&self) -> String {
-        "ordinate".to_string()
+        "exodus".to_string()
     }
     fn initial_size(&self) -> Size {
         Size {

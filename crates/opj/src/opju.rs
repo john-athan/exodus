@@ -15,7 +15,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::framing::{Framing, OpjFraming, TRAILER_LEN, read_record};
 use crate::opju_tree::{self, Tree};
 use crate::records::{DatasetRec, Record};
-use ordinate_model::{ColumnData, FileVersion};
+use exodus_model::{ColumnData, FileVersion};
 
 const PREVIEW_TAG: &[u8; 8] = b"PrvwOPJU";
 /// The smallest header that holds everything this module reads (name field ends at 0x71).

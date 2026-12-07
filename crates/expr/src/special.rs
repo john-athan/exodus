@@ -1,10 +1,10 @@
 //! Special functions: erf, erfc, gamma, log-gamma, digamma, trigamma.
 //!
-//! Log-gamma for `x > 0` is `ordinate_fit::special::ln_gamma` (Lanczos,
+//! Log-gamma for `x > 0` is `exodus_fit::special::ln_gamma` (Lanczos,
 //! about 1e-14 relative); everything else is here. Accuracy is checked in the
 //! unit tests against tabulated values to 1e-13 relative or better.
 
-use ordinate_fit::special::ln_gamma;
+use exodus_fit::special::ln_gamma;
 use std::f64::consts::PI;
 
 const FRAC_2_SQRT_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI;

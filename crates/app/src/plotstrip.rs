@@ -17,10 +17,10 @@ use crate::rows::{self, Kind, Row};
 use crate::selection::Selection;
 use crate::split::{Edge, Workspace};
 use crate::view::{Drag, Hover, Viewer};
-use ordinate_model::{Folder, Graph, PlotKind, Window};
-use ordinate_platform_mac::Modifiers;
-use ordinate_plot::{ProjectData, layout_with_warnings};
-use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect, Scene};
+use exodus_model::{Folder, Graph, PlotKind, Window};
+use exodus_platform_mac::Modifiers;
+use exodus_plot::{ProjectData, layout_with_warnings};
+use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -33,7 +33,7 @@ const PARK: usize = usize::MAX / 2;
 pub struct Strip {
     pub book_row: usize,
     pub book: String,
-    pub book_id: ordinate_model::WindowId,
+    pub book_id: exodus_model::WindowId,
     pub sheet_name: String,
     pub plan: Plan,
     pub kind: PlotKind,
@@ -44,12 +44,12 @@ pub struct Strip {
     pub summary: String,
 }
 
-/// Graphs made in ordinate: the strip, which graphs the Origin file does not hold, and the
+/// Graphs made in exodus: the strip, which graphs the Origin file does not hold, and the
 /// companion file they are kept in.
 #[derive(Default)]
 pub struct NewGraphs {
     pub strip: Option<Strip>,
-    /// Names of the graphs made in ordinate, in the order they were made.
+    /// Names of the graphs made in Exodus, in the order they were made.
     pub created: Vec<String>,
     /// The companion file; `None` keeps them for the session only (offscreen renders).
     pub path: Option<PathBuf>,
@@ -75,8 +75,8 @@ pub(crate) struct StripRects {
 }
 
 /// Whether the first `rows` cells hold a number (stops at the first one).
-fn has_number(data: &ordinate_model::ColumnData, rows: usize) -> bool {
-    use ordinate_model::{Cell, ColumnData, is_missing};
+fn has_number(data: &exodus_model::ColumnData, rows: usize) -> bool {
+    use exodus_model::{Cell, ColumnData, is_missing};
     let num = |x: f64| !(is_missing(x) || x.is_nan());
     match data {
         ColumnData::Numeric(v) => v.iter().take(rows).any(|&x| num(x)),
@@ -102,7 +102,7 @@ fn pt(x: f64, y: f64) -> Point {
 }
 
 /// The curves of a plan in words: `B ± C, D against A (X)`.
-fn summary(cols: &[ordinate_model::Column], plan: &Plan) -> String {
+fn summary(cols: &[exodus_model::Column], plan: &Plan) -> String {
     let name = |c: usize| cols[c].name.clone();
     let xs: Vec<String> = plan
         .curves
@@ -646,7 +646,7 @@ impl Viewer {
         self.newgraph.path = Some(path.to_path_buf());
         let refuse = |v: &mut Viewer, why: String| {
             let msg = format!(
-                "Graphs made in ordinate not loaded: {}: {why}; the file is left as it is",
+                "Graphs made in Exodus not loaded: {}: {why}; the file is left as it is",
                 path.display()
             );
             v.reader_warnings.push(msg.clone());
@@ -678,7 +678,7 @@ impl Viewer {
                     matches!(w, Window::Workbook(_) | Window::Matrix(_)) && w.name() == r.book
                 });
                 if !same {
-                    r.book_id = ordinate_model::WindowId::NONE;
+                    r.book_id = exodus_model::WindowId::NONE;
                 }
             });
             graph.id = self.project.next_window_id();
@@ -698,7 +698,7 @@ impl Viewer {
             if taken.contains(&graph.name.to_ascii_lowercase()) {
                 let new = newgraph::unique_name(&self.project);
                 self.reader_warnings.push(format!(
-                    "{} made in ordinate is now {new}: the Origin file has a window called {}",
+                    "{} made in Exodus is now {new}: the Origin file has a window called {}",
                     graph.name, graph.name
                 ));
                 graph.name = new;
@@ -712,7 +712,7 @@ impl Viewer {
         }
         for name in self.project.link_refs() {
             self.reader_warnings.push(format!(
-                "a graph made in ordinate plots from {name}, a name several books have: \
+                "a graph made in Exodus plots from {name}, a name several books have: \
                  it shows the first of them"
             ));
         }
@@ -832,7 +832,7 @@ impl Viewer {
             _ => "kept for this session only".to_string(),
         };
         let lines = [
-            "Made in ordinate: not in the Origin file yet".to_string(),
+            "Made in exodus: not in the Origin file yet".to_string(),
             where_,
         ];
         let w = lines

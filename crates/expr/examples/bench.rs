@@ -1,8 +1,8 @@
 //! Throughput of compiled expressions, in release mode:
-//! `cargo run --release -p ordinate-expr --example bench`.
+//! `cargo run --release -p exodus-expr --example bench`.
 
-use ordinate_expr::{ColumnFormula, ColumnRef, Columns, FitModel, Scope, compile, parse};
-use ordinate_fit::Model;
+use exodus_expr::{ColumnFormula, ColumnRef, Columns, FitModel, Scope, compile, parse};
+use exodus_fit::Model;
 use std::hint::black_box;
 use std::time::Instant;
 

@@ -1,4 +1,4 @@
-use ordinate_model::{ColumnRef, Scale};
+use exodus_model::{ColumnRef, Scale};
 use std::fmt;
 
 /// Why a graph could not be laid out. Layout never substitutes a plausible default.

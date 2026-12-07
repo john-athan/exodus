@@ -16,9 +16,9 @@ use crate::selection::Selection;
 use crate::split::{Edge, PaneId};
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::{Hover, PaneView, Viewer};
-use ordinate_model::{Plot, Window, WindowId};
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{Color, HAlign, PathCommand, Point, Rect};
+use exodus_model::{Plot, Window, WindowId};
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{Color, HAlign, PathCommand, Point, Rect};
 use std::collections::BTreeSet;
 
 /// A number with more to say than the card shows.
@@ -782,7 +782,7 @@ impl Viewer {
         let ui = self.ui;
         if let Some(e) = self.param_edit.as_mut() {
             e.edit.place(x, &|s: &str| {
-                ordinate_scene::TextMetrics::width(&ui, &paint::sans(s, 13.0, false, Color::BLACK))
+                exodus_scene::TextMetrics::width(&ui, &paint::sans(s, 13.0, false, Color::BLACK))
             });
         }
     }

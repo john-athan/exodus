@@ -9,8 +9,8 @@ use crate::interact::{ProjectAxes, ReadAxes};
 use crate::rows::{self, Kind, Row};
 use crate::split::PaneId;
 use crate::view::Viewer;
-use ordinate_model::{Axis, Project, Window};
-use ordinate_scene::Point;
+use exodus_model::{Axis, Project, Window};
+use exodus_scene::Point;
 use std::collections::HashMap;
 
 /// Every axis range of every graph as the project has it now (as read from the file).
@@ -208,7 +208,7 @@ mod tests {
     fn the_layer_is_found_by_its_frame() {
         let (project, graph) = crate::figure::tests::sample();
         let geom =
-            crate::figure::geometry(&graph, &ordinate_plot::ProjectData::from_project(&project));
+            crate::figure::geometry(&graph, &exodus_plot::ProjectData::from_project(&project));
         let f = graph.layers[0].frame;
         let inside = Point {
             x: f.x + f.width / 2.0,

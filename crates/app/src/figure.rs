@@ -4,10 +4,10 @@
 //! points through the same [`AxisMap`]) so a click lands on what was drawn. Coordinates are
 //! page points, origin top-left, y down, as in the graph's scene.
 
-use ordinate_model::{Graph, PlotKind, Scale};
-use ordinate_plot::{AxisMap, DataSource};
-use ordinate_scene::{Item, TextMetrics, TextRun};
-use ordinate_scene::{Point, Rect};
+use exodus_model::{Graph, PlotKind, Scale};
+use exodus_plot::{AxisMap, DataSource};
+use exodus_scene::{Item, TextMetrics, TextRun};
+use exodus_scene::{Point, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AxisKind {
@@ -132,7 +132,7 @@ pub fn geometry(graph: &Graph, data: &dyn DataSource) -> FigureGeom {
                 } else {
                     (x[row], y[row])
                 };
-                if ordinate_model::is_missing(dx) || ordinate_model::is_missing(dy) {
+                if exodus_model::is_missing(dx) || exodus_model::is_missing(dy) {
                     continue;
                 }
                 if let (Some(ax), Some(ay)) = (along(&xm, dx), along(&ym, dy)) {
@@ -416,15 +416,15 @@ pub fn find_text(items: &[Item], runs: &[TextRun], m: &dyn TextMetrics) -> Optio
         let asc = runs.iter().map(|r| m.ascent(r)).fold(0.0, f64::max);
         let desc = runs.iter().map(|r| m.descent(r)).fold(0.0, f64::max);
         let x0 = match h {
-            ordinate_scene::HAlign::Left => 0.0,
-            ordinate_scene::HAlign::Center => -w / 2.0,
-            ordinate_scene::HAlign::Right => -w,
+            exodus_scene::HAlign::Left => 0.0,
+            exodus_scene::HAlign::Center => -w / 2.0,
+            exodus_scene::HAlign::Right => -w,
         };
         let top = match v {
-            ordinate_scene::VAlign::Top => 0.0,
-            ordinate_scene::VAlign::Baseline => -asc,
-            ordinate_scene::VAlign::Middle => -(asc + desc) / 2.0,
-            ordinate_scene::VAlign::Bottom => -(asc + desc),
+            exodus_scene::VAlign::Top => 0.0,
+            exodus_scene::VAlign::Baseline => -asc,
+            exodus_scene::VAlign::Middle => -(asc + desc) / 2.0,
+            exodus_scene::VAlign::Bottom => -(asc + desc),
         };
         let upright = Rect {
             x: x0,
@@ -466,13 +466,13 @@ pub fn find_text(items: &[Item], runs: &[TextRun], m: &dyn TextMetrics) -> Optio
 pub fn legend_entries(
     graph: &Graph,
     items: &[Item],
-    labels: &dyn Fn(&ordinate_model::Plot) -> String,
+    labels: &dyn Fn(&exodus_model::Plot) -> String,
     m: &dyn TextMetrics,
 ) -> Vec<(usize, usize, Rect)> {
     let texts: Vec<Item> = items
         .iter()
         .filter(|it| {
-            matches!(it, Item::Text { h: ordinate_scene::HAlign::Left, v: ordinate_scene::VAlign::Middle, rotation, .. } if *rotation == 0.0)
+            matches!(it, Item::Text { h: exodus_scene::HAlign::Left, v: exodus_scene::VAlign::Middle, rotation, .. } if *rotation == 0.0)
         })
         .cloned()
         .collect();
@@ -488,7 +488,7 @@ pub fn legend_entries(
             }
             let run = TextRun {
                 text: labels(plot),
-                ..crate::paint::sans("", 10.0, false, ordinate_scene::Color::BLACK)
+                ..crate::paint::sans("", 10.0, false, exodus_scene::Color::BLACK)
             };
             if let Some(r) = find_text(&texts, &[run], m) {
                 let sample = 2.5 * r.height;
@@ -523,11 +523,11 @@ pub fn scale_name(s: Scale) -> &'static str {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ordinate_model::{
+    use exodus_model::{
         Axis, AxisBreak, Column, ColumnData, ColumnRef, Folder, Layer, Plot, Project,
         Rect as MRect, Window, Workbook, Worksheet,
     };
-    use ordinate_plot::ProjectData;
+    use exodus_plot::ProjectData;
 
     /// A page fitted into a pane touches the pane on its width (wide page) or height (tall
     /// page) with the margin to spare, both on the touching axis, and is centred.
@@ -578,7 +578,7 @@ pub(crate) mod tests {
 
     pub fn cref(c: &str) -> ColumnRef {
         ColumnRef {
-            book_id: ordinate_model::WindowId(1),
+            book_id: exodus_model::WindowId(1),
             book: "Book1".into(),
             sheet: "Sheet1".into(),
             column: c.into(),
@@ -588,7 +588,7 @@ pub(crate) mod tests {
     /// One layer, frame (100, 50) 400 x 300, x 0..10, y 0..100, points (i, 10 i) for i 0..=10.
     pub fn sample() -> (Project, Graph) {
         let book = Workbook {
-            id: ordinate_model::WindowId(1),
+            id: exodus_model::WindowId(1),
             name: "Book1".into(),
             label: String::new(),
             sheets: vec![Worksheet {
@@ -600,7 +600,7 @@ pub(crate) mod tests {
             }],
         };
         let graph = Graph {
-            id: ordinate_model::WindowId(2),
+            id: exodus_model::WindowId(2),
             name: "Graph1".into(),
             label: String::new(),
             width: 600.0,

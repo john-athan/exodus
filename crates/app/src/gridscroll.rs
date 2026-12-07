@@ -9,8 +9,8 @@
 
 use crate::split::PaneId;
 use crate::view::GridKey;
-use ordinate_platform_mac::{Modifiers, ScrollPhase};
-use ordinate_scene::Rect;
+use exodus_platform_mac::{Modifiers, ScrollPhase};
+use exodus_scene::Rect;
 
 /// Without phases (a wheel), a pause this long in seconds ends a gesture.
 pub const GAP: f64 = 0.3;

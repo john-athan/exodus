@@ -6,7 +6,7 @@
 
 use crate::figure::{AxisKind, FigureGeom};
 use crate::gridsel::GridSel;
-use ordinate_model::{Graph, WindowId};
+use exodus_model::{Graph, WindowId};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -183,7 +183,7 @@ impl Selection {
 mod tests {
     use super::*;
     use crate::figure::{geometry, tests::sample};
-    use ordinate_plot::ProjectData;
+    use exodus_plot::ProjectData;
 
     #[test]
     fn points_select_rows_and_rows_select_points() {

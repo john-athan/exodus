@@ -18,9 +18,9 @@ use crate::plotstyle::{
 use crate::selection::Selection;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::Viewer;
-use ordinate_model::{Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{Color, HAlign, Point, Rect, Stroke, TextMetrics};
+use exodus_model::{Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{Color, HAlign, Point, Rect, Stroke, TextMetrics};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -977,7 +977,7 @@ impl Viewer {
                 }
             }
             // A plot that draws no line keeps its connection: only line plots take another.
-            if !ordinate_model::plotkind::draws_line(plot.kind) {
+            if !exodus_model::plotkind::draws_line(plot.kind) {
                 after.connect = plot.style.connect;
             }
             if !at.file {
@@ -1456,7 +1456,7 @@ impl Viewer {
                 y: b.y + b.height / 2.0,
             };
             let ink = if sym_off { th.muted } else { th.text };
-            if sym == ordinate_model::Symbol::None {
+            if sym == exodus_model::Symbol::None {
                 p.circle(c, 5.0, None, Some(stroke(ink, 1.0)));
                 p.line(
                     Point {
@@ -1477,7 +1477,7 @@ impl Viewer {
                     symbol_hollow: st.symbol_hollow,
                     ..PlotStyle::default()
                 };
-                let items = ordinate_plot::symbol_items(&preview, ink_rgba, c);
+                let items = exodus_plot::symbol_items(&preview, ink_rgba, c);
                 p.document(&items, 1.0, 0.0, 0.0);
             }
             veil(p, *b, sym_off);

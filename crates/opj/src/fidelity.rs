@@ -1,4 +1,4 @@
-//! Whether ordinate draws a graph window faithfully, and Origin's own picture of it.
+//! Whether Exodus draws a graph window faithfully, and Origin's own picture of it.
 //!
 //! Every graph window of a project is classified from what the reader says about it: the
 //! warnings it raised for that window (their texts are the evidence; each is sorted into a
@@ -8,9 +8,9 @@
 //! `docs/features.md`, "Reading fidelity".
 
 use crate::decode::Warning;
-use ordinate_model::{Graph, WindowId};
+use exodus_model::{Graph, WindowId};
 
-/// How far ordinate's drawing of a graph can be trusted, worst last.
+/// How far Exodus's drawing of a graph can be trusted, worst last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fidelity {
     /// Nothing the reader knows of is left out or approximated.
@@ -60,7 +60,7 @@ impl Assessment {
         s
     }
 
-    /// Every issue with its messages, one per line: what ordinate cannot draw yet.
+    /// Every issue with its messages, one per line: what Exodus cannot draw yet.
     pub fn explanation(&self) -> String {
         let mut lines = Vec::new();
         for i in &self.issues {
@@ -200,7 +200,7 @@ pub fn classify(graph: &Graph, messages: &[&str]) -> Assessment {
 /// order), `thumbs[i]` its PNG. A warning belongs to a window by the window's name; when
 /// several windows share a name, by the offset range between its header and the next one's.
 pub(crate) fn previews(
-    project: &ordinate_model::Project,
+    project: &exodus_model::Project,
     warnings: &[Warning],
     starts: &[usize],
     thumbs: &[Option<Vec<u8>>],
@@ -213,7 +213,7 @@ pub(crate) fn previews(
     }
     let mut out = Vec::new();
     for w in project.root.all_windows() {
-        let ordinate_model::Window::Graph(g) = w else {
+        let exodus_model::Window::Graph(g) = w else {
             continue;
         };
         let index = (g.id.0 as usize).checked_sub(1);
@@ -260,7 +260,7 @@ pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{Layer, Plot};
+    use exodus_model::{Layer, Plot};
 
     fn graph(plots: usize) -> Graph {
         let l = Layer {
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn warnings_are_assigned_by_name_and_by_range_when_names_repeat() {
-        use ordinate_model::{Folder, Project, Window};
+        use exodus_model::{Folder, Project, Window};
         let g = |id: u32| {
             Window::Graph(Graph {
                 id: WindowId(id),

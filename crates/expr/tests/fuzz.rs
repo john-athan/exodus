@@ -2,7 +2,7 @@
 //! parses. Whatever parses must print, reparse, compile, differentiate and
 //! evaluate without a panic, and print back to the same value.
 
-use ordinate_expr::{
+use exodus_expr::{
     ColumnFormula, ColumnRef, Columns, MISSING, Scope, compile, parse, parse_formula,
 };
 

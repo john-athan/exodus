@@ -14,7 +14,7 @@ use crate::error::Result;
 use crate::graph::{axis_side, derive_breaks, eval_factor};
 use crate::opju_tree::{Frame, Tree};
 use crate::records::{Block2, RecordFile};
-use ordinate_model::{
+use exodus_model::{
     Axis, AxisBreak, AxisLine, AxisSide, GridLine, Notation, TickDir, WindowId, indexed_color,
 };
 use std::collections::BTreeMap;

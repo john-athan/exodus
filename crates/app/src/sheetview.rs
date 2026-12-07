@@ -18,9 +18,9 @@ use crate::stats::{self, Stats};
 use crate::table;
 use crate::textedit::{self, Outcome, TextEdit};
 use crate::view::{Drag, GridKey, Hover, Viewer};
-use ordinate_model::{Designation, Window, Worksheet};
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{HAlign, Point, Rect};
+use exodus_model::{Designation, Window, Worksheet};
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{HAlign, Point, Rect};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -433,9 +433,9 @@ impl Viewer {
         let ui = self.ui;
         if let Some(e) = self.cell_edit.as_mut() {
             e.edit.place(x, &|s: &str| {
-                ordinate_scene::TextMetrics::width(
+                exodus_scene::TextMetrics::width(
                     &ui,
-                    &sans(s, 13.0, false, ordinate_scene::Color::BLACK),
+                    &sans(s, 13.0, false, exodus_scene::Color::BLACK),
                 )
             });
         }
@@ -998,7 +998,7 @@ impl Viewer {
                 }
                 // What the file could not hold stays in the field with the writer's reason.
                 if t_changed(&e)
-                    && let Some(why) = ordinate_opj::write::label_refusal(
+                    && let Some(why) = exodus_opj::write::label_refusal(
                         &m.long_name,
                         &m.units,
                         &m.comments,
@@ -1090,7 +1090,7 @@ impl Viewer {
             }
         };
         if let Value::Text(t) = &value
-            && let Some(why) = ordinate_opj::write::cell_text_refusal(t, self.opju())
+            && let Some(why) = exodus_opj::write::cell_text_refusal(t, self.opju())
         {
             if let Some(ce) = self.cell_edit.as_mut() {
                 ce.confirm = None;
@@ -1129,7 +1129,7 @@ impl Viewer {
     }
 
     /// Whether the window's file is `.opju`, whose texts are UTF-8; an `.opj` holds them in its
-    /// code page ([`ordinate_opj::write::cell_text_refusal`]).
+    /// code page ([`exodus_opj::write::cell_text_refusal`]).
     pub fn opju(&self) -> bool {
         self.file.to_ascii_lowercase().ends_with(".opju")
     }
@@ -1164,7 +1164,7 @@ impl Viewer {
         sheet: usize,
         col: usize,
         row: usize,
-    ) -> Option<&ordinate_opj::cellformula::FormulaCell> {
+    ) -> Option<&exodus_opj::cellformula::FormulaCell> {
         if self.computed.is_empty() {
             return None;
         }
@@ -1238,7 +1238,7 @@ impl Viewer {
             let n = sheetedit::rows(ws);
             let mut years = (0..n)
                 .filter_map(|r| sheetedit::number_at(ws, col, r))
-                .filter_map(|v| ordinate_plot::civil_date(v).map(|d| d.0));
+                .filter_map(|v| exodus_plot::civil_date(v).map(|d| d.0));
             let first = years.next();
             first.is_some() && years.all(|y| Some(y) == first)
         });
@@ -1430,17 +1430,17 @@ impl Viewer {
         let ws = self.worksheet(book_row, sheet)?;
         // Still the link text: the evaluator found no value for it.
         if crate::links::cell_in(ws, &fc.column, row)
-            != Some(ordinate_model::Cell::Text(fc.text.clone()))
+            != Some(exodus_model::Cell::Text(fc.text.clone()))
         {
             return None;
         }
         let Some(Window::Workbook(b)) = self.window(book_row) else {
             return None;
         };
-        let linked = ordinate_opj::report::parse_link(&fc.text, &b.name, &ws.name)?;
+        let linked = exodus_opj::report::parse_link(&fc.text, &b.name, &ws.name)?;
         match self.reports.resolve(&linked) {
             Some(r) => Some((crate::links::resolved_text(&r), true)),
-            None => ordinate_opj::report::short_form(&fc.text, &ws.name).map(|t| (t, false)),
+            None => exodus_opj::report::short_form(&fc.text, &ws.name).map(|t| (t, false)),
         }
     }
 
@@ -1504,7 +1504,7 @@ impl Viewer {
         let doc = self.save.doc.as_ref()?;
         let name = self.worksheet(book_row, sheet)?.name.clone();
         let id = self.window_id(book_row);
-        let mut pe = ordinate_opj::ProjectEdit::open(doc.bytes.clone()).ok()?;
+        let mut pe = exodus_opj::ProjectEdit::open(doc.bytes.clone()).ok()?;
         let r = if delete {
             pe.delete_rows(id, &name, at, n)
         } else {
@@ -1597,7 +1597,7 @@ impl Viewer {
         self.data_rev += 1;
         self.stats_cache = None;
         let (id, book) = (self.window_id(book_row), self.book_name(book_row));
-        let ours = |c: &ordinate_model::ColumnRef| c.points_into(id, &book);
+        let ours = |c: &exodus_model::ColumnRef| c.points_into(id, &book);
         let graphs: Vec<usize> = (0..self.rows.len())
             .filter(|&r| self.rows[r].kind == Kind::Graph)
             .filter(|&r| match self.window(r) {
@@ -2680,7 +2680,7 @@ impl SheetTarget {
 struct SheetInfo {
     name: String,
     rows: usize,
-    columns: Vec<ordinate_model::Column>,
+    columns: Vec<exodus_model::Column>,
     /// The cursor cell's text with every digit.
     cell_text: String,
 }
@@ -2705,8 +2705,8 @@ impl Viewer {
             columns: ws
                 .columns
                 .iter()
-                .map(|c| ordinate_model::Column {
-                    data: ordinate_model::ColumnData::Numeric(Vec::new()),
+                .map(|c| exodus_model::Column {
+                    data: exodus_model::ColumnData::Numeric(Vec::new()),
                     ..c.clone()
                 })
                 .collect(),
@@ -2735,7 +2735,7 @@ fn date_stat_text(label: &str, v: f64, time: bool) -> Option<String> {
 /// corner, like a spreadsheet's comment mark, in the muted ink of the theme, light or dark. At
 /// the left it sat against the right-aligned numbers of the column before and read as theirs.
 pub fn draw_computed_mark(p: &mut Painter<'_>, cell: Rect) {
-    use ordinate_scene::PathCommand::{Close, LineTo, MoveTo};
+    use exodus_scene::PathCommand::{Close, LineTo, MoveTo};
     let (x, y, k) = (cell.x + cell.width - 3.0, cell.y + 3.0, 6.0);
     let at = |x: f64, y: f64| Point { x, y };
     let muted = p.th.muted;

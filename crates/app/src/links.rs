@@ -1,12 +1,12 @@
 //! The cells Origin computes when it opens a project: cell formulas (`=2*B1`) and cell links
 //! (`cell://[Book1]Sheet1!Y[4]`). The file stores only their text; the reader computes their
-//! values (`ordinate_opj::cellformula`), and so does the window again after every edit, undo
+//! values (`exodus_opj::cellformula`), and so does the window again after every edit, undo
 //! and redo, so a computed cell never shows a value its sources no longer give
 //! (`docs/worksheet.md`, "Formula and link cells"). The writer cannot change them, so the
 //! window does not either. Pure: the window joins it in `sheetview.rs`.
 
-use ordinate_model::{Cell, ColumnData, MISSING, Project, WindowId};
-use ordinate_opj::cellformula::{self, FormulaCell};
+use exodus_model::{Cell, ColumnData, MISSING, Project, WindowId};
+use exodus_opj::cellformula::{self, FormulaCell};
 use std::collections::{BTreeMap, HashMap};
 
 /// The computed cells of a project, found by book, sheet, column and row.
@@ -24,7 +24,7 @@ impl Computed {
     /// The computed cells of the file `bytes`, as `shown` (the project read from it) holds them.
     /// A file that cannot be read again has none.
     pub fn read(bytes: &[u8], shown: &Project) -> Computed {
-        match ordinate_opj::read_project_stored(bytes) {
+        match exodus_opj::read_project_stored(bytes) {
             Ok(d) => Computed::new(cellformula::formula_cells(&d.project), shown),
             Err(_) => Computed::default(),
         }
@@ -93,7 +93,7 @@ impl Computed {
                 None if *live => Cell::Text(c.text.clone()),
                 None => continue,
             };
-            let Some(ordinate_model::Window::Workbook(wb)) = project.root.window_mut(c.book) else {
+            let Some(exodus_model::Window::Workbook(wb)) = project.root.window_mut(c.book) else {
                 continue;
             };
             let Some(col) = wb
@@ -122,7 +122,7 @@ impl Computed {
         let mut out = now.clone();
         for c in &self.cells {
             let Some(v) = cell(base, c) else { continue };
-            let Some(ordinate_model::Window::Workbook(wb)) = out.root.window_mut(c.book) else {
+            let Some(exodus_model::Window::Workbook(wb)) = out.root.window_mut(c.book) else {
                 continue;
             };
             if let Some(col) = wb
@@ -139,8 +139,8 @@ impl Computed {
 
 /// The text a resolved report link shows: a number to seven significant digits, a value with
 /// its standard error as `value \u{b1} error`, or the stored text.
-pub fn resolved_text(r: &ordinate_opj::report::Resolved) -> String {
-    use ordinate_opj::report::Resolved;
+pub fn resolved_text(r: &exodus_opj::report::Resolved) -> String {
+    use exodus_opj::report::Resolved;
     match r {
         Resolved::Text(t) => t.clone(),
         Resolved::Number(v) => crate::numfmt::value(*v),
@@ -154,23 +154,23 @@ pub fn resolved_text(r: &ordinate_opj::report::Resolved) -> String {
 /// Why the computed cell `c` cannot be typed into, pasted over or cleared.
 pub fn why_not(c: &FormulaCell) -> String {
     match c.text.strip_prefix("cell://") {
-        Some(link) => format!("this cell is a link to {link}; ordinate cannot write it"),
+        Some(link) => format!("this cell is a link to {link}; Exodus cannot write it"),
         None => format!(
-            "this cell holds the formula {}; ordinate cannot write it",
+            "this cell holds the formula {}; Exodus cannot write it",
             c.text
         ),
     }
 }
 
 fn cell(p: &Project, c: &FormulaCell) -> Option<Cell> {
-    let Some(ordinate_model::Window::Workbook(wb)) = p.root.window(c.book) else {
+    let Some(exodus_model::Window::Workbook(wb)) = p.root.window(c.book) else {
         return None;
     };
     cell_in(wb.sheets.get(c.sheet)?, &c.column, c.row)
 }
 
 /// The cell at `row` of the column named `column` of `ws`.
-pub fn cell_in(ws: &ordinate_model::Worksheet, column: &str, row: usize) -> Option<Cell> {
+pub fn cell_in(ws: &exodus_model::Worksheet, column: &str, row: usize) -> Option<Cell> {
     let col = ws.columns.iter().find(|x| x.name == column)?;
     Some(match &col.data {
         ColumnData::Numeric(v) => Cell::Number(*v.get(row)?),
@@ -245,7 +245,7 @@ pub fn put(d: &mut ColumnData, row: usize, v: &Cell) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{Column, Window, Workbook, Worksheet};
+    use exodus_model::{Column, Window, Workbook, Worksheet};
 
     fn project(b: Vec<Column>) -> Project {
         let mut p = Project::default();
@@ -290,7 +290,7 @@ mod tests {
         assert!(c.get(WindowId(1), 0, "A", 0).is_none());
         assert_eq!(
             why_not(c.get(WindowId(1), 0, "B", 0).unwrap()),
-            "this cell holds the formula =A1*A2; ordinate cannot write it"
+            "this cell holds the formula =A1*A2; Exodus cannot write it"
         );
         // Nothing changed: nothing to do.
         assert!(c.apply(&mut shown).is_empty());
@@ -315,7 +315,7 @@ mod tests {
         };
         assert_eq!(
             why_not(&link),
-            "this cell is a link to [Book2]Sheet1!Y[4]; ordinate cannot write it"
+            "this cell is a link to [Book2]Sheet1!Y[4]; Exodus cannot write it"
         );
     }
 

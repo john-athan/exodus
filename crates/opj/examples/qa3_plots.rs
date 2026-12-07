@@ -2,8 +2,8 @@
 //! file with two books of one name shows which one a graph plots. A plot on a categorical x
 //! axis whose x column has no value inside the axis range is flagged `OFF-AXIS` (it would
 //! draw nothing). Usage: qa3_plots FILE...
-use ordinate_model::{ColumnData, ColumnRef, Folder, Window};
-use ordinate_opj::read_project;
+use exodus_model::{ColumnData, ColumnRef, Folder, Window};
+use exodus_opj::read_project;
 
 fn numbers(root: &Folder, r: &ColumnRef) -> Vec<f64> {
     let Some(Window::Workbook(b)) = root.window(r.book_id) else {

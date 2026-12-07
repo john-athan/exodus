@@ -9,7 +9,7 @@ use crate::decode::{Decoder, DsKind, decode_text};
 use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
-use ordinate_model::{
+use exodus_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
     ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch, Layer,
     MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect,
@@ -54,10 +54,10 @@ pub(crate) fn scale_of(code: u8) -> Option<Scale> {
     })
 }
 
-/// Origin's 24 indexed colours (see [`ordinate_model::indexed_color`]). The values are Origin's
+/// Origin's 24 indexed colours (see [`exodus_model::indexed_color`]). The values are Origin's
 /// colour list; LabPlot's importer agrees on 0 to 17.
 fn palette(index: u8) -> Option<Rgba> {
-    ordinate_model::indexed_color(index)
+    exodus_model::indexed_color(index)
 }
 
 pub(crate) enum Colour {
@@ -1460,7 +1460,7 @@ impl Decoder<'_> {
                         v.get(c.row as usize).copied().filter(|v| v.is_finite())
                     }
                     Some(ColumnData::Mixed(v)) => match v.get(c.row as usize) {
-                        Some(ordinate_model::Cell::Number(n)) if n.is_finite() => Some(*n),
+                        Some(exodus_model::Cell::Number(n)) if n.is_finite() => Some(*n),
                         _ => None,
                     },
                     Some(ColumnData::Text(_)) | None => None,
@@ -1860,7 +1860,7 @@ impl Decoder<'_> {
             if text.is_empty() {
                 continue;
             }
-            if !ordinate_model::formula::parses(&text) {
+            if !exodus_model::formula::parses(&text) {
                 self.warn(
                     off,
                     gname,
@@ -2810,7 +2810,7 @@ pub(crate) fn dash_pattern(code: u8) -> Option<&'static [f64]> {
 /// keeps the settings of a break whose range the axis no longer reaches), or whose position is
 /// not between 0 and 100 % after the previous one. Before this, one such break made the whole
 /// graph fail to lay out.
-fn drop_unusable_breaks(axis: &mut ordinate_model::Axis) -> Vec<String> {
+fn drop_unusable_breaks(axis: &mut exodus_model::Axis) -> Vec<String> {
     let (from, to) = (axis.from, axis.to);
     let sign = if to >= from { 1.0 } else { -1.0 };
     let key = |v: f64| v * sign;
@@ -2864,7 +2864,7 @@ fn break_fraction(percent: f64) -> f64 {
 /// reader would warn about (a log scale after the break, an unusable step or minor count), which
 /// the writer cannot prove it keeps.
 pub(crate) fn derive_breaks(
-    axis: &mut ordinate_model::Axis,
+    axis: &mut exodus_model::Axis,
     code: u8,
     records: &[&[u8]],
 ) -> std::result::Result<Vec<String>, String> {
@@ -2981,7 +2981,7 @@ fn after_break_ticks(step: f64, minor: Option<u8>) -> (Option<f64>, Option<u32>,
 /// it: the share of the axis the kept ranges before it take, in the axis's scale. A break whose
 /// place cannot be worked out (a range outside the axis, a scale with no such share) keeps NaN
 /// and is dropped as unusable after this.
-fn proportional_breaks(axis: &mut ordinate_model::Axis) {
+fn proportional_breaks(axis: &mut exodus_model::Axis) {
     if !axis.breaks.iter().any(|b| b.position.is_nan()) {
         return;
     }
@@ -3040,7 +3040,7 @@ mod break_tests {
         break_fraction, dash_pattern, eval_factor, integration_area, legend_sample,
         looks_double_byte, renumber_legend, symbol_of, text_anchor,
     };
-    use ordinate_model::{Rgba, Symbol};
+    use exodus_model::{Rgba, Symbol};
 
     /// The `SYSTEM` node of the TGA Graph13 legend as stored, and crafted damage.
     #[test]
@@ -3193,7 +3193,7 @@ mod break_tests {
 
     #[test]
     fn a_zero_length_break_is_kept_inside_the_axis_and_dropped_outside() {
-        use ordinate_model::{Axis, AxisBreak};
+        use exodus_model::{Axis, AxisBreak};
         let zero = |at: f64| AxisBreak {
             from: at,
             to: at,
@@ -3221,7 +3221,7 @@ mod break_tests {
 
     #[test]
     fn breaks_the_axis_cannot_show_are_dropped_not_fatal() {
-        use ordinate_model::{Axis, AxisBreak};
+        use exodus_model::{Axis, AxisBreak};
         let br = |from, to, position| AxisBreak {
             from,
             to,
@@ -3254,7 +3254,7 @@ mod break_tests {
 
     #[test]
     fn automatic_breaks_keep_one_scale() {
-        use ordinate_model::{Axis, AxisBreak, Scale};
+        use exodus_model::{Axis, AxisBreak, Scale};
         let auto = |from, to| AxisBreak {
             from,
             to,
@@ -3454,8 +3454,8 @@ mod break_tests {
         let m = super::color_map(&level_block(3, 5)).expect("three colours");
         assert_eq!(m.levels, [0.0, 1.0, 2.0, 3.0]);
         assert_eq!(m.fills.len(), 3);
-        assert_eq!(m.below, Some(ordinate_model::Rgba(0, 0, 255, 255)));
-        assert_eq!(m.above, Some(ordinate_model::Rgba(4, 0, 255, 255)));
+        assert_eq!(m.below, Some(exodus_model::Rgba(0, 0, 255, 255)));
+        assert_eq!(m.above, Some(exodus_model::Rgba(4, 0, 255, 255)));
         // A count past the ceiling is refused before anything is read for it.
         let mut big = level_block(3, 5);
         big[8 + 0x14..8 + 0x18].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -3479,13 +3479,13 @@ mod break_tests {
         b[0x106..0x10A].copy_from_slice(&[0xF7, 0xFF, 0xFF, 0xFF]);
         let (_, p, shape) = super::point_style(&b).expect("a point");
         assert_eq!((p.fill, p.color, p.hollow), (None, None, Some(false)));
-        assert_eq!(shape, Some(ordinate_model::Symbol::Square));
+        assert_eq!(shape, Some(exodus_model::Symbol::Square));
         b[0x0F] = 1;
         b[0x96..0x9A].copy_from_slice(&[1, 2, 3, 1]);
         let (curve, p, _) = super::point_style(&b).expect("a fill");
         assert_eq!(
             (curve, p.row, p.fill, p.hollow),
-            (0, 7, Some(ordinate_model::Rgba(1, 2, 3, 255)), Some(true))
+            (0, 7, Some(exodus_model::Rgba(1, 2, 3, 255)), Some(true))
         );
         assert!(super::point_style(&b[..0x20]).is_none());
     }

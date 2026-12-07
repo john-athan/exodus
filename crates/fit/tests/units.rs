@@ -1,5 +1,5 @@
-use ordinate_fit::special::{inc_beta_reg, ln_gamma, t_cdf, t_quantile, t_two_sided_p};
-use ordinate_fit::{
+use exodus_fit::special::{inc_beta_reg, ln_gamma, t_cdf, t_quantile, t_two_sided_p};
+use exodus_fit::{
     AnalyticModel, Data, FitError, FitSettings, GlobalDataset, LinearOptions, Param, ParamState,
     Termination, Weighting, fit, fit_global, linear_fit, polynomial_fit, summarize,
 };
@@ -730,7 +730,7 @@ fn raman_band() -> Data {
     let y = x
         .iter()
         .enumerate()
-        .map(|(i, &x)| ordinate_fit::Model::eval(&m, &[x], &truth) + 0.05 * wiggle(i))
+        .map(|(i, &x)| exodus_fit::Model::eval(&m, &[x], &truth) + 0.05 * wiggle(i))
         .collect();
     Data::new(x, y)
 }

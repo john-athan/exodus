@@ -3,7 +3,7 @@
 //! Values are the approved mockup's (ARCHITECTURE.md links it). The page a figure sits on is
 //! not a token of the palette: it is paper and stays white in both, as it will print.
 
-use ordinate_scene::Color;
+use exodus_scene::Color;
 
 /// What the window follows: the system appearance, unless a setting overrides it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,7 +14,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// `ORDINATE_APPEARANCE=light|dark` pins the palette; anything else follows the system.
+    /// `EXODUS_APPEARANCE=light|dark` pins the palette; anything else follows the system.
     pub fn from_setting(s: Option<&str>) -> Mode {
         match s {
             Some("light") => Mode::Light,

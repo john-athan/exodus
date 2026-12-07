@@ -6,7 +6,7 @@
 //!
 //! * the file is written whole or not at all, and only when every sheet change can go in and
 //!   the written file, read back, holds every sheet as the window has it;
-//! * before the file is first overwritten, it is kept as it was in `<file>.ordinate-backup`;
+//! * before the file is first overwritten, it is kept as it was in `<file>.exodus-backup`;
 //!   an existing backup is never replaced (delete it to keep a newer state);
 //! * a file changed on disk since it was read is never overwritten, nor a read-only one;
 //! * the axes of the file's own graphs (range, scale, ticks, title) are written like sheet
@@ -17,9 +17,9 @@ use crate::paint::{Painter, sans, with_alpha};
 use crate::save::{self, Refused};
 use crate::textedit::{KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
-use ordinate_model::{Project, Window};
-use ordinate_platform_mac::{Event, MouseButton, Redraw, Request};
-use ordinate_scene::{Color, HAlign, Point, Rect, TextMetrics};
+use exodus_model::{Project, Window};
+use exodus_platform_mac::{Event, MouseButton, Redraw, Request};
+use exodus_scene::{Color, HAlign, Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 
 const KEY_D: u16 = 2;
@@ -119,14 +119,12 @@ pub struct SaveState {
     /// Per (book, sheet): whether the document's file stores a new column of numbers as numeric
     /// (`ProjectEdit::new_column_stores_numbers`). Filled on the first ask from the file's
     /// bytes, dropped when a save changes them.
-    pub new_numeric: Option<std::collections::BTreeMap<(ordinate_model::WindowId, String), bool>>,
+    pub new_numeric: Option<std::collections::BTreeMap<(exodus_model::WindowId, String), bool>>,
     /// The writer, opened on the document's bytes for `ProjectEdit::axis_support`, and what it
     /// answered per axis. Both are dropped when a save changes the bytes.
-    pub axis_pe: Option<Option<ordinate_opj::ProjectEdit>>,
-    pub axis_support: std::collections::BTreeMap<
-        (ordinate_model::WindowId, usize, bool),
-        ordinate_opj::AxisSupport,
-    >,
+    pub axis_pe: Option<Option<exodus_opj::ProjectEdit>>,
+    pub axis_support:
+        std::collections::BTreeMap<(exodus_model::WindowId, usize, bool), exodus_opj::AxisSupport>,
 }
 
 impl SaveState {
@@ -134,18 +132,18 @@ impl SaveState {
     /// `None` where there is no file to ask.
     pub fn axis_support(
         &mut self,
-        graph: ordinate_model::WindowId,
+        graph: exodus_model::WindowId,
         layer: usize,
-        axis: ordinate_opj::GraphAxis,
-    ) -> Option<ordinate_opj::AxisSupport> {
-        let key = (graph, layer, axis == ordinate_opj::GraphAxis::X);
+        axis: exodus_opj::GraphAxis,
+    ) -> Option<exodus_opj::AxisSupport> {
+        let key = (graph, layer, axis == exodus_opj::GraphAxis::X);
         if let Some(s) = self.axis_support.get(&key) {
             return Some(s.clone());
         }
         let doc = self.doc.as_ref()?;
         let pe = self
             .axis_pe
-            .get_or_insert_with(|| ordinate_opj::ProjectEdit::open(doc.bytes.clone()).ok())
+            .get_or_insert_with(|| exodus_opj::ProjectEdit::open(doc.bytes.clone()).ok())
             .as_mut()?;
         let s = pe.axis_support(graph, layer, axis);
         self.axis_support.insert(key, s.clone());
@@ -154,10 +152,10 @@ impl SaveState {
 
     /// Whether a new column of numbers on `book`/`sheet` is stored numeric in this document's
     /// file; `true` where there is no file to ask (a project made in memory, an unreadable one).
-    pub fn new_column_numeric(&mut self, book: ordinate_model::WindowId, sheet: &str) -> bool {
+    pub fn new_column_numeric(&mut self, book: exodus_model::WindowId, sheet: &str) -> bool {
         let Some(doc) = &self.doc else { return true };
         let map = self.new_numeric.get_or_insert_with(|| {
-            let Ok(pe) = ordinate_opj::ProjectEdit::open(doc.bytes.clone()) else {
+            let Ok(pe) = exodus_opj::ProjectEdit::open(doc.bytes.clone()) else {
                 return Default::default();
             };
             save::sheet_names(&pe.original().project)
@@ -185,7 +183,7 @@ pub struct SheetGeom {
 
 const WIDTH: f64 = 520.0;
 
-const SESSION: &str = "Fits, and workbooks or sheets imported here, are not written into the file: they last for this session only. Graphs made in ordinate stay in their companion file.";
+const SESSION: &str = "Fits, and workbooks or sheets imported here, are not written into the file: they last for this session only. Graphs made in Exodus stay in their companion file.";
 const LINE: f64 = 17.0;
 
 impl Viewer {
@@ -332,7 +330,7 @@ impl Viewer {
             s.push_str(&format!("; the file as it was is kept as {b}"));
         }
         if self.session_only() {
-            s.push_str("; fits stay in ordinate, not in the file");
+            s.push_str("; fits stay in Exodus, not in the file");
         }
         if self.newgraph.failed {
             s.push_str("; the graphs made here could not be written (see the status bar)");
@@ -431,7 +429,7 @@ impl Viewer {
     }
 
     /// Points the companion files at `to` and writes them there as they are now. A graphs file
-    /// ordinate could not read is copied unchanged (it is never rewritten). Every file is
+    /// Exodus could not read is copied unchanged (it is never rewritten). Every file is
     /// tried; returns what failed.
     fn move_companions(&mut self, from: &Path, to: &Path) -> Vec<String> {
         let mut failed = Vec::new();
@@ -559,7 +557,7 @@ impl Viewer {
                 Ok(b) if b == doc.bytes => {}
                 Ok(_) => {
                     return Err(failed(format!(
-                        "{name} changed on disk after ordinate read it, perhaps in another program. Saving would overwrite that version, so nothing was written. Save As keeps both."
+                        "{name} changed on disk after Exodus read it, perhaps in another program. Saving would overwrite that version, so nothing was written. Save As keeps both."
                     )));
                 }
                 Err(e) => {
@@ -583,7 +581,7 @@ impl Viewer {
         }
         .map_err(|e| {
             failed(format!(
-                "ordinate cannot write into this file: {e}. The file is unchanged."
+                "exodus cannot write into this file: {e}. The file is unchanged."
             ))
         })?;
         // Imported workbooks, sheets and date columns: the writer cannot make them, so each is
@@ -1016,12 +1014,12 @@ impl Viewer {
     }
 }
 
-/// Offscreen renders of saving (`ORDINATE_UI_ONLY=save ordinate --ui <file> <dir>`): a copy of
+/// Offscreen renders of saving (`EXODUS_UI_ONLY=save exodus --ui <file> <dir>`): a copy of
 /// `file` in `dir` is opened, edited and saved; `file` is only read.
 pub fn preview_states(file: &str, dir: &Path, dark: bool) -> Result<(), String> {
     use crate::rows::Kind;
     use crate::sheetedit::{self, Meta, Value};
-    use ordinate_platform_mac::{Size, render_frame_png};
+    use exodus_platform_mac::{Size, render_frame_png};
     let tone = if dark { "dark" } else { "light" };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let work = dir.join(format!("work-{tone}"));
@@ -1074,7 +1072,7 @@ pub fn preview_states(file: &str, dir: &Path, dark: bool) -> Result<(), String> 
             kind: crate::figure::AxisKind::X,
         };
         if let Some(a) = v.axis_of(id).cloned() {
-            let after = ordinate_model::Axis {
+            let after = exodus_model::Axis {
                 to: a.to + (a.to - a.from) * 0.5,
                 ..a
             };
@@ -1119,7 +1117,7 @@ pub fn preview_states(file: &str, dir: &Path, dark: bool) -> Result<(), String> 
     v.save.sheet = Some(SaveSheet::Failed {
         title: format!("{} was not saved", file_name(&copy)),
         message: format!(
-            "{} changed on disk after ordinate read it, perhaps in another program. Saving would overwrite that version, so nothing was written. Save As keeps both.",
+            "{} changed on disk after Exodus read it, perhaps in another program. Saving would overwrite that version, so nothing was written. Save As keeps both.",
             file_name(&copy)
         ),
     });
@@ -1147,17 +1145,17 @@ mod tests {
     use super::*;
     use crate::rows::Kind;
     use crate::sheetedit::{self, Meta, Value};
-    use ordinate_model::{Project, Window};
+    use exodus_model::{Project, Window};
     use std::collections::BTreeSet;
 
     /// The corpus, read only; `None` skips (as the reader's corpus tests do).
     fn corpus() -> Option<Vec<PathBuf>> {
-        let dir = std::env::var_os("ORDINATE_CORPUS")
+        let dir = std::env::var_os("EXODUS_CORPUS")
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
             })?;
-        let private = std::env::var_os("ORDINATE_PRIVATE_OPJU").map(PathBuf::from);
+        let private = std::env::var_os("EXODUS_PRIVATE_OPJU").map(PathBuf::from);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .ok()?
             .filter_map(|e| Some(e.ok()?.path()))
@@ -1168,12 +1166,12 @@ mod tests {
         Some(files)
     }
 
-    /// Where copies are edited: `ORDINATE_SAVE_OUT` (kept, for liborigin), else a temp dir.
+    /// Where copies are edited: `EXODUS_SAVE_OUT` (kept, for liborigin), else a temp dir.
     fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::var_os("ORDINATE_SAVE_OUT")
+        let d = std::env::var_os("EXODUS_SAVE_OUT")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                std::env::temp_dir().join(format!("ordinate-save-{tag}-{}", std::process::id()))
+                std::env::temp_dir().join(format!("exodus-save-{tag}-{}", std::process::id()))
             });
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -1203,9 +1201,9 @@ mod tests {
                     .position(|s| {
                         s.columns.len() >= 2
                             && s.columns[..2].iter().all(|c| match &c.data {
-                                ordinate_model::ColumnData::Numeric(d) => d.len() >= 3,
-                                ordinate_model::ColumnData::Mixed(d) => d.len() >= 3,
-                                ordinate_model::ColumnData::Text(_) => false,
+                                exodus_model::ColumnData::Numeric(d) => d.len() >= 3,
+                                exodus_model::ColumnData::Mixed(d) => d.len() >= 3,
+                                exodus_model::ColumnData::Text(_) => false,
                             })
                     })
                     .map(|s| (r, s))
@@ -1221,7 +1219,7 @@ mod tests {
         v.run_sheet(b, s, sheetedit::insert_rows(&ws, 2, 2), "Insert Rows");
         let ws = v.worksheet(b, s).unwrap().clone();
         let meta = Meta {
-            long_name: "Saved by ordinate".into(),
+            long_name: "Saved by exodus".into(),
             units: "mV".into(),
             ..sheetedit::meta(&ws.columns[1])
         };
@@ -1256,7 +1254,7 @@ mod tests {
     #[test]
     fn saving_corpus_copies_writes_every_edit_or_nothing() {
         let Some(files) = corpus() else {
-            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
             return;
         };
         let dir = scratch("e2e");
@@ -1283,13 +1281,13 @@ mod tests {
                     saved += 1;
                     assert!(!v.edited());
                     // Read back by a fresh reader: the window's sheets, cell for cell.
-                    let back = ordinate_opj::read_project(&on_disk).unwrap().project;
+                    let back = exodus_opj::read_project(&on_disk).unwrap().project;
                     sheets_match(&back, &v.project)
                         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                     // The file as it was, kept once.
                     assert_eq!(std::fs::read(save::backup_path(&path)).unwrap(), original);
-                    // With ORDINATE_SAVE_OUT, the edited file is kept for liborigin.
-                    if std::env::var_os("ORDINATE_SAVE_OUT").is_some() {
+                    // With EXODUS_SAVE_OUT, the edited file is kept for liborigin.
+                    if std::env::var_os("EXODUS_SAVE_OUT").is_some() {
                         let kept = dir.join("edited");
                         std::fs::create_dir_all(&kept).unwrap();
                         std::fs::write(kept.join(path.file_name().unwrap()), &on_disk).unwrap();
@@ -1307,8 +1305,8 @@ mod tests {
                         v.save.sheet
                     );
                     let again = std::fs::read(&path).unwrap();
-                    let back = ordinate_opj::read_project(&again).unwrap().project;
-                    let first = ordinate_opj::read_project(&original).unwrap().project;
+                    let back = exodus_opj::read_project(&again).unwrap().project;
+                    let first = exodus_opj::read_project(&original).unwrap().project;
                     sheets_match(&first, &back)
                         .unwrap_or_else(|e| panic!("{} undone: {e}", path.display()));
                     // The backup is still the file as it was before the session.
@@ -1336,7 +1334,7 @@ mod tests {
         }
         eprintln!("saved {saved}, refused {refused}, no editable sheet {skipped}");
         assert!(saved > 0);
-        if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+        if std::env::var_os("EXODUS_SAVE_OUT").is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -1344,7 +1342,7 @@ mod tests {
     #[test]
     fn close_save_as_and_a_changed_file() {
         let Some(files) = corpus() else {
-            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
             return;
         };
         let dir = scratch("flow");
@@ -1375,7 +1373,7 @@ mod tests {
         v.handle_event(Event::KeyDown {
             text: "d".into(),
             key: KEY_D,
-            mods: ordinate_platform_mac::Modifiers {
+            mods: exodus_platform_mac::Modifiers {
                 cmd: true,
                 ..Default::default()
             },
@@ -1401,7 +1399,7 @@ mod tests {
         let target = dir.join(format!("moved.{ext}"));
         // A graphs file left from an earlier file of that name does not join the document.
         let stale = crate::graphstore::path_for(&target);
-        std::fs::write(&stale, "ordinate-graphs 1\nstale\n").unwrap();
+        std::fs::write(&stale, "exodus-graphs 1\nstale\n").unwrap();
         // A file another window shows is not replaced.
         std::fs::write(&target, b"other window").unwrap();
         v.panel_done(Some(chosen.clone()), std::slice::from_ref(&target));
@@ -1417,7 +1415,7 @@ mod tests {
         assert!(!v.edited());
         assert!(crate::interact::layout_path_for(&target).exists());
         assert!(!stale.exists(), "a stale graphs file joined the document");
-        let back = ordinate_opj::read_project(&std::fs::read(&target).unwrap())
+        let back = exodus_opj::read_project(&std::fs::read(&target).unwrap())
             .unwrap()
             .project;
         sheets_match(&back, &v.project).unwrap();
@@ -1475,7 +1473,7 @@ mod tests {
             std::fs::read(&target).unwrap(),
             v.save.doc.as_ref().unwrap().bytes
         );
-        if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+        if std::env::var_os("EXODUS_SAVE_OUT").is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -1487,7 +1485,7 @@ mod tests {
     #[test]
     fn a_refused_change_writes_nothing_and_a_copy_leaves_its_sheet_out() {
         let Some(files) = corpus() else {
-            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
             return;
         };
         let dir = scratch("refuse");
@@ -1519,8 +1517,8 @@ mod tests {
             let copy = dir.join("without.opj");
             v.panel_done(Some(copy.clone()), &[]);
             assert!(v.save.sheet.is_none(), "{:?}", v.save.sheet);
-            let back = ordinate_opj::read_project(&std::fs::read(&copy).unwrap()).unwrap();
-            let first = ordinate_opj::read_project(&original).unwrap();
+            let back = exodus_opj::read_project(&std::fs::read(&copy).unwrap()).unwrap();
+            let first = exodus_opj::read_project(&original).unwrap();
             sheets_match(&first.project, &back.project).unwrap();
             // The window keeps its file and its change, unsaved.
             assert_eq!(
@@ -1528,7 +1526,7 @@ mod tests {
                 path.canonicalize().unwrap()
             );
             assert!(v.edited());
-            if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+            if std::env::var_os("EXODUS_SAVE_OUT").is_none() {
                 std::fs::remove_dir_all(&dir).unwrap();
             }
             return;
@@ -1541,7 +1539,7 @@ mod tests {
         // 10715905__Fig2b.opju: a book of loose datasets /Book1 [Sheet1] and a worksheet
         // /Folder1/Book1 [Sheet1]. A row deleted in the second is written to the second only.
         let Some(files) = corpus() else {
-            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
             return;
         };
         let Some(file) = files
@@ -1558,8 +1556,8 @@ mod tests {
         let mut now = v.project.clone();
         let mut all = Vec::new();
         fn books_mut<'a>(
-            f: &'a mut ordinate_model::Folder,
-            out: &mut Vec<&'a mut ordinate_model::Workbook>,
+            f: &'a mut exodus_model::Folder,
+            out: &mut Vec<&'a mut exodus_model::Workbook>,
         ) {
             for w in &mut f.windows {
                 if let Window::Workbook(b) = w {
@@ -1577,7 +1575,7 @@ mod tests {
         for &i in named.iter().skip(1) {
             let book_id = all[i].id;
             for c in &mut all[i].sheets[0].columns {
-                if let ordinate_model::ColumnData::Numeric(d) = &mut c.data
+                if let exodus_model::ColumnData::Numeric(d) = &mut c.data
                     && d.len() > 6
                 {
                     d.remove(6);
@@ -1617,8 +1615,8 @@ mod tests {
         assert!(v.save.sheet.is_none(), "{:?}", v.save.sheet);
         // Read back: the edited book lost its row, every other book (the other Book1 too) is
         // as the file held it.
-        let before = ordinate_opj::read_project(&original).unwrap().project;
-        let back = ordinate_opj::read_project(&std::fs::read(&path).unwrap())
+        let before = exodus_opj::read_project(&original).unwrap().project;
+        let back = exodus_opj::read_project(&std::fs::read(&path).unwrap())
             .unwrap()
             .project;
         sheets_match(&back, &v.project).unwrap();
@@ -1629,7 +1627,7 @@ mod tests {
             "{:?}",
             p.steps.iter().map(Step::describe).collect::<Vec<_>>()
         );
-        if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+        if std::env::var_os("EXODUS_SAVE_OUT").is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -1642,7 +1640,7 @@ mod tests {
     #[test]
     fn axis_edits_of_the_files_graphs_are_saved() {
         let Some(files) = corpus() else {
-            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
             return;
         };
         let dir = scratch("axes");
@@ -1655,7 +1653,7 @@ mod tests {
             let Ok(mut v) = Viewer::open_with_layout(&path.to_string_lossy()) else {
                 continue;
             };
-            let Ok(first) = ordinate_opj::read_project(&original) else {
+            let Ok(first) = exodus_opj::read_project(&original) else {
                 continue;
             };
             let plan = save::plan(&first.project, &v.project);
@@ -1690,10 +1688,10 @@ mod tests {
             };
             assert!(!v.edited());
             let to = a.to + (a.to - a.from) * 0.5;
-            let after = ordinate_model::Axis { to, ..a.clone() };
+            let after = exodus_model::Axis { to, ..a.clone() };
             let field = |f| crate::layout::Slot::Field(f);
             v.run_axis(id, after.clone(), "range", field(crate::edit::Field::To));
-            let titled = ordinate_model::Axis {
+            let titled = exodus_model::Axis {
                 title: format!("{} (saved)", a.title),
                 ..after
             };
@@ -1714,7 +1712,7 @@ mod tests {
                 None => {
                     saved += 1;
                     assert!(!v.edited());
-                    let back = ordinate_opj::read_project(&on_disk).unwrap().project;
+                    let back = exodus_opj::read_project(&on_disk).unwrap().project;
                     assert_eq!(axis_in(&back), axis_in(&v.project), "{}", path.display());
                     assert_eq!(axis_in(&back).to, to);
                     // Undo past the save: edited again; saving puts the file's axis back.
@@ -1724,7 +1722,7 @@ mod tests {
                     v.save_document(false);
                     assert!(v.save.sheet.is_none(), "{:?}", v.save.sheet);
                     let again = std::fs::read(&path).unwrap();
-                    let back = ordinate_opj::read_project(&again).unwrap().project;
+                    let back = exodus_opj::read_project(&again).unwrap().project;
                     assert_eq!(axis_in(&back), axis_in(&first.project));
                     assert_eq!(std::fs::read(save::backup_path(&path)).unwrap(), original);
                 }
@@ -1744,7 +1742,7 @@ mod tests {
             eprintln!("{n:6}  {k}");
         }
         assert!(saved > 0);
-        if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+        if std::env::var_os("EXODUS_SAVE_OUT").is_none() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -1753,7 +1751,7 @@ mod tests {
     /// column by name and which of that name), strictly: cells bit for bit and of the same
     /// kind of column, labels, designation. The differences, described.
     fn strict_differences(a: &Project, b: &Project) -> Vec<String> {
-        use ordinate_model::{ColumnData, Workbook};
+        use exodus_model::{ColumnData, Workbook};
         let books = |p: &Project| -> Vec<Workbook> {
             p.root
                 .all_windows()
@@ -1808,7 +1806,7 @@ mod tests {
         }
         out
     }
-    use ordinate_model::Cell;
+    use exodus_model::Cell;
 
     /// A file opened and saved without an edit stays the bytes it was: the window holds what
     /// the reader gives (strictly), Save's own comparison finds no change, recomputing the
@@ -1817,7 +1815,7 @@ mod tests {
     #[test]
     fn corpus_files_opened_and_saved_without_an_edit_stay_the_same() {
         let Some(files) = corpus() else {
-            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
             return;
         };
         // Its own folder: the copies are removed as it goes, and other tests share `scratch`.
@@ -1836,7 +1834,7 @@ mod tests {
             let name = file_name(&path);
             // One copy of the project at a time: the largest corpus file is 148 MB.
             let diff = {
-                let read = ordinate_opj::read_project(&original).unwrap().project;
+                let read = exodus_opj::read_project(&original).unwrap().project;
                 strict_differences(&read, &v.project)
             };
             assert!(
@@ -1871,7 +1869,7 @@ mod tests {
         }
         eprintln!("unedited: {checked} files the same, {unopened} not opened");
         let _ = std::fs::remove_dir_all(&dir);
-        if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+        if std::env::var_os("EXODUS_SAVE_OUT").is_none() {
             let _ = std::fs::remove_dir(dir.parent().unwrap());
         }
         assert!(checked > 0);

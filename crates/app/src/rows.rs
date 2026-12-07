@@ -1,6 +1,6 @@
 //! The project as a flat list for the sidebar.
 
-use ordinate_model::{Folder, Project, Window, WindowId};
+use exodus_model::{Folder, Project, Window, WindowId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -105,8 +105,8 @@ pub fn display_name(name: &str, label: &str) -> String {
 }
 
 /// Every graph in project order (what the exporters walk).
-pub fn graphs(project: &Project) -> Vec<&ordinate_model::Graph> {
-    fn go<'a>(f: &'a Folder, out: &mut Vec<&'a ordinate_model::Graph>) {
+pub fn graphs(project: &Project) -> Vec<&exodus_model::Graph> {
+    fn go<'a>(f: &'a Folder, out: &mut Vec<&'a exodus_model::Graph>) {
         for w in &f.windows {
             if let Window::Graph(g) = w {
                 out.push(g);
@@ -170,7 +170,7 @@ mod tests {
 
     fn project() -> Project {
         let note = |n: &str| {
-            Window::Note(ordinate_model::Note {
+            Window::Note(exodus_model::Note {
                 id: Default::default(),
                 name: n.into(),
                 text: String::new(),

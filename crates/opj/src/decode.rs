@@ -1,4 +1,4 @@
-//! From the record tree to [`ordinate_model::Project`].
+//! From the record tree to [`exodus_model::Project`].
 //!
 //! Everything here reads; nothing here writes. Structure that does not fit is an [`Error`]
 //! naming an offset. A field that is understood structurally but cannot be placed in the model
@@ -10,7 +10,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::fields::Fields;
 use crate::mask;
 use crate::records::{AnnotationRec, DatasetRec, NoteRec, RecordFile, WindowRec};
-use ordinate_model::{
+use exodus_model::{
     Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, Graph, Mask, MatrixBook,
     MatrixSheet, Note, Project, Window, WindowId, Workbook, Worksheet,
 };
@@ -35,7 +35,7 @@ pub struct HiddenPlot {
     /// How many plots the layer draws before it: the place it takes among them when shown.
     pub at: usize,
     /// The plot as it would be read if it were shown.
-    pub plot: ordinate_model::Plot,
+    pub plot: exodus_model::Plot,
 }
 
 /// The hidden plots of one layer of one graph.

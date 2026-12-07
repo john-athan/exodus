@@ -22,7 +22,7 @@
 //! `docs/format/opju.md` for the proof of each rule.
 
 use crate::fpc;
-use ordinate_model::{Cell, ColumnData, MISSING};
+use exodus_model::{Cell, ColumnData, MISSING};
 
 /// The decoder refuses columns longer than this, whatever the file says (a repeated cell
 /// costs a few bytes, so a count read from the file cannot be checked against the input).

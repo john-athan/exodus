@@ -1,4 +1,4 @@
-//! The companion file of graphs made in ordinate: `<project file>.ordinate-graphs`, next to the
+//! The companion file of graphs made in exodus: `<project file>.exodus-graphs`, next to the
 //! project, until the `.opju` writer can add windows. Text, versioned, one statement per line;
 //! the format is described in `docs/companion-graphs.md`.
 //!
@@ -12,7 +12,7 @@
 //! has a fixed depth, and a file of a newer version is refused, never half read. Pure: no I/O
 //! beyond [`write_atomic`].
 
-use ordinate_model::{
+use exodus_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
     ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch, Layer, Notation,
     NumberFormat, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect,
@@ -22,8 +22,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The first word of the file.
-pub const MAGIC: &str = "ordinate-graphs";
-/// The version this ordinate writes. It reads this one and every older one: version 1 names
+pub const MAGIC: &str = "exodus-graphs";
+/// The first word files had before the app was renamed from ordinate; still read.
+pub const LEGACY_MAGIC: &str = "ordinate-graphs";
+/// The version this Exodus writes. It reads this one and every older one: version 1 names
 /// a column's book by name only, version 2 also by its window id (`docs/companion-graphs.md`).
 pub const VERSION: u32 = 2;
 
@@ -50,7 +52,7 @@ const MAX_NAMES: usize = 1_000_000;
 const MAX_FOLDER_DEPTH: usize = 256;
 const MAX_STRING: usize = 1 << 20;
 
-/// A graph made in ordinate and the folder it belongs to (names from the root; empty for the
+/// A graph made in Exodus and the folder it belongs to (names from the root; empty for the
 /// root itself).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stored {
@@ -61,7 +63,7 @@ pub struct Stored {
 /// Why a companion file cannot be used.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unusable {
-    /// Written by a newer ordinate: this one does not know all of it, so it reads none of it.
+    /// Written by a newer exodus: this one does not know all of it, so it reads none of it.
     Newer(u32),
     /// Not a companion file, or damaged: the reason, with its line.
     Broken(String),
@@ -72,18 +74,18 @@ impl std::fmt::Display for Unusable {
         match self {
             Unusable::Newer(v) => write!(
                 f,
-                "it was written by a newer ordinate (format {v}; this one reads {VERSION})"
+                "it was written by a newer Exodus (format {v}; this one reads {VERSION})"
             ),
             Unusable::Broken(e) => f.write_str(e),
         }
     }
 }
 
-/// The companion file of the project file `file`: its full name plus `.ordinate-graphs`.
+/// The companion file of the project file `file`: its full name plus `.exodus-graphs`.
 pub fn path_for(file: &Path) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(".ordinate-graphs");
-    file.with_file_name(name)
+    name.push(".exodus-graphs");
+    legacy_or(file.with_file_name(name), file, ".ordinate-graphs")
 }
 
 /// Writes `text` to `path` as `save::write_atomic` writes the project (beside it, flushed,
@@ -296,8 +298,8 @@ pub fn print(graphs: &[Stored]) -> String {
         depth: 0,
     };
     w.line(&format!("{MAGIC} {VERSION}"));
-    w.line("# Graphs made in ordinate that the Origin file does not hold yet.");
-    w.line("# ordinate reads this file with the project; Origin never does.");
+    w.line("# Graphs made in Exodus that the Origin file does not hold yet.");
+    w.line("# Exodus reads this file with the project; Origin never does.");
     for s in graphs {
         let Stored { folder, graph } = s;
         w.open("graph");
@@ -1020,7 +1022,7 @@ pub fn parse(text: &str) -> Result<Vec<Stored>, Unusable> {
     };
     let mut head = first.split_whitespace();
     let version = match (head.next(), head.next(), head.next()) {
-        (Some(MAGIC), Some(v), None) => v.parse::<u32>().ok(),
+        (Some(MAGIC | LEGACY_MAGIC), Some(v), None) => v.parse::<u32>().ok(),
         _ => None,
     };
     let Some(version) = version else {
@@ -1769,10 +1771,23 @@ fn read_text_frame(p: &mut P) -> R<Option<TextFrame>> {
     }))
 }
 
+/// `path`, unless only the companion file from before the rename (`<file><legacy>`, written
+/// when the app was called ordinate) exists: then that one, so nothing a person made is
+/// left behind. Saving keeps writing to whichever file was read.
+pub fn legacy_or(path: PathBuf, file: &Path, legacy: &str) -> PathBuf {
+    if path.exists() {
+        return path;
+    }
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(legacy);
+    let old = file.with_file_name(name);
+    if old.exists() { old } else { path }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{Folder, Window};
+    use exodus_model::{Folder, Window};
 
     fn sample() -> Graph {
         let r = |c: &str| ColumnRef {
@@ -1819,19 +1834,19 @@ mod tests {
             ..Axis::default()
         };
         x.opposite.major = TickDir::In;
-        x.grid_major = ordinate_model::GridLine {
+        x.grid_major = exodus_model::GridLine {
             shown: true,
-            color: ordinate_model::Rgba(255, 0, 0, 255),
+            color: exodus_model::Rgba(255, 0, 0, 255),
             style: 3,
             width: 0.75,
         };
         x.tick_length = 11.0;
         let y = Axis {
-            from: ordinate_model::MISSING,
+            from: exodus_model::MISSING,
             to: f64::MAX,
             position: AxisPosition::At(-3.5),
             categories: Some(Categories::Names(vec!["a b".into(), String::new()])),
-            opposite_labels: Some(ordinate_model::OppositeLabels {
+            opposite_labels: Some(exodus_model::OppositeLabels {
                 formula: "(10^7)/x".into(),
                 title: "Wavenumber (cm\\+(-1))".into(),
             }),
@@ -1880,7 +1895,7 @@ mod tests {
                         function: Some(FunctionCurve {
                             formula: "1.2*x".into(),
                             x: vec![-2.0, 0.5, 3.0],
-                            y: vec![-2.4, 0.6, ordinate_model::MISSING],
+                            y: vec![-2.4, 0.6, exodus_model::MISSING],
                         }),
                         style: PlotStyle {
                             color: Rgba(81, 81, 81, 255),
@@ -2000,7 +2015,7 @@ mod tests {
         // -0.0 keeps its sign, the missing value its bits.
         let back = parse(&text).unwrap();
         assert!(back[0].graph.layers[0].x.from.is_sign_negative());
-        assert!(ordinate_model::is_missing(back[0].graph.layers[0].y.from));
+        assert!(exodus_model::is_missing(back[0].graph.layers[0].y.from));
     }
 
     #[test]
@@ -2009,7 +2024,7 @@ mod tests {
             folder: vec!["Figures".into()],
             graph: sample(),
         }]);
-        assert!(text.starts_with("ordinate-graphs 2\n"));
+        assert!(text.starts_with("exodus-graphs 2\n"));
         assert!(text.contains("\n  folder \"Figures\"\n  name \"Graph7\"\n"));
         assert!(text.contains("\n      title \"\\\\g(m)m\\r\\nline \\u{7}two\"\n"));
         assert!(text.contains("\n      from -0.0\n"));
@@ -2026,7 +2041,7 @@ mod tests {
         assert!(text.contains(r#""Book1" 7 "Sheet \"1\"""#), "{text}");
         // The same file as version 1 wrote it: no id after the book's name.
         let v1 = text
-            .replacen("ordinate-graphs 2", "ordinate-graphs 1", 1)
+            .replacen("exodus-graphs 2", "exodus-graphs 1", 1)
             .replace(r#""Book1" 7 "#, r#""Book1" "#);
         let back = parse(&v1).unwrap();
         let mut want = g;
@@ -2040,15 +2055,15 @@ mod tests {
             folder: Vec::new(),
             graph: sample(),
         }])
-        .replacen("ordinate-graphs 2", "ordinate-graphs 3", 1);
+        .replacen("exodus-graphs 2", "exodus-graphs 3", 1);
         assert_eq!(parse(&text), Err(Unusable::Newer(3)));
         // Even when the rest would not parse at all.
         assert_eq!(
-            parse("ordinate-graphs 9\nwhatever \"\n"),
+            parse("exodus-graphs 9\nwhatever \"\n"),
             Err(Unusable::Newer(9))
         );
         assert_eq!(
-            parse("ordinate-graphs 9\nwhatever\n"),
+            parse("exodus-graphs 9\nwhatever\n"),
             Err(Unusable::Newer(9))
         );
     }
@@ -2063,9 +2078,9 @@ mod tests {
     #[test]
     fn crafted_files_are_refused_with_their_line() {
         assert_eq!(broken(""), "the file is empty");
-        assert!(broken("ordinate-layout 3\n").contains("not a companion file"));
-        assert!(broken("ordinate-graphs one\n").contains("not a companion file"));
-        assert!(broken("ordinate-graphs 0\n").contains("does not exist"));
+        assert!(broken("exodus-layout 3\n").contains("not a companion file"));
+        assert!(broken("exodus-graphs one\n").contains("not a companion file"));
+        assert!(broken("exodus-graphs 0\n").contains("does not exist"));
         let good = print(&[Stored {
             folder: Vec::new(),
             graph: sample(),
@@ -2094,7 +2109,7 @@ mod tests {
 
     #[test]
     fn lists_have_ceilings() {
-        let mut text = String::from("ordinate-graphs 1\ngraph\nfolder");
+        let mut text = String::from("exodus-graphs 1\ngraph\nfolder");
         for _ in 0..=MAX_FOLDER_DEPTH {
             text.push_str(" \"f\"");
         }
@@ -2119,9 +2134,7 @@ mod tests {
         let many = format!("{}{corners}{}", &good[..at], &good[end..]);
         assert!(broken(&many).contains("polygon points"));
         let huge = "x".repeat(MAX_STRING + 2);
-        assert!(
-            broken(&format!("ordinate-graphs 1\ngraph\nfolder \"{huge}\"\n")).contains("longer")
-        );
+        assert!(broken(&format!("exodus-graphs 1\ngraph\nfolder \"{huge}\"\n")).contains("longer"));
         assert!(broken(&" ".repeat(MAX_BYTES + 1)).contains("larger"));
     }
 
@@ -2129,46 +2142,40 @@ mod tests {
     fn the_companion_sits_beside_the_project() {
         assert_eq!(
             path_for(Path::new("/data/R0-2.opju")),
-            PathBuf::from("/data/R0-2.opju.ordinate-graphs")
+            PathBuf::from("/data/R0-2.opju.exodus-graphs")
         );
     }
 
     #[test]
     fn written_through_a_temporary_file() {
-        let dir = std::env::temp_dir().join(format!("ordinate-graphstore-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("exodus-graphstore-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a.opju.ordinate-graphs");
-        write_atomic(&path, "ordinate-graphs 1\n").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "ordinate-graphs 1\n"
-        );
+        let path = dir.join("a.opju.exodus-graphs");
+        write_atomic(&path, "exodus-graphs 1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "exodus-graphs 1\n");
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),
             1,
             "a temporary file was left"
         );
         // A text the reader refuses is not written: the file keeps what it had.
-        assert!(write_atomic(&path, "ordinate-graphs 1\nnot a statement\n").is_err());
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "ordinate-graphs 1\n"
-        );
+        assert!(write_atomic(&path, "exodus-graphs 1\nnot a statement\n").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "exodus-graphs 1\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn corpus_dir() -> Option<PathBuf> {
-        let dir = std::env::var_os("ORDINATE_CORPUS")
+        let dir = std::env::var_os("EXODUS_CORPUS")
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
             })
             .filter(|d| d.is_dir());
         if dir.is_none() {
-            if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-                panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+            if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+                panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
             }
-            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");
         }
         dir
     }
@@ -2189,7 +2196,7 @@ mod tests {
     #[test]
     fn every_corpus_graph_survives_the_round_trip() {
         let Some(dir) = corpus_dir() else { return };
-        let private = std::env::var_os("ORDINATE_PRIVATE_OPJU").map(PathBuf::from);
+        let private = std::env::var_os("EXODUS_PRIVATE_OPJU").map(PathBuf::from);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
@@ -2207,7 +2214,7 @@ mod tests {
             let Ok(bytes) = std::fs::read(f) else {
                 continue;
             };
-            let Ok(dec) = ordinate_opj::read_project(&bytes) else {
+            let Ok(dec) = exodus_opj::read_project(&bytes) else {
                 continue;
             };
             let mut gs = Vec::new();

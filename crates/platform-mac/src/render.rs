@@ -4,7 +4,7 @@ use crate::Error;
 use crate::app::{Frame, Layer, Size};
 use crate::draw::{LayerCache, draw_frame, draw_frame_layers, draw_items};
 use crate::ffi::Bitmap;
-use ordinate_scene::Scene;
+use exodus_scene::Scene;
 
 /// Pixels of a rendered scene: RGBA, 8 bits per channel, sRGB, alpha premultiplied, rows packed
 /// top to bottom.

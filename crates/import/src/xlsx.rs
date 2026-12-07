@@ -241,7 +241,7 @@ fn sheet(xml: &str, name: &str, cx: &Ctx<'_>) -> Result<XSheet, String> {
                     row_cursor = n.saturating_sub(1);
                 }
                 col_cursor = 0;
-                if row_cursor >= cx.max_rows || row_cursor as u64 >= ordinate_opj::blob::MAX_ROWS {
+                if row_cursor >= cx.max_rows || row_cursor as u64 >= exodus_opj::blob::MAX_ROWS {
                     truncated = true;
                     break;
                 }
@@ -391,7 +391,7 @@ fn sheet(xml: &str, name: &str, cx: &Ctx<'_>) -> Result<XSheet, String> {
 pub fn read(bytes: &[u8], max_rows: usize) -> Result<XBook, String> {
     if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Err(
-            "this is an old Excel file (.xls) or one protected by a password: ordinate reads .xlsx only; save it as .xlsx in Excel first"
+            "this is an old Excel file (.xls) or one protected by a password: Exodus reads .xlsx only; save it as .xlsx in Excel first"
                 .into(),
         );
     }

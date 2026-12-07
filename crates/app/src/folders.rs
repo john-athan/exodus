@@ -5,7 +5,7 @@
 
 use crate::layout::TAB_H;
 use crate::split::{DIVIDER, Dir, Node, Pane, PaneId, Workspace};
-use ordinate_opj::opju_placement::{WindowPlacement, WindowState};
+use exodus_opj::opju_placement::{WindowPlacement, WindowState};
 use std::collections::{BTreeMap, HashMap};
 
 /// How Origin showed a window in its multiple-document area.
@@ -268,7 +268,7 @@ pub fn arrange(members: &[Member], width: f64, height: f64) -> Workspace {
     if n > GRID_MAX {
         ws.row_min = Some(MIN_PANE_H);
         // The focused pane in view, wherever the front window landed in the grid.
-        let area = ordinate_scene::Rect {
+        let area = exodus_scene::Rect {
             x: 0.0,
             y: 0.0,
             width,
@@ -295,7 +295,7 @@ pub fn refit(old: &Workspace, mut fresh: Workspace, width: f64, height: f64) -> 
             fresh.maximized = Some(id);
         }
     }
-    let area = ordinate_scene::Rect {
+    let area = exodus_scene::Rect {
         x: 0.0,
         y: 0.0,
         width,
@@ -311,7 +311,7 @@ pub fn refit(old: &Workspace, mut fresh: Workspace, width: f64, height: f64) -> 
 /// stacking order, so the window modified last counts as the front (z 0), then the next, ties in
 /// file order; one without a date counts as furthest back. A hidden window is hidden whatever
 /// its state. A maximized window's rectangle is the one it returns to, as `Placement` wants.
-pub fn from_origin(ps: &[WindowPlacement]) -> HashMap<ordinate_model::WindowId, Placement> {
+pub fn from_origin(ps: &[WindowPlacement]) -> HashMap<exodus_model::WindowId, Placement> {
     let mut order: Vec<usize> = (0..ps.len()).collect();
     order.sort_by(|&a, &b| {
         let m = |i: usize| ps[i].modified.unwrap_or(f64::NEG_INFINITY);
@@ -345,7 +345,7 @@ pub fn from_origin(ps: &[WindowPlacement]) -> HashMap<ordinate_model::WindowId, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_scene::Rect;
+    use exodus_scene::Rect;
 
     /// The work area of a 1440 x 900 window with tree and inspector.
     const AREA: Rect = Rect {
@@ -748,9 +748,9 @@ mod tests {
 
     #[test]
     fn origin_placements_are_read_with_the_latest_window_in_front() {
-        use ordinate_opj::opju_placement::{PixelRect, PlacedKind};
+        use exodus_opj::opju_placement::{PixelRect, PlacedKind};
         let id = |name: &str| {
-            ordinate_model::WindowId(match name {
+            exodus_model::WindowId(match name {
                 "Book1" => 1,
                 "Graph1" => 2,
                 "Graph2" => 3,

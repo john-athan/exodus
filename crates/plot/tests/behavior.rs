@@ -1,8 +1,8 @@
 mod common;
 use common::*;
-use ordinate_model::*;
-use ordinate_plot::*;
-use ordinate_scene::{ApproxMetrics, Item, PathCommand, Scene, Shift};
+use exodus_model::*;
+use exodus_plot::*;
+use exodus_scene::{ApproxMetrics, Item, PathCommand, Scene, Shift};
 
 fn graph(l: Layer) -> Graph {
     Graph {
@@ -214,12 +214,12 @@ fn x_substitution_names_the_category_column() {
         col("B", Designation::Y, vec![1.0, 2.0]),
     ]);
     let a = &mut books[0].sheets[0].columns[0];
-    a.data = ordinate_model::ColumnData::Text(vec!["25".into(), "27".into()]);
+    a.data = exodus_model::ColumnData::Text(vec!["25".into(), "27".into()]);
     a.long_name = "Slit".into();
     let mut p = plot(PlotKind::Column, "A", "B", (0, 0, 0), Symbol::None);
     p.x = None;
     let mut x = axis(0.5, 2.5, "%(?X)");
-    x.categories = Some(ordinate_model::Categories::Column(cref("A")));
+    x.categories = Some(exodus_model::Categories::Column(cref("A")));
     let l = layer((40.0, 20.0, 200.0, 150.0), x, axis(0.0, 5.0, ""), vec![p]);
     let out = lay(&graph(l), &books);
     assert!(
@@ -359,7 +359,7 @@ fn y_title_is_rotated_and_left_of_the_tick_labels() {
             } else if at.x < 60.0 {
                 let w: f64 = runs
                     .iter()
-                    .map(|r| ordinate_scene::TextMetrics::width(&ApproxMetrics, r))
+                    .map(|r| exodus_scene::TextMetrics::width(&ApproxMetrics, r))
                     .sum();
                 min_label_left = min_label_left.min(at.x - w);
             }
@@ -825,7 +825,7 @@ fn polar_points_go_round_the_circle() {
         );
         l.polar = Some(polar);
         let s = lay(&graph(l), &books).scene;
-        let red: Vec<ordinate_scene::Point> = s
+        let red: Vec<exodus_scene::Point> = s
             .items
             .iter()
             .filter_map(|it| match it {
@@ -922,7 +922,7 @@ fn red_paths(s: &Scene) -> usize {
         .iter()
         .filter(|it| match it {
             Item::Path { stroke, fill, .. } => {
-                let red = |c: &ordinate_scene::Color| (c.r, c.g, c.b) == (255, 0, 0);
+                let red = |c: &exodus_scene::Color| (c.r, c.g, c.b) == (255, 0, 0);
                 fill.as_ref().is_some_and(red) || stroke.as_ref().is_some_and(|s| red(&s.color))
             }
             _ => false,

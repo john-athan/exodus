@@ -5,7 +5,7 @@
 //! Every edit patches the curve header bytes the reader derives the field from, and the model of
 //! the edited project is the style the reader derives from the patched bytes
 //! ([`crate::graph::derive_plot_style`]), so what is written and what is read back cannot
-//! drift. The rule the window follows ([`ordinate_model::plotkind::restyle_for_kind`]) must give
+//! drift. The rule the window follows ([`exodus_model::plotkind::restyle_for_kind`]) must give
 //! the same style, else the edit is refused (never written wrongly).
 
 use super::structure::{NewCurve, Obj};
@@ -13,10 +13,8 @@ use super::*;
 use crate::fields::Fields;
 use crate::graph::{connect_of, derive_plot_style, renumber_legend};
 use crate::records::Record;
-use ordinate_model::plotkind::{
-    CHANGEABLE, draws_fill, draws_line, draws_symbols, restyle_for_kind,
-};
-use ordinate_model::{ColumnRef, Connect, Plot, PlotStyle};
+use exodus_model::plotkind::{CHANGEABLE, draws_fill, draws_line, draws_symbols, restyle_for_kind};
+use exodus_model::{ColumnRef, Connect, Plot, PlotStyle};
 
 /// Curve header: the line connection (code of `connect_of`), the x dataset, the plot's row range
 /// (begin, end), the symbol interior, the inside colour and edge of an open symbol, the fill of a

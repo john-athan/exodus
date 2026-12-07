@@ -1,4 +1,4 @@
-# Features: what ordinate does, half does, and lacks
+# Features: what Exodus does, half does, and lacks
 
 One list of every feature, small and large, measured against Origin Pro. The areas follow
 Origin's own menus and windows. Statuses:
@@ -17,7 +17,7 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 
 - Every change that adds, extends or refuses a feature updates its row in the same commit:
   status, note, and where it is proven. A new gap seen while using the app becomes a new row.
-- Each QA round checks a sample of rows against the app (`ordinate --script`, see
+- Each QA round checks a sample of rows against the app (`exodus --script`, see
   [testing.md](testing.md)) and corrects the ones that drifted.
 - "Next" below is re-ranked whenever one of its items is done.
 
@@ -53,7 +53,7 @@ The 15 missing or partial items worth most, in order.
 | Save as the other format (`.opj` to `.opju` and back) | missing | refused by design today: no conversion |
 | Save a copy without refused changes | done | `saveview.rs`, script `q9-copy-without-count` |
 | Refusal sheet that lists what cannot be written and why | done | [saving.md](saving.md) table "Refused" |
-| Backup before first overwrite | done | `<file>.ordinate-backup`, script `q12-backup-note` |
+| Backup before first overwrite | done | `<file>.exodus-backup`, script `q12-backup-note` |
 | File changed on disk behind the window: refuse to overwrite | done | [saving.md](saving.md) rule table |
 | Ask before closing with unsaved changes | done | [mac-app.md](mac-app.md) "Documents" |
 | Edited dot and "Edited" in the title | done | `App::edited`, [mac-app.md](mac-app.md) |
@@ -65,8 +65,8 @@ The 15 missing or partial items worth most, in order.
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
 | Project-level undo after reopen | missing | the history lasts for the session |
-| Graphs made in ordinate kept beside the project | done | `<file>.ordinate-graphs` ([companion-graphs.md](companion-graphs.md)) |
-| **Graphs made in ordinate written into the `.opju`** | missing | only in the companion file ([companion-graphs.md](companion-graphs.md) "Not yet") |
+| Graphs made in Exodus kept beside the project | done | `<file>.exodus-graphs` ([companion-graphs.md](companion-graphs.md)) |
+| **Graphs made in Exodus written into the `.opju`** | missing | only in the companion file ([companion-graphs.md](companion-graphs.md) "Not yet") |
 | Window layout of each folder kept between sessions | done | layout file ([layout-file.md](layout-file.md)) |
 | Project properties / description | missing | `Project::description` is read, not shown |
 | Print, Page Setup, Print Preview | missing | no print path |
@@ -178,7 +178,7 @@ The 15 missing or partial items worth most, in order.
 | Fold folders | done | disclosure triangle |
 | Open in this pane, Cmd-click new tab, drag into a pane | done | `view.rs` `Drag::Tree` |
 | Clicking a window of another folder switches the view to that folder (a root window is shown alone) | done | `view.rs` `open_row`; script `f1-fit-pane-and-folder-switch` |
-| Graph made in ordinate marked | done | ring, tooltip ([companion-graphs.md](companion-graphs.md)) |
+| Graph made in Exodus marked | done | ring, tooltip ([companion-graphs.md](companion-graphs.md)) |
 | **Rename a window or folder** | missing | short name, long name |
 | **Delete a window or folder** | missing | a graph made here only goes by Undo |
 | New folder | missing | |
@@ -301,7 +301,7 @@ The 15 missing or partial items worth most, in order.
 | Layer frame size and position | read-only | |
 | Insets (small layers) | read-only | drawn as their layers |
 | Merge graphs, extract layers | missing | |
-| Linked layers (Origin's layer linking) | missing | only ordinate's own Link X across graphs |
+| Linked layers (Origin's layer linking) | missing | only Exodus's own Link X across graphs |
 | **Link X ranges across graphs** | done | `layoutfile.rs` `link-x`; undo as one step |
 | Selected plot highlight | done | `draw.rs` wash along the line |
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
@@ -351,7 +351,7 @@ The 15 missing or partial items worth most, in order.
 | **Move a text label** | done | drag; not written for rotated texts |
 | **Delete a text label** | done | Backspace or the inspector |
 | Text font, size, colour, rotation, frame | read-only | |
-| Rich text: sub-, superscript, Greek, bold, italic | read-only | `ordinate_plot::parse_rich_text`; typed escapes work in axis titles |
+| Rich text: sub-, superscript, Greek, bold, italic | read-only | `exodus_plot::parse_rich_text`; typed escapes work in axis titles |
 | Rich text toolbar (buttons for sub/super/Greek) | missing | |
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
 | LaTeX labels (`\[...\]`, LaTeX objects) | partial | `\q(...)` drawn; LaTeX objects warned, not drawn |
@@ -386,7 +386,7 @@ The 15 missing or partial items worth most, in order.
 | Save as template / apply template | missing | |
 | Rename a graph, edit its long name | missing | |
 | Duplicate a graph | missing | |
-| **Graph edits persist for graphs made in ordinate** | done | written to the companion file ([companion-graphs.md](companion-graphs.md) "Load, merge, write") |
+| **Graph edits persist for graphs made in Exodus** | done | written to the companion file ([companion-graphs.md](companion-graphs.md) "Load, merge, write") |
 | **Graph edits persist for the file's own graphs** | partial | axis range, scale, step, minor ticks and title are saved into the file; fits last for the session and the close question says so ([saving.md](saving.md) "Graphs") |
 
 ## Analysis: mathematics and data manipulation
@@ -499,13 +499,13 @@ The 15 missing or partial items worth most, in order.
 | Input methods, dead keys, emoji in fields | done | [mac-app.md](mac-app.md) "Text input" |
 | Keyboard shortcuts customisable | missing | |
 
-## Reading fidelity (what the file shows that ordinate does not)
+## Reading fidelity (what the file shows that Exodus does not)
 
 | Feature | Status | Note |
 |---|---|---|
 | Thumbnails of every window | done | `opju_thumbs.rs`; one PNG per window, 200 px at most (the largest in the corpus is 200 x 200; the table at `PrvwOPJU` points at the same PNGs, `.opj` stores none) |
 | Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D, pie, ternary, layout page, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
-| Show Origin's thumbnail beside our drawing | done | inspector "Origin comparison": toggle ordinate or Origin preview, for every graph with a thumbnail |
+| Show Origin's thumbnail beside our drawing | done | inspector "Origin comparison": toggle Exodus or Origin preview, for every graph with a thumbnail |
 | Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
 | Per-text font families | partial | only by `\f:Name(...)` |
 | Origin's dark-mode thumbnails | missing | stored colours used |

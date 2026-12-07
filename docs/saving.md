@@ -1,6 +1,6 @@
 # Saving: what the writer guarantees
 
-`ordinate_opj::ProjectEdit` saves edits back to `.opj` and `.opju`. There is no Origin to test
+`exodus_opj::ProjectEdit` saves edits back to `.opj` and `.opju`. There is no Origin to test
 against, so every guarantee below is a property the code checks and a test proves. The format
 rules it relies on are in `docs/format/opju.md`, section "Writing".
 
@@ -123,11 +123,11 @@ the last column create it mixed in the window too, so window and file agree afte
 | a. No edit, same bytes | 262 of 262 files | `tests/write.rs` `every_corpus_file_writes_back_unchanged` |
 | b. Edits read back as edited, every other column and warning unchanged | 12 edits on the first and last column of every corpus file (522 columns): 4 434 written and read back as edited, 1 830 refused with a reason, 0 wrong; counts below | `corpus_edits_read_back_as_edited` (checked by the test itself, not only by guarantee 4) |
 | c. Encoders give Origin's bytes | 31 265 of 31 267 value blobs byte for byte, 2 with the same cells; 31 473 of 31 474 checksums; all 71 741 header token records | `encoders_reproduce_origin_bytes` |
-| d. liborigin reads our `.opj` | 105 edited `.opj` files (cell changed, two rows added, long name and units, a new column): liborigin reads all 105; 98 read the same as ours, the 7 others differ exactly as their originals do | `examples/write_edits.rs`, then `tools/oracle.sh` with `ORDINATE_CORPUS` set to its output |
+| d. liborigin reads our `.opj` | 105 edited `.opj` files (cell changed, two rows added, long name and units, a new column): liborigin reads all 105; 98 read the same as ours, the 7 others differ exactly as their originals do | `examples/write_edits.rs`, then `tools/oracle.sh` with `EXODUS_CORPUS` set to its output |
 | e. Crafted cases | empty column, all missing, 10^6 rows, UTF-8 text and labels, a column added at the end of a sheet and deleted again (original bytes), the file's last column, rows inserted and deleted, string-set columns refused, `save` | the other tests in `tests/write.rs` |
 
 Corpus tests run under `tools/re/memcap.sh 4096`. Proof b covers every corpus file in a release
-build (`cargo test --release -p ordinate-opj --test write`) and every eighth file in a debug
+build (`cargo test --release -p exodus-opj --test write`) and every eighth file in a debug
 build, which is what `tools/validate.sh` runs.
 
 ## What acceptance by Origin still rests on
@@ -379,7 +379,7 @@ file read twice gives the same ids, and two books of one name (12 corpus files;
 `10715905__Fig2b.opju` has a book of loose datasets /Book1 and a worksheet /Folder1/Book1) are two
 books. Every step and every writer call carries the id, so a change reaches its own book only
 (`d1-books-named-alike`). A change to a sheet whose name its book holds twice is still refused.
-Books made in ordinate (fit curves) are not part of the file.
+Books made in Exodus (fit curves) are not part of the file.
 
 Before anything is written, the edited bytes are read back by a fresh reader and compared with
 the window sheet by sheet; a sheet that differs is refused like any other change.
@@ -411,7 +411,7 @@ window shows the values the file stores.
 | A copy without the refused changes only on request, and it leaves out each sheet with a refusal whole. Its message counts what the sheet counted, the changes that cannot be written, and names the sheets kept as the file has them (`q9-copy-without-count`) | rows refused in one column but written in the next would shift against each other; one count keeps one meaning |
 | The copy never replaces the document's file; the window keeps its file and its changes | the copy is the person's choice, not the document |
 | The file on disk must still be the bytes read; otherwise nothing is written | another program's version is never overwritten |
-| Before the file is first overwritten, and only when no backup exists: `<file>.ordinate-backup`, written after the new bytes are verified; never replaced. To keep a newer state, delete the backup and the next save makes a new one. The save's own message names it and goes with the next action (`q12-backup-note`) | the backup is the file as it came, not ordinate's own earlier output |
+| Before the file is first overwritten, and only when no backup exists: `<file>.exodus-backup`, written after the new bytes are verified; never replaced. To keep a newer state, delete the backup and the next save makes a new one. The save's own message names it and goes with the next action (`q12-backup-note`) | the backup is the file as it came, not Exodus's own earlier output |
 | A read-only file is not replaced | renaming over it would bypass its permissions; a replaced file keeps its permissions |
 | No net change: nothing is written, no backup | opening and saving never rewrites a file |
 | Save As writes the document's own extension (`x.opj` chosen for an `.opju` becomes `x.opj.opju`) | no conversion between formats |

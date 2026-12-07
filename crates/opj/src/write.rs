@@ -33,7 +33,7 @@ use crate::mask;
 use crate::opju::Opju;
 use crate::opju_tree::{self, FolderNode, Frame, Rec, Tree};
 use crate::records::{CurveRec, DatasetRec, Record, RecordFile};
-use ordinate_model::{
+use exodus_model::{
     Cell, Column, ColumnData, ColumnRef, Designation, Folder, MISSING, Project, Window, WindowId,
     Workbook, Worksheet,
 };
@@ -765,7 +765,7 @@ impl ProjectEdit {
     /// The id of the one workbook named `book` (in any case). A project may hold two workbooks
     /// of one name (12 corpus files, `10715905__Fig2b.opju` has two `Book1`): a name they share
     /// cannot tell which is meant, and is refused. Edits name books by id
-    /// ([`ordinate_model::WindowId`]); this is for callers that only know a name.
+    /// ([`exodus_model::WindowId`]); this is for callers that only know a name.
     pub fn book_named(&self, book: &str) -> Result<WindowId> {
         match books_named(&self.before.project.root, book)[..] {
             [b] => Ok(b.id),
@@ -2368,7 +2368,7 @@ impl ProjectEdit {
             .file_name()
             .ok_or_else(|| refuse(format!("{} names no file", path.display())))?;
         let tmp = dir.join(format!(
-            ".{}.ordinate-{}.tmp",
+            ".{}.exodus-{}.tmp",
             name.to_string_lossy(),
             std::process::id()
         ));

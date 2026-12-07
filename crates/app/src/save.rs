@@ -13,11 +13,11 @@
 //! row insertion refused in one column but written in the next would shift one against the
 //! other.
 
-use ordinate_model::{
+use exodus_model::{
     Axis, Cell, Column, ColumnData, ColumnRef, Connect, Designation, Folder, Graph, Plot, PlotKind,
     Project, Rgba, Scale, Symbol, Window, WindowId, Worksheet, is_missing,
 };
-use ordinate_opj::{ErrorKind, GraphAxis, ProjectEdit};
+use exodus_opj::{ErrorKind, GraphAxis, ProjectEdit};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -109,12 +109,12 @@ pub enum Step {
 /// One change of a text or the legend of a layer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TextOp {
-    Add(ordinate_model::TextLabel),
+    Add(exodus_model::TextLabel),
     Delete(usize),
     Text(usize, String),
     Move(usize, f64, f64),
     Size(usize, f64),
-    AddLegend(ordinate_model::TextLabel),
+    AddLegend(exodus_model::TextLabel),
     DeleteLegend,
     LegendText(String),
     LegendMove(f64, f64),
@@ -157,7 +157,7 @@ pub enum AxisChange {
     /// Tick label and title font sizes in points.
     LabelSize(f64),
     TitleSize(f64),
-    Notation(ordinate_model::Notation),
+    Notation(exodus_model::Notation),
     Decimals(Option<u8>),
     /// The divide-by factor of the tick labels; `None`: none.
     Factor(Option<f64>),
@@ -165,12 +165,12 @@ pub enum AxisChange {
     /// and whether that one is shown.
     Line {
         opposite: bool,
-        line: ordinate_model::AxisLine,
+        line: exodus_model::AxisLine,
     },
     TickLength(f64),
     Grid {
         major: bool,
-        grid: ordinate_model::GridLine,
+        grid: exodus_model::GridLine,
     },
     BreakAdd(f64, f64),
     /// By its place among the breaks the axis shows when the step runs.
@@ -401,7 +401,7 @@ pub struct Plan {
 /// and the worksheet, `18937854__Peak_fitting_all_data_-_OLK.opju`: two `Book2`), so books are
 /// matched by their window id ([`WindowId`]); books without one (made in memory) by name and
 /// by which of that name they are.
-fn books<'a>(f: &'a Folder, out: &mut Vec<&'a ordinate_model::Workbook>) {
+fn books<'a>(f: &'a Folder, out: &mut Vec<&'a exodus_model::Workbook>) {
     for w in &f.windows {
         if let Window::Workbook(b) = w {
             out.push(b);
@@ -490,7 +490,7 @@ fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Ax
     }
     // Breaks the window dropped go first, highest first (each place is the one the file has
     // when its step runs), those it added last.
-    let key = |b: &ordinate_model::AxisBreak| (b.from.to_bits(), b.to.to_bits());
+    let key = |b: &exodus_model::AxisBreak| (b.from.to_bits(), b.to.to_bits());
     let mut ordered: Vec<AxisChange> = old
         .breaks
         .iter()
@@ -533,7 +533,7 @@ fn plot_steps(
     new: &[Plot],
     known: &dyn Fn(&Plot) -> bool,
 ) -> (Vec<Step>, Vec<String>) {
-    use ordinate_model::plotkind::restyle_for_kind;
+    use exodus_model::plotkind::restyle_for_kind;
     let (mut steps, mut hides, mut adds, mut bad) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut matched = vec![false; new.len()];
@@ -705,7 +705,7 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
 }
 
 /// The `k`-th workbook called `name` (from 0), in tree order.
-fn nth_book<'a>(f: &'a Folder, name: &str, k: usize) -> Option<&'a ordinate_model::Workbook> {
+fn nth_book<'a>(f: &'a Folder, name: &str, k: usize) -> Option<&'a exodus_model::Workbook> {
     let mut all = Vec::new();
     books(f, &mut all);
     all.into_iter().filter(|b| b.name == name).nth(k)
@@ -1114,7 +1114,7 @@ fn column_now<'a>(p: &'a Project, c: &ColumnRef) -> Option<&'a Column> {
 
 /// The book a sheet step names: its id, or for a book without one (made in memory) the one
 /// book of its name the writer finds.
-fn book_for(pe: &ProjectEdit, id: WindowId, step: &Step) -> ordinate_opj::Result<WindowId> {
+fn book_for(pe: &ProjectEdit, id: WindowId, step: &Step) -> exodus_opj::Result<WindowId> {
     if id.is_none() {
         pe.book_named(step.sheet().0)
     } else {
@@ -1122,7 +1122,7 @@ fn book_for(pe: &ProjectEdit, id: WindowId, step: &Step) -> ordinate_opj::Result
     }
 }
 
-pub(crate) fn edit_message(e: &ordinate_opj::Error) -> String {
+pub(crate) fn edit_message(e: &exodus_opj::Error) -> String {
     match &e.kind {
         ErrorKind::Edit(m) => m.clone(),
         _ => e.to_string(),
@@ -1130,15 +1130,15 @@ pub(crate) fn edit_message(e: &ordinate_opj::Error) -> String {
 }
 
 /// The sheets of the window as the writer takes them.
-fn new_sheets(sheets: &[Worksheet]) -> Vec<ordinate_opj::NewSheet> {
+fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
     sheets
         .iter()
-        .map(|s| ordinate_opj::NewSheet {
+        .map(|s| exodus_opj::NewSheet {
             name: s.name.clone(),
             columns: s
                 .columns
                 .iter()
-                .map(|c| ordinate_opj::NewColumn {
+                .map(|c| exodus_opj::NewColumn {
                     name: c.name.clone(),
                     designation: c.designation,
                     data: c.data.clone(),
@@ -1300,7 +1300,7 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
 
 /// A plot only the window has: the layer's hidden plot that is the same plot (data, type and style)
 /// shown again, else a new plot of its columns.
-fn add_or_show(pe: &mut ProjectEdit, g: WindowId, l: usize, p: &Plot) -> ordinate_opj::Result<()> {
+fn add_or_show(pe: &mut ProjectEdit, g: WindowId, l: usize, p: &Plot) -> exodus_opj::Result<()> {
     let same = |a: &ColumnRef, b: &ColumnRef| {
         a.book == b.book && a.sheet == b.sheet && a.column == b.column
     };
@@ -1391,7 +1391,7 @@ pub fn plain(msg: &str) -> String {
     } else if has("holds cell formulas or links, which refer to rows") {
         "this sheet holds cell formulas or links, which read rows by number; inserting or deleting rows would change what they read"
     } else if has("cell formula") || has("cell formulas") {
-        "it holds cell formulas or links, which Origin recomputes from the cells they read; ordinate cannot write them"
+        "it holds cell formulas or links, which Origin recomputes from the cells they read; Exodus cannot write them"
     } else if has("string set") {
         "its text is stored as a string list, which cannot be written yet"
     } else if has("search index") {
@@ -1421,7 +1421,7 @@ pub fn plain(msg: &str) -> String {
     } else if has("layer header too short") {
         "this older file keeps the sheet in a form that cannot take this change yet"
     } else if has("reads at most") || has("reads no more") {
-        "more rows than ordinate reads back (4 194 304)"
+        "more rows than Exodus reads back (4 194 304)"
     } else if has("1 to 11 ASCII") || has("ASCII letters and digits") {
         "the file takes column names of 1 to 11 letters and digits"
     } else {
@@ -1465,9 +1465,9 @@ fn finish(
     skip: &BTreeSet<SheetKey>,
 ) -> Result<Result<Written, Vec<SheetKey>>, String> {
     let out = pe.to_bytes().map_err(|e| plain(&edit_message(&e)))?;
-    let unread = |e: ordinate_opj::Error| format!("the written file does not read back ({e})");
-    let back = ordinate_opj::read_project(&out).map_err(unread)?.project;
-    let stored = ordinate_opj::read_project_stored(&out)
+    let unread = |e: exodus_opj::Error| format!("the written file does not read back ({e})");
+    let back = exodus_opj::read_project(&out).map_err(unread)?.project;
+    let stored = exodus_opj::read_project_stored(&out)
         .map_err(unread)?
         .project;
     let mut shown = recomputed(now, &back, &stored);
@@ -1689,10 +1689,10 @@ pub fn build_without(
 
 // -- files ------------------------------------------------------------------------------------
 
-/// The one backup of a document, next to it: `R0-2.opju.ordinate-backup`.
+/// The one backup of a document, next to it: `R0-2.opju.exodus-backup`.
 pub fn backup_path(file: &Path) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(".ordinate-backup");
+    name.push(".exodus-backup");
     file.with_file_name(name)
 }
 
@@ -1702,7 +1702,7 @@ pub fn backup_path(file: &Path) -> PathBuf {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.ordinate-{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(format!(".{name}.exodus-{}.tmp", std::process::id()));
     let keep = std::fs::metadata(path).ok().map(|m| m.permissions());
     let r = (|| {
         let mut f = std::fs::OpenOptions::new()
@@ -1753,7 +1753,7 @@ pub fn target_path(chosen: &Path, ext: &str) -> PathBuf {
     chosen.with_file_name(name)
 }
 
-/// The companion files of a document: its layout and the graphs made in ordinate.
+/// The companion files of a document: its layout and the graphs made in exodus.
 #[cfg(target_os = "macos")]
 pub fn companions(file: &Path) -> [PathBuf; 2] {
     [
@@ -1788,7 +1788,7 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ordinate_model::{MISSING, Workbook, Worksheet};
+    use exodus_model::{MISSING, Workbook, Worksheet};
 
     fn num(name: &str, v: &[f64]) -> Column {
         Column {
@@ -1800,7 +1800,7 @@ mod tests {
 
     #[test]
     fn axis_steps_drop_breaks_first_and_add_them_last() {
-        use ordinate_model::{AxisBreak, GridLine, Notation};
+        use exodus_model::{AxisBreak, GridLine, Notation};
         let brk = |a: f64, b: f64| AxisBreak {
             from: a,
             to: b,
@@ -2179,7 +2179,7 @@ mod tests {
         );
         assert_eq!(
             backup_path(Path::new("/d/R0-2.opju")),
-            PathBuf::from("/d/R0-2.opju.ordinate-backup")
+            PathBuf::from("/d/R0-2.opju.exodus-backup")
         );
     }
 
@@ -2233,7 +2233,7 @@ mod tests {
     #[test]
     fn files_are_replaced_whole_and_keep_their_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("ordinate-save-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("exodus-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let a = dir.join("a.opju");
         std::fs::write(&a, b"old").unwrap();
@@ -2267,7 +2267,7 @@ mod tests {
 
     #[test]
     fn plot_style_changes_become_steps_and_a_hidden_plot_goes_last() {
-        use ordinate_model::{Layer, Plot};
+        use exodus_model::{Layer, Plot};
         let plot = |n: &str| Plot {
             name: n.into(),
             ..Plot::default()
@@ -2317,12 +2317,12 @@ mod tests {
 
     #[test]
     fn a_type_change_is_one_step_and_the_style_follows_the_rule_not_the_old_style() {
-        use ordinate_model::plotkind::restyle_for_kind;
+        use exodus_model::plotkind::restyle_for_kind;
         let g = Graph::default();
         let line = Plot {
             name: "a".into(),
             kind: PlotKind::Line,
-            style: ordinate_model::PlotStyle {
+            style: exodus_model::PlotStyle {
                 color: Rgba(9, 9, 9, 255),
                 ..Default::default()
             },

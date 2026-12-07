@@ -1,4 +1,4 @@
-//! The macOS platform layer of ordinate: draws a [`Scene`](ordinate_scene::Scene) with
+//! The macOS platform layer of exodus: draws a [`Scene`](exodus_scene::Scene) with
 //! CoreGraphics and CoreText, measures text with the same fonts, renders offscreen to pixels or
 //! PNG, and runs a native window that reports input.
 //!
@@ -106,7 +106,7 @@ impl ffi::Host for Adapter {
         ctx.translate(0.0, size.height);
         ctx.scale(1.0, -1.0);
         if let Err(e) = draw::draw_frame_layers(&frame, &layers, &mut self.layers, ctx, size) {
-            eprintln!("ordinate: cannot draw scene: {e}");
+            eprintln!("exodus: cannot draw scene: {e}");
         }
         ctx.restore();
     }
@@ -123,10 +123,10 @@ impl ffi::Host for Adapter {
         self.update_cursor();
         done
     }
-    fn text_field(&mut self) -> Option<ordinate_scene::Rect> {
+    fn text_field(&mut self) -> Option<exodus_scene::Rect> {
         self.app.text_field()
     }
-    fn tooltip(&mut self, at: ordinate_scene::Point) -> Option<String> {
+    fn tooltip(&mut self, at: exodus_scene::Point) -> Option<String> {
         self.app.tooltip(at)
     }
     fn animating(&self) -> bool {
@@ -175,7 +175,7 @@ pub fn run(app: impl App + 'static) -> Result<(), Error> {
 
 /// How a document application starts: see [`run_documents`].
 pub struct Documents {
-    /// The application's name in its menus ("Quit ordinate").
+    /// The application's name in its menus ("Quit exodus").
     pub name: String,
     /// File name extensions it opens, lower case without the dot.
     pub extensions: Vec<String>,

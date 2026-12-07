@@ -18,8 +18,8 @@ use crate::numfmt;
 use crate::paint::{Painter, mono, sans};
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::Viewer;
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{Color, HAlign, Point, Rect};
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{Color, HAlign, Point, Rect};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -253,7 +253,7 @@ impl Viewer {
         let ui = self.ui;
         if let Some(e) = self.formula_edit.as_mut() {
             e.edit.place(x, &|s: &str| {
-                ordinate_scene::TextMetrics::width(
+                exodus_scene::TextMetrics::width(
                     &ui,
                     &crate::paint::sans(s, 13.0, false, Color::BLACK),
                 )

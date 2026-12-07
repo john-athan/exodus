@@ -75,7 +75,7 @@ impl<'a> Zip<'a> {
         let cd_size = u32_at(data, eocd + 12).ok_or_else(bad)?;
         let cd_off = u32_at(data, eocd + 16).ok_or_else(bad)?;
         if count == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_off == 0xFFFF_FFFF {
-            return Err("this archive uses ZIP64, which ordinate does not read".into());
+            return Err("this archive uses ZIP64, which Exodus does not read".into());
         }
         if count > MAX_ENTRIES {
             return Err(format!(
@@ -107,7 +107,7 @@ impl<'a> Zip<'a> {
             let name = String::from_utf8_lossy(name).into_owned();
             if flags & 1 != 0 {
                 return Err(format!(
-                    "{name} is encrypted: ordinate does not read encrypted archives"
+                    "{name} is encrypted: Exodus does not read encrypted archives"
                 ));
             }
             entries.push(Entry {
@@ -150,11 +150,11 @@ impl<'a> Zip<'a> {
             .ok_or_else(bad)?;
         let out = match e.method {
             0 => raw.to_vec(),
-            8 => ordinate_opj::inflate_raw(raw, e.size.min(max))
+            8 => exodus_opj::inflate_raw(raw, e.size.min(max))
                 .map_err(|m| format!("{}: {m}", e.name))?,
             m => {
                 return Err(format!(
-                    "{} is compressed with method {m}, which ordinate does not read",
+                    "{} is compressed with method {m}, which Exodus does not read",
                     e.name
                 ));
             }

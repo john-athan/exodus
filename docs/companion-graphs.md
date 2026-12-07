@@ -1,8 +1,8 @@
-# Graphs made in ordinate: the companion file
+# Graphs made in exodus: the companion file
 
-ordinate can make a graph from worksheet columns (Plot menu, Cmd-P). It cannot yet write a
+Exodus can make a graph from worksheet columns (Plot menu, Cmd-P). It cannot yet write a
 window into an `.opju`, so it keeps those graphs next to the project in
-`<project file>.ordinate-graphs`, for `R0-2.opju` that is `R0-2.opju.ordinate-graphs`. The
+`<project file>.exodus-graphs`, for `R0-2.opju` that is `R0-2.opju.exodus-graphs`. The
 Origin file is never touched. Code: `crates/app/src/graphstore.rs` (format),
 `crates/app/src/newgraph.rs` (what a new graph holds), `crates/app/src/plotstrip.rs` (the
 window side).
@@ -54,10 +54,10 @@ Origin's default template, measured over the corpus (`~/Downloads/opju-corpus`, 
 ## The file
 
 Text, UTF-8, one statement per line, two spaces of indent per level. The first line is
-`ordinate-graphs <version>`; lines starting with `#` and blank lines are comments. A graph:
+`exodus-graphs <version>`; lines starting with `#` and blank lines are comments. A graph:
 
 ```
-ordinate-graphs 2
+exodus-graphs 2
 graph
   folder "Data" "Run 2"
   name "Graph1"
@@ -120,8 +120,8 @@ file, which names books by name only, is still read: each reference finds the fi
 name, and when several books have that name the status bar says so. The next write is version 2.
 
 The version is checked before anything else. A file of a newer version is refused whole, with
-"written by a newer ordinate (version 3)", never half read. A damaged file is refused with the
-line at fault. Either way ordinate opens the project without those graphs, says why on the
+"written by a newer Exodus (version 3)", never half read. A damaged file is refused with the
+line at fault. Either way Exodus opens the project without those graphs, says why on the
 status line, and does not write the file again in that session, so nothing in it is lost.
 
 Reading is bounded: at most 64 MiB, 10 000 graphs, 1000 layers per graph, 100 000 plots,
@@ -134,10 +134,10 @@ folder paths 256 deep, strings of 1 MiB. Past a ceiling the file is refused, not
   the tree. A folder that no longer exists puts the graph at the root; a name the Origin file
   already uses gets the next free `Graph<n>`.
 - The tree marks these graphs with a small ring on the right of the row; hovering it says
-  "Made in ordinate: not in the Origin file yet" and names the file.
-- The file is written whenever ordinate saves its window layout and the text changed (a graph
+  "Made in exodus: not in the Origin file yet" and names the file.
+- The file is written whenever Exodus saves its window layout and the text changed (a graph
   made, edited, undone), through a temporary file renamed over the old one, and only while
-  graphs made in ordinate exist. Undoing the last of them deletes the file.
+  graphs made in Exodus exist. Undoing the last of them deletes the file.
 - The round trip is tested over every graph of the corpus: 1466 graphs from 241 files are
   written and read back equal (`graphstore::tests::every_corpus_graph_survives_the_round_trip`,
   run under `tools/re/memcap.sh 4096`).

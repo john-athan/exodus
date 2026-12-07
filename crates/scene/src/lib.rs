@@ -1,6 +1,6 @@
 //! The display list between layout and pixels.
 //!
-//! `ordinate-plot` turns a graph into a [`Scene`]; the platform crate draws it on screen and the
+//! `exodus-plot` turns a graph into a [`Scene`]; the platform crate draws it on screen and the
 //! SVG writer prints it. Both read the same list, so what is exported is what was shown.
 //! Coordinates are points (1/72 inch), origin top-left, y down.
 

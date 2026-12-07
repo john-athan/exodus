@@ -9,11 +9,11 @@ use crate::paint::{self, Painter, inset, stroke};
 use crate::plotstyle::PlotEdit;
 use crate::plotstyleview::InsHit;
 use crate::view::{Drag, GridKey, Viewer};
-use ordinate_model::plotkind::CHANGEABLE;
-use ordinate_model::{
+use exodus_model::plotkind::CHANGEABLE;
+use exodus_model::{
     ColumnData, ColumnRef, Designation, Graph, Plot, PlotKind, PlotStyle, Rgba, Window,
 };
-use ordinate_scene::{HAlign, Point, Rect};
+use exodus_scene::{HAlign, Point, Rect};
 
 fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
     Rect {
@@ -177,7 +177,7 @@ impl Viewer {
         let Some(ws) = b.sheets.get(sheet) else {
             return Err("The sheet is gone.".into());
         };
-        let cref = |c: &ordinate_model::Column| ColumnRef {
+        let cref = |c: &exodus_model::Column| ColumnRef {
             book: b.name.clone(),
             book_id: b.id,
             sheet: ws.name.clone(),

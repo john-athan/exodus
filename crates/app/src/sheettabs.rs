@@ -8,9 +8,9 @@ use crate::layout::{self, Grid};
 use crate::paint::{Painter, sans};
 use crate::selection::Selection;
 use crate::view::Viewer;
-use ordinate_model::Window;
-use ordinate_platform_mac::Modifiers;
-use ordinate_scene::{HAlign, Point, Rect, TextMetrics};
+use exodus_model::Window;
+use exodus_platform_mac::Modifiers;
+use exodus_scene::{HAlign, Point, Rect, TextMetrics};
 
 const KEY_PAGE_UP: u16 = 116;
 const KEY_PAGE_DOWN: u16 = 121;
@@ -232,9 +232,9 @@ impl Viewer {
                     .columns
                     .iter()
                     .map(|c| match &c.data {
-                        ordinate_model::ColumnData::Numeric(v) => v.len(),
-                        ordinate_model::ColumnData::Text(v) => v.len(),
-                        ordinate_model::ColumnData::Mixed(v) => v.len(),
+                        exodus_model::ColumnData::Numeric(v) => v.len(),
+                        exodus_model::ColumnData::Text(v) => v.len(),
+                        exodus_model::ColumnData::Mixed(v) => v.len(),
                     })
                     .max()
                     .unwrap_or(0);

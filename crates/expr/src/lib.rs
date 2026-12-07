@@ -1,7 +1,7 @@
-//! Expression engine of ordinate: Origin-compatible formulas, compiled to a
+//! Expression engine of exodus: Origin-compatible formulas, compiled to a
 //! flat stack program, with symbolic derivatives.
 //!
-//! Two users: fit models ([`FitModel`], an `ordinate_fit::Model` with an
+//! Two users: fit models ([`FitModel`], an `exodus_fit::Model` with an
 //! analytic Jacobian) and column formulas ([`ColumnFormula`], Origin's "Set
 //! Column Values").
 //!
@@ -61,7 +61,7 @@ pub use column::{ColumnFormula, Columns};
 pub use compile::{ColumnResolver, Program, Scope, compile};
 pub use deriv::MAX_DERIVATIVE_NODES;
 pub use error::Error;
+pub use exodus_model::MISSING;
 pub use fitmodel::FitModel;
 pub use func::Func;
-pub use ordinate_model::MISSING;
 pub use parse::{Formula, MAX_DEPTH, MAX_LEN, parse, parse_formula};

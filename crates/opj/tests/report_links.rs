@@ -2,19 +2,19 @@
 //! resolves to the value in the report tree stored in the file. Skips with a notice when the
 //! corpus is absent.
 
-use ordinate_opj::report::{LinkRef, Resolved, parse_link, read_reports};
+use exodus_opj::report::{LinkRef, Resolved, parse_link, read_reports};
 use std::path::PathBuf;
 
 fn bytes(name: &str) -> Option<Vec<u8>> {
-    let dir = std::env::var_os("ORDINATE_CORPUS")
+    let dir = std::env::var_os("EXODUS_CORPUS")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
         })
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
-        if std::env::var("ORDINATE_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
-            panic!("ORDINATE_REQUIRE_CORPUS=1 but the corpus is absent");
+        if std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") {
+            panic!("EXODUS_REQUIRE_CORPUS=1 but the corpus is absent");
         }
         eprintln!("corpus absent: skipping");
         return None;

@@ -3,65 +3,65 @@
 version = 4
 
 [[package]]
-name = "ordinate-app"
+name = "exodus-app"
 version = "0.1.0"
 dependencies = [
- "ordinate-expr",
- "ordinate-fit",
- "ordinate-import",
- "ordinate-model",
- "ordinate-opj",
- "ordinate-platform-mac",
- "ordinate-plot",
- "ordinate-scene",
+ "exodus-expr",
+ "exodus-fit",
+ "exodus-import",
+ "exodus-model",
+ "exodus-opj",
+ "exodus-platform-mac",
+ "exodus-plot",
+ "exodus-scene",
 ]
 
 [[package]]
-name = "ordinate-expr"
+name = "exodus-expr"
 version = "0.1.0"
 dependencies = [
- "ordinate-fit",
- "ordinate-model",
+ "exodus-fit",
+ "exodus-model",
 ]
 
 [[package]]
-name = "ordinate-fit"
+name = "exodus-fit"
 version = "0.1.0"
 
 [[package]]
-name = "ordinate-import"
+name = "exodus-import"
 version = "0.1.0"
 dependencies = [
- "ordinate-model",
- "ordinate-opj",
+ "exodus-model",
+ "exodus-opj",
 ]
 
 [[package]]
-name = "ordinate-model"
+name = "exodus-model"
 version = "0.1.0"
 
 [[package]]
-name = "ordinate-opj"
+name = "exodus-opj"
 version = "0.1.0"
 dependencies = [
- "ordinate-model",
+ "exodus-model",
 ]
 
 [[package]]
-name = "ordinate-platform-mac"
+name = "exodus-platform-mac"
 version = "0.1.0"
 dependencies = [
- "ordinate-scene",
+ "exodus-scene",
 ]
 
 [[package]]
-name = "ordinate-plot"
+name = "exodus-plot"
 version = "0.1.0"
 dependencies = [
- "ordinate-model",
- "ordinate-scene",
+ "exodus-model",
+ "exodus-scene",
 ]
 
 [[package]]
-name = "ordinate-scene"
+name = "exodus-scene"
 version = "0.1.0"

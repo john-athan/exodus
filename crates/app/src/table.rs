@@ -1,6 +1,6 @@
 //! Read-only grid of a worksheet or matrix: headers and cell text.
 
-use ordinate_model::{
+use exodus_model::{
     Cell, Column, ColumnData, Designation, MatrixSheet, Window, WindowId, is_missing,
 };
 
@@ -419,13 +419,13 @@ mod tests {
         assert_eq!(exact(0.1 + 0.2), "0.30000000000000004");
         assert_eq!(exact(1500.0), "1500");
         assert_eq!(exact(-2.5e-12), "-2.5e-12");
-        assert_eq!(exact(ordinate_model::MISSING), "");
+        assert_eq!(exact(exodus_model::MISSING), "");
         assert!(!exact(1234.5).contains(','));
     }
 
     #[test]
     fn rows_copy_as_tab_separated_lines() {
-        use ordinate_model::{Workbook, Worksheet};
+        use exodus_model::{Workbook, Worksheet};
         let col = |name: &str, data| Column {
             name: name.into(),
             data,
@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_block_copies_as_cell_by_cell() {
-        use ordinate_model::{Workbook, Worksheet};
+        use exodus_model::{Workbook, Worksheet};
         let n = 50_000;
         let col = |name: &str, data| Column {
             name: name.into(),
@@ -465,7 +465,7 @@ mod tests {
                         ColumnData::Numeric(
                             (0..n)
                                 .map(|i| match i % 5 {
-                                    0 => ordinate_model::MISSING,
+                                    0 => exodus_model::MISSING,
                                     1 => -0.0,
                                     2 => 1e-9 * i as f64,
                                     _ => i as f64 / 7.0,
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn numbers_are_fixed_format() {
-        assert_eq!(number(ordinate_model::MISSING), "--");
+        assert_eq!(number(exodus_model::MISSING), "--");
         assert_eq!(number(0.0), "0");
         assert_eq!(number(-0.0), "-0");
         assert_eq!(number(1.5), "1.5");

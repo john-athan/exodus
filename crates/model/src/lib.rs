@@ -1,6 +1,6 @@
 //! The project model: what an Origin project holds, as plain data.
 //!
-//! No I/O and no rendering here. The codec (`ordinate-opj`) fills it, the plot crate draws
+//! No I/O and no rendering here. The codec (`exodus-opj`) fills it, the plot crate draws
 //! from it, the app edits it. Values are kept exactly as stored (see [`MISSING`]).
 
 /// Origin's missing value ("--" in a worksheet). Kept as this exact double, never turned into
@@ -50,7 +50,7 @@ pub enum Window {
 
 /// A window's identity in its project, apart from its name: a project may hold two windows of
 /// one name (12 corpus files; `10715905__Fig2b.opju` has two workbooks `Book1`, in different
-/// folders). The reader numbers the windows in file order from 1 (see `ordinate-opj`'s
+/// folders). The reader numbers the windows in file order from 1 (see `exodus-opj`'s
 /// `decode`), so the same file gives the same ids on every read; a window made in the app takes
 /// the next free one ([`Project::next_window_id`]). [`WindowId::NONE`] is a window or reference
 /// without one: a reference without an id finds its book by name.

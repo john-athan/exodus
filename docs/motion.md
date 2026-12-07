@@ -1,6 +1,6 @@
 # Motion
 
-Animations in ordinate explain what changed and then get out of the way: 120 to 200 ms, never
+Animations in Exodus explain what changed and then get out of the way: 120 to 200 ms, never
 in the way of the next input, never decoration. Phase 1 (this document's first half) is built;
 phase 2 wires it into the window.
 
@@ -29,7 +29,7 @@ frames keep coming during live resize and while a menu is open. The window asks
 `App::animating()` after every event, menu action, tick and draw; true starts or unpauses the
 clock, false pauses the link (or invalidates the timer). Closing the window invalidates it.
 
-Measured with `cargo run -p ordinate-platform-mac --example clock` on a 120 Hz screen: 73 ticks
+Measured with `cargo run -p exodus-platform-mac --example clock` on a 120 Hz screen: 73 ticks
 in the 0.6 s glide, mean interval 8.33 ms; in the 2 s at rest after it, 0 ticks and 0 draws.
 
 **App API** (`crates/platform-mac/src/app.rs`), all default methods, so nothing changes until the
@@ -84,10 +84,10 @@ Not animated: typing, scrolling, divider drags and anything else during a drag (
 panes ends the springs that run), pinch and scroll zoom of the page, axis handle drags. The
 first frame of a window shows its arrangement at once.
 
-Offscreen renders (`ordinate --ui`) switch motion off, so they show targets as before. With
-`ORDINATE_UI_AT_MS=60,100,500` they render only moments of transitions instead, on a fixed
+Offscreen renders (`exodus --ui`) switch motion off, so they show targets as before. With
+`EXODUS_UI_AT_MS=60,100,500` they render only moments of transitions instead, on a fixed
 clock: `motion-split`, `motion-inspector`, `motion-zoom`, `motion-undo-zoom`, `motion-folder`
-and `motion-undo-cell`, light and dark. `ORDINATE_UI_ONLY=glide` prints what one frame of a
+and `motion-undo-cell`, light and dark. `EXODUS_UI_ONLY=glide` prints what one frame of a
 glide costs for every graph of a file.
 
 **Frame cost.** One frame of a glide is a layout plus the figure geometry. The budget is 6 ms
