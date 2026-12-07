@@ -471,7 +471,7 @@ impl Viewer {
         self.flash = Some(format!(
             "{name}: {} from {} ({kept})",
             crate::draw::plural(plots, "plot", "plots"),
-            s.book
+            crate::view::shown_name(&self.project, s.book_id, &s.book)
         ));
     }
 
@@ -877,7 +877,11 @@ impl Viewer {
         p.shadow(panel);
         p.round(panel, 10.0, Some(th.side), Some(th.line));
         let tx = panel.x + 16.0;
-        let head = format!("{} \u{b7} {}", s.book, s.sheet_name);
+        let head = format!(
+            "{} \u{b7} {}",
+            crate::view::shown_name(&self.project, s.book_id, &s.book),
+            s.sheet_name
+        );
         p.text(
             tx,
             panel.y + 22.0,

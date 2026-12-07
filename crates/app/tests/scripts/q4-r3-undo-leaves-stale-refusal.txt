@@ -1,0 +1,9 @@
+# file: synth:10x3
+# QA4 R3: Undo Typing reverts the field to the cell's value but the refusal about "peak" stays
+# under it, and its "Return again stores it" no longer describes the field.
+size 1400 900
+click cell:1,1
+type peak\r
+menu Undo
+expectnot "peak" is not a number
+shot after-undo

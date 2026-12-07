@@ -388,6 +388,22 @@ pub fn place(items: &[Item], s: f64, ox: f64, oy: f64, out: &mut Vec<Item>) {
                 height: r.height * s,
             }),
             Item::PopClip => Item::PopClip,
+            Item::Image {
+                rect,
+                width,
+                height,
+                rgba,
+            } => Item::Image {
+                rect: Rect {
+                    x: rect.x * s + ox,
+                    y: rect.y * s + oy,
+                    width: rect.width * s,
+                    height: rect.height * s,
+                },
+                width: *width,
+                height: *height,
+                rgba: rgba.clone(),
+            },
         });
     }
 }

@@ -14,9 +14,9 @@
 
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnRef, Connect, FunctionCurve, Graph, Layer, Notation, NumberFormat, Plot,
-    PlotKind, PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
-    TextLabel, TickDir, WindowId,
+    ColorScale, ColumnRef, Connect, FunctionCurve, Graph, Hatch, Layer, Notation, NumberFormat,
+    OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale,
+    Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir, WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,10 @@ const MAX_LAYERS: usize = 1_000;
 const MAX_PLOTS: usize = 100_000;
 const MAX_LABELS: usize = 100_000;
 const MAX_SHAPES: usize = 100_000;
+/// Pictures of one layer, and pixels of one picture (16 MiB of RGBA, the most the .opju reader
+/// keeps of a picture; written as hex, twice that on the line, inside [`MAX_BYTES`]).
+const MAX_PICTURES: usize = 256;
+const MAX_PICTURE_PIXELS: usize = 1 << 22;
 const MAX_BREAKS: usize = 1_000;
 const MAX_POINT_STYLES: usize = 100_000;
 const MAX_LEVELS: usize = 4_096;
@@ -334,6 +338,8 @@ fn write_layer(w: &mut W, l: &Layer) {
         legend,
         shapes,
         color_scale,
+        pictures,
+        polar,
     } = l;
     w.open("layer");
     let Rect {
@@ -396,6 +402,34 @@ fn write_layer(w: &mut W, l: &Layer) {
             quote(title)
         ),
     });
+    for pic in pictures {
+        let Picture {
+            from,
+            to,
+            width,
+            height,
+            rgba,
+        } = pic;
+        let mut hex = String::with_capacity(rgba.len() * 2);
+        for b in rgba.iter() {
+            let _ = write!(hex, "{b:02x}");
+        }
+        w.line(&format!(
+            "picture {} {} {} {} {width} {height} {}",
+            num(from.0),
+            num(from.1),
+            num(to.0),
+            num(to.1),
+            if hex.is_empty() { "-" } else { &hex }
+        ));
+    }
+    if let Some(Polar {
+        clockwise_from_top,
+        radius_from_x,
+    }) = polar
+    {
+        w.line(&format!("polar {clockwise_from_top} {radius_from_x}"));
+    }
     w.close();
 }
 
@@ -475,6 +509,7 @@ fn write_axis(w: &mut W, a: &Axis) {
         color,
         label_color,
         title_color,
+        opposite_labels,
     } = a;
     w.line(&format!("from {}", num(*from)));
     w.line(&format!("to {}", num(*to)));
@@ -540,6 +575,13 @@ fn write_axis(w: &mut W, a: &Axis) {
     w.line(&format!("color {}", rgba(*color)));
     w.line(&format!("label-color {}", rgba(*label_color)));
     w.line(&format!("title-color {}", rgba(*title_color)));
+    if let Some(OppositeLabels { formula, title }) = opposite_labels {
+        w.line(&format!(
+            "opposite-labels {} {}",
+            quote(formula),
+            quote(title)
+        ));
+    }
 }
 
 fn write_plot(w: &mut W, p: &Plot) {
@@ -581,6 +623,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         symbol_edge,
         points,
         color_map,
+        hatch,
     } = style;
     w.line(&format!("color {}", rgba(*color)));
     w.line(&format!("line-width {}", num(*line_width)));
@@ -603,6 +646,9 @@ fn write_plot(w: &mut W, p: &Plot) {
     }
     if let Some(e) = symbol_edge {
         w.line(&format!("symbol-edge {}", num(*e)));
+    }
+    if let Some(Hatch { cross, color }) = hatch {
+        w.line(&format!("hatch {cross} {}", opt(*color)));
     }
     for PointStyle {
         row,
@@ -1155,6 +1201,63 @@ fn read_layer(p: &mut P) -> R<Layer> {
             a.done(Some(c))?
         }
     };
+    // Pictures came later; most layers have none.
+    let mut pictures = Vec::new();
+    while p.peek() == Some("picture") {
+        if pictures.len() >= MAX_PICTURES {
+            return p.err(&format!("more than {MAX_PICTURES} pictures in a layer"));
+        }
+        let mut a = p.take("picture")?;
+        let from = (a.num()?, a.num()?);
+        let to = (a.num()?, a.num()?);
+        let width: u32 = a.int()?;
+        let height: u32 = a.int()?;
+        let pixels = (width as usize).checked_mul(height as usize);
+        if pixels.is_none_or(|n| n > MAX_PICTURE_PIXELS) {
+            return a.err(&format!(
+                "a picture of {width} x {height} pixels is past the ceiling of {MAX_PICTURE_PIXELS}"
+            ));
+        }
+        let want = pixels.unwrap_or(0) * 4;
+        let hex = a.word()?;
+        let hex = if hex == "-" { String::new() } else { hex };
+        if hex.len() != want * 2 {
+            return a.err(&format!(
+                "a picture of {width} x {height} pixels needs {} hex digits, not {}",
+                want * 2,
+                hex.len()
+            ));
+        }
+        let mut rgba = Vec::with_capacity(want);
+        for pair in hex.as_bytes().as_chunks::<2>().0 {
+            let v = std::str::from_utf8(pair)
+                .ok()
+                .and_then(|t| u8::from_str_radix(t, 16).ok());
+            match v {
+                Some(v) => rgba.push(v),
+                None => return a.err("a picture's pixels are not hex digits"),
+            }
+        }
+        let pic = Picture {
+            from,
+            to,
+            width,
+            height,
+            rgba: std::sync::Arc::new(rgba),
+        };
+        pictures.push(a.done(pic)?);
+    }
+    // Polar axes came later still; absent is the usual.
+    let polar = if p.peek() == Some("polar") {
+        let mut a = p.take("polar")?;
+        let v = Polar {
+            clockwise_from_top: a.boolean()?,
+            radius_from_x: a.boolean()?,
+        };
+        Some(a.done(v)?)
+    } else {
+        None
+    };
     read_end(p)?;
     Ok(Layer {
         frame,
@@ -1165,6 +1268,8 @@ fn read_layer(p: &mut P) -> R<Layer> {
         legend,
         shapes,
         color_scale,
+        pictures,
+        polar,
     })
 }
 
@@ -1359,6 +1464,17 @@ fn read_axis(p: &mut P) -> R<Axis> {
     let color = one_rgba(p, "color")?;
     let label_color = one_rgba(p, "label-color")?;
     let title_color = one_rgba(p, "title-color")?;
+    // Labels on the opposite side came later; absent is the usual.
+    let opposite_labels = if p.peek() == Some("opposite-labels") {
+        let mut a = p.take("opposite-labels")?;
+        let v = OppositeLabels {
+            formula: a.string()?,
+            title: a.string()?,
+        };
+        Some(a.done(v)?)
+    } else {
+        None
+    };
     Ok(Axis {
         from,
         to,
@@ -1381,6 +1497,7 @@ fn read_axis(p: &mut P) -> R<Axis> {
         color,
         label_color,
         title_color,
+        opposite_labels,
     })
 }
 
@@ -1434,6 +1551,20 @@ fn read_plot(p: &mut P) -> R<Plot> {
     // Written only when an open symbol has an edge of its own.
     let symbol_edge = if p.peek() == Some("symbol-edge") {
         Some(one_num(p, "symbol-edge")?)
+    } else {
+        None
+    };
+    // Written only for a patterned fill.
+    let hatch = if p.peek() == Some("hatch") {
+        let mut a = p.take("hatch")?;
+        let cross = a.boolean()?;
+        let color = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+            a.i += 1;
+            None
+        } else {
+            Some(a.rgba()?)
+        };
+        Some(a.done(Hatch { cross, color })?)
     } else {
         None
     };
@@ -1541,6 +1672,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             symbol_edge,
             points,
             color_map,
+            hatch,
         },
     })
 }
@@ -1653,6 +1785,10 @@ mod tests {
             to: f64::MAX,
             position: AxisPosition::At(-3.5),
             categories: Some(Categories::Names(vec!["a b".into(), String::new()])),
+            opposite_labels: Some(ordinate_model::OppositeLabels {
+                formula: "(10^7)/x".into(),
+                title: "Wavenumber (cm\\+(-1))".into(),
+            }),
             ..Axis::default()
         };
         let label = TextLabel {
@@ -1726,6 +1862,10 @@ mod tests {
                             symbol_color: Some(Rgba(0, 0, 255, 255)),
                             symbol_fill: Some(Rgba(30, 60, 255, 255)),
                             symbol_edge: Some(16.0),
+                            hatch: Some(Hatch {
+                                cross: true,
+                                color: None,
+                            }),
                             color_map: Some(ColorMap {
                                 levels: vec![0.0, 0.5, 1.0],
                                 fills: vec![Some(Rgba(0, 0, 255, 255)), None],
@@ -1768,6 +1908,8 @@ mod tests {
                             ..Shape::default()
                         },
                     ],
+                    pictures: Vec::new(),
+                    polar: None,
                     color_scale: Some(ColorScale {
                         plot: 0,
                         x: 1.05,
@@ -1777,7 +1919,20 @@ mod tests {
                         title: "\\b(Intensity) \"a.u.\"".into(),
                     }),
                 },
-                Layer::default(),
+                Layer {
+                    polar: Some(Polar {
+                        clockwise_from_top: true,
+                        radius_from_x: false,
+                    }),
+                    pictures: vec![Picture {
+                        from: (0.1, 0.2),
+                        to: (0.5, 0.6),
+                        width: 2,
+                        height: 1,
+                        rgba: std::sync::Arc::new(vec![1, 2, 3, 255, 4, 5, 6, 0]),
+                    }],
+                    ..Layer::default()
+                },
             ],
         }
     }

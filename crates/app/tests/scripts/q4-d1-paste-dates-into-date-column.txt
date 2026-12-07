@@ -1,0 +1,12 @@
+# file: corpus:24531040__10_haikui.opju
+# QA4 D1: a date column takes a typed 2024/1/5, but the same text pasted is refused ("is not a
+# number, and A holds numbers"). Expected: a pasted date is its day number, as typed.
+size 1400 900
+open "corpus:24531040__10_haikui.opju"
+click treerow:3
+click cell:0,0
+paste 2024/1/5\n2024/1/6 07:30\n
+col 3 0 0 2
+expect A [X] row 0: Number(2.460314e6
+col 3 0 0 2
+expect A [X] row 1: Number(2.4603153125e6

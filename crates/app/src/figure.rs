@@ -592,6 +592,8 @@ pub(crate) mod tests {
                 texts: Vec::new(),
                 legend: None,
                 shapes: Vec::new(),
+                pictures: Vec::new(),
+                polar: None,
                 color_scale: None,
             }],
         };

@@ -1,0 +1,8 @@
+# file: synth:10x3
+# QA4 R2: a double click on another cell drops the pending text: the first click's warning
+# "B[2] not changed" is cleared by the second mouse down before it is ever drawn.
+size 1400 900
+click cell:1,1
+type peak\r
+dclick cell:4,2
+expect B[2] not changed

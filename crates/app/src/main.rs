@@ -44,6 +44,8 @@ mod folderview;
 mod formula;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod graphstore;
+#[cfg(target_os = "macos")]
+mod gridscroll;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod gridsel;
 #[cfg(target_os = "macos")]
@@ -82,6 +84,8 @@ mod script;
 mod selection;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod sheetedit;
+#[cfg(target_os = "macos")]
+mod sheettabs;
 #[cfg(target_os = "macos")]
 mod sheetview;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

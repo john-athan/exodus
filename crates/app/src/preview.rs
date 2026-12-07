@@ -539,6 +539,7 @@ fn linked_states(
             dy: 60.0,
             precise: true,
             mods: cmd(),
+            phase: ordinate_platform_mac::ScrollPhase::None,
         });
         v.handle(Event::Magnify {
             pos: at,
@@ -551,6 +552,7 @@ fn linked_states(
             dy: -30.0,
             precise: true,
             mods: Modifiers::default(),
+            phase: ordinate_platform_mac::ScrollPhase::None,
         });
         save(&mut v, dir, &format!("20-zoomed-{tone}"))?;
         // What the pointer shows over the divider and a tab, for the log.
@@ -671,6 +673,7 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
             dy: 50.0,
             precise: true,
             mods: cmd(),
+            phase: ordinate_platform_mac::ScrollPhase::None,
         });
     }
     save(&mut v, dir, &format!("50-folder-arranged-{tone}"))?;
@@ -860,6 +863,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
         dy: -600.0,
         precise: true,
         mods: alt(),
+        phase: ordinate_platform_mac::ScrollPhase::None,
     });
     eprintln!("Option-scrolled to {:.0}", v.ws.scroll);
     save(&mut v, dir, &format!("a15-scrolled-{tone}"))?;
@@ -878,6 +882,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
             dy: 5000.0,
             precise: true,
             mods: Modifiers::default(),
+            phase: ordinate_platform_mac::ScrollPhase::None,
         });
     }
     eprintln!("scrolled over a tab bar to {:.0}", v.ws.scroll);
@@ -1101,6 +1106,7 @@ fn fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), Stri
             dy: -400.0,
             precise: true,
             mods: Modifiers::default(),
+            phase: ordinate_platform_mac::ScrollPhase::None,
         });
         save(&mut v, dir, &format!("43-report-scrolled-{tone}"))?;
     }
@@ -1648,6 +1654,7 @@ fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), St
                 dy: -1.0e6,
                 precise: true,
                 mods: Modifiers::default(),
+                phase: ordinate_platform_mac::ScrollPhase::None,
             });
             v.paint();
         }
@@ -1765,6 +1772,7 @@ fn long_sheet(dir: &Path) -> Result<(), String> {
             dy: -4100.0 - (i as f64) * 3.0,
             precise: true,
             mods: Modifiers::default(),
+            phase: ordinate_platform_mac::ScrollPhase::None,
         });
         let t = Instant::now();
         let frame = v.paint();

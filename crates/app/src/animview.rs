@@ -92,7 +92,7 @@ fn faded(item: &Item, o: f64) -> Item {
                 r.color = with_alpha(r.color, o);
             }
         }
-        Item::PushClip(_) | Item::PopClip => {}
+        Item::PushClip(_) | Item::PopClip | Item::Image { .. } => {}
     }
     it
 }
@@ -168,7 +168,11 @@ impl Viewer {
     }
 
     /// Starts what the handled event changed: panes, the inspector, hover, the selection.
-    pub fn motion_after(&mut self, before: Before) {
+    pub fn motion_after(&mut self, mut before: Before) {
+        // The grid of panes moved by its bar or a page key follows the hand, like a scroll.
+        if std::mem::take(&mut self.grid_jumped) {
+            before.how = PaneMove::Instant;
+        }
         if self.motion.off {
             return;
         }

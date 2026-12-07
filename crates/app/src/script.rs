@@ -9,7 +9,8 @@
 //! The file may be `synth:ROWSxCOLS` for a generated sheet of that size. `$DIR` in a line is the
 //! output folder.
 //!
-//! Lines (one command each, `#` starts a comment, tokens may be "quoted"):
+//! Lines (one command each, `#` outside quotes starts a comment, tokens may be "quoted": a
+//! quoted `"Book1 #2"` keeps its `#`):
 //!
 //! | Command | Does |
 //! |---|---|
@@ -19,13 +20,17 @@
 //! | `click T [mods]`, `dclick T`, `rclick T`, `hover T` | a click, double click, right click, move |
 //! | `down T [mods]`, `move T`, `up T` | the parts of a drag |
 //! | `drag T T [mods]`, `dragheld T T [mods]` | a drag in eight steps, released or still held |
-//! | `scroll DX DY T [mods] [lines]` | a trackpad (or wheel with `lines`) scroll |
+//! | `scroll DX DY T [mods] [lines] [begin\|fingers\|momentum]` | a trackpad (or wheel with `lines`) scroll; the phase starts a gesture, continues it, or glides after it (none: a pause of 300 ms on the script clock, `wait MS`, ends a gesture) |
 //! | `pinch D T` | a magnify gesture |
 //! | `key NAME [mods]` | a key: a letter, digit, return, tab, esc, up, down, left, right, delete, backspace, fdelete, home, end, pageup, pagedown, backslash, equal, minus |
 //! | `type TEXT`, `text TEXT` | key presses per character, or text committed by an input method |
 //! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
 //! | `shot NAME` | renders `<outdir>/NAME.png` |
+//! | `shown R C` | logs the text the grid draws in that cell |
+//! | `texts` | logs every text of the focused graph's scene (tick labels, titles, legend) |
+//! | `selsheet B K` | selects cell A1 of sheet K of the book at tree row B (as its sheet tab does) |
+//! | `sweep [raster [SCALE]]` | opens every window in turn and logs the slowest frame; `raster` also draws each into a bitmap at SCALE |
 //! | `state`, `tree`, `cell R C`, `col BOOKROW SHEET COL [N]`, `menus` | writes what is in the window to the log |
 //! | `repeat N` ... `end` | the lines between, N times |
 //! | `paintbench N` | paints N frames and logs mean and max |
@@ -42,8 +47,10 @@
 //! (fractions of the focused graph's first layer frame), `axis:x|y`, `tab:P,I`, `pane:P,FX,FY`,
 //! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
-//! `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
-//! `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`.
+//! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
+//! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
+//! `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`, `sheettab:K` (sheet
+//! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
 use crate::view::Viewer;
@@ -100,6 +107,19 @@ fn tokens(line: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// `line` up to a `#` outside quotes: a quoted `"Book1 #2"` keeps its `#`.
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
 }
 
 fn unescape(s: &str) -> String {
@@ -388,6 +408,28 @@ impl Run {
                     y: c.y + c.height / 2.0,
                 })
             }
+            "sheettab" => {
+                let k: usize = arg.parse().ok()?;
+                let pv = self.focused()?;
+                let (key, sheet, g) = pv.grid?;
+                let bar = g.sheet_bar?;
+                let (_, r) = self
+                    .v
+                    .sheet_tabs(key.book, sheet, bar)
+                    .into_iter()
+                    .find(|(i, _)| *i == k)?;
+                Some(mid(r))
+            }
+            "inssheet" => {
+                let k: usize = arg.parse().ok()?;
+                let ins = self.v.chrome().inspector?;
+                let (_, r) = self
+                    .v
+                    .inspector_sheet_rows(ins)
+                    .into_iter()
+                    .find(|(i, _)| *i == k)?;
+                Some(mid(r))
+            }
             "frame" => {
                 let (fx, fy) = pair(arg)?;
                 self.frame_point(fx, fy)
@@ -434,6 +476,24 @@ impl Run {
                     x: b.x + b.width * fx,
                     y: b.y + b.height * fy,
                 })
+            }
+            "gridbar" => {
+                let c = self.v.chrome().center;
+                let max = self.v.ws.max_scroll(c);
+                let b = crate::gridscroll::bar(c, self.v.ws.scroll, max)?;
+                let x = b.thumb.x + b.thumb.width / 2.0;
+                match arg {
+                    "thumb" => Some(mid(b.thumb)),
+                    "above" => Some(Point {
+                        x,
+                        y: b.track.y + 2.0,
+                    }),
+                    "below" => Some(Point {
+                        x,
+                        y: b.track.y + b.track.height - 2.0,
+                    }),
+                    _ => None,
+                }
             }
             "center" => {
                 let (fx, fy) = pair(arg)?;
@@ -673,6 +733,7 @@ impl Run {
         for (what, x) in [
             ("flash", &self.v.flash),
             ("sheet_warning", &self.v.sheet_warning),
+            ("lost_note", &self.v.lost_note),
             ("status_note", &self.v.status_note),
             ("fit_refusal", &self.v.fit_refusal),
         ] {
@@ -703,10 +764,12 @@ impl Run {
         if let Some(st) = &self.v.newgraph.strip {
             let _ = writeln!(
                 s,
-                "  strip: {:?} {} name {} scene {}",
+                "  strip: {:?} {} name {} head {} \u{b7} {} scene {}",
                 st.kind,
                 st.summary,
                 st.graph.name,
+                crate::view::shown_name(&self.v.project, st.book_id, &st.book),
+                st.sheet_name,
                 match &st.scene {
                     Ok(_) => "ok".to_string(),
                     Err(e) => format!("error {e}"),
@@ -743,12 +806,21 @@ impl Run {
                 let _ = writeln!(s, "  cell_edit refusal: {r}");
             }
         }
+        let center = self.v.chrome().center;
+        let max = self.v.ws.max_scroll(center);
+        if max > 0.0 {
+            let _ = writeln!(
+                s,
+                "  grid scroll {:.0} of {max:.0}",
+                self.v.ws.scroll.clamp(0.0, max)
+            );
+        }
         let views = self.v.pane_views();
         for (k, p) in views.iter().enumerate() {
             let tabs: Vec<String> = p
                 .tabs
                 .iter()
-                .map(|(r, _)| self.v.rows[*r].text.clone())
+                .map(|(r, _)| crate::view::tab_label(&self.v.project, &self.v.rows[*r]))
                 .collect();
             let _ = writeln!(
                 s,
@@ -760,6 +832,35 @@ impl Run {
                 p.rect.height,
                 tabs
             );
+            // The sheet a grid shows, and its tabs when the book has several.
+            if let Some((key, sheet, g)) = &p.grid {
+                let names = crate::sheettabs::sheet_names(self.v.window(key.book));
+                let _ = writeln!(
+                    s,
+                    "  pane {k} grid: sheet {} ({} of {}){}",
+                    names.get(*sheet).copied().unwrap_or(""),
+                    sheet + 1,
+                    names.len(),
+                    if g.sheet_bar.is_some() {
+                        " with tabs"
+                    } else {
+                        ""
+                    }
+                );
+                let (sx, sy) = self.v.scroll.get(key).copied().unwrap_or((0.0, 0.0));
+                let (mx, my) = g.max_scroll();
+                let _ = writeln!(
+                    s,
+                    "  pane {k} grid scrolled {:.0},{:.0} of {mx:.0},{my:.0}",
+                    sx.clamp(0.0, mx),
+                    sy.clamp(0.0, my)
+                );
+            }
+            if let Some(t) = p.tab
+                && self.v.zooms.contains_key(&(p.id, t))
+            {
+                let _ = writeln!(s, "  pane {k} zoomed");
+            }
         }
         s
     }
@@ -820,6 +921,7 @@ impl Run {
                 let ms: f64 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 self.clock_ms += ms;
                 let t = self.clock_ms / 1000.0;
+                self.v.input_clock = Some(t);
                 if !self.v.motion.off {
                     self.v.motion.fixed = Some(t);
                     self.v.advance(t);
@@ -895,6 +997,15 @@ impl Run {
                     dy,
                     precise: !tail.iter().any(|s| s == "lines"),
                     mods: m,
+                    phase: if tail.iter().any(|s| s == "begin") {
+                        ordinate_platform_mac::ScrollPhase::Begin
+                    } else if tail.iter().any(|s| s == "fingers") {
+                        ordinate_platform_mac::ScrollPhase::Fingers
+                    } else if tail.iter().any(|s| s == "momentum") {
+                        ordinate_platform_mac::ScrollPhase::Momentum
+                    } else {
+                        ordinate_platform_mac::ScrollPhase::None
+                    },
                 });
             }
             "pinch" => {
@@ -1053,13 +1164,78 @@ impl Run {
             "tree" => {
                 let mut s = String::new();
                 for (i, r) in self.v.rows.iter().enumerate() {
-                    let _ = writeln!(s, "  {i}: {}{:?} {}", "  ".repeat(r.depth), r.kind, r.text);
+                    // As the tree draws it: windows sharing a name numbered (`Book1 #2`).
+                    let text = match crate::rows::window(&self.v.project, r) {
+                        Some(w)
+                            if crate::view::shown_name(&self.v.project, w.id(), w.name())
+                                != w.name() =>
+                        {
+                            format!(
+                                "{} ({})",
+                                r.text,
+                                crate::view::shown_name(&self.v.project, w.id(), w.name())
+                            )
+                        }
+                        _ => r.text.clone(),
+                    };
+                    let n = crate::sheettabs::sheet_names(crate::rows::window(&self.v.project, r))
+                        .len();
+                    let text = if n > 1 {
+                        format!("{text} [{n} sheets]")
+                    } else {
+                        text
+                    };
+                    let _ = writeln!(s, "  {i}: {}{:?} {text}", "  ".repeat(r.depth), r.kind);
                 }
                 self.log.push_str(&s);
+            }
+            "texts" => {
+                // Every text of the focused graph as laid out (tick labels, titles, legend).
+                let t = self
+                    .focused()
+                    .and_then(|p| p.tab)
+                    .ok_or("no graph in focus")?;
+                let scene = self
+                    .v
+                    .graphs
+                    .get(&t)
+                    .and_then(|g| g.scene.as_ref())
+                    .ok_or("no scene")?;
+                let texts: Vec<String> = scene
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        ordinate_scene::Item::Text { runs, .. } => {
+                            Some(runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                self.note(&format!("  texts: {}", texts.join(" | ")));
             }
             "menus" => {
                 let s = ordinate_platform_mac::menu_outline("ordinate", Some(&mut self.v));
                 self.note(&s);
+            }
+            "shown" => {
+                // The text the grid draws for a cell (`shown R C`), dates as the grid shows them.
+                let r: usize = rest
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("shown R C")?;
+                let c: usize = rest
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("shown R C")?;
+                let (b, sh) = match self.v.cells_sel() {
+                    Some((b, s, _)) => (b, s),
+                    None => self.focused_grid().ok_or("no grid in focus")?,
+                };
+                let Some(win) = self.v.window(b).cloned() else {
+                    return Err("no workbook".into());
+                };
+                let (t, _, _) = self.v.shown_cell(b, &win, sh, c, r);
+                self.note(&format!("  shown {r},{c}: {t}"));
             }
             "cell" => {
                 let r: usize = rest
@@ -1098,6 +1274,8 @@ impl Run {
             "sweep" => {
                 // `sweep raster` also draws each frame into a bitmap, as a window would.
                 let raster = rest.first().is_some_and(|s| s == "raster");
+                // `sweep raster 2` rasterizes at that backing scale, as a Retina window would.
+                let scale: f64 = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(1.0);
                 let mut worst = (0.0_f64, String::new());
                 let mut n = 0usize;
                 for i in 0..self.v.rows.len() {
@@ -1112,7 +1290,7 @@ impl Run {
                     self.mouse(p, Modifiers::default(), 1, false);
                     let frame = self.v.paint();
                     if raster {
-                        render_frame_png(&frame, 1.0).map_err(|e| format!("{name}: {e}"))?;
+                        render_frame_png(&frame, scale).map_err(|e| format!("{name}: {e}"))?;
                     }
                     let ms = t0.elapsed().as_secs_f64() * 1e3;
                     n += 1;
@@ -1127,6 +1305,23 @@ impl Run {
                     "  sweep {n} folders, slowest {:.1} ms ({})",
                     worst.0, worst.1
                 ));
+            }
+            // `selsheet BOOKROW K`: shows sheet K of the book at tree row BOOKROW, its cell A1
+            // selected, as a click on its sheet tab does.
+            "selsheet" => {
+                let b: usize = rest
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("selsheet B K")?;
+                let k: usize = rest
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("selsheet B K")?;
+                let Some(Window::Workbook(wb)) = self.v.window(b) else {
+                    return Err("no workbook".into());
+                };
+                wb.sheets.get(k).ok_or("no sheet")?;
+                self.v.show_sheet(b, k);
             }
             "paintbench" => {
                 let n: usize = rest.first().and_then(|s| s.parse().ok()).unwrap_or(10);
@@ -1642,6 +1837,7 @@ fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
         clock_ms: 0.0,
         mark: 0,
     };
+    run.v.input_clock = Some(0.0);
     run.note(&format!(
         "open {file}: {open_ms:.0} ms (read {:.0} ms)",
         run.v.read_ms
@@ -1656,11 +1852,7 @@ fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
     run.note(&format!("first frame built in {first:.1} ms"));
     // `$DIR` is the output folder (for the files a script saves).
     let text = text.replace("$DIR", &dir.to_string_lossy());
-    let lines: Vec<Vec<String>> = text
-        .lines()
-        .map(|l| l.split_once('#').map_or(l, |(a, _)| a))
-        .map(tokens)
-        .collect();
+    let lines: Vec<Vec<String>> = text.lines().map(strip_comment).map(tokens).collect();
     let mut errors = 0;
     exec(&mut run, &lines, &mut errors);
     let log_path = dir.join("log.txt");

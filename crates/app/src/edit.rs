@@ -369,7 +369,8 @@ fn parse_bound(axis: &Axis, text: &str) -> Result<f64, String> {
     }
     parse_number(text).map_err(|e| {
         if crate::dates::is_date_axis(axis) {
-            format!("{e}; a date is typed as 2023/9/1 or 2023/9/1 12:30")
+            crate::dates::not_a_date(text)
+                .unwrap_or_else(|| format!("{e}; a date is typed as 2023/9/1 or 2023/9/1 12:30"))
         } else {
             e
         }

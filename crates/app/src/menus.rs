@@ -199,6 +199,23 @@ impl Viewer {
         }
     }
 
+    /// Closes the focused pane's tab (Cmd-W, Close Tab). A cell field whose grid goes with it
+    /// cannot stay open: what it holds is stored when the cell takes it, else dropped with a
+    /// note in the status bar that lasts until the next edit (`commit_or_drop`), never silently.
+    pub fn close_focused_tab(&mut self) {
+        let f = self.ws.focus;
+        let a = self.ws.focused().active;
+        self.ws.close_tab(f, a);
+        if let Some(b) = self.cell_edit.as_ref().map(|e| e.book_row)
+            && !self
+                .pane_views()
+                .iter()
+                .any(|v| v.grid.as_ref().is_some_and(|(k, _, _)| k.book == b))
+        {
+            self.commit_or_drop();
+        }
+    }
+
     /// Carries out a menu item's `action`.
     pub fn act(&mut self, action: Action, pasted: Option<&str>) -> Performed {
         if self.save.sheet.is_some() {
@@ -213,10 +230,20 @@ impl Viewer {
             self.newgraph.strip = None;
         }
         match action {
-            Action::Undo => match self.field_mut() {
-                Some(e) => e.revert(),
-                None => self.undo(false),
-            },
+            Action::Undo => {
+                // Undo Typing reverts the open field; a cell's question about the text typed
+                // before goes with that text.
+                let cell = self.param_edit.is_none()
+                    && self.formula_edit.is_none()
+                    && self.editing.is_none();
+                match self.cell_edit.as_mut() {
+                    Some(c) if cell => c.revert(),
+                    _ => match self.field_mut() {
+                        Some(e) => e.revert(),
+                        None => self.undo(false),
+                    },
+                }
+            }
             Action::Redo => {
                 if self.field().is_none() {
                     self.undo(true);
@@ -317,9 +344,7 @@ impl Viewer {
             }
             Action::CloseTab => {
                 if self.ws.focused().current().is_some() {
-                    let f = self.ws.focus;
-                    let a = self.ws.focused().active;
-                    self.ws.close_tab(f, a);
+                    self.close_focused_tab();
                 } else {
                     done.close_window = true;
                 }

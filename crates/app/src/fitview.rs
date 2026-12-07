@@ -1781,6 +1781,7 @@ impl Viewer {
 
     fn clamp_report_scroll(&mut self, pane: PaneId, content: f64, view: f64) {
         let max = (content - view).max(0.0);
+        self.note_max.insert(pane, max);
         let s = self.report_scroll.entry(pane).or_insert(0.0);
         *s = s.clamp(0.0, max);
     }

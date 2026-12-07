@@ -74,7 +74,11 @@ impl fmt::Display for PlotError {
             PlotError::InvalidStep(s) => write!(f, "major step {s} must be positive and finite"),
             PlotError::InvalidMinorCount(n) => write!(f, "minor tick count {n} is too large"),
             PlotError::TooManyTicks { count } => {
-                write!(f, "step would give about {count} ticks")
+                if *count >= 1e6 {
+                    write!(f, "step would give about {count:.0e} ticks")
+                } else {
+                    write!(f, "step would give about {count:.0} ticks")
+                }
             }
             PlotError::TickPrecision { from, to } => {
                 write!(f, "range {from}..{to} is too far from zero for its step")

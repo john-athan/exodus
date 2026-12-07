@@ -8,7 +8,7 @@ use crate::layout::{self, Grid};
 use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
 use crate::rows::{self, Kind};
 use crate::selection::Selection;
-use crate::split::Edge;
+use crate::split::{Edge, PaneId};
 use crate::table::{self, number};
 use crate::view::{Drag, DragSrc, GridKey, Hover, PaneView, Viewer, tab_label};
 use ordinate_model::{Designation, PlotKind, Window};
@@ -328,6 +328,9 @@ impl Viewer {
         if let Some(f) = &self.flash {
             lead.push((f.clone(), th.text));
         }
+        if let Some(w) = &self.lost_note {
+            lead.push((w.clone(), th.warn));
+        }
         if let Some(w) = &self.sheet_warning {
             lead.push((w.clone(), th.warn));
         }
@@ -529,7 +532,12 @@ impl Viewer {
                 Some(Window::Note(n)) => (n.name.clone(), String::new()),
                 None => (row.text.clone(), String::new()),
             };
-            let name_run = p.fit_run(sans(&name, 13.0, active || shown, fg), max_w);
+            // Windows sharing a name are told apart here as on their tabs: `Book1 #2`.
+            let numbered = match rows::window(&self.project, row) {
+                Some(w) => crate::view::shown_name(&self.project, w.id(), &name),
+                None => name.clone(),
+            };
+            let name_run = p.fit_run(sans(&numbered, 13.0, active || shown, fg), max_w);
             let nw = p.width(&name_run);
             let mut runs = vec![name_run];
             if !label.trim().is_empty() && label.trim() != name.trim() && nw + 24.0 < max_w {
@@ -559,24 +567,28 @@ impl Viewer {
         p.unclip();
     }
 
-    /// Where a workspace taller than the work area is scrolled: a thin bar at its right edge,
-    /// as long as the share on show. Nothing when it fits.
+    /// Where a grid of panes taller than the work area is scrolled: an overlay bar at its
+    /// right edge, its thumb as long as the share on show, to drag or click beside
+    /// (`gridscroll.rs`). Nothing when it fits.
     fn workspace_scrollbar(&self, p: &mut Painter<'_>, area: Rect) {
         let max = self.ws.max_scroll(area);
-        if max <= 0.0 || area.height <= 0.0 {
+        let Some(b) = crate::gridscroll::bar(area, self.ws.scroll, max) else {
             return;
-        }
-        let total = area.height + max;
-        let track = inset(area, 4.0).height;
-        let len = (track * area.height / total).max(24.0);
-        let at = self.ws.scroll.clamp(0.0, max) / max * (track - len);
-        let bar = Rect {
-            x: area.x + area.width - 9.0,
-            y: area.y + 4.0 + at,
-            width: 5.0,
-            height: len,
         };
-        p.round(bar, 2.5, Some(with_alpha(p.th.text, 0.35)), None);
+        let held = matches!(self.drag, Drag::GridBar { .. });
+        let lane = Rect {
+            x: b.thumb.x - 2.0,
+            width: b.thumb.width + 4.0,
+            ..b.track
+        };
+        p.round(lane, 6.0, Some(with_alpha(p.th.text, 0.07)), None);
+        let w = b.thumb.width / 2.0;
+        p.round(
+            b.thumb,
+            w,
+            Some(with_alpha(p.th.text, if held { 0.6 } else { 0.42 })),
+            None,
+        );
     }
 
     // -- panes -----------------------------------------------------------------------------
@@ -596,7 +608,7 @@ impl Viewer {
         match (kind, v.tab) {
             (Some(Kind::Graph), Some(t)) => self.figure(p, v, t),
             (Some(Kind::Note), Some(t)) if self.report_of(t).is_some() => self.draw_report(p, v, t),
-            (Some(Kind::Note), Some(t)) => self.note(p, v.parts.body, t),
+            (Some(Kind::Note), Some(t)) => self.note(p, v.id, v.parts.body, t),
             (Some(_), Some(_)) => {}
             _ => {
                 let b = v.parts.body;
@@ -1076,15 +1088,26 @@ impl Viewer {
         p.unclip();
     }
 
-    fn note(&self, p: &mut Painter<'_>, b: Rect, t: usize) {
+    /// A note's text, wrapped to the pane and scrolled as far as its pane is.
+    fn note(&mut self, p: &mut Painter<'_>, pane: PaneId, b: Rect, t: usize) {
         let th = p.th;
         let Some(Window::Note(n)) = self.window(t) else {
             return;
         };
         let cols = ((b.width - 2.0 * 24.0) / 7.0).max(8.0) as usize;
+        let lines = paint::wrap(&n.text, cols);
+        // Text from 28 below the top, 19 a line, and a line's room below the last.
+        let max = (28.0 + lines.len() as f64 * 19.0 - b.height).max(0.0);
+        self.note_max.insert(pane, max);
+        let s = self.report_scroll.entry(pane).or_insert(0.0);
+        *s = s.clamp(0.0, max);
+        let s = *s;
         p.clip(b);
-        for (i, line) in paint::wrap(&n.text, cols).iter().enumerate() {
-            let y = b.y + 28.0 + i as f64 * 19.0;
+        for (i, line) in lines.iter().enumerate() {
+            let y = b.y + 28.0 + i as f64 * 19.0 - s;
+            if y < b.y {
+                continue;
+            }
             if y > b.y + b.height {
                 break;
             }
@@ -1317,6 +1340,7 @@ impl Viewer {
         }
         p.unclip();
         p.hline(hd.x, hd.x + hd.width, hd.y + hd.height - 1.0, th.line);
+        self.draw_sheet_bar(p, key.book, sheet, &g);
         // A cell being typed into, over everything of the grid.
         self.draw_cell_edit(p, key, sheet, &g);
     }
@@ -1785,7 +1809,17 @@ impl Viewer {
             }
             Some(Window::Workbook(b)) => {
                 heading(p, x, y, "WORKBOOK", &rows::display_name(&b.name, &b.label));
-                for s in &b.sheets {
+                // Of several sheets, the one shown is marked; a click on another shows it.
+                let shown = self.sheet_for(t);
+                for (k, s) in b.sheets.iter().enumerate() {
+                    if b.sheets.len() > 1 && k == shown {
+                        p.round(
+                            r(x - 6.0, *y - 2.0, w + 12.0, 21.0),
+                            4.0,
+                            Some(th.soft),
+                            None,
+                        );
+                    }
                     let rows_n = s
                         .columns
                         .iter()
@@ -1809,11 +1843,16 @@ impl Viewer {
                         ),
                     );
                 }
-                if let Some(s) = b.sheets.first() {
+                if let Some(s) = b.sheets.get(shown).or(b.sheets.first()) {
                     *y += 8.0;
                     p.hline(x, x + w, *y, th.line);
                     *y += 14.0;
-                    p.text(x, *y, "COLUMNS", 11.0, true, th.muted, HAlign::Left);
+                    let head = if b.sheets.len() > 1 {
+                        format!("COLUMNS OF {}", s.name.to_uppercase())
+                    } else {
+                        "COLUMNS".to_string()
+                    };
+                    p.text(x, *y, &head, 11.0, true, th.muted, HAlign::Left);
                     *y += 18.0;
                     for c in s.columns.iter().take(16) {
                         let mut d = c.long_name.clone();
@@ -1833,7 +1872,16 @@ impl Viewer {
             }
             Some(Window::Matrix(m)) => {
                 heading(p, x, y, "MATRIX", &m.name);
-                for s in &m.sheets {
+                let shown = self.sheet_for(t);
+                for (k, s) in m.sheets.iter().enumerate() {
+                    if m.sheets.len() > 1 && k == shown {
+                        p.round(
+                            r(x - 6.0, *y - 2.0, w + 12.0, 21.0),
+                            4.0,
+                            Some(th.soft),
+                            None,
+                        );
+                    }
                     kv(p, x, y, w, &s.name, &format!("{} x {}", s.rows, s.columns));
                 }
             }

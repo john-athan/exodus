@@ -42,4 +42,14 @@ script reproduces one QA finding and proves its fix:
 | `r4-save-commits-refused-edit` | Save, a click, Tab never answer the question of a refused cell; Save stops and says why |
 | `a3-links-follow-edits`, `a3-opj-formula-link` | link cells follow the cells they read at once, through undo and Save; typing into them is refused |
 | `a4-date-cells` | date columns show, take and save dates as Origin's day numbers |
+| `a5-date-display` | a date column with a time on any row shows it on every row (`shown R C` logs a grid cell's text) |
+| `q4-r1-close-tab-drops-refused-text`, `q4-r2-double-click-drops-silently` | text a tab close or a double click drops is said, and the note lasts until the next edit |
+| `q4-r3-undo-leaves-stale-refusal` | Undo Typing takes the question back with the text |
+| `q4-r4-close-question-hides-typed-text` | closing names the cell with typed text; Return keeps editing, only Close Without It drops it |
+| `q4-d1-paste-dates-into-date-column`, `q4-d2-invalid-date-message` | pasted dates are day numbers; text meant as a date says why it is none |
+| `q4-date-copy-width-axis` | Copy gives dates that paste back bit for bit, date columns are wide enough, an hour axis on Auto ticks in minutes (`texts` logs a graph's texts) |
+| `q4-sheet-tabs` | every sheet of a book is reachable by tab, inspector and Ctrl-Page Up/Down; edits, undo and Save reach the right sheet |
+| `q4-t1-hash-in-expect-is-a-comment` | a quoted `#` in a script line is not a comment |
+| `q4-v1-strip-and-tree-name-alike` | the plot strip and the tree number windows of one name |
+| `g1-folder-grid-scrolls` | the grid of a folder of many windows scrolls over graphs shown whole, tab bars, sheets at their end, by its bar and Option-Page Down; a gesture keeps its target through its glide (`scroll ... begin\|fingers\|momentum`, `gridbar:` targets) |
 | `v1-names-alike` | two windows of one name are `Book1 #1` and `Book1 #2` wherever a name shows |

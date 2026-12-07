@@ -1,0 +1,17 @@
+# file: corpus:24531040__10_haikui.opju
+# QA4 D2: 2023/2/30 or 2023/9/1 24:00 typed into a date column is refused as "is not a number",
+# and a second Return turns the whole date column into Text & Numeric. Expected: the reason
+# names the date (no such day, hour past 23).
+size 1400 900
+open "corpus:24531040__10_haikui.opju"
+click treerow:3
+click cell:0,0
+type 2023/2/30\r
+expectnot is not a number
+expect February 2023 has 28 days
+expect makes the date column A Text & Numeric
+key esc
+click cell:0,0
+type "2023/9/1 24:00"\r
+expectnot is not a number
+expect hours go from 0 to 23

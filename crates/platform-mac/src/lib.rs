@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub use app::{
     Action, App, Appearance, Cursor, Event, Fonts, Frame, Layer, Mapping, MenuState, Modifiers,
-    MouseButton, Performed, Redraw, Request, Size,
+    MouseButton, Performed, Redraw, Request, ScrollPhase, Size,
 };
 pub use draw::LayerCache;
 pub use ffi::{media_time, reduce_motion};

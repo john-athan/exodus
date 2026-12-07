@@ -37,7 +37,7 @@ The 15 missing or partial items worth most, in order.
 10. **Context menu on the graph, the tree and tabs**: right-click does nothing outside the worksheet; no Delete, Rename, Duplicate, Copy Page, Export.
 11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
 12. **Write fit results into the project (curve, report, parameters table)**: fits last for the session; a paper needs them saved with the data.
-13. **Scroll the grid of panes in a folder with many views** (being fixed now): in a folder of 23 views the panes cannot all be reached by scrolling the area.
+13. ~~Scroll the grid of panes in a folder with many views~~: done 2026-12-06 (`g1-folder-grid-scrolls`).
 14. **Sort, normalize, and simple column math (Data, Column menus)**: everyday preparation before plotting; only Set Column Values exists.
 15. **Multi-peak and baseline fitting (peak analyzer)**: spectra in this field are fitted with several peaks on a baseline; one-model fits only today.
 
@@ -123,7 +123,6 @@ The 15 missing or partial items worth most, in order.
 | Close tab (Cmd-W), close window | done | `menus.rs` |
 | Folders as workspaces | done | [folders.md](folders.md) |
 | First arrangement from Origin's window placement | done | `folders.rs` `arrange` |
-| **Scroll the grid of panes in a folder of many views** | partial | Option-scroll and scrolling over chrome exist ([folders.md](folders.md)); in a folder of 23 views the panes could not be reached in use. Being fixed now |
 | Overview of all views in a folder ("23 views" in the title) | missing | the title counts views; nothing shows or navigates them except the tree |
 | Show / hide inspector (Cmd-Opt-I) | done | `menus.rs` |
 | Resize the project tree (sidebar width) | missing | fixed 240 pt (`layout.rs` `TREE_W`) |
@@ -136,7 +135,7 @@ The 15 missing or partial items worth most, in order.
 | Zoom percentage shown | done | title bar (109 %) |
 | Type a zoom percentage | missing | the percentage is a label only |
 | Zoom to 100 % (actual size) | missing | |
-| Pan a page | done | scroll over a graph |
+| Pan a page | done | scroll over a graph zoomed in past its fit; over a graph shown whole, scroll moves the folder grid |
 | Status bar notes | partial | notes stay until the next action; a stale layout note ("Layout: Fit report 2 no longer in the project, left out") cannot be dismissed or explained |
 | Dismiss a status note | missing | no close button, no click |
 | Warnings panel (`w`) | done | `view.rs`; lists every reader warning with offset |
@@ -145,6 +144,7 @@ The 15 missing or partial items worth most, in order.
 | Window menu lists the open files | done | system Window menu |
 | Keyboard shortcut list / help | missing | Help has only the system search |
 | Status bar hints for the shortcuts | done | "Cmd-\\ split · Cmd-Opt-arrows ..." |
+| Scroll the grid of panes: over graphs shown whole, chrome and sheets at their end, by its bar, Option-Page Up/Down; focus kept in view | done | `gridscroll.rs`, [folders.md](folders.md) "Scrolling a folder of many windows"; script `g1-folder-grid-scrolls` |
 
 ## Tooltips and discoverability
 

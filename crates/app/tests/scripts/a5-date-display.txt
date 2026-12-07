@@ -1,0 +1,13 @@
+# file: corpus:24531040__10_haikui.opju
+# A column shows the time of day on every row when any row has one: Book3 A row 1 is the whole
+# day 8/31 and row 2 is 8/31 00:01; the grid shows 8/31 00:00 for row 1 (it showed 8/31).
+# Typed whole days keep showing no time while no row has one (Book1 is checked by a4).
+size 1400 900
+open "corpus:24531040__10_haikui.opju"
+click treerow:3
+click cell:0,0
+shown 0 0
+expect shown 0,0: 8/31 00:00
+shown 1 0
+expect shown 1,0: 8/31 00:01
+shot date-column-uniform

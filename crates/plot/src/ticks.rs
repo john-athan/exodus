@@ -372,6 +372,52 @@ pub fn civil_date(v: f64) -> Option<(i64, u32, u32)> {
     Some((y, m, d))
 }
 
+/// The major step of a date axis that has none stored, in days: the smallest calendar unit
+/// (seconds, minutes, hours, days, weeks, then 1, 2 or 5 times a power of ten days) that gives
+/// `span` days at most `target` steps, so an hour spans minutes and a year spans months.
+pub fn date_step(span: f64, target: usize) -> f64 {
+    const S: f64 = 1.0 / 86_400.0;
+    const LADDER: [f64; 21] = [
+        S,
+        2.0 * S,
+        5.0 * S,
+        10.0 * S,
+        15.0 * S,
+        30.0 * S,
+        60.0 * S,
+        120.0 * S,
+        300.0 * S,
+        600.0 * S,
+        900.0 * S,
+        1800.0 * S,
+        3600.0 * S,
+        7200.0 * S,
+        10_800.0 * S,
+        21_600.0 * S,
+        43_200.0 * S,
+        1.0,
+        2.0,
+        7.0,
+        14.0,
+    ];
+    let n = target.max(1) as f64;
+    if !span.is_finite() || span <= 0.0 {
+        return 1.0;
+    }
+    if let Some(&st) = LADDER.iter().find(|&&st| span / st <= n) {
+        return st;
+    }
+    let mut p = 10.0;
+    loop {
+        for m in [1.0, 2.0, 5.0] {
+            if span / (m * p) <= n || !(m * p).is_finite() {
+                return m * p;
+            }
+        }
+        p *= 10.0;
+    }
+}
+
 pub fn format_labels(
     ticks: &mut [Tick],
     scale_by: f64,
@@ -403,14 +449,37 @@ pub fn format_labels(
     };
     match format.notation {
         Notation::DateYearMonthDay | Notation::DateMonthDay => {
-            for (t, v) in ticks.iter_mut().zip(&values) {
+            // Ticks between midnights (a step under a day) carry the time of day; only the
+            // first and those at midnight carry the date too, so the labels stay short. Read
+            // from the tick values themselves: rounded, day numbers this large are seconds off.
+            let raw: Vec<f64> = ticks.iter().map(|t| t.value / scale_by).collect();
+            let secs = |v: f64| {
+                ((v - (v + 1e-6).floor()) * 86_400.0)
+                    .round()
+                    .clamp(0.0, 86_399.0) as u32
+            };
+            let timed = raw.iter().any(|&v| secs(v) != 0);
+            for (i, (t, v)) in ticks.iter_mut().zip(&raw).enumerate() {
                 t.label.exponent = None;
-                t.label.text = match civil_date(*v) {
+                let date = match civil_date(*v) {
                     Some((y, m, d)) if format.notation == Notation::DateYearMonthDay => {
                         format!("{y}/{m}/{d}")
                     }
                     Some((_, m, d)) => format!("{m}/{d}"),
                     None => String::new(),
+                };
+                let s = secs(*v);
+                let time = if s % 60 == 0 {
+                    format!("{:02}:{:02}", s / 3600, s / 60 % 60)
+                } else {
+                    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+                };
+                t.label.text = if !timed || date.is_empty() {
+                    date
+                } else if i == 0 || s == 0 {
+                    format!("{date} {time}")
+                } else {
+                    time
                 };
             }
         }
@@ -673,6 +742,17 @@ pub fn auto_labels(values: &[f64]) -> Vec<TickLabel> {
 #[cfg(test)]
 mod date_tests {
     use super::*;
+
+    #[test]
+    fn date_steps_follow_the_range() {
+        // An hour in minutes, a day in hours, a month in weeks, ten years in 1000 days.
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert!(close(date_step(1.0 / 24.0, 6), 10.0 / 1440.0));
+        assert!(close(date_step(1.0, 6), 6.0 / 24.0));
+        assert_eq!(date_step(30.0, 6), 7.0);
+        assert_eq!(date_step(3650.0, 6), 1000.0);
+        assert_eq!(date_step(f64::NAN, 6), 1.0);
+    }
 
     #[test]
     fn day_numbers_are_dates() {

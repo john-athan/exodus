@@ -12,6 +12,21 @@ pub struct Size {
     pub height: f64,
 }
 
+/// Where a scroll event stands in its gesture (`NSEvent.phase` and `momentumPhase`), so the
+/// app can tell one swipe from the next and the fingers from the glide after them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollPhase {
+    /// A wheel, or a device that reports no phases: gestures are told apart by pauses.
+    #[default]
+    None,
+    /// The fingers touched down or started moving: a new gesture.
+    Begin,
+    /// The fingers move, rest or lift.
+    Fingers,
+    /// The glide after the fingers lifted.
+    Momentum,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub shift: bool,
@@ -69,6 +84,7 @@ pub enum Event {
         dy: f64,
         precise: bool,
         mods: Modifiers,
+        phase: ScrollPhase,
     },
     /// Pinch. `delta` is the change of the scale factor since the last event (0.1 is +10 %).
     Magnify {

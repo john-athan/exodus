@@ -1,0 +1,9 @@
+# file: synth:10x3
+# QA4 R1: text waiting for its second Return is dropped without a word when Close Tab (Cmd-W)
+# closes the sheet's tab. Expected: the tab stays (or the drop is said, as a click says it).
+size 1400 900
+click cell:1,1
+type peak\r
+expect cell_edit refusal: "peak" is not a number
+menu CloseTab
+expect B[2] not changed

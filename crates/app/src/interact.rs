@@ -411,6 +411,8 @@ impl Viewer {
                 }
                 if let Some(s) = &cmd.sheet {
                     self.sheet_changed(s.book_row);
+                    // What changed comes into view: its book turns to its sheet.
+                    self.reveal_sheet(s.book_row, s.sheet);
                 }
                 self.relayout(&cmd.graphs());
                 // The ranges glide back (or forward again), and what changed lights up.

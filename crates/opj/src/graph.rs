@@ -11,9 +11,9 @@ use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, Layer, MISSING, Notation,
-    Plot, PlotKind, PlotStyle, PointStyle, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
-    TextLabel, TickDir,
+    ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, Hatch, Layer, MISSING,
+    Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba,
+    Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -237,6 +237,37 @@ fn embedded_kind(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The PNG of a `CVIMG` object (an image pasted into a graph) and its place. Block 2 is a
+/// tagged record `6e 11 11 11` whose data hold the PNG file from its signature to `IEND`
+/// (`19114867__PL` Graph143: 23 903 bytes, the PNG at 144); the place is the header rectangle
+/// in page units, as for texts. Any PNG the bounded decoder refuses (sizes past
+/// [`crate::png::MAX_DIMENSION`] or [`crate::png::MAX_PIXELS`], 16-bit samples, interlacing) is
+/// an `Err` that names why.
+fn embedded_png(a: &AnnotationRec) -> std::result::Result<([f64; 4], crate::png::Image), String> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let Block2::Data(r) = &a.block2 else {
+        return Err("its contents are a group, not a picture".into());
+    };
+    let b = &r.payload;
+    if b.get(..4) != Some(&[0x6E, 0x11, 0x11, 0x11][..]) {
+        return Err("its contents are not a PNG record".into());
+    }
+    let at = b
+        .windows(SIGNATURE.len())
+        .position(|w| w == SIGNATURE)
+        .ok_or("no PNG in its record")?;
+    let img = crate::png::decode_png(&b[at..]).map_err(|e| format!("PNG refused: {e}"))?;
+    // A page needs no more than 4 Mpixel of one picture (`18760052__thesis` holds one of
+    // 2763 x 2864): larger ones are reduced, so the model and the graph store stay bounded.
+    let img = crate::png::reduce(img, crate::png::KEEP_PIXELS);
+    let h = Fields::new(&a.header, "picture header");
+    let rect = [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
+    if !rect.iter().all(|v| v.is_finite()) || rect[2] <= rect[0] || rect[3] <= rect[1] {
+        return Err("its rectangle is empty".into());
+    }
+    Ok((rect, img))
+}
+
 /// How a line is placed, and its begin and end.
 type LineEnds = (Anchor, (f64, f64), (f64, f64));
 
@@ -287,6 +318,9 @@ struct LayerTexts {
     points: Vec<(usize, PointStyle, Option<Symbol>)>,
     /// The colour scale's rectangle on the page (left, top, right, bottom) and its title.
     color_scale: Option<([f64; 4], String)>,
+    /// Embedded pictures: the header rectangle (left, top, right, bottom in page units) and the
+    /// decoded pixels.
+    pictures: Vec<([f64; 4], crate::png::Image)>,
 }
 
 impl LayerTexts {
@@ -1277,6 +1311,19 @@ impl Decoder<'_> {
                         ),
                     }
                 }
+                n if matches!(kind, 0x23 | 0x33)
+                    && !hidden
+                    && n.trim_end_matches(|c: char| c.is_ascii_digit()) == "CVIMG" =>
+                {
+                    match embedded_png(a) {
+                        Ok((rect, img)) => out.pictures.push((rect, img)),
+                        Err(why) => self.warn(
+                            a.header.offset,
+                            gname,
+                            format!("embedded picture {n:?} not drawn: {why}"),
+                        ),
+                    }
+                }
                 n if matches!(kind, 0x23 | 0x33) && !hidden => {
                     let Some(what) = embedded_kind(n) else {
                         continue;
@@ -1560,19 +1607,6 @@ impl Decoder<'_> {
             return Ok(None);
         }
         for layer in &w.layers {
-            // Layer header byte 0xAA bit 0x01: polar axes, whatever the curve type (28 layers in
-            // the corpus, every one a circle in its thumbnail: `19567069__Original_Project`
-            // REV_E_Z and 11 more, `19114867__PL` Graph173, `19914117__dataset1` Graph80,
-            // `21872405__Figure3abc` Graph3, `19151575__Fig4` Graph7, a quarter circle).
-            if layer
-                .header
-                .payload
-                .get(0xAA)
-                .is_some_and(|b| b & 0x01 != 0)
-            {
-                self.warn(w.header.offset, name, "polar graph; not decoded");
-                return Ok(None);
-            }
             for c in &layer.curves {
                 let ty = Fields::new(&c.header, "curve header").u8(0x4C).unwrap_or(0);
                 if is_special_graph_type(ty) {
@@ -1671,6 +1705,24 @@ impl Decoder<'_> {
     ) -> Result<Option<(Layer, Vec<Option<usize>>)>> {
         let lh = Fields::new(&layer.header, "graph layer header");
         let off = layer.header.offset;
+        // Layer header byte 0xAA bit 0x01: polar axes, whatever the curve type (28 layers in the
+        // corpus, every one a circle in its thumbnail: `19567069__Original_Project` REV_E_Z and
+        // 11 more, `19114867__PL` Graph173, `19914117__dataset1` Graph80, `21872405__Figure3abc`
+        // Graph3; `19151575__Fig4` Graph7 a quarter circle). The x axis is the angle in degrees
+        // (0 to 360, 0 to 90 in Graph7), the y axis the radius (REV_E_Z 0 to 12 in steps of 2:
+        // the rings of its thumbnail). Bit 0x20 turns clockwise from the top (Graph7, 0x21: 0 at
+        // the top, 90 at the right); bit 0x40 takes the radius from the plots' x and the angle
+        // from their y (Graph3, 0x41: x 10 to 35 pm, y 240 to 320 degrees, the points of the
+        // thumbnail's lower right).
+        let polar = layer
+            .header
+            .payload
+            .get(0xAA)
+            .filter(|b| *b & 0x01 != 0)
+            .map(|b| Polar {
+                clockwise_from_top: b & 0x20 != 0,
+                radius_from_x: b & 0x40 != 0,
+            });
         let mut axes = Vec::new();
         for (base, minor_off, scale_off, step_off) in
             [(0x0F, 0x37, 0x38, 0x1F), (0x3A, 0x62, 0x63, 0x4A)]
@@ -1730,6 +1782,57 @@ impl Decoder<'_> {
         }
         (x.line, x.opposite) = axis_lines(&layer.axis_params[0], x.side);
         (y.line, y.opposite) = axis_lines(&layer.axis_params[1], y.side);
+        for (k, (axis, far, near_title, title, formula)) in [
+            (&mut x, AxisSide::Top, "XB", "XT", "FT"),
+            (&mut y, AxisSide::Right, "YL", "YR", "FR"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let params = &layer.axis_params[k];
+            if axis.side == far
+                || axis.tick_labels_hidden
+                || labels_hidden(params, far)
+                || params.get(4).is_none()
+                || side_shown(params, 5) != Some(true)
+            {
+                continue;
+            }
+            // Labels on both sides. Drawn only with a formula: without one, the far labels of
+            // `19550276__Figures_v19` Graph4A are not in the thumbnail, and those of
+            // `17598552__Figure S3 + Figure 4` Graph24 run 100 to 0 against 0 to 100 on the
+            // left, which no stored byte was found to say.
+            let Some((text, off)) = texts
+                .factor(formula)
+                .map(|(t, o)| (t.trim().to_string(), o))
+            else {
+                continue;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            if !ordinate_model::formula::parses(&text) {
+                self.warn(
+                    off,
+                    gname,
+                    format!(
+                        "tick label formula {text:?} ({formula}) cannot be computed; the labels on that side are left out"
+                    ),
+                );
+                continue;
+            }
+            let far_title = texts.title(title).map(|(t, ..)| t.to_string());
+            // The far title stands above its labels; the near side borrowed it only when it has
+            // none of its own (`21128824__Phen_Anth_VIS_repository` Graph21, top-left panel:
+            // "Wavenumber" on top, no title below).
+            if far_title.is_some() && texts.title(near_title).is_none() {
+                axis.title.clear();
+            }
+            axis.opposite_labels = Some(OppositeLabels {
+                formula: text,
+                title: far_title.unwrap_or_default(),
+            });
+        }
         x.format.decimal_comma = self.decimal_comma;
         y.format.decimal_comma = self.decimal_comma;
         x.format.decimals = label_decimals(&layer.axis_params[0], x.side);
@@ -2166,6 +2269,16 @@ impl Decoder<'_> {
                 (shape, s.on_page)
             })
             .collect();
+        let pictures: Vec<Picture> = std::mem::take(&mut texts.pictures)
+            .into_iter()
+            .map(|([l, t, r, b], img)| Picture {
+                from: frac(l, t),
+                to: frac(r, b),
+                width: img.width,
+                height: img.height,
+                rgba: std::sync::Arc::new(img.rgba),
+            })
+            .collect();
         // Origin's "scale elements by a fixed factor" (f64 at 0x8B, 1 in 1184 of the 1361
         // corpus layers): stored font sizes, line widths and symbol sizes are drawn times this.
         // 16144462 Fig-7 stores 60 pt titles with 0.26; its title rects are 177 page units of
@@ -2217,6 +2330,8 @@ impl Decoder<'_> {
                 legend: legend.map(|(t, _)| t),
                 shapes: shapes.into_iter().map(|(s, _)| s).collect(),
                 color_scale,
+                pictures,
+                polar,
             },
             model_index,
         )))
@@ -2434,6 +2549,40 @@ impl Decoder<'_> {
         } else {
             None
         };
+        // The fill's pattern: byte 0xCE, its colour at 0xCA (f7 ff ff ff: the border's). 0 is
+        // plain (every one of 13294 line curves, 277 of 315 columns). 3 draws rising lines
+        // (`22010537__MOD_inks` Graph46, the "used" columns); 2 and 5 draw both diagonals
+        // (`15300633__Carbon_Trends_Paper_Data` Graph3, the NaCl columns; `20426478__Fig12-16`
+        // Fig16, the first and third of each group, as their legend boxes). 1 and 4 show no lines
+        // in `22852285__Static_mechanical_tests` Graph_All_50's thumbnail and are left plain.
+        let hatch = if matches!(
+            kind,
+            PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn
+        ) && ch.len() > 0xCE
+        {
+            let color = match colour(ch.bytes(0xCA, 4)?) {
+                Colour::Rgb(c) => Some(c),
+                Colour::Unresolved(_) => None,
+            };
+            match ch.u8(0xCE)? {
+                2 | 5 => Some(Hatch { cross: true, color }),
+                3 => Some(Hatch {
+                    cross: false,
+                    color,
+                }),
+                0 | 1 | 4 => None,
+                n => {
+                    self.warn(
+                        off,
+                        gname,
+                        format!("fill pattern {n} not known; the fill is drawn plain"),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let color = match raw.map(colour) {
             Some(Colour::Rgb(c)) => c,
             // An automatic outline of a filled column or box: the fill stands for the plot.
@@ -2517,6 +2666,7 @@ impl Decoder<'_> {
             symbol_edge,
             points: Vec::new(),
             color_map: None,
+            hatch,
         })
     }
 }

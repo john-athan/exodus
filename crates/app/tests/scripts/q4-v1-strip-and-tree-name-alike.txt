@@ -1,0 +1,13 @@
+# file: corpus:10715905__Fig2b.opju
+# QA4 V1: two books named Book1 are "Book1 #1" and "Book1 #2" on tabs and in undo labels, but
+# the plot strip's header says "Plot Book1 · Sheet1 · B against A" (plotstrip.rs:880 uses the
+# raw name) and both tree rows say "Book1". Expected: the strip names Book1 #1. Needs the qa4
+# harness line "strip: ... head BOOK · SHEET" (script.rs state). A # must be quoted: unquoted
+# it starts a comment.
+size 1400 900
+open "corpus:10715905__Fig2b.opju"
+click treerow:3
+click head:1
+menu Plot
+expect strip: Line B against A
+expect "head Book1 #1"

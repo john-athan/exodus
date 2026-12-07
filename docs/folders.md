@@ -55,20 +55,51 @@ close as anywhere else.
 
 ## Scrolling a folder of many windows
 
-A workspace of more than nine panes is taller than the work area; a thin bar at its right edge
-shows where it is. The scroll wheel and trackpad keep their meaning inside a pane: over a graph
-they pan the page (Cmd zooms), over a worksheet or fit report they scroll it. So the workspace
-scrolls
+A workspace of more than nine panes is a grid taller than the work area. Scrolling moves the
+grid or what is inside a pane by these rules (`crates/app/src/gridscroll.rs`):
 
-- with **Option** held, anywhere in the work area, and
-- without a modifier over what does not scroll itself: tab bars, dividers, notes, empty panes.
+| Where the gesture starts | What it moves | Why |
+|---|---|---|
+| A graph shown whole | the grid | A page that fits its pane has nothing to pan; the grid does. |
+| A graph the user zoomed into | the page pans, as before | Until it is shown whole again (zoomed back out to the fit or past it, or Cmd-0), then the grid. |
+| Cmd over a graph | zooms the page around the pointer | Unchanged. |
+| A worksheet, note or fit report | its content, until its edge in that direction | The gesture that reaches the edge stops there; the next gesture pushing further at that edge moves the grid. |
+| Gaps, dividers, tab bars, pane headers, empty panes | the grid | They scroll nothing of their own. |
+| Anywhere, with Option held | the grid | Option-scroll did nothing before; Option-drag still draws a zoom rectangle. |
 
-Option was free (Option-drag draws a zoom rectangle, Option-scroll did nothing), and it keeps
-panning and zooming in a graph exactly as before. Moving the focus with Cmd-Option-arrows or
-opening a window from the tree scrolls its pane into view. In the code the workspace has a
-least row height (`Workspace::row_min`): the tree is laid out in an area as many such rows high
-as its deepest stack of panes, moved up by the scroll. Ratios, dividers and drops work in that
-area unchanged.
+A gesture chooses its target at its first moving event and keeps it to its end, the glide
+after the fingers included, as browsers and nested macOS scroll views do: the grid moving
+under a still pointer never hands the gesture to the pane that slides under it, and a fling
+that ran a sheet to its end never spills into the grid. A trackpad tells gestures apart by
+`NSEvent.phase` (`ScrollPhase` in `platform-mac`); a wheel, which has no phases, starts a new
+gesture after a pause of 300 ms or a change of modifier. A glide that finds no gesture moves
+nothing.
+
+When the grid fits the work area (nine panes or fewer, a maximized pane), nothing of this
+applies: every pane keeps its own scrolling, a graph shown whole pans as before.
+
+**The scroll bar.** While the grid overflows, an overlay bar sits at the work area's right
+edge: a faint lane and a thumb 8 points wide, as long as the share on show. The strip 16
+points wide along the edge takes the pointer: drag the thumb, or click in the lane above or
+below it to move one page (the work area's height less 40 points). Option-Page Up and
+Option-Page Down page the grid from the keyboard while no field takes keys.
+
+**Focus is kept in view.** Moving the focus with Ctrl-Tab or Cmd-Option-arrows, or opening a
+window from the tree, scrolls its pane into view.
+
+**Motion.** Scrolling, a drag of the thumb, a click in the lane and the page keys move the
+grid at once, with the hand. Only a scroll into view for a focus change glides, through the
+panes' springs (`docs/motion.md`); with Reduce Motion it arrives at once.
+
+The grid never gets wider than the work area: it takes as many columns of at least 420 points
+as fit, one if none does, so there is no horizontal scrolling of the grid; horizontal
+gestures go to sheets as before.
+
+In the code the workspace has a least row height (`Workspace::row_min`): the tree is laid out
+in an area as many such rows high as its deepest stack of panes, moved up by the scroll.
+Ratios, dividers and drops work in that area unchanged. Proof:
+`crates/app/tests/scripts/g1-folder-grid-scrolls.txt` (Folder1 of `19114867__Urbach.opju`,
+16 views).
 
 The project opens in the folder that holds its first graph.
 
@@ -84,6 +115,8 @@ The project opens in the folder that holds its first graph.
   one it returns to, and the area it fills is the whole work area.
 - `crates/app/src/split.rs`: the split tree, and the scrolling of a workspace with a least row
   height.
+- `crates/app/src/gridscroll.rs`: which gesture moves the grid, the scroll bar's geometry;
+  `Viewer::scroll_by` and `Viewer::scroll_target` in `view.rs` act on it.
 - Arrangements the user changed are saved per folder in the layout file, see
   `layout-file.md`; a folder left as arranged is not saved, so it is arranged by the current
   rules every time.

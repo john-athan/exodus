@@ -4,9 +4,9 @@
 size 1400 900
 open "corpus:10715905__Fig2b.opju"
 click treerow:3
-expect Book1 #1
+expect "Book1 #1"
 click cell:0,0
 type 5\r
-expect undo: Some(Edit A[1] in Book1 #1)
+expect "undo: Some(Edit A[1] in Book1 #1)"
 click treerow:1
-expect Book1 #2
+expect "Book1 #2"

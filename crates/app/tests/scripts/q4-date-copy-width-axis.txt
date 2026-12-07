@@ -1,0 +1,38 @@
+# file: corpus:24531040__10_haikui.opju
+# QA4 item 11: a date column spanning years showed "2023/8/31 00:..." cut short; Copy gave day
+# numbers; a one-hour date axis on Auto was stepped by days.
+size 1400 900
+open "corpus:24531040__10_haikui.opju"
+click treerow:3
+click cell:0,0
+click cell:1,0 shift
+menu Copy
+expect "copied 32 bytes: 2023/8/31 00:00"
+# Pasted back, the copy gives the same day numbers, bit for bit.
+click cell:0,0
+paste 2023/8/31 00:00\n2023/8/31 00:01\n
+col 3 0 0 2
+expect "A [X] row 0: Number(2.460187e6 bits 4142c50d80000000)"
+col 3 0 0 2
+expect "A [X] row 1: Number(2.4601870006944444e6 bits 4142c50d8016c16c)"
+# A date in another year: every row shows its year, and the column is wide enough for it.
+click cell:2,0
+type 2024/1/5 07:30\r
+shown 1 0
+expect "shown 1,0: 2023/8/31 00:01"
+shot date-width
+click treerow:5
+click axis:x
+click field:from
+key a cmd
+type 2023/8/31 06:00\r
+click field:to
+key a cmd
+type 2023/8/31 07:00\r
+click field:step
+key a cmd
+type Auto\r
+texts
+expect "06:10"
+
+shot date-axis-hour

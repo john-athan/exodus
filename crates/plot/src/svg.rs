@@ -265,6 +265,25 @@ pub fn to_svg(scene: &Scene) -> String {
                     open -= 1;
                 }
             }
+            Item::Image {
+                rect,
+                width,
+                height,
+                rgba,
+            } => {
+                let Some(png) = png_stored(*width, *height, rgba) else {
+                    continue;
+                };
+                let _ = writeln!(
+                    out,
+                    "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/>",
+                    num(rect.x),
+                    num(rect.y),
+                    num(rect.width),
+                    num(rect.height),
+                    base64(&png)
+                );
+            }
         }
     }
     for _ in 0..open {
@@ -274,9 +293,119 @@ pub fn to_svg(scene: &Scene) -> String {
     out
 }
 
+/// A PNG of 8-bit RGBA pixels with the image data in stored (uncompressed) DEFLATE blocks:
+/// larger than a compressed one, but exact and short to write. `None` when `rgba` is not
+/// `4 * width * height` bytes or a size is zero.
+fn png_stored(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let row = (width as usize).checked_mul(4)?;
+    if width == 0 || height == 0 || row.checked_mul(height as usize)? != rgba.len() {
+        return None;
+    }
+    let mut raw = Vec::with_capacity((row + 1) * height as usize);
+    for line in rgba.chunks_exact(row) {
+        raw.push(0);
+        raw.extend_from_slice(line);
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut blocks = raw.chunks(0xFFFF).peekable();
+    while let Some(b) = blocks.next() {
+        z.push(u8::from(blocks.peek().is_none()));
+        let n = b.len() as u16;
+        z.extend_from_slice(&n.to_le_bytes());
+        z.extend_from_slice(&(!n).to_le_bytes());
+        z.extend_from_slice(b);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &v in &raw {
+        a = (a + u32::from(v)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    for (ty, data) in [(b"IHDR", &ihdr[..]), (b"IDAT", &z[..]), (b"IEND", &[][..])] {
+        png.extend_from_slice(&u32::try_from(data.len()).ok()?.to_be_bytes());
+        let start = png.len();
+        png.extend_from_slice(ty);
+        png.extend_from_slice(data);
+        let crc = crc32(&png[start..]);
+        png.extend_from_slice(&crc.to_be_bytes());
+    }
+    Some(png)
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if i <= c.len() {
+                out.push(char::from(T[(n >> shift) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_png_data_uris() {
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
+        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
+        let px = [255, 0, 0, 255, 0, 0, 255, 128];
+        let png = png_stored(2, 1, &px).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(png.ends_with(&[0xAE, 0x42, 0x60, 0x82]));
+        assert_eq!(png_stored(2, 2, &px), None);
+        assert_eq!(png_stored(0, 1, &[]), None);
+        let scene = Scene {
+            width: 10.0,
+            height: 10.0,
+            background: None,
+            items: vec![Item::Image {
+                rect: ordinate_scene::Rect {
+                    x: 1.0,
+                    y: 2.0,
+                    width: 3.0,
+                    height: 4.0,
+                },
+                width: 2,
+                height: 1,
+                rgba: std::sync::Arc::new(px.to_vec()),
+            }],
+        };
+        let svg = to_svg(&scene);
+        assert!(svg.contains("<image x=\"1\" y=\"2\" width=\"3\" height=\"4\""));
+        assert!(svg.contains("href=\"data:image/png;base64,iVBORw0KGgo"));
+    }
 
     #[test]
     fn numbers_are_trimmed_and_unsigned_zero() {

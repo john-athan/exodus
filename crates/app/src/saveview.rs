@@ -66,6 +66,10 @@ pub enum Button {
     SaveAs,
     /// Close without saving when there is nothing Save could write.
     Discard,
+    /// Back to the field whose typed text the cell has not taken (the window stays).
+    KeepEditing,
+    /// Drop that typed text, then close or ask about the other changes.
+    DropTyped,
 }
 
 impl Button {
@@ -78,6 +82,8 @@ impl Button {
             Button::CopyWithout => "Save a Copy Without Them\u{2026}",
             Button::SaveAs => "Save As\u{2026}",
             Button::Discard => "Close",
+            Button::KeepEditing => "Keep Editing",
+            Button::DropTyped => "Close Without It",
         }
     }
 }
@@ -191,8 +197,9 @@ impl Viewer {
             None => {}
         }
         // A cell being typed into is stored first; one the sheet refused stays open, and the
-        // close question asks about it.
-        self.settle_cell_for_save();
+        // close question names it before anything else. No save was asked, so the status bar
+        // says nothing about saving.
+        self.store_cell();
         if !self.needs_asking() {
             return true;
         }
@@ -205,12 +212,27 @@ impl Viewer {
     /// its reason, nothing is saved, and the status bar says why. Returns whether the save
     /// may go on.
     fn settle_cell_for_save(&mut self) -> bool {
-        let Some(e) = self.cell_edit.clone() else {
-            return true;
-        };
-        if self.commit_cell(None, false) {
+        if self.store_cell() {
             return true;
         }
+        let what = self.pending_cell().map(|(w, _)| w).unwrap_or_default();
+        self.flash = Some(format!(
+            "Not saved: {what} holds typed text the cell has not taken. Press Return to answer \
+             its question, or Esc to cancel the edit, then save."
+        ));
+        false
+    }
+
+    /// Stores the cell being typed into when it takes what was typed. Returns false while a
+    /// field stays open with text the cell has not taken.
+    fn store_cell(&mut self) -> bool {
+        self.cell_edit.is_none() || self.commit_cell(None, false)
+    }
+
+    /// The open field holding text its cell has not taken: the cell's name (`B[1]`, or the
+    /// column field's label) and the text.
+    pub fn pending_cell(&self) -> Option<(String, String)> {
+        let e = self.cell_edit.as_ref()?;
         let what = match e.target {
             crate::sheetview::Target::Cell(p) => self
                 .worksheet(e.book_row, e.sheet)
@@ -218,10 +240,7 @@ impl Viewer {
                 .unwrap_or_default(),
             crate::sheetview::Target::Meta { field, .. } => field.label().to_string(),
         };
-        self.flash = Some(format!(
-            "Not saved: {what} holds typed text the cell has not taken. Press Return to answer              its question, or Esc to cancel the edit, then save."
-        ));
-        false
+        Some((what, e.edit.text.clone()))
     }
 
     fn doc_name(&self) -> String {
@@ -623,6 +642,51 @@ impl Viewer {
             }
         };
         let (buttons, default, hint): (Vec<Button>, Button, &str) = match sheet {
+            // Typed text the cell has not taken comes first: closing would lose it, so the
+            // question names it, and only a button that says so drops it (Return and Esc go
+            // back to the field).
+            SaveSheet::Close if let Some((what, typed)) = self.pending_cell() => {
+                para(
+                    &format!("Close \u{201c}{name}\u{201d}?"),
+                    true,
+                    false,
+                    &mut text,
+                );
+                let why = self
+                    .cell_edit
+                    .as_ref()
+                    .and_then(|c| c.refusal.as_deref())
+                    .map(|r| {
+                        let r = r.split(". Return again").next().unwrap_or("");
+                        r.trim_end_matches(". Esc cancels.").trim_end_matches('.')
+                    })
+                    .filter(|r| !r.is_empty())
+                    .map_or_else(String::new, |r| format!(": {r}"));
+                para(
+                    &format!("{what} holds \u{201c}{typed}\u{201d}, not stored{why}."),
+                    false,
+                    false,
+                    &mut text,
+                );
+                let after = if self.edited() || self.session_only() {
+                    " and then asks about the other changes"
+                } else {
+                    ""
+                };
+                para(
+                    &format!(
+                        "Keep Editing goes back to the cell. Close Without It drops the text{after}."
+                    ),
+                    false,
+                    true,
+                    &mut text,
+                );
+                (
+                    vec![Button::DropTyped, Button::KeepEditing],
+                    Button::KeepEditing,
+                    "Return or Esc keeps editing",
+                )
+            }
             SaveSheet::Close if self.edited() => {
                 para(
                     &format!("Save changes to \u{201c}{name}\u{201d}?"),
@@ -652,7 +716,9 @@ impl Viewer {
                     false,
                     &mut text,
                 );
-                para(SESSION, false, true, &mut text);
+                if self.session_only() {
+                    para(SESSION, false, true, &mut text);
+                }
                 (
                     vec![Button::Cancel, Button::Discard],
                     Button::Discard,
@@ -733,8 +799,12 @@ impl Viewer {
         let mut rects = Vec::new();
         let mut right = panel.x + panel.width - 20.0;
         let mut left = panel.x + 20.0;
-        let at_left =
-            |b: &Button| matches!(b, Button::DontSave | Button::CopyWithout | Button::SaveAs);
+        let at_left = |b: &Button| {
+            matches!(
+                b,
+                Button::DontSave | Button::CopyWithout | Button::SaveAs | Button::DropTyped
+            )
+        };
         let width = |b: Button| {
             (self.ui.width(&sans(b.title(), 13.0, false, Color::BLACK)) + 28.0).max(84.0)
         };
@@ -832,11 +902,15 @@ impl Viewer {
         match e {
             Event::KeyDown { key, mods, .. } => {
                 let close = matches!(self.save.sheet, Some(SaveSheet::Close));
+                // Cmd-D only where the sheet has Don't Save: never as a way to drop typed text.
+                let dont = self
+                    .sheet_geom()
+                    .is_some_and(|g| g.buttons.iter().any(|(b, _)| *b == Button::DontSave));
                 let pressed = match *key {
                     KEY_RETURN | KEY_ENTER => self.sheet_geom().map(|g| g.default),
                     KEY_ESC => Some(if close { Button::Cancel } else { Button::Ok }),
                     KEY_PERIOD if mods.cmd => Some(if close { Button::Cancel } else { Button::Ok }),
-                    KEY_D if mods.cmd && close => Some(Button::DontSave),
+                    KEY_D if mods.cmd && close && dont => Some(Button::DontSave),
                     _ => None,
                 };
                 if let Some(b) = pressed {
@@ -871,7 +945,22 @@ impl Viewer {
                 self.save.close_ok = true;
                 self.save.requests.push(Request::Close);
             }
-            Button::Cancel => self.save.requests.push(Request::KeepOpen),
+            Button::Cancel | Button::KeepEditing => self.save.requests.push(Request::KeepOpen),
+            Button::DropTyped => {
+                if let Some((what, typed)) = self.pending_cell() {
+                    self.cell_edit = None;
+                    self.lost_note = Some(format!(
+                        "{what} not changed: \u{201c}{typed}\u{201d} dropped on closing"
+                    ));
+                }
+                // The other changes still decide: their question, or the window closes.
+                if self.needs_asking() {
+                    self.save.sheet = Some(SaveSheet::Close);
+                } else {
+                    self.save.close_ok = true;
+                    self.save.requests.push(Request::Close);
+                }
+            }
             Button::Ok => {}
             Button::CopyWithout => {
                 if matches!(sheet, Some(SaveSheet::Refused { .. })) {

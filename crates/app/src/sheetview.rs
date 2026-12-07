@@ -73,6 +73,16 @@ pub struct CellEdit {
     pub refusal: Option<String>,
 }
 
+impl CellEdit {
+    /// Undo Typing: the field back to the cell's value, and the question or refusal about the
+    /// text typed before goes with it (it no longer describes the field).
+    pub fn revert(&mut self) {
+        self.edit.revert();
+        self.confirm = None;
+        self.refusal = None;
+    }
+}
+
 /// An item of the grid's context menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuCmd {
@@ -318,7 +328,7 @@ impl Viewer {
         Some((*book_row, table::sheet_index(w, sheet), *grid))
     }
 
-    fn select_cells(&mut self, book_row: usize, sheet: usize, grid: GridSel) {
+    pub(crate) fn select_cells(&mut self, book_row: usize, sheet: usize, grid: GridSel) {
         let Some(ws) = self.worksheet(book_row, sheet) else {
             return;
         };
@@ -326,9 +336,11 @@ impl Viewer {
         let Some(Window::Workbook(b)) = self.window(book_row) else {
             return;
         };
+        let id = b.id;
+        self.shown_sheets.insert(id, sheet);
         self.sel = Selection::Cells {
             book_row,
-            book: b.id,
+            book: id,
             sheet: sheet_name,
             grid,
         };
@@ -754,7 +766,7 @@ impl Viewer {
         }
         if let Some(e) = self.cell_edit.as_mut() {
             if mods.cmd && key == crate::view::KEY_Z {
-                e.edit.revert();
+                e.revert();
                 return true;
             }
             let is_cell = matches!(e.target, Target::Cell(_));
@@ -951,7 +963,9 @@ impl Viewer {
             };
             let why = why.split(". Return again").next().unwrap_or("");
             let why = why.trim_end_matches(". Esc cancels.").trim_end_matches('.');
-            self.sheet_warning = Some(format!("{what} not changed: {why}.{hint}"));
+            // Kept past the next click and key (a double click's second press, the typing
+            // into the next cell): the typed text is gone, so this must be seen.
+            self.lost_note = Some(format!("{what} not changed: {why}.{hint}"));
             self.cell_edit = None;
         }
     }
@@ -1017,14 +1031,38 @@ impl Viewer {
             self.move_after(e.book_row, e.sheet, p, mv);
             return true;
         }
-        // A date typed into a date column is its day number.
-        let date = self
-            .is_date_col(e.book_row, e.sheet, p.col)
-            .then(|| crate::dates::parse(&text))
-            .flatten();
+        // A date typed into a date column is its day number; one meant as a date that is
+        // none says why in a date's terms, and storing it as text says the column then holds
+        // text where it held dates.
+        let is_date = self.is_date_col(e.book_row, e.sheet, p.col);
+        let date = is_date.then(|| crate::dates::parse(&text)).flatten();
         let verdict = match date {
             Some(v) => Verdict::Store(Value::Number(v)),
-            None => sheetedit::decide(sheetedit::kind(&c.data), &c.name, &text),
+            None => {
+                let v = sheetedit::decide(sheetedit::kind(&c.data), &c.name, &text);
+                match (
+                    is_date.then(|| crate::dates::not_a_date(&text)).flatten(),
+                    v,
+                ) {
+                    (Some(why), Verdict::Confirm { value, retype, .. }) => Verdict::Confirm {
+                        reason: format!(
+                            "{why}. Return again stores it as text and makes the date column {} Text & Numeric; Esc cancels.",
+                            c.name
+                        ),
+                        value,
+                        retype,
+                    },
+                    (Some(why), Verdict::Store(value @ Value::Text(_))) => Verdict::Confirm {
+                        reason: format!(
+                            "{why}. Return again stores it as text in the date column {}; Esc cancels.",
+                            c.name
+                        ),
+                        value,
+                        retype: false,
+                    },
+                    (_, v) => v,
+                }
+            }
         };
         let (value, retype) = match verdict {
             Verdict::Store(v) => (v, false),
@@ -1208,6 +1246,55 @@ impl Viewer {
         yes
     }
 
+    /// Whether any date of a date column has a time of day (cached until the data change).
+    fn any_time(&self, book_row: usize, sheet: usize, col: usize) -> bool {
+        let key = (self.window_id(book_row), sheet, col);
+        if let Some(&(rev, yes)) = self.has_time.borrow().get(&key)
+            && rev == self.data_rev
+        {
+            return yes;
+        }
+        let yes = self.worksheet(book_row, sheet).is_some_and(|ws| {
+            (0..sheetedit::rows(ws))
+                .filter_map(|r| sheetedit::number_at(ws, col, r))
+                .any(crate::dates::has_time)
+        });
+        self.has_time.borrow_mut().insert(key, (self.data_rev, yes));
+        yes
+    }
+
+    /// The most characters a cell of date column `col` shows in the grid (cached until the
+    /// data change): the grid sizes its columns to it.
+    pub(crate) fn date_chars(&self, book_row: usize, sheet: usize, col: usize) -> usize {
+        let key = (self.window_id(book_row), sheet, col);
+        if let Some(&(rev, n)) = self.date_chars.borrow().get(&key)
+            && rev == self.data_rev
+        {
+            return n;
+        }
+        let (time, one) = (
+            self.any_time(book_row, sheet, col),
+            self.one_year(book_row, sheet, col),
+        );
+        let n = self.worksheet(book_row, sheet).map_or(0, |ws| {
+            (0..sheetedit::rows(ws))
+                .filter_map(|r| sheetedit::number_at(ws, col, r))
+                .filter_map(|v| crate::dates::format_with(v, time))
+                .map(|d| {
+                    let d = if one {
+                        crate::dates::without_year(&d)
+                    } else {
+                        &d
+                    };
+                    d.chars().count()
+                })
+                .max()
+                .unwrap_or(0)
+        });
+        self.date_chars.borrow_mut().insert(key, (self.data_rev, n));
+        n
+    }
+
     /// A cell as the grid draws it: its text, whether it holds text, and whether it is computed
     /// (a cell formula or link, marked in its corner). A date column shows its numbers as dates.
     pub fn shown_cell(
@@ -1219,7 +1306,16 @@ impl Viewer {
         row: usize,
     ) -> (String, bool, bool) {
         let (s, text) = table::shown(win, sheet, col, row);
-        let s = match (text, self.date_at(book_row, sheet, col, row)) {
+        let date = self.date_at(book_row, sheet, col, row).map(|d| {
+            // A column with a time anywhere shows it on every row.
+            if self.any_time(book_row, sheet, col)
+                && let Some(v) = sheetedit::number_at(self.worksheet(book_row, sheet)?, col, row)
+            {
+                return crate::dates::format_with(v, true);
+            }
+            Some(d)
+        });
+        let s = match (text, date.flatten()) {
             // A column of one year leaves the year out, so the time of day fits.
             (false, Some(d)) if self.one_year(book_row, sheet, col) => {
                 crate::dates::without_year(&d).to_string()
@@ -1305,6 +1401,8 @@ impl Viewer {
         if ops.is_empty() {
             return false;
         }
+        // The next stored edit retires the note about text an exit dropped.
+        self.lost_note = None;
         // What the file cannot hold is refused here, before anything changes, in the writer's
         // words: a sheet already past the limit may still shrink.
         if let Some(ws) = self.worksheet(book_row, sheet) {
@@ -1323,10 +1421,13 @@ impl Viewer {
         let (book, sheet_name) = (self.book_name(book_row), self.sheet_name(book_row, sheet));
         // Two books of one name: the label says which one.
         let shown = crate::view::shown_name(&self.project, self.window_id(book_row), &book);
-        let label = &if shown == book {
-            label.to_string()
-        } else {
-            format!("{label} in {shown}")
+        // A book of several sheets: the label says which sheet.
+        let several = crate::sheettabs::sheet_names(self.window(book_row)).len() > 1;
+        let label = &match (shown == book, several) {
+            (true, false) => label.to_string(),
+            (true, true) => format!("{label} in {sheet_name}"),
+            (false, false) => format!("{label} in {shown}"),
+            (false, true) => format!("{label} in {shown} \u{b7} {sheet_name}"),
         };
         let note = self.data_note(book_row, sheet, &ops);
         let change = SheetChange {
@@ -1598,7 +1699,45 @@ impl Viewer {
             return None;
         }
         let text = table::tsv_block(self.window(b)?, s, block.rows.clone(), block.cols.clone());
-        Some((text, block_name(ws, &block, sel.shape)))
+        // A date column gives its dates as shown, each the whole date that reads back as the
+        // same day number (pasting gives that number again), else every digit.
+        let dated: Vec<usize> = block
+            .cols
+            .clone()
+            .filter(|&c| self.is_date_col(b, s, c))
+            .collect();
+        if dated.is_empty() {
+            return Some((text, block_name(ws, &block, sel.shape)));
+        }
+        let mut out = String::with_capacity(text.len());
+        for (line, r) in text.split_inclusive('\n').zip(block.rows.clone()) {
+            let (body, end) = match line.strip_suffix('\n') {
+                Some(b) => (b, "\n"),
+                None => (line, ""),
+            };
+            let cells: Vec<String> = body
+                .split('\t')
+                .zip(block.cols.clone())
+                .map(|(cell, c)| {
+                    let Some(v) = sheetedit::number_at(ws, c, r).filter(|_| dated.contains(&c))
+                    else {
+                        return cell.to_string();
+                    };
+                    // As the column shows it (00:00 where it has times), with the year.
+                    match crate::dates::format_with(v, self.any_time(b, s, c)) {
+                        Some(d)
+                            if crate::dates::parse(&d).map(f64::to_bits) == Some(v.to_bits()) =>
+                        {
+                            d
+                        }
+                        _ => cell.to_string(),
+                    }
+                })
+                .collect();
+            out.push_str(&cells.join("\t"));
+            out.push_str(end);
+        }
+        Some((out, block_name(ws, &block, sel.shape)))
     }
 
     /// Pastes tab-separated `text` at the selection (`gridsel::paste_block` says where it may
@@ -1636,6 +1775,27 @@ impl Viewer {
                 self.sheet_warning = Some(e);
                 return false;
             }
+        };
+        // Dates pasted into a date column are their day numbers, as typed (QA4 D1).
+        let dated: Vec<bool> = (0..w)
+            .map(|j| self.is_date_col(t.book_row, t.sheet, target.cols.start + j))
+            .collect();
+        let rewritten;
+        let block = if dated.contains(&true) {
+            match crate::dates::paste_text(text, &dated) {
+                Ok(s) => {
+                    rewritten = s;
+                    sheetedit::Tsv::parse(&rewritten)
+                }
+                Err((r, c, why)) => {
+                    let name =
+                        sheetedit::cell_name(ws, target.rows.start + r, target.cols.start + c);
+                    self.sheet_warning = Some(format!("Nothing pasted: {name}: {why}"));
+                    return false;
+                }
+            }
+        } else {
+            block
         };
         let taken = self.taken_names(t.book_row, t.sheet);
         let opju = self.opju();
@@ -2093,7 +2253,14 @@ impl Viewer {
         p.hline(x, x + w, y, th.line);
         y += 14.0;
         let st = self.selection_stats();
-        self.draw_stats(p, x, &mut y, w, &st, block.width());
+        let dates: Vec<Option<bool>> = block
+            .cols
+            .clone()
+            .take(STAT_COLS)
+            .filter(|&c| c < ws.columns.len())
+            .map(|c| self.is_date_col(b, s, c).then(|| self.any_time(b, s, c)))
+            .collect();
+        self.draw_stats(p, x, &mut y, w, &st, (&dates, block.width()));
         y += 6.0;
         p.hline(x, x + w, y, th.line);
         y += 16.0;
@@ -2115,7 +2282,9 @@ impl Viewer {
         }
     }
 
-    /// The statistics table: one value column per selected column, names over them.
+    /// The statistics table: one value column per selected column, names over them. `dates`
+    /// says per column whether it holds dates (and whether they have a time); `all` is the
+    /// number of selected columns.
     fn draw_stats(
         &mut self,
         p: &mut Painter<'_>,
@@ -2123,7 +2292,7 @@ impl Viewer {
         y: &mut f64,
         w: f64,
         st: &[(String, Stats)],
-        all: usize,
+        (dates, all): (&[Option<bool>], usize),
     ) {
         let th = p.th;
         p.text(x, *y, "STATISTICS", 11.0, true, th.muted, HAlign::Left);
@@ -2178,15 +2347,25 @@ impl Viewer {
             p.text(x, *y, k, 12.0, false, th.muted, HAlign::Left);
             for (i, (_, s)) in st.iter().enumerate() {
                 let right = x + kw + (i + 1) as f64 * cw;
-                match get(s) {
+                let date = dates.get(i).copied().flatten();
+                // A date column: the places as dates, the spreads as durations, no sum.
+                let value = match date {
+                    Some(_) if k == "Sum" => None,
+                    _ => get(s),
+                };
+                match value {
                     Some(v) => {
                         // Fewer significant digits rather than an ellipsis; the tooltip has all.
                         let mut shown = numfmt::value(v);
-                        for digits in (3..=9).rev() {
-                            if p.width(&mono(&shown, 12.0, th.text)) <= cw - 6.0 {
-                                break;
+                        if let Some(time) = date {
+                            shown = date_stat_text(k, v, time).unwrap_or(shown);
+                        } else {
+                            for digits in (3..=9).rev() {
+                                if p.width(&mono(&shown, 12.0, th.text)) <= cw - 6.0 {
+                                    break;
+                                }
+                                shown = numfmt::sig(v, digits);
                             }
-                            shown = numfmt::sig(v, digits);
                         }
                         let run = p.fit_run(mono(&shown, 12.0, th.text), cw - 6.0);
                         let tw = p.width(&run);
@@ -2416,17 +2595,29 @@ fn t_changed(e: &CellEdit) -> bool {
     e.edit.text != e.edit.original
 }
 
-/// The mark of a computed cell (a cell formula or link): a small triangle in its top left
-/// corner, in the muted ink of the theme, light or dark.
+/// A statistic of a date column as text: the places (mean, minimum, maximum, median) as dates
+/// in the inspector's format, `time` showing `00:00` on whole days; the spreads (SD, SE of
+/// mean) as durations.
+fn date_stat_text(label: &str, v: f64, time: bool) -> Option<String> {
+    if matches!(label, "SD" | "SE of mean") {
+        crate::dates::duration(v)
+    } else {
+        crate::dates::format_with(v, time)
+    }
+}
+
+/// The mark of a computed cell (a cell formula or link): a small triangle in its top right
+/// corner, like a spreadsheet's comment mark, in the muted ink of the theme, light or dark. At
+/// the left it sat against the right-aligned numbers of the column before and read as theirs.
 pub fn draw_computed_mark(p: &mut Painter<'_>, cell: Rect) {
     use ordinate_scene::PathCommand::{Close, LineTo, MoveTo};
-    let (x, y, k) = (cell.x + 1.0, cell.y + 1.0, 6.0);
+    let (x, y, k) = (cell.x + cell.width - 3.0, cell.y + 3.0, 6.0);
     let at = |x: f64, y: f64| Point { x, y };
     let muted = p.th.muted;
     p.path(
         vec![
             MoveTo(at(x, y)),
-            LineTo(at(x + k, y)),
+            LineTo(at(x - k, y)),
             LineTo(at(x, y + k)),
             Close,
         ],
@@ -2438,6 +2629,31 @@ pub fn draw_computed_mark(p: &mut Painter<'_>, cell: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_statistics_read_as_dates_and_durations() {
+        let d = 2_460_187.0 + 1.0 / 1440.0;
+        assert_eq!(
+            date_stat_text("Mean", d, true).as_deref(),
+            Some("2023/8/31 00:01")
+        );
+        assert_eq!(
+            date_stat_text("Minimum", 2_460_187.0, true).as_deref(),
+            Some("2023/8/31 00:00")
+        );
+        assert_eq!(
+            date_stat_text("Maximum", 2_460_187.0, false).as_deref(),
+            Some("2023/8/31")
+        );
+        assert_eq!(
+            date_stat_text("SD", 2.25 / 24.0, true).as_deref(),
+            Some("2 h 15 min")
+        );
+        assert_eq!(
+            date_stat_text("SE of mean", 0.5, false).as_deref(),
+            Some("12 h")
+        );
+    }
 
     #[test]
     fn row_runs_are_found_from_the_last_up() {

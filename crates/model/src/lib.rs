@@ -7,6 +7,8 @@
 /// NaN or `None`, so a round trip writes back the same bits.
 pub const MISSING: f64 = -1.23456789e-300;
 
+pub mod formula;
+
 /// True for Origin's missing value, compared bit for bit.
 pub fn is_missing(v: f64) -> bool {
     v.to_bits() == MISSING.to_bits()
@@ -406,6 +408,35 @@ pub struct Layer {
     pub shapes: Vec<Shape>,
     /// The colour scale of a colour-mapped plot, if the layer shows one.
     pub color_scale: Option<ColorScale>,
+    /// Pictures embedded in the graph, drawn over the plots in the order stored.
+    pub pictures: Vec<Picture>,
+    /// Polar axes: the x axis is the angle in degrees, the y axis the radius from the centre,
+    /// the circle inscribed in the frame. `None` for cartesian axes.
+    pub polar: Option<Polar>,
+}
+
+/// How a polar layer turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Polar {
+    /// Angles run clockwise from the top; otherwise counter-clockwise from the right.
+    pub clockwise_from_top: bool,
+    /// The plots' x values are the radius and their y values the angle.
+    pub radius_from_x: bool,
+}
+
+/// A picture embedded in a graph (Origin's `CVIMG` object holds a PNG): 8-bit RGBA pixels,
+/// straight alpha, rows from the top, drawn into the rectangle `from` (top-left) to `to`
+/// (bottom-right), in fractions of the layer frame from its top-left corner like
+/// [`Shape::from`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    /// Pixels across and down; `rgba` holds `4 * width * height` bytes, shared so that a
+    /// copy of the graph does not copy them.
+    pub width: u32,
+    pub height: u32,
+    pub rgba: std::sync::Arc<Vec<u8>>,
 }
 
 /// A drawn object: a line or arrow from `from` to `to`, a rectangle or ellipse in the box
@@ -543,6 +574,20 @@ pub struct Axis {
     pub label_color: Rgba,
     /// Colour of the title text where its rich text sets none.
     pub title_color: Rgba,
+    /// Tick labels on the opposite side as well, each a formula of the tick value (Origin's
+    /// top or right labels beside the bottom or left ones). `None` for none.
+    pub opposite_labels: Option<OppositeLabels>,
+}
+
+/// The labels of an axis's opposite side: every major tick labelled with `formula` of its value
+/// (`x`), and a title there. `(10^7)/x` labels a wavelength axis in nm with wavenumbers in
+/// cm⁻¹ along the top of the frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OppositeLabels {
+    /// A formula in `x`, see [`formula::eval`].
+    pub formula: String,
+    /// Title in Origin's rich-text escape syntax; empty for none.
+    pub title: String,
 }
 
 impl Default for Axis {
@@ -573,6 +618,7 @@ impl Default for Axis {
             color: Rgba::default(),
             label_color: Rgba::default(),
             title_color: Rgba::default(),
+            opposite_labels: None,
         }
     }
 }
@@ -865,6 +911,17 @@ pub struct PlotStyle {
     pub points: Vec<PointStyle>,
     /// The levels of a [`PlotKind::ColorMap`] plot.
     pub color_map: Option<ColorMap>,
+    /// Lines drawn over the fill of columns and bars; `None` for a plain fill.
+    pub hatch: Option<Hatch>,
+}
+
+/// A fill pattern of lines (Origin's "Pattern" of a column's fill).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hatch {
+    /// Both diagonals instead of the rising one.
+    pub cross: bool,
+    /// The lines' colour; `None` for Origin's automatic one, drawn grey.
+    pub color: Option<Rgba>,
 }
 
 /// The colours one point of a plot is drawn in instead of the plot's.

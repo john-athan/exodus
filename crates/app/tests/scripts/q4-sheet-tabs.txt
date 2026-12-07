@@ -1,0 +1,42 @@
+# file: corpus:11043571__Figure_3.opju
+# QA4 item 5: only the first sheet of a book was reachable. A book of several sheets has sheet
+# tabs along the bottom of its grid; a tab, the inspector's sheet rows and Ctrl-Page Up/Down
+# switch; the sheet stays when the selection leaves; edits, undo and Save reach the right sheet.
+size 1400 900
+open "corpus:11043571__Figure_3.opju"
+click treerow:2
+expect "grid: sheet Figure 3(a) (1 of 3) with tabs"
+shot tabs-sheet1
+click sheettab:1
+expect "grid: sheet Figure 3(c) (2 of 3) with tabs"
+expect "sheet: Figure 3(c)"
+shot tabs-sheet2
+click cell:0,1
+type 7.25\r
+expect "undo: Some(Edit B[1] in Figure 3(c))"
+key pagedown ctrl
+expect "grid: sheet Figure 3(b) (3 of 3)"
+key pagedown ctrl
+expect "grid: sheet Figure 3(a) (1 of 3)"
+key pageup ctrl
+expect "grid: sheet Figure 3(b) (3 of 3)"
+# The selection leaves the book: the grid keeps the sheet last shown.
+key esc
+expect "sel: None"
+expect "grid: sheet Figure 3(b) (3 of 3)"
+shot inspector-sheets
+# The book inspector lists the sheets: a click on one shows it.
+click inssheet:1
+expect "grid: sheet Figure 3(c) (2 of 3)"
+# Undo and redo turn the book to the sheet they change.
+selsheet 2 0
+menu Undo
+expect "Undid Edit B[1] in Figure 3(c)"
+expect "grid: sheet Figure 3(c) (2 of 3)"
+selsheet 2 0
+menu Redo
+expect "grid: sheet Figure 3(c) (2 of 3)"
+filesave
+expect Saved
+verify
+expect "0 differences"

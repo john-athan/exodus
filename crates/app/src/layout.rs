@@ -34,6 +34,8 @@ pub fn num_width(rows: usize) -> f64 {
     (digits * GRID_DIGIT + GRID_NUM_PAD).ceil().max(GRID_NUM)
 }
 pub const GRID_MIN_COL: f64 = 132.0;
+/// The row of sheet tabs along the bottom of the grid of a book with several sheets.
+pub const SHEET_BAR_H: f64 = 26.0;
 
 /// Room around the page of a figure.
 pub const PAGE_MARGIN: f64 = 28.0;
@@ -212,6 +214,8 @@ pub struct Grid {
     pub col_w: f64,
     pub cols: usize,
     pub rows: usize,
+    /// The sheet tabs below the body, for a book of several sheets.
+    pub sheet_bar: Option<Rect>,
 }
 
 impl Grid {
@@ -247,7 +251,26 @@ impl Grid {
             col_w,
             cols,
             rows,
+            sheet_bar: None,
         }
+    }
+
+    /// The grid with the row of sheet tabs taken from the bottom of its body.
+    pub fn with_sheet_bar(mut self) -> Grid {
+        let h = SHEET_BAR_H.min(self.body.height);
+        self.body.height -= h;
+        self.sheet_bar = Some(Rect {
+            y: self.body.y + self.body.height,
+            height: h,
+            ..self.body
+        });
+        self
+    }
+
+    /// The grid with columns at least `min_col` wide (a column of dates shown whole).
+    pub fn widened(mut self, min_col: f64) -> Grid {
+        self.col_w = self.col_w.max(min_col.ceil());
+        self
     }
 
     pub fn max_scroll(&self) -> (f64, f64) {

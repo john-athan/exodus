@@ -433,6 +433,7 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
         symbol_edge: None,
         points: Vec::new(),
         color_map: None,
+        hatch: None,
     }
 }
 

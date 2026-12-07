@@ -321,6 +321,20 @@ fn draw_item(
             ctx.restore();
             *depth -= 1;
         }
+        Item::Image {
+            rect,
+            width,
+            height,
+            rgba,
+        } => {
+            if !finite_rect(rect) {
+                return Err(Error::NonFinite("picture rectangle"));
+            }
+            // A picture whose pixels do not match its size is not drawn (the layout warned).
+            if let Some(b) = Bitmap::from_rgba(*width as usize, *height as usize, rgba)? {
+                ctx.draw_image(&b.image()?, *rect);
+            }
+        }
     }
     Ok(())
 }

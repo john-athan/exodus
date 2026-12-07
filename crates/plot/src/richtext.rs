@@ -108,8 +108,28 @@ pub fn greek(c: char) -> char {
     }
 }
 
+/// A character typed in the Symbol font: a code past ASCII as its Windows-1252 character (0xD6,
+/// `Ö`, the square root) or in the private range U+F000..=U+F0FF where Windows puts symbol fonts
+/// (`\g(\u{F02D})`, the minus of "cm⁻¹" in `21128824__Phen_Anth_VIS_repository` Graph21;
+/// U+F07E the tilde operator and U+F062 the beta of `19550276__Figures_v19` Graph1), and the
+/// Latin letters as Greek.
+pub fn symbol_char(c: char) -> char {
+    let code = c as u32;
+    let c = if (0xF000..=0xF0FF).contains(&code) {
+        char::from_u32(code & 0xFF).unwrap_or(c)
+    } else {
+        c
+    };
+    match c {
+        '-' => '\u{2212}',
+        '~' => '\u{223C}',
+        _ => symbol_code(c as u32).unwrap_or_else(|| greek(c)),
+    }
+}
+
 /// The Unicode character of the Symbol font's code `n` (0xA1..=0xF2) as Adobe's Symbol encoding
-/// and the Unicode consortium's SYMBOL.TXT give it. `None` for the codes left out.
+/// and the Unicode consortium's SYMBOL.TXT give it (the angle brackets 0xE1 and 0xF1 as the
+/// mathematical ones, U+27E8 and U+27E9, which fonts carry). `None` for the codes left out.
 pub fn symbol_code(n: u32) -> Option<char> {
     let c = match n {
         0xA1 => '\u{03D2}',
@@ -159,7 +179,9 @@ pub fn symbol_code(n: u32) -> Option<char> {
         0xDB => '\u{21D4}',
         0xDC => '\u{21D0}',
         0xDE => '\u{21D2}',
+        0xE1 => '\u{27E8}',
         0xE5 => '\u{2211}',
+        0xF1 => '\u{27E9}',
         0xF2 => '\u{222B}',
         _ => return None,
     };
@@ -226,7 +248,9 @@ impl Parser {
             return;
         }
         let text: String = if style.greek {
-            buf.chars().map(greek).collect()
+            // Characters past ASCII are the Symbol font's codes read as Windows-1252: `\g(Ö)`
+            // is the square root (0xD6) in `19550276__Figures_v19` Graph4A "NEP (W/√Hz)".
+            buf.chars().map(symbol_char).collect()
         } else if style.font.eq_ignore_ascii_case("wingdings") {
             // The file's byte 0x8C..0x8F read as Windows-1252 text.
             buf.chars()
@@ -265,6 +289,9 @@ impl Parser {
     /// and kept as typed, with a warning, for any other font: Wingdings, in 18745859, has no
     /// proof here of which symbol a code stands for. False if no digits follow.
     fn code_escape(&mut self, buf: &mut String, style: &Style) -> bool {
+        if self.hex_code_escape(buf, style) {
+            return true;
+        }
         let mut start = self.pos + 2;
         let ansi = self.chars.get(start) == Some(&'a')
             && self.chars.get(start + 1).is_some_and(char::is_ascii_digit);
@@ -295,6 +322,19 @@ impl Parser {
                 None
             };
             match mapped {
+                // Already the font's symbol: drawn outside the Symbol mapping of `flush`, which
+                // would map a result in Latin-1 again (0xD8 is U+00AC, itself code 0xAC).
+                Some(c) if style.greek => {
+                    self.flush(buf, style);
+                    buf.push(c);
+                    let plain = Style {
+                        greek: false,
+                        ..style.clone()
+                    };
+                    self.flush(buf, &plain);
+                    self.pos = close;
+                    return true;
+                }
                 Some(c) => ch = c,
                 None => {
                     let font = if style.greek {
@@ -316,6 +356,57 @@ impl Parser {
         }
         buf.push(ch);
         self.pos = close;
+        true
+    }
+
+    /// `\(xF0F1)`: the character with that hexadecimal Unicode code point. Fonts with a symbol
+    /// table keep it in U+F000..=U+F0FF, so there the low byte is the font's code: in the Symbol
+    /// font `\g(t\(xF0F1))` is the closing angle bracket after tau, "⟨τ⟩" in
+    /// `18769834__Fig 2(b)` Graph13. False if it is not that form.
+    fn hex_code_escape(&mut self, buf: &mut String, style: &Style) -> bool {
+        let start = self.pos + 3;
+        if self.chars.get(self.pos + 2) != Some(&'x') {
+            return false;
+        }
+        let mut end = start;
+        while end < self.chars.len() && end - start < 6 && self.chars[end].is_ascii_hexdigit() {
+            end += 1;
+        }
+        if end == start || self.chars.get(end) != Some(&')') {
+            return false;
+        }
+        let digits: String = self.chars[start..end].iter().collect();
+        let Some(code) = u32::from_str_radix(&digits, 16).ok() else {
+            return false;
+        };
+        let ch = if (0xF000..=0xF0FF).contains(&code) {
+            let low = code & 0xFF;
+            let mapped = if style.greek {
+                char::from_u32(low).map(symbol_char)
+            } else if style.font.eq_ignore_ascii_case("wingdings") {
+                wingdings_code(low)
+            } else {
+                char::from_u32(low)
+            };
+            match mapped {
+                Some(c) => c,
+                None => return false,
+            }
+        } else {
+            match char::from_u32(code) {
+                Some(c) => c,
+                None => return false,
+            }
+        };
+        // Pushed after the flush so the Symbol mapping does not apply twice.
+        self.flush(buf, style);
+        let run_style = Style {
+            greek: false,
+            ..style.clone()
+        };
+        buf.push(ch);
+        self.flush(buf, &run_style);
+        self.pos = end + 1;
         true
     }
 
@@ -366,9 +457,12 @@ impl Parser {
         let mut inner = style.clone();
         if font {
             inner.font = head[1..].to_string();
-            if head.eq_ignore_ascii_case(":symbol") {
-                inner.greek = true;
-            } else if let Some(f) = family_of_font(&head[1..]) {
+            // Another font ends the Symbol font of an enclosing `\g(...)`: `\g(t\f:Arial(, ns))`
+            // reads "τ, ns" in `18769834__Fig 2(b)` Graph13.
+            inner.greek = head.eq_ignore_ascii_case(":symbol");
+            if !inner.greek
+                && let Some(f) = family_of_font(&head[1..])
+            {
                 inner.family = f;
             }
         } else if let Some(c) = head.parse::<i64>().ok().and_then(escape_color) {
@@ -481,6 +575,57 @@ impl Parser {
         true
     }
 
+    /// `\[formula\]`: LaTeX as in `\q(...)`, up to the first `\]`. `22871430__6` merge_graph
+    /// writes `\[\beta\]=1` in its legend and `\[\left(\chi^{(3)}_{c}\right)\]` in titles;
+    /// `22219801__fig2` Graph10 titles an axis `\[n\]`. False without the closing `\]`.
+    fn latex_brackets(&mut self, buf: &mut String, style: &Style) -> bool {
+        let start = self.pos + 2;
+        let Some(end) = (start..self.chars.len().saturating_sub(1))
+            .find(|&i| self.chars[i] == '\\' && self.chars[i + 1] == ']')
+        else {
+            return false;
+        };
+        self.flush(buf, style);
+        let src: Vec<char> = self.chars[start..end].to_vec();
+        let mut i = 0;
+        self.latex(&src, &mut i, style, false);
+        self.pos = end + 2;
+        true
+    }
+
+    /// `\img(file://"path", w=30)`: a picture from a file on the author's machine (the buttons of
+    /// Origin's Speedy Fit app in `17598552__Figure S3 + Figure 4` Graph7). The file is not in
+    /// the project, so nothing is drawn and a warning says so. False if it is not that form.
+    fn image_escape(&mut self, buf: &mut String, style: &Style) -> bool {
+        let head: String = self.chars[self.pos + 1..].iter().take(4).collect();
+        if head != "img(" {
+            return false;
+        }
+        let start = self.pos + 5;
+        let mut quoted = false;
+        let mut end = None;
+        for (i, &c) in self.chars.iter().enumerate().skip(start) {
+            match c {
+                '"' => quoted = !quoted,
+                ')' if !quoted => {
+                    end = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            return false;
+        };
+        self.flush(buf, style);
+        let arg: String = self.chars[start..end].iter().collect();
+        self.warnings.push(format!(
+            "picture from a file outside the project (\\img({arg})) not drawn"
+        ));
+        self.pos = end + 1;
+        true
+    }
+
     /// Reads LaTeX from `src[*i..]` until its end, or in a `{...}` group until its brace.
     fn latex(&mut self, src: &[char], i: &mut usize, style: &Style, in_brace: bool) {
         let mut buf = String::new();
@@ -583,6 +728,8 @@ impl Parser {
                     Some('q')
                         if self.chars.get(self.pos + 2) == Some(&'(')
                             && self.latex_group(&mut buf, style) => {}
+                    Some('[') if self.latex_brackets(&mut buf, style) => {}
+                    Some('i') if self.image_escape(&mut buf, style) => {}
                     // Accents over the group's last character: `\ab(x)` a bar (x̄), `\ad(e)` a
                     // dot (the strain rate ε̇ of `20426478__Fig12-16.opju` Graph12 and Graph16),
                     // `\at(P)` a tilde (P̃ in the legend of `19550276__Figures_v19.opju`
@@ -860,6 +1007,46 @@ mod tests {
         assert_eq!(r.runs[0].text, "μm");
         assert_eq!(r.runs[0].family, FontFamily::Sans);
         assert_eq!(parse("\\g(Dl)", &base()).runs[0].text, "Δλ");
+        // A Symbol font code typed as its Windows-1252 character: 0xD6 is the square root.
+        let all = |t: &str| -> String {
+            parse(t, &base())
+                .runs
+                .iter()
+                .map(|r| r.text.clone())
+                .collect()
+        };
+        assert_eq!(all("W/\\g(\u{D6})Hz"), "W/√Hz");
+        assert_eq!(all("\\f:Symbol(\u{B0}a)"), "°α");
+        // `18769834__Fig 2(b)` Graph13: another font inside `\g` is not Greek, and the hex form
+        // of a Symbol code in the private range is that code.
+        assert_eq!(all("\\g(t\\f:Arial(, ns))"), "τ, ns");
+        assert_eq!(all("\\g(\\(225))\\g(t\\(xF0F1))"), "⟨τ⟩");
+        assert_eq!(all("a\\(x3B1)"), "aα");
+        // `21128824` Graph21 and `19550276` Graph1: Symbol codes in the private range.
+        assert_eq!(all("cm\\+(\\g(\u{F02D}))\\+(1)"), "cm−1");
+        assert_eq!(all("\\g(\u{F07E}\u{F062})"), "∼β");
+        assert_eq!(all("\\g(\\(a216))"), "\u{AC}");
+    }
+
+    #[test]
+    fn latex_in_brackets_and_pictures_from_files() {
+        let all = |t: &str| -> String {
+            parse(t, &base())
+                .runs
+                .iter()
+                .map(|r| r.text.clone())
+                .collect()
+        };
+        assert_eq!(all("\\b(\\[\\beta\\]=1)"), "β=1");
+        assert_eq!(all("\\[n\\]"), "n");
+        let r = parse("a\\img(file://\"C:\\x\\Goto.png\", w=30)b", &base());
+        assert_eq!(
+            r.runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            "ab"
+        );
+        assert_eq!(r.warnings.len(), 1);
+        // Not closed: kept as text.
+        assert!(all("\\[n").contains('['));
     }
 
     #[test]

@@ -406,10 +406,13 @@ Rules proven that way, with the bytes:
 | Text box | text block 1: u16 0x28 the outline width x 500 (0 none), 0x2A the outline colour, 0x1A the fill (`fc ff ff ff` none). A tab in the text starts a column that lines up across the lines | `13959907` Graph33 "Results" (500, black, white over the data, label and value columns); `15300633` Graph1 "1.0 V" (500, framed) and Graph11 (100, no fill); `10715905` FigureS6 Graph2 legend (0, none: no box) |
 | Text anchor | text header 0x28 low nibble the attachment (0 frame, 1 page, 2 axis scales; 7316 scale, 7007 frame, 1105 page in the corpus); f64 0x13 and 0x1B the anchor in that system. The stored rectangle is where Origin last drew the text and is what we use | `13959907` Graph33 `%(?X)` at x 199.5, rect 3282 |
 | Colour scale title | `SPECTRUM` (kind 0x23) block 2: tag `69 11 11 11`, u16, u16, u32 n, n bytes, u32 m, m token-coded bytes; the first token record is a length byte, a title length byte, the text, `01`, then `00 02`. A title with `%(?R,@LM)` names the plot's data and is warned, not drawn | `22643708` figure4c1 to figures2c3 "\\b(Intensity (a.u.))"; `4012308` Graph1 "power (W)" |
-| Tick label formula | annotations `FB`, `FT`, `FL`, `FR` (kind 6), block 1 the formula as typed, `x` the tick value (233 in the corpus, all active in the thumbnails). A multiple of `x` (`x/1000`, `1000*x`, `-x*3`) is a label factor; any other formula is warned and the values are labelled | `17948755` Figure7c and 7d `x/1000` (1.0 where the data say 1000); `18667820` Fig5_Anth_HBC_IR `1000*x`; `24349047` Graph3; `22106814` Graph7 |
+| Tick label formula | annotations `FB`, `FT`, `FL`, `FR` (kind 6), block 1 the formula as typed, `x` the tick value (233 in the corpus, all active in the thumbnails). A multiple of `x` (`x/1000`, `1000*x`, `-x*3`) is a label factor; any other formula is warned and the values are labelled. On the far side (`FT`, `FR`) with both label records shown and the far line shown, the formula labels the far side at the near side's ticks (5 significant digits), under the far title `XT` / `YR` | `17948755` Figure7c and 7d `x/1000` (1.0 where the data say 1000); `18667820` Fig5_Anth_HBC_IR `1000*x`; `24349047` Graph3; `22106814` Graph7; far side: `18667820` Graph44 `(10^7)/x`, "23529 22222 21053 20000 19048" under "Wavenumber (cm-1)", `6623361` Graph6a "Estimated Depth (nm)", `21128824` Graph21 |
+| Column fill pattern | curve header byte 0xCE: 0 plain, 2 and 5 both diagonals, 3 rising lines; colour at 0xCA (`f7 ff ff ff` automatic, grey in the thumbnails). 1 and 4 show no lines at thumbnail size and stay plain. Line curves keep 0 (all 13 294) | `22010537__MOD_inks` Graph46 "used" columns (3); `15300633` Graph3 NaCl columns (2); `20426478__Fig12-16` Fig16 first and third of each group (2 and 5); `22852285` Graph_All_50 (1 and 4) |
+| Text in the Symbol font | private-use characters U+F020 to U+F0FF (Symbol font text saved from Unicode) are the Symbol code of their low byte; `\(xHHHH)` a character by hex code; `\[...\]` LaTeX like `\q(...)`; `\img(...)` a picture from a file, not drawn (warned); `\f:Name(...)` in another font ends Greek | `19550276` Graph4A the square root; `18769834` Graph13 the mean lifetime and "ns" labels |
 | Rounding of fixed decimals | half away from zero | `15110945` Graph44 labels -1, 0, 1 for -0.5, 0, 0.5 with no decimals |
 | Integrated area | `RectIntegArea`, kind 0x33, block 2: record `12 11 11 11` at 0x34 whose data at 0x40 is the fill colour; record `14 11 11 11` at 0x90, u32 0xA0 the count n, then n `(x, y)` f64 pairs in axis values, the curve from the start of the range closed back to the baseline | `13959907` Graph21 to Graph61 (all 34 of the corpus): palette 18 light grey, 240 to 342 pairs, Graph33's first x 193.20383 as its Results box says, the last at y 0 |
-| Objects not decoded | kind 0x23 or 0x33 `EMF`, `TemplateEMF`, `BMP`, `CVIMG`, `DIB` (embedded pictures), `Table` (a worksheet table, 470 in the corpus), `LaTeX`, `Bracket`, `Polygon`, `Polyline`: warned, not drawn. The rest of kind 0x23 (`__BCO`, `3D`, `__FRAMESRCDATAINFOS`, `ZCOLORS`, ...) holds settings | `15110945` Graph4: the inset is an `EMF`, not a layer; `14016517` Graph3 `Table5`, a grid with its own token-coded cells |
+| Embedded PNG pictures | kind 0x23 or 0x33 `CVIMG`: block 2 a `6e 11 11 11` record holding a whole PNG (signature found inside it); the place is the header rectangle (i16 0x03, 0x05, 0x07, 0x09, page units). Decoded by our own bounded inflater and PNG reader (8-bit grey, RGB, palette, grey alpha, RGBA; others refused with a warning), reduced to at most 4 Mpixel | `19114867__PL` Graph143: two plots pasted as pictures side by side, as in the thumbnail; `20184819__Ashok PL ` Graph1 the CIE diagram inset; `20356360__DATA` fig7 the ellipses; `18760052__thesis` holds one of 2763 x 2864 |
+| Objects not decoded | kind 0x23 or 0x33 `EMF`, `TemplateEMF`, `BMP`, `DIB` (embedded pictures), `Table` (a worksheet table, 470 in the corpus), `LaTeX`, `Bracket`, `Polygon`, `Polyline`: warned, not drawn. The rest of kind 0x23 (`__BCO`, `3D`, `__FRAMESRCDATAINFOS`, `ZCOLORS`, ...) holds settings | `15110945` Graph4: the inset is an `EMF`, not a layer; `14016517` Graph3 `Table5`, a grid with its own token-coded cells |
 | Text escapes | `\c<n>(...)` indexed colour n - 1 (counted from 1: `19055200` SizeintPOPC `\c2` red, `\c4` blue; zero, negative or unknown indices keep the colour); from 2^24 to 2^25 an RGB colour, `n - 2^24` as `0xBBGGRR` (`19055200__SEC_Data_Figure_6_` Graph4 legend `\c20724987` red 251, 60, 60, `\c16833537` green 1, 220, 0; 799 corpus escapes in this range, none between 25 and 2^24); `\=(a,b)` subscript a and superscript b on one place (`18565723__Fig. 4d` C₂O₄²⁻, drawn one after the other); an escape around nothing (`\^()`, 16 384 in the legend of `19643025__Load Displacement` Graph1) draws nothing; `\f:Name(...)` a font, its family (serif, sans, mono) kept; `\q(...)` LaTeX; `\sep:N` and `\z(N)` layout only, drawn as nothing | `22643708` figure4a serif titles; `22106814` Graph24 legend lines `\sep:-20`; `13959907` Graph21 `\z(0)\z(12)` buttons |
 | Accents | `\ab(x)` a bar, `\ad(x)` a dot, `\at(x)` a tilde over the last character: U+0304, U+0307, U+0303 appended | `19343327__Figure 5 ...stepped leader` Graph1 `\ab(V)\-(L-cloud)`, a mean velocity; `20356360__DATA` fig7 (13 texts) |
 | Page long name | `%(page.longname$)` in a title, legend or text is the window's label up to its first line break | `22828403` Graph2AHN: "PBI-G Calibration" |
@@ -423,7 +426,7 @@ Rules proven that way, with the bytes:
 | Plots on a categorical axis | every plot on an axis with category labels stands at row numbers, also when its own x is another column | `17272468__all_statistics` Graph4, Material, Graph1, Graph2, SI2_9R_bars and `17598552` Graph12: x 25 to 40 on an axis of 0.5 to 7.5 |
 | Box chart legend | `%(1,@V"Box_R")`, `Box_W`, `Box_MDL`, `Box_M`, `Box_O` name the parts: "25%~75%", "Range within 1.5IQR", "Median Line", "Mean", "Outliers" | `17853876__Figure_4_IOP` IOPgraph thumbnail; `5004700__3._Figure_4BC.opj` Figure4C |
 | Legend samples described in place | `\l(O Style:L, LineStyle:Dash, LineColor:19)` or `\l(O Shape:Circle, Interior:Solid, Style:S, EdgeColor:2, Size:12.0)`: Style `L`, `S` or `LS`, colours indexed from 1 or `#RRGGBB` (39 in the corpus) | `18667820` Graph5 black line; `20729971__4-RA-AF correlation` TS2jiti red dot; `20328786` Graph16 pink dashes |
-| Polar layers | layer header byte 0xAA bit 0x01 (0x08 marks 3D layers); the curve type stays 200 to 202. Warned, not decoded | 28 layers, all circles in their thumbnails: `19567069__Original_Project` REV_E_Z, `19114867__PL` Graph173, `19914117__dataset1` Graph80, `21872405__Figure3abc` Graph3, `19151575__Fig4` Graph7 (0x21, a quarter circle) |
+| Polar layers | layer header byte 0xAA bit 0x01 (0x08 marks 3D layers); the curve type stays 200 to 202. The x axis is the angle in degrees (header 0x0F to 0x17, step 0x1F), the y axis the radius; the full circle is inscribed in the layer frame, also when the angle range spans a quarter. Bit 0x20: 0 at the top, turning clockwise; bit 0x40: the plots' x is the radius and their y the angle | 28 layers, all circles in their thumbnails: `19567069__Original_Project` REV_E_Z (rings 0 to 12 by 2, spokes every 15 degrees), `19114867__PL` Graph173, `19914117__dataset1` Graph80; `19151575__Fig4` Graph7 (0x21, a quarter circle, 0 at the top, 90 at the right, the frame 437 pt square reaching off the page with its centre at the quarter's corner); `21872405__Figure3abc` Graph3 (0x41: x 10 to 35 pm, y 240 to 320 degrees, the points low right of the centre) |
 | Cyrillic text | in a Windows-1252 file, the contents of `\f:<font> CYR(...)` are Windows-1251 | `23555251__LACOSAMIDE_new_2026.opj`: 48 titles in `Times New Roman CYR`, "Распределение частиц ..." |
 | Inside of open symbols | interior 1 to 7 (0x18) with an RGB colour at 0x12E fills the symbol inside its edge (0x132); `f7` or `fc` leaves it empty (674 of 735 open corpus curves) | `17272468` Graph21 blue circles with a black edge (`1e 3c ff 01`), Graph22 teal, light grey and dark grey symbols |
 
@@ -459,8 +462,8 @@ white (`20907345__EDX_nano CuO` Graph4 is a fourth).
 
 Graph windows without curves (round nine, 50 in 239 files): some show an embedded picture, a
 `CVIMG` annotation whose block 2 holds a PNG in a `6e 11 11 11` record (`19114867__PL`
-Graph143) or a `BMP` whose block 2 is a 32 bpp DIB with a 40-byte header, 408 x 298
-(`19914117__dataset1` Graph34); not drawn. Others have layers with no curve record at all and
+Graph143, drawn since round eleven) or a `BMP` whose block 2 is a 32 bpp DIB with a 40-byte
+header, 408 x 298 (`19914117__dataset1` Graph34; not drawn). Others have layers with no curve record at all and
 a legend naming plots (`19114867` Graph37C and 532_rt, 37 entries and a QuickFit gadget;
 `10056580` Graph2): nothing in storage, extras or the layer points to the data, so the plots
 were deleted or never saved and only the thumbnail keeps them.
@@ -474,6 +477,26 @@ with `+ - * / ^`, parentheses, `x`, `pi` and `sqrt exp ln log sin cos tan asin a
 any other is warned. Imported `.dat` books whose columns hold one value while the plot range
 names thousands of rows (`19470708__Figures 1-6` Graph2 and Graph3 rows 0 to 16 907,
 `20339374` Graph3) were not saved with the project: warned, not drawn.
+
+Round eleven, not found. `17598552` Graph2 and Graph6 legends: the label record of column J
+says "4-arm PLA_OH 1" while the thumbnail shows "PENT-PLA 1", the `<L0>` of the book's
+`ColComment` storage node (LZ4, name length byte 2n - 1). Across the corpus `L0` equals the long
+name 22 560 times and differs 141 times in 21 files, so which one is stale is not settled;
+the label record is kept. `17598552` Graph24 right labels run 100 to 0 with no `FR` formula
+and no byte found, and `19550276` Graph4A flags far labels Origin does not draw: far labels are
+drawn only with a formula. `22828403` (10 graphs): x 250 to 850 by 200, Origin labels 300, 550,
+800; neither 250 nor 300 is stored elsewhere (layer header 0x2B = 8, 0x2E = 0, but `14919799`
+has 0x2E = 0 and ticks from its start). `23257341` D3 Graph1 draws its second plot on a right
+y scale of -8 to 10 inside one layer; where that scale is stored is not found. Column widths
+when each plot shows one row (`22010537` Graph46: six plots at six x, wide columns in pairs in
+the thumbnail): ours split a 24 pt slot six ways; one data unit wide did not match either, so
+the rule is open. Polar angle labels carry a degree sign in `19567069` REV_E_Z and none in
+`19114867` PL_polAC, `19914117` Graph80 and `21872405` Graph3, with identical label records;
+ours always write it. The radius scale Origin draws as a separate vertical axis left of the
+circle (offset differing per graph) is drawn by us along the upward spoke. Legend boxes drawn as
+rectangle objects (`20426478` Fig16) keep their pattern unread. Contours of XYZ columns (type
+243, `22685540` Graph4 to Graph6), vector plots (`21872405` Graph2) and fit result tables stay
+warned.
 
 ## Axis breaks and loose columns
 

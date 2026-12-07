@@ -33,10 +33,16 @@ a second Return with the same text stores it and makes the column Text & Numeric
 undoable step labelled "Edit B[4] (B now Text & Numeric)". Changing the text drops the question.
 Only a second Return answers the question: Tab, an arrow key, a click elsewhere, Plot, Set Column
 Values or Save never do (QA round three found Save, a click, the plot strip and Set Values storing
-it). Tab and the arrows ask again; a click elsewhere drops the typed text and says so in the
-status bar; Save, Save As and closing the window stop with the field still open and say why
-("Not saved: A[1] holds typed text the cell has not taken"), so nothing typed is stored or lost
-behind the person's back. Origin's own columns are mostly Text & Numeric already; those take
+it). Tab and the arrows ask again; a click elsewhere, Close Tab (Cmd-W) on the tab that shows the
+field, and switching the sheet drop the typed text and say so in the status bar ("B[2] not
+changed: ..."), a note that stays until the next stored edit, so the second press of a double
+click or the typing into the next cell never clears it before it is seen (QA round four). Save
+and Save As stop with the field still open and say why ("Not saved: A[1] holds typed text the
+cell has not taken"). Closing the window asks first and names the cell ("B[1] holds "peak",
+not stored"): Return and Esc mean Keep Editing; only Close Without It drops the text, then the
+usual question follows if other changes are unsaved. The note about graph changes lasting for
+the session appears only when there are some. Undo Typing (Cmd-Z in the field) takes the
+question back with the text. So nothing typed is stored or lost behind the person's back. Origin's own columns are mostly Text & Numeric already; those take
 text directly.
 
 **What the file cannot hold is refused while typing**, in the writer's words, with the field left
@@ -67,7 +73,7 @@ in any other, so a link never shows a value its source no longer has. A formula 
 cannot compute shows its text, as on open; one that read a column's parameter row (`B[D2]`, not
 in the model) keeps the value read. Code: `links.rs`.
 
-They are drawn with a small triangle in their top left corner. The writer cannot change them,
+They are drawn with a small muted triangle in their top right corner (at the left it sat against the right-aligned numbers of the column before and read as theirs). The writer cannot change them,
 so the window refuses at edit time: typing into one ("B[1] not changed: this cell is a link to
 [v5Disp7BEnv1]Sheet1!Y[4]; ordinate cannot write it"), a paste, clear or Set Column Values over
 one, and inserting or deleting rows where the writer refuses it (asked of the writer itself) or
@@ -81,11 +87,32 @@ A column holds dates when the file stores its numbers as dates (`.opju` blob seg
 (`24531040__10_haikui.opju` Book2 and Book3 A; the file's own column format is not decoded).
 Its cells are Origin's day numbers (2451544 is 2000-01-01, the fraction the time of day) and
 show as `2023/9/1`, `2023/9/1 12:30` or with seconds; a column whose dates fall in one year
-leaves the year out in the grid (`9/1 12:30`) so the time fits. The inspector and the edit
+leaves the year out in the grid (`9/1 12:30`) so the time fits. When any row of a column has a time of day, every row shows it, `00:00` included (`8/31 00:00`, `8/31 00:01`); a column of whole days shows none. The inspector and the edit
 field show the whole date when it gives the value back bit for bit, else every digit. A typed
-`yyyy/m/d [hh:mm[:ss]]` is stored as its day number; a number is still a number. On a date
-axis From and To take dates the same way. Code: `dates.rs`, the day origin from
+or pasted `yyyy/m/d [hh:mm[:ss]]` is stored as its day number; a number is still a number. The
+year always has four digits (`0999/12/31`), shown and typed alike, so `23/9/1` is never read as
+the year 23. Text meant as a date that is none says why in a date's terms ("2023/2/30" is no
+date: February 2023 has 28 days; hours go from 0 to 23; seconds are typed whole; a date needs its
+year; dates take slashes), and its second Return says it makes the date column Text & Numeric;
+a paste with such a cell is refused whole. Copy gives a date column's dates as text with the
+year (`2023/8/31 00:01`), which Paste reads back to the same day numbers. The grid's columns are
+made as wide as the widest date shown. On a date axis From and To take dates the same way, and
+an Auto major step is a calendar unit that suits the range (seconds, minutes, hours, days,
+weeks, then 1, 2 or 5 times a power of ten days: an hour is ticked every 10 minutes); ticks
+between midnights show the time, the first and those at midnight with the date
+(`date_step` in `crates/plot/src/ticks.rs`). The statistics of a date column show Mean, Minimum, Maximum and Median as dates in the same format (`2023/8/31 00:01`, with the time when the column has one), SD and SE of mean as a duration of at most two units (`2 h 15 min`, `2 d 14 h`), and Sum as n/a; the tooltip still has the day number. Code: `dates.rs`, the day origin from
 `ordinate_plot::civil_date`.
+
+## Sheets
+
+A book of several sheets has a row of sheet tabs along the bottom of its grid, drawn like the
+pane tabs; the shown sheet's tab is joined to the grid. A click on a tab, a click on a sheet row
+of the book inspector (nothing selected), or Ctrl-Page Up and Ctrl-Page Down show another sheet
+and select its first cell. A book keeps the sheet last shown when the selection leaves it. Undo
+labels name the sheet in such a book ("Edit B[1] in Figure 3(c)"), and an undo or redo turns
+the book to the sheet it changes. A book opens on its first sheet: neither the reader nor
+liborigin decodes which sheet the file had active (liborigin keeps one only for matrices).
+Code: `sheettabs.rs`.
 
 ## Selection
 

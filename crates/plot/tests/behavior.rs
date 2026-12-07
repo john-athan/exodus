@@ -806,3 +806,112 @@ fn legend_samples_described_in_place() {
         1
     );
 }
+
+/// A polar layer: x is the angle, y the radius, the circle inscribed in the frame. A point at
+/// 90 degrees on the outer ring sits at the top of the circle; turning clockwise from the top,
+/// 90 degrees is the right; with the radius taken from x the columns swap.
+#[test]
+fn polar_points_go_round_the_circle() {
+    let books = book(vec![
+        col("A", Designation::X, vec![90.0]),
+        col("B", Designation::Y, vec![10.0]),
+    ]);
+    let centre = |polar: Polar, x: &str, y: &str| {
+        let mut l = layer(
+            (50.0, 20.0, 200.0, 180.0),
+            axis(0.0, 360.0, ""),
+            axis(0.0, 10.0, ""),
+            vec![plot(PlotKind::Scatter, x, y, (255, 0, 0), Symbol::Square)],
+        );
+        l.polar = Some(polar);
+        let s = lay(&graph(l), &books).scene;
+        let red: Vec<ordinate_scene::Point> = s
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Path {
+                    commands,
+                    fill: Some(c),
+                    ..
+                } if c.r == 255 && c.g == 0 => Some(commands),
+                _ => None,
+            })
+            .flat_map(|c| {
+                c.iter().filter_map(|p| match p {
+                    PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some(*p),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert!(!red.is_empty());
+        let n = red.len() as f64;
+        (
+            red.iter().map(|p| p.x).sum::<f64>() / n,
+            red.iter().map(|p| p.y).sum::<f64>() / n,
+        )
+    };
+    // Frame centre (150, 110), radius 90.
+    let (x, y) = centre(Polar::default(), "A", "B");
+    assert!((x - 150.0).abs() < 1.0 && (y - 20.0).abs() < 1.0, "{x} {y}");
+    let cw = Polar {
+        clockwise_from_top: true,
+        ..Polar::default()
+    };
+    let (x, y) = centre(cw, "A", "B");
+    assert!(
+        (x - 240.0).abs() < 1.0 && (y - 110.0).abs() < 1.0,
+        "{x} {y}"
+    );
+    let swapped = Polar {
+        radius_from_x: true,
+        ..Polar::default()
+    };
+    // x 10 is the radius and y 90 the angle: the top again.
+    let (x, y) = centre(swapped, "B", "A");
+    assert!((x - 150.0).abs() < 1.0 && (y - 20.0).abs() < 1.0, "{x} {y}");
+}
+
+/// A patterned column: its lines are drawn clipped to the column, rising ones only for a plain
+/// hatch, both diagonals for a cross.
+#[test]
+fn hatched_columns_draw_lines_inside_the_column() {
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0]),
+        col("B", Designation::Y, vec![3.0, 5.0]),
+    ]);
+    let lines_for = |cross: bool| {
+        let mut p = plot(PlotKind::Column, "A", "B", (0, 0, 255), Symbol::None);
+        p.style.hatch = Some(Hatch {
+            cross,
+            color: Some(Rgba(1, 2, 3, 255)),
+        });
+        let l = layer(
+            (50.0, 20.0, 200.0, 180.0),
+            axis(0.0, 3.0, ""),
+            axis(0.0, 6.0, ""),
+            vec![p],
+        );
+        let s = lay(&graph(l), &books).scene;
+        let mut clips = 0;
+        let mut segments = 0;
+        for (i, it) in s.items.iter().enumerate() {
+            if let Item::Path {
+                commands,
+                stroke: Some(st),
+                ..
+            } = it
+                && (st.color.r, st.color.g, st.color.b) == (1, 2, 3)
+            {
+                assert!(matches!(s.items[i - 1], Item::PushClip(_)));
+                assert!(matches!(s.items[i + 1], Item::PopClip));
+                clips += 1;
+                segments += count(commands, |c| matches!(c, PathCommand::MoveTo(_)));
+            }
+        }
+        (clips, segments)
+    };
+    let (clips, plain) = lines_for(false);
+    assert_eq!(clips, 2);
+    let (_, cross) = lines_for(true);
+    assert!(plain > 4 && cross == 2 * plain, "{plain} {cross}");
+}

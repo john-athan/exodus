@@ -137,6 +137,14 @@ pub enum Item {
     /// Items until the matching `PopClip` are clipped to this rectangle.
     PushClip(Rect),
     PopClip,
+    /// A picture: `width` by `height` pixels of 8-bit RGBA (straight alpha, rows from the top,
+    /// `4 * width * height` bytes) scaled into `rect`. Shared, so cloning a scene is cheap.
+    Image {
+        rect: Rect,
+        width: u32,
+        height: u32,
+        rgba: std::sync::Arc<Vec<u8>>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

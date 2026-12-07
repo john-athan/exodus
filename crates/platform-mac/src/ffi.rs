@@ -522,6 +522,48 @@ impl Bitmap {
         Ok(out)
     }
 
+    /// A bitmap holding `rgba` (`width` by `height` pixels, straight alpha, rows from the top),
+    /// premultiplied as the context stores them. `None` when `rgba` is not `4 * width *
+    /// height` bytes.
+    pub fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> Result<Option<Bitmap>, Error> {
+        let row = width.checked_mul(4);
+        if width == 0 || height == 0 || row.and_then(|r| r.checked_mul(height)) != Some(rgba.len())
+        {
+            return Ok(None);
+        }
+        let row = width * 4;
+        let b = Bitmap::new(width, height)?;
+        // SAFETY: `ctx` is a live bitmap context that owns its pixel memory.
+        let (data, stride) = unsafe {
+            (
+                CGBitmapContextGetData(b.ctx.mut_ptr()),
+                CGBitmapContextGetBytesPerRow(b.ctx.mut_ptr()),
+            )
+        };
+        if data.is_null() || stride < row {
+            return Err(Error::Platform("CGBitmapContextGetData"));
+        }
+        // SAFETY: the context owns `stride * height` bytes at `data`, alive while `b` is, and
+        // nothing else reads or writes them during this copy.
+        let all = unsafe { std::slice::from_raw_parts_mut(data.cast::<u8>(), stride * height) };
+        for (y, src) in rgba.chunks_exact(row).enumerate() {
+            let dst = &mut all[y * stride..y * stride + row];
+            for (d, s) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0)
+            {
+                let a = u16::from(s[3]);
+                for k in 0..3 {
+                    d[k] = ((u16::from(s[k]) * a + 127) / 255) as u8;
+                }
+                d[3] = s[3];
+            }
+        }
+        Ok(Some(b))
+    }
+
     /// The pixels as an image that no longer depends on this bitmap (copy on write).
     pub fn image(&self) -> Result<CgImage, Error> {
         // SAFETY: `ctx` is live; the call returns a new image that shares or copies the pixels.
@@ -1365,12 +1407,24 @@ mouse_fn!(mouse_moved, Kind::Move, MouseButton::Left);
 
 extern "C" fn scroll_wheel(this: Id, _sel: Sel, ev: Id) {
     // SAFETY: `ev` is a scroll-wheel NSEvent.
-    let (dx, dy, precise) = unsafe {
+    let (dx, dy, precise, phase, momentum) = unsafe {
         (
             msg!(f64, ev, "scrollingDeltaX"),
             msg!(f64, ev, "scrollingDeltaY"),
             msg!(bool, ev, "hasPreciseScrollingDeltas"),
+            msg!(usize, ev, "phase"),
+            msg!(usize, ev, "momentumPhase"),
         )
+    };
+    // NSEventPhaseBegan 1, NSEventPhaseMayBegin 32: fingers down, a new gesture.
+    let phase = if phase & (1 | 32) != 0 {
+        crate::app::ScrollPhase::Begin
+    } else if phase != 0 {
+        crate::app::ScrollPhase::Fingers
+    } else if momentum != 0 {
+        crate::app::ScrollPhase::Momentum
+    } else {
+        crate::app::ScrollPhase::None
     };
     dispatch(
         this,
@@ -1380,6 +1434,7 @@ extern "C" fn scroll_wheel(this: Id, _sel: Sel, ev: Id) {
             dy,
             precise,
             mods: mods_of(ev),
+            phase,
         },
     );
 }

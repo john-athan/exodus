@@ -7,7 +7,7 @@ click treerow:2
 click cell:0,3
 expect book: Book1 id 4
 click treerow:5
-expect pane 0 (focus) at 241,40 858x834: [Graph1]
+expect "pane 0 (focus) at 241,40 858x834: [Graph1 #2]"
 paste 12345
 expectnot Paste into
 menu Cut

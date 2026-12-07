@@ -26,6 +26,7 @@ pub mod framing;
 mod function;
 mod graph;
 mod graph_points;
+mod inflate;
 pub mod opju;
 mod opju_attrs;
 pub mod opju_placement;
@@ -33,6 +34,7 @@ mod opju_project;
 mod opju_strings;
 mod opju_thumbs;
 pub mod opju_tree;
+mod png;
 pub mod records;
 pub mod write;
 

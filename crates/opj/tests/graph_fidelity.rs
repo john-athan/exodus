@@ -1304,21 +1304,19 @@ fn labels_on_the_far_side_put_the_axis_there() {
     assert_eq!(g.layers[2].x.side, AxisSide::Bottom);
 }
 
-/// Polar layers (layer header 0xAA bit 0x01) are warned and not drawn as cartesian graphs;
-/// the cartesian graphs of the same file stay.
+/// Polar layers (layer header 0xAA bit 0x01) are decoded as polar: the x axis the angle in
+/// degrees, the y axis the radius; the cartesian graphs of the same file stay cartesian.
 #[test]
-fn polar_graphs_are_not_drawn_as_cartesian() {
+fn polar_graphs_are_marked_polar() {
     let Some(d) = corpus_file("19567069__Original_Project.opju") else {
         return;
     };
-    assert!(find(&d.project.root, "REV_E_Z").is_none());
-    assert!(find(&d.project.root, "EZ").is_some());
-    let polar = d
-        .warnings
-        .iter()
-        .filter(|w| w.message.contains("polar graph"))
-        .count();
-    assert_eq!(polar, 12);
+    let l = &graph(&d, "REV_E_Z").layers[0];
+    assert_eq!(l.polar, Some(ordinate_model::Polar::default()));
+    assert_eq!((l.x.from, l.x.to, l.x.major_step), (0.0, 360.0, Some(15.0)));
+    assert_eq!((l.y.from, l.y.to, l.y.major_step), (0.0, 12.0, Some(2.0)));
+    assert!(graph(&d, "EZ").layers[0].polar.is_none());
+    assert!(!d.warnings.iter().any(|w| w.message.contains("polar graph")));
 }
 
 /// Russian titles written in a `CYR` font are Windows-1251 in a Windows-1252 file.

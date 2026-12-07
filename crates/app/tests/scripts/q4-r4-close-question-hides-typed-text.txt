@@ -1,0 +1,21 @@
+# file: corpus:24531040__10_haikui.opju
+# QA4 R4: closing the window with text waiting for its second Return asks "Close?" with the
+# text about graph changes only, Return closes (discarding the typed text), and the status bar
+# says "Not saved" though nothing was asked to save. Expected: the question names B[1].
+size 1400 900
+open "corpus:24531040__10_haikui.opju"
+click treerow:3
+click cell:0,1
+type peak\r
+close
+expect save sheet: Close
+expectnot Graph changes (axis ranges
+expectnot Not saved:
+expectnot "answer   "
+expect B[1] holds
+# Return keeps editing: the field and its text are still there.
+key return
+expect cell_edit: peak
+close
+button DropTyped
+expect B[1] not changed

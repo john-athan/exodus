@@ -3,6 +3,7 @@
 
 use crate::edit::{AxisId, Command, End, History};
 use crate::figure::{self, FigureGeom, Hit, Placement, Zoom};
+use crate::gridscroll::Target;
 use crate::interact::{Editing, Refusal};
 use crate::layout::{self, Chrome, Grid, PaneParts};
 use crate::rows::{self, Kind, Row};
@@ -14,7 +15,8 @@ use ordinate_model::Axis;
 use ordinate_model::{Project, Window};
 use ordinate_platform_mac::{
     Action, App, Appearance, CoreTextMetrics, Cursor, Documents, Event, Frame, MenuState,
-    Modifiers, MouseButton, Performed, Redraw, Request, Size, quit_after, run_documents,
+    Modifiers, MouseButton, Performed, Redraw, Request, ScrollPhase, Size, quit_after,
+    run_documents,
 };
 use ordinate_plot::{DataSource, ProjectData, layout_with_warnings};
 use ordinate_scene::{Point, Rect, Scene, TextMetrics};
@@ -90,6 +92,10 @@ pub enum Drag {
         axis: AxisId,
         end: End,
         start: Box<Axis>,
+    },
+    /// The grid's scroll bar, held `grab` points below the top of its thumb.
+    GridBar {
+        grab: f64,
     },
     /// Option-drag over a figure: the rectangle becomes both axis ranges of its layer.
     Zoom {
@@ -238,8 +244,16 @@ pub struct Viewer {
     pub param_edit: Option<crate::fitview::ParamEdit>,
     /// Why the last fit action did nothing, shown in the card until the next one.
     pub fit_refusal: Option<String>,
-    /// How far each pane's fit report is scrolled.
+    /// How far each note pane (its text or fit report) is scrolled.
     pub report_scroll: HashMap<PaneId, f64>,
+    /// How far each note pane could scroll when it was last drawn.
+    pub note_max: HashMap<PaneId, f64>,
+    /// The scroll gesture under way and what it moves (`gridscroll.rs`).
+    pub gesture: crate::gridscroll::Gesture,
+    /// The clock scroll gestures are timed on, when not the display's (scripts).
+    pub input_clock: Option<f64>,
+    /// The grid of panes was moved by its bar or a page key: the panes follow at once.
+    pub grid_jumped: bool,
     /// The fit report's numbers as drawn in the last frame, for their tooltips.
     pub report_hits: Vec<(Rect, crate::fitview::FitHover)>,
     /// The folder whose workspace is shown (`folderview.rs`).
@@ -255,6 +269,13 @@ pub struct Viewer {
     /// What a worksheet command refused or what else it touched, in the status bar until the
     /// next click or key.
     pub sheet_warning: Option<String>,
+    /// What an exit that could not keep an open field dropped ("B[2] not changed: ..."): in the
+    /// status bar until the next stored edit or a newer drop, not cleared by the next click or
+    /// key, so a double click or click-then-type never hides it before it is drawn.
+    pub lost_note: Option<String>,
+    /// The sheet each workbook shows when the selection is elsewhere, by window id: the one
+    /// last chosen by its tab, the inspector or the keyboard. Absent: the first.
+    pub shown_sheets: HashMap<ordinate_model::WindowId, usize>,
     /// The grid's context menu, while it is open.
     pub context_menu: Option<crate::sheetview::ContextMenu>,
     /// Counts changes to worksheet data, so cached statistics know when they are stale.
@@ -280,7 +301,18 @@ pub struct Viewer {
     /// Per date column (book, sheet, column): whether all its dates fall in one year, as of
     /// [`Viewer::data_rev`]; the grid leaves the year out then (`dates::short`).
     pub one_year: OneYear,
+    /// Per date column: whether any date has a time of day (00:00 aside), as of
+    /// [`Viewer::data_rev`]; the grid then shows the time on every row.
+    pub has_time: OneYear,
+    /// Per date column: the most characters a cell of it shows, as of [`Viewer::data_rev`];
+    /// the grid's columns are made that wide.
+    pub date_chars: DateChars,
 }
+
+/// Per date column (book, sheet, column index): the data revision and the most characters a
+/// cell shows.
+pub type DateChars =
+    std::cell::RefCell<HashMap<(ordinate_model::WindowId, usize, usize), (u64, usize)>>;
 
 /// Per date column (book, sheet, column index): the data revision and whether its dates fall in
 /// one year.
@@ -426,12 +458,18 @@ impl Viewer {
             param_edit: None,
             fit_refusal: None,
             report_scroll: HashMap::new(),
+            note_max: HashMap::new(),
+            gesture: crate::gridscroll::Gesture::default(),
+            input_clock: None,
+            grid_jumped: false,
             report_hits: Vec::new(),
             folder: Vec::new(),
             shelved: std::collections::BTreeMap::new(),
             file_ranges: HashMap::new(),
             cell_edit: None,
             sheet_warning: None,
+            lost_note: None,
+            shown_sheets: HashMap::new(),
             context_menu: None,
             data_rev: 0,
             stats_cache: None,
@@ -442,6 +480,8 @@ impl Viewer {
             computed: crate::links::Computed::default(),
             date_cols: std::collections::HashSet::new(),
             one_year: std::cell::RefCell::new(HashMap::new()),
+            has_time: std::cell::RefCell::new(HashMap::new()),
+            date_chars: std::cell::RefCell::new(HashMap::new()),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
         // The work area shows one folder: the one the project opens in, arranged.
@@ -601,8 +641,10 @@ impl Viewer {
             .width(&crate::paint::sans(&label, 13.0, true, self.theme().text))
     }
 
-    /// The sheet of `book` a grid shows: the selected one if the selection is in that book.
-    fn sheet_for(&self, book: usize) -> usize {
+    /// The sheet of `book` a grid shows: the selected one if the selection is in that book,
+    /// else the one last shown ([`Viewer::shown_sheets`]), else the first (the reader does not
+    /// know which sheet the file had active).
+    pub(crate) fn sheet_for(&self, book: usize) -> usize {
         if let Selection::Cells {
             book_row, sheet, ..
         } = &self.sel
@@ -617,15 +659,46 @@ impl Viewer {
             {
                 table::sheet_index(w, sheet)
             }
-            _ => 0,
+            _ => self
+                .shown_sheets
+                .get(&self.window_id(book))
+                .copied()
+                .filter(|&k| k < crate::sheettabs::sheet_names(self.window(book)).len())
+                .unwrap_or(0),
         }
     }
 
-    fn grid_for(&self, book: usize, sheet: usize, area: Rect, caption: bool) -> Option<Grid> {
-        let t = table::of_window(self.window(book)?, sheet)?;
+    /// The grid of `book`'s sheet `sheet` in `area`; with `tabs`, a book of several sheets has
+    /// its sheet tabs along the bottom.
+    fn grid_for(
+        &self,
+        book: usize,
+        sheet: usize,
+        area: Rect,
+        caption: bool,
+        tabs: bool,
+    ) -> Option<Grid> {
+        let w = self.window(book)?;
+        let t = table::of_window(w, sheet)?;
         // A worksheet shows one empty row after its last, to type into.
         let rows = t.rows + usize::from(t.editable);
-        Some(Grid::new(area, caption, t.heads.len(), rows))
+        let mut g = Grid::new(area, caption, t.heads.len(), rows);
+        if tabs && crate::sheettabs::sheet_names(Some(w)).len() > 1 {
+            g = g.with_sheet_bar();
+        }
+        // Columns wide enough for the widest date shown, so none is cut short.
+        let chars = (0..t.heads.len())
+            .filter(|&c| self.is_date_col(book, sheet, c))
+            .map(|c| self.date_chars(book, sheet, c))
+            .max();
+        if let Some(n) = chars {
+            let s = "0".repeat(n);
+            let text = self
+                .ui
+                .width(&crate::paint::mono(&s, 12.0, self.theme().text));
+            g = g.widened(text + 24.0 + 4.0);
+        }
+        Some(g)
     }
 
     /// Every pane where input finds it: at its target, whatever is still moving. Lays out the
@@ -703,17 +776,18 @@ impl Viewer {
                 (Some(Kind::Workbook | Kind::Matrix), _, _) => {
                     let book = tab.expect("kind implies a tab");
                     let sheet = self.sheet_for(book);
-                    self.grid_for(book, sheet, parts.body, !show_tabs).map(|g| {
-                        (
-                            GridKey {
-                                pane: id,
-                                book,
-                                linked: false,
-                            },
-                            sheet,
-                            g,
-                        )
-                    })
+                    self.grid_for(book, sheet, parts.body, !show_tabs, true)
+                        .map(|g| {
+                            (
+                                GridKey {
+                                    pane: id,
+                                    book,
+                                    linked: false,
+                                },
+                                sheet,
+                                g,
+                            )
+                        })
                 }
                 (Some(Kind::Graph), Some((book, sheet)), Some(area)) => {
                     // Below the hairline that separates it from the figure.
@@ -722,7 +796,7 @@ impl Viewer {
                         height: (area.height - 1.0).max(0.0),
                         ..area
                     };
-                    self.grid_for(book, sheet, area, true).map(|g| {
+                    self.grid_for(book, sheet, area, true, false).map(|g| {
                         (
                             GridKey {
                                 pane: id,
@@ -871,6 +945,7 @@ impl Viewer {
         }
         let k = order.iter().position(|&p| p == self.ws.focus).unwrap_or(0);
         self.ws.focus = order[if back { (k + n - 1) % n } else { (k + 1) % n }];
+        self.ws.reveal(center, self.ws.focus);
         self.show_warnings = false;
         Redraw::Yes
     }
@@ -996,10 +1071,16 @@ impl Viewer {
             self.fit_focused();
             return;
         }
+        if !self.show_warnings && self.press_grid_bar(ch.center, pos) {
+            return;
+        }
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
-            if !self.press_fit_card(ins, pos) && !self.press_sheet_inspector(ins, pos) {
+            if !self.press_fit_card(ins, pos)
+                && !self.press_sheet_inspector(ins, pos)
+                && !self.press_inspector_sheet(ins, pos)
+            {
                 // Hit-test against what was drawn; what the commit decided about the note
                 // holds again unless the press itself changed it.
                 let now = std::mem::replace(&mut self.refusal, seen.clone());
@@ -1080,6 +1161,12 @@ impl Viewer {
                     };
                 }
             }
+            return;
+        }
+        if let Some((key, sheet, g)) = v.grid
+            && g.sheet_bar.is_some_and(|b| layout::contains(b, pos))
+        {
+            self.press_sheet_bar(key.book, sheet, &g, pos);
             return;
         }
         if let Some((key, sheet, g)) = v.grid
@@ -1213,6 +1300,13 @@ impl Viewer {
                 self.ws.set_ratio(&d.path, r);
             }
             Drag::Cells { key, sheet, .. } => self.drag_cells(key, sheet, pos),
+            Drag::GridBar { grab } => {
+                let area = self.chrome().center;
+                let max = self.ws.max_scroll(area);
+                if let Some(b) = crate::gridscroll::bar(area, self.ws.scroll, max) {
+                    self.ws.scroll = crate::gridscroll::scroll_for(&b, pos.y - grab, max);
+                }
+            }
             Drag::Handle {
                 pane,
                 axis,
@@ -1383,47 +1477,127 @@ impl Viewer {
         }
     }
 
-    /// Scrolls what is under `pos`. In the work area, Option scrolls the workspace itself (a
-    /// folder of many windows is taller than the area); without it a figure pans (Cmd zooms),
-    /// a grid or fit report scrolls, and only what takes no scrolling (tab bars, dividers,
-    /// notes, empty panes) passes it on to the workspace.
-    fn scroll_by(&mut self, pos: Point, dx: f64, dy: f64, mods: Modifiers) {
-        let cmd = mods.cmd;
-        let ch = self.chrome();
-        if layout::contains(ch.tree, pos) {
-            self.tree_scroll -= dy;
+    /// A press on the grid's scroll bar: the thumb is held, the track pages towards the
+    /// press. Whether the bar took it.
+    fn press_grid_bar(&mut self, area: Rect, pos: Point) -> bool {
+        let max = self.ws.max_scroll(area);
+        let Some(b) = crate::gridscroll::bar(area, self.ws.scroll, max) else {
+            return false;
+        };
+        if !layout::contains(b.track, pos) {
+            return false;
+        }
+        if pos.y >= b.thumb.y && pos.y < b.thumb.y + b.thumb.height {
+            self.drag = Drag::GridBar {
+                grab: pos.y - b.thumb.y,
+            };
+        } else {
+            let page = crate::gridscroll::page(area);
+            self.ws
+                .scroll_by(area, if pos.y < b.thumb.y { -page } else { page });
+            self.grid_jumped = true;
+        }
+        true
+    }
+
+    /// Scrolls what the gesture moves (`gridscroll.rs`, `docs/folders.md`). Its first moving
+    /// event chooses ([`Viewer::scroll_target`]); the rest of the gesture, the glide after
+    /// the fingers included, goes to the same target.
+    fn scroll_by(&mut self, pos: Point, dx: f64, dy: f64, mods: Modifiers, phase: ScrollPhase) {
+        let now = self.input_clock.unwrap_or_else(|| self.now());
+        let latched = self.gesture.next(phase, mods, now);
+        if dx == 0.0 && dy == 0.0 {
             return;
         }
-        if self.show_warnings && layout::contains(ch.center, pos) {
-            self.warn_scroll -= dy;
-            return;
-        }
-        if !layout::contains(ch.center, pos) {
-            return;
-        }
-        if mods.alt {
-            self.ws.scroll_by(ch.center, -dy);
-            return;
-        }
-        // Over a figure: Cmd zooms around the pointer, plain scrolling pans the page.
-        let on_figure = self
-            .figure_under(pos)
-            .is_some_and(|(_, t, _)| self.rows[t].kind == Kind::Graph);
-        if on_figure {
-            if cmd {
+        let target = match latched {
+            Some(t) => t,
+            None => {
+                let t = self.scroll_target(pos, dx, dy, mods);
+                self.gesture.latch(t);
+                t
+            }
+        };
+        let center = self.chrome().center;
+        match target {
+            Target::Tree => self.tree_scroll -= dy,
+            Target::Warnings => self.warn_scroll -= dy,
+            Target::Nothing => {}
+            Target::Grid => {
+                self.ws.scroll_by(center, -dy);
+            }
+            Target::Zoom => {
                 self.zoom_at(pos, (dy * 0.01).exp());
-            } else {
+            }
+            Target::Pan => {
                 self.pan_at(pos, dx, dy);
             }
-            return;
+            Target::Note(pane) => {
+                let max = self.note_max.get(&pane).copied().unwrap_or(f64::INFINITY);
+                let s = self.report_scroll.entry(pane).or_insert(0.0);
+                *s = (*s - dy).clamp(0.0, max);
+            }
+            Target::Sheet(key) => {
+                let Some(g) = self.grid_under(key) else {
+                    return;
+                };
+                let (mx, my) = g.max_scroll();
+                let s = self.scroll.entry(key).or_insert((0.0, 0.0));
+                *s = ((s.0 - dx).clamp(0.0, mx), (s.1 - dy).clamp(0.0, my));
+            }
+        }
+    }
+
+    /// The grid on screen under `key`.
+    fn grid_under(&mut self, key: GridKey) -> Option<Grid> {
+        self.pane_views()
+            .into_iter()
+            .find_map(|v| v.grid.filter(|(k, _, _)| *k == key).map(|(_, _, g)| g))
+    }
+
+    /// What a new scroll gesture at `pos` moves. While the grid of panes is taller than the
+    /// work area: Option moves it anywhere; over a graph Cmd zooms, a graph the user zoomed
+    /// into pans, a graph shown whole lets the grid move; a worksheet or note moves its
+    /// content unless that is at its edge in the gesture's direction; everything else
+    /// (gaps, tab bars, headers, empty panes) moves the grid. When the grid fits, every
+    /// pane keeps its own scrolling.
+    fn scroll_target(&mut self, pos: Point, dx: f64, dy: f64, mods: Modifiers) -> Target {
+        let ch = self.chrome();
+        if layout::contains(ch.tree, pos) {
+            return Target::Tree;
+        }
+        if self.show_warnings && layout::contains(ch.center, pos) {
+            return Target::Warnings;
+        }
+        if !layout::contains(ch.center, pos) {
+            return Target::Nothing;
+        }
+        if mods.alt {
+            return Target::Grid;
+        }
+        let fits = self.ws.max_scroll(ch.center) <= 0.0;
+        if let Some((pane, t, body)) = self.figure_under(pos)
+            && self.rows[t].kind == Kind::Graph
+        {
+            return if mods.cmd {
+                Target::Zoom
+            } else if fits || self.zoomed_in(pane, t, body) {
+                Target::Pan
+            } else {
+                Target::Grid
+            };
         }
         let views = self.pane_views();
         for v in &views {
             if layout::contains(v.parts.body, pos)
-                && v.tab.is_some_and(|t| self.report_of(t).is_some())
+                && v.tab.is_some_and(|t| self.rows[t].kind == Kind::Note)
             {
-                *self.report_scroll.entry(v.id).or_insert(0.0) -= dy;
-                return;
+                let at = self.report_scroll.get(&v.id).copied().unwrap_or(0.0);
+                let max = self.note_max.get(&v.id).copied().unwrap_or(0.0);
+                return if fits || crate::gridscroll::can_move(at, max, dy) {
+                    Target::Note(v.id)
+                } else {
+                    Target::Grid
+                };
             }
         }
         for v in views {
@@ -1434,14 +1608,44 @@ impl Viewer {
                     ..g.body
                 };
                 if layout::contains(area, pos) {
-                    let s = self.scroll.entry(key).or_insert((0.0, 0.0));
-                    s.0 -= dx;
-                    s.1 -= dy;
-                    return;
+                    let (mx, my) = g.max_scroll();
+                    let s = self.scroll.get(&key).copied().unwrap_or((0.0, 0.0));
+                    let at = (s.0.clamp(0.0, mx), s.1.clamp(0.0, my));
+                    return if fits || crate::gridscroll::can_move_2d(at, (mx, my), dx, dy) {
+                        Target::Sheet(key)
+                    } else {
+                        Target::Grid
+                    };
                 }
             }
         }
-        self.ws.scroll_by(ch.center, -dy);
+        Target::Grid
+    }
+
+    /// Whether the user has zoomed the graph in `pane` past the size that shows it whole.
+    fn zoomed_in(&self, pane: PaneId, t: usize, body: Rect) -> bool {
+        let (Some(z), Some(g)) = (self.zooms.get(&(pane, t)), self.graphs.get(&t)) else {
+            return false;
+        };
+        let fit = Placement::fit(g.width, g.height, body, layout::PAGE_MARGIN);
+        z.scale > fit.scale * 1.001
+    }
+
+    /// Option-Page Up and Down page the grid of panes while no field takes keys.
+    fn grid_page_key(&mut self, key: u16, mods: Modifiers) -> bool {
+        use crate::gridscroll::{KEY_PAGE_DOWN, KEY_PAGE_UP};
+        if !mods.alt || mods.cmd || mods.ctrl || (key != KEY_PAGE_UP && key != KEY_PAGE_DOWN) {
+            return false;
+        }
+        if self.cell_edit.is_some() || self.field_mut().is_some() {
+            return false;
+        }
+        let area = self.chrome().center;
+        let page = crate::gridscroll::page(area);
+        self.ws
+            .scroll_by(area, if key == KEY_PAGE_UP { -page } else { page });
+        self.grid_jumped = true;
+        true
     }
 
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
@@ -1452,6 +1656,13 @@ impl Viewer {
             || self.form_key(text, key, mods)
             || self.edit_key(text, key, mods)
         {
+            return Redraw::Yes;
+        }
+        if self.grid_page_key(key, mods) {
+            return Redraw::Yes;
+        }
+        // Ctrl-Page Up and Down switch the sheet of the focused book (`sheettabs.rs`).
+        if self.sheet_switch_key(key, mods) {
             return Redraw::Yes;
         }
         // Ctrl-Tab reaches the next pane even from a worksheet, where Tab moves the cell.
@@ -1491,11 +1702,7 @@ impl Viewer {
                 self.ws.focus_towards(center, edge);
             }
             KEY_I if mods.cmd && mods.alt => self.inspector = !self.inspector,
-            KEY_W if mods.cmd => {
-                let f = self.ws.focus;
-                let a = self.ws.focused().active;
-                self.ws.close_tab(f, a);
-            }
+            KEY_W if mods.cmd => self.close_focused_tab(),
             KEY_UP if !mods.cmd => {
                 self.show_warnings = false;
                 self.step(-1);
@@ -1638,9 +1845,10 @@ impl Viewer {
                 dy,
                 precise,
                 mods,
+                phase,
             } => {
                 let k = if precise { 1.0 } else { 18.0 };
-                self.scroll_by(pos, dx * k, dy * k, mods);
+                self.scroll_by(pos, dx * k, dy * k, mods, phase);
                 Redraw::Yes
             }
             Event::KeyDown {

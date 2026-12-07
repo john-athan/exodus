@@ -412,6 +412,56 @@ fn push_symbols(items: &mut Vec<Item>, style: &m::PlotStyle, col: Color, centers
     }
 }
 
+/// The spacing of a fill pattern's lines in points, across them.
+const HATCH_SPACING: f64 = 3.0;
+
+/// Lines of a fill pattern over the rectangle `(x, y, w, h)`, clipped to it: rising diagonals,
+/// and the falling ones too for a cross. Nothing for a rectangle without area or one so large
+/// the lines would run past [`MAX_HATCH_LINES`].
+fn hatch_rect(items: &mut Vec<Item>, (x, y, w, h): (f64, f64, f64, f64), hatch: m::Hatch) {
+    const MAX_HATCH_LINES: f64 = 4000.0;
+    let ok = [x, y, w, h].iter().all(|v| v.is_finite()) && w > 0.0 && h > 0.0;
+    let step = HATCH_SPACING * std::f64::consts::SQRT_2;
+    if !ok || (w + h) / step > MAX_HATCH_LINES {
+        return;
+    }
+    let mut cmds = Vec::new();
+    // A rising line through (x + t, y + h) reaches (x + t + h, y); t runs from -h to w.
+    let mut t = -h;
+    while t < w {
+        cmds.extend(line(pt(x + t, y + h), pt(x + t + h, y)));
+        if hatch.cross {
+            cmds.extend(line(pt(x + t, y), pt(x + t + h, y + h)));
+        }
+        t += step;
+    }
+    items.push(Item::PushClip(Rect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }));
+    items.push(Item::Path {
+        commands: cmds,
+        // An automatic pattern colour is grey in Origin's thumbnails (`20426478__Fig12-16`
+        // Fig16), not the black border.
+        stroke: Some(stroke(
+            hatch.color.map_or(
+                Color {
+                    r: 96,
+                    g: 96,
+                    b: 96,
+                    a: 255,
+                },
+                color,
+            ),
+            0.5,
+        )),
+        fill: None,
+    });
+    items.push(Item::PopClip);
+}
+
 fn effective_line_width(s: &m::PlotStyle) -> f64 {
     if s.line_width > 0.0 {
         s.line_width
@@ -548,6 +598,7 @@ fn draw_plot(
             let mut cmds = Vec::new();
             // Columns whose point has a fill of its own, each drawn with its colour.
             let mut own: Vec<(Vec<PathCommand>, Color)> = Vec::new();
+            let mut hatched = Vec::new();
             for (i, p) in placed.iter().enumerate() {
                 let Some(p) = p else { continue };
                 let fill = point_style(plot, pd.first_row + i).and_then(|s| s.fill);
@@ -565,7 +616,9 @@ fn draw_plot(
                     let base = stacked.unwrap_or_else(|| cell.base_y());
                     (c - width / 2.0, base, c + width / 2.0, p.y)
                 };
-                let r = rect_commands(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+                let bar = (x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+                hatched.push(bar);
+                let r = rect_commands(bar.0, bar.1, bar.2, bar.3);
                 match fill {
                     Some(f) => own.push((r.to_vec(), color(f))),
                     None => cmds.extend(r),
@@ -582,6 +635,11 @@ fn draw_plot(
                     stroke: Some(stroke(Color::BLACK, 0.5)),
                     fill: Some(f),
                 });
+            }
+            if let Some(h) = style.hatch {
+                for bar in hatched {
+                    hatch_rect(items, bar, h);
+                }
             }
         }
         m::PlotKind::Box => draw_box(items, cell, plot, pd),
@@ -1339,6 +1397,9 @@ impl<'a> Ctx<'a> {
         for (pi, plot) in layer.plots.iter().enumerate() {
             prepared.push(self.prepare(li, pi, plot, xm.scale, ym.scale)?);
         }
+        if layer.polar.is_some() {
+            return self.polar_layer(li, layer, &frame, &prepared);
+        }
         stack_and_place(layer, &mut prepared);
         // Filled shapes lie behind the data (the integration range of Origin's peak tools,
         // `13959907__NF_GapRadDam_Data.opju` Graph21, a light yellow box under the curve).
@@ -1458,6 +1519,9 @@ impl<'a> Ctx<'a> {
             self.color_scale(li, layer, cs, &frame);
         }
         self.shapes(layer, &frame, &xm, &ym, false);
+        for pic in &layer.pictures {
+            self.picture(pic, &frame);
+        }
         for (ti, t) in layer.texts.iter().enumerate() {
             self.text_label(li, ti, layer, t, &frame);
         }
@@ -1465,6 +1529,269 @@ impl<'a> Ctx<'a> {
             self.legend(&format!("layer {li} legend"), li, layer, l, &frame, true);
         }
         Ok(())
+    }
+
+    /// A polar layer: x is the angle in degrees, counter-clockwise from the right, y the radius
+    /// from the centre (Origin's polar graphs, `19567069__Original_Project` REV_E_Z: rings at
+    /// the radial ticks, spokes at the angle ticks, angle labels outside the circle, radius labels
+    /// along the upward spoke). An angle range of 0 to 90 degrees draws a quarter circle
+    /// (`19151575__Fig4` Graph7). Lines and symbols are drawn; other plot kinds are warned and
+    /// left out.
+    fn polar_layer(
+        &mut self,
+        li: usize,
+        layer: &m::Layer,
+        frame: &Frame,
+        prepared: &[PlotData],
+    ) -> Result<(), PlotError> {
+        let (a0, a1) = (layer.x.from, layer.x.to);
+        let (r0, r1) = (layer.y.from, layer.y.to);
+        let ok = [a0, a1, r0, r1].iter().all(|v| v.is_finite())
+            && a1 > a0
+            && a1 - a0 <= 360.0 + 1e-9
+            && r1 > r0;
+        if !ok {
+            self.warn(
+                &format!("layer {li}"),
+                format!(
+                    "polar axes with angle {a0} to {a1} and radius {r0} to {r1} cannot be drawn"
+                ),
+            );
+            return Ok(());
+        }
+        // The full circle is inscribed in the frame, whatever part of it the angle range spans
+        // (`19151575__Fig4` Graph7: a frame of 437 x 437 pt reaching off the page to the left,
+        // its centre where the quarter circle's corner is in the thumbnail).
+        let pol = layer.polar.unwrap_or_default();
+        let rad = frame.w.min(frame.h) / 2.0;
+        let (cx, cy) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+        let screen = |angle: f64| -> f64 {
+            if pol.clockwise_from_top {
+                90.0 - angle
+            } else {
+                angle
+            }
+        };
+        let to_page = |angle: f64, r: f64| -> Option<Point> {
+            let f = (r - r0) / (r1 - r0);
+            let t = screen(angle).to_radians();
+            let p = pt(cx + f * rad * t.cos(), cy - f * rad * t.sin());
+            (p.x.is_finite() && p.y.is_finite()).then_some(p)
+        };
+        let steps = 360;
+        let arc = |r: f64| -> Vec<PathCommand> {
+            let mut c = Vec::new();
+            for k in 0..=steps {
+                let a = a0 + (a1 - a0) * f64::from(k) / f64::from(steps);
+                if let Some(p) = to_page(a, r) {
+                    c.push(if c.is_empty() {
+                        PathCommand::MoveTo(p)
+                    } else {
+                        PathCommand::LineTo(p)
+                    });
+                }
+            }
+            c
+        };
+        let grid = Color {
+            r: 200,
+            g: 200,
+            b: 200,
+            a: 255,
+        };
+        let ticks_of = |axis: &m::Axis, lo: f64, hi: f64| -> Vec<f64> {
+            let step = axis
+                .major_step
+                .filter(|s| s.is_finite() && *s > 0.0 && (hi - lo) / s <= 72.0)
+                .unwrap_or_else(|| ticks::pow10(((hi - lo) / 4.0).log10().floor() as i32));
+            let first = (lo / step).ceil();
+            (0..=72)
+                .map(|k| (first + f64::from(k)) * step)
+                .take_while(|v| *v <= hi + step * 1e-9)
+                .collect()
+        };
+        let rings = ticks_of(&layer.y, r0, r1);
+        let mut angles = ticks_of(&layer.x, a0, a1);
+        // A full circle labels 0 and not 360 again.
+        if a1 - a0 >= 360.0 - 1e-9 {
+            angles.retain(|a| *a < a1 - 1e-9);
+        }
+        // Grid: rings and spokes.
+        let mut g = Vec::new();
+        for r in rings.iter().filter(|r| **r > r0) {
+            g.extend(arc(*r));
+        }
+        for a in &angles {
+            if let (Some(p), Some(q)) = (to_page(*a, r0), to_page(*a, r1)) {
+                g.extend(line(p, q));
+            }
+        }
+        self.items.push(Item::Path {
+            commands: g,
+            stroke: Some(stroke(grid, 0.5)),
+            fill: None,
+        });
+        // The outer circle, and the radii closing a sector.
+        let mut outline = arc(r1);
+        if a1 - a0 < 360.0 - 1e-9 {
+            for a in [a0, a1] {
+                if let (Some(p), Some(q)) = (to_page(a, r0), to_page(a, r1)) {
+                    outline.extend(line(p, q));
+                }
+            }
+        }
+        self.items.push(Item::Path {
+            commands: outline,
+            stroke: Some(stroke(color(layer.x.color), AXIS_WIDTH)),
+            fill: None,
+        });
+        // Angle labels outside the circle, radius labels beside the spoke at 90 degrees (or the
+        // first angle when the sector does not reach 90).
+        let size = label_size(&layer.x);
+        let lc = color(layer.x.label_color);
+        for a in &angles {
+            let t = screen(*a).to_radians();
+            let Some(p) = to_page(*a, r1) else { continue };
+            let gap = LABEL_GAP + size * 0.6;
+            let at = pt(p.x + gap * t.cos(), p.y - gap * t.sin());
+            let text = format!("{}\u{B0}", ticks::auto_labels(&[*a])[0].text);
+            self.items.push(Item::Text {
+                at,
+                runs: TickLabel {
+                    text,
+                    exponent: None,
+                }
+                .to_runs(size, lc),
+                h: HAlign::Center,
+                v: VAlign::Middle,
+                rotation: 0.0,
+            });
+        }
+        // The spoke pointing up carries them (90 degrees, or 0 when turning from the top).
+        let up = if pol.clockwise_from_top { 0.0 } else { 90.0 };
+        let spoke = if (a0..=a1).contains(&up) { up } else { a0 };
+        let ysize = label_size(&layer.y);
+        let yc = color(layer.y.label_color);
+        let labels = ticks::auto_labels(&rings);
+        for (r, l) in rings.iter().zip(labels) {
+            let Some(p) = to_page(spoke, *r) else {
+                continue;
+            };
+            self.items.push(Item::Text {
+                at: pt(p.x - LABEL_GAP, p.y),
+                runs: l.to_runs(ysize, yc),
+                h: HAlign::Right,
+                v: VAlign::Middle,
+                rotation: 0.0,
+            });
+        }
+        if !layer.y.title.is_empty() {
+            let context = format!("layer {li} y axis title");
+            let runs = self.rich(
+                &layer.y.title,
+                &Style::new(
+                    if layer.y.title_size > 0.0 {
+                        layer.y.title_size
+                    } else {
+                        TITLE_SIZE
+                    },
+                    FontFamily::Sans,
+                    color(layer.y.title_color),
+                ),
+                &context,
+            );
+            self.items.push(Item::Text {
+                at: pt(cx - rad - TITLE_GAP - 2.0 * size, cy),
+                runs,
+                h: HAlign::Center,
+                v: VAlign::Bottom,
+                rotation: 90.0,
+            });
+        }
+        // The data.
+        for (pi, (plot, pd)) in layer.plots.iter().zip(prepared).enumerate() {
+            let pts: Vec<Point> = pd
+                .pts
+                .iter()
+                .filter_map(|p| {
+                    if pol.radius_from_x {
+                        to_page(p.y, p.x)
+                    } else {
+                        to_page(p.x, p.y)
+                    }
+                })
+                .collect();
+            let st = &plot.style;
+            let lines = matches!(plot.kind, m::PlotKind::Line | m::PlotKind::LineSymbol);
+            let symbols = matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol);
+            if !lines && !symbols {
+                self.warn(
+                    &format!("layer {li} plot {pi}"),
+                    format!("{:?} plot on polar axes not drawn", plot.kind),
+                );
+                continue;
+            }
+            if lines && pts.len() >= 2 && st.connect != m::Connect::NoLine {
+                let mut c = vec![PathCommand::MoveTo(pts[0])];
+                c.extend(pts[1..].iter().map(|&p| PathCommand::LineTo(p)));
+                self.items.push(Item::Path {
+                    commands: c,
+                    stroke: Some(line_stroke(st)),
+                    fill: None,
+                });
+            }
+            if symbols {
+                let col = color(st.symbol_color.unwrap_or(st.color));
+                push_symbols(&mut self.items, st, col, &pts);
+            }
+        }
+        for (ti, t) in layer.texts.iter().enumerate() {
+            self.text_label(li, ti, layer, t, frame);
+        }
+        if let Some(l) = &layer.legend {
+            self.legend(&format!("layer {li} legend"), li, layer, l, frame, true);
+        }
+        Ok(())
+    }
+
+    /// An embedded picture scaled into its rectangle. One whose pixel count does not match its
+    /// size, or whose rectangle is not finite and positive, is skipped with a warning.
+    fn picture(&mut self, pic: &m::Picture, frame: &Frame) {
+        let (x0, y0) = (
+            frame.x + pic.from.0 * frame.w,
+            frame.y + pic.from.1 * frame.h,
+        );
+        let (x1, y1) = (frame.x + pic.to.0 * frame.w, frame.y + pic.to.1 * frame.h);
+        let want = (pic.width as usize)
+            .checked_mul(pic.height as usize)
+            .and_then(|n| n.checked_mul(4));
+        let ok = [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+            && x1 > x0
+            && y1 > y0
+            && pic.width > 0
+            && pic.height > 0
+            && want == Some(pic.rgba.len());
+        if !ok {
+            self.warn(
+                "picture",
+                format!(
+                    "picture of {} x {} pixels has no usable size or place; not drawn",
+                    pic.width, pic.height
+                ),
+            );
+            return;
+        }
+        self.items.push(Item::Image {
+            rect: Rect {
+                x: x0,
+                y: y0,
+                width: x1 - x0,
+                height: y1 - y0,
+            },
+            width: pic.width,
+            height: pic.height,
+            rgba: pic.rgba.clone(),
+        });
     }
 
     /// The layer's drawn objects: with `fills` the fills of rectangles and ellipses, else every
@@ -1998,11 +2325,17 @@ impl<'a> Ctx<'a> {
                     m::PlotKind::Column
                     | m::PlotKind::Bar
                     | m::PlotKind::StackedColumn
-                    | m::PlotKind::Box => self.items.push(Item::Path {
-                        commands: rect_commands(sx + sample_w / 2.0 - 6.0, cy - 4.0, 12.0, 8.0),
-                        stroke: Some(stroke(Color::BLACK, 0.5)),
-                        fill: Some(fill.map_or(col, color)),
-                    }),
+                    | m::PlotKind::Box => {
+                        let (x, y) = (sx + sample_w / 2.0 - 6.0, cy - 4.0);
+                        self.items.push(Item::Path {
+                            commands: rect_commands(x, y, 12.0, 8.0),
+                            stroke: Some(stroke(Color::BLACK, 0.5)),
+                            fill: Some(fill.map_or(col, color)),
+                        });
+                        if let Some(h) = plot.style.hatch {
+                            hatch_rect(&mut self.items, (x, y, 12.0, 8.0), h);
+                        }
+                    }
                     m::PlotKind::Scatter | m::PlotKind::ColorMap => {}
                 }
                 if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
@@ -2416,7 +2749,103 @@ impl<'a> Ctx<'a> {
             };
             self.items.push(item);
         }
+        if let Some(ol) = &axis.opposite_labels
+            && axis.opposite.shown
+        {
+            let mut at = Vec::new();
+            for (si, s) in map.segs.iter().enumerate() {
+                for (ti, t) in sets[si].majors.iter().enumerate() {
+                    if !shown.contains(&(si, ti)) {
+                        continue;
+                    }
+                    if let (Some(a), Some(v)) = (
+                        s.along(map.scale, t.value),
+                        m::formula::eval(&ol.formula, t.value),
+                    ) {
+                        at.push((a, v));
+                    }
+                }
+            }
+            self.opposite_labels(li, name, axis, ol, opposite, map.length, &at);
+        }
         Ok(far)
+    }
+
+    /// The tick labels of an axis's opposite side, `at` (position along the axis, value of the
+    /// formula), and the title there. Values are written with at most five significant digits,
+    /// as Origin writes them: `(10^7)/x` at 425 to 525 nm is "23529 22222 21053 20000 19048" in
+    /// `18667820__HBC-Naph-Anth_repository` Graph44.
+    #[allow(clippy::too_many_arguments)]
+    fn opposite_labels(
+        &mut self,
+        li: usize,
+        name: &str,
+        axis: &m::Axis,
+        ol: &m::OppositeLabels,
+        side: &Side,
+        length: f64,
+        at: &[(f64, f64)],
+    ) {
+        let out_len = if matches!(axis.opposite.major, m::TickDir::Out | m::TickDir::Both) {
+            MAJOR_LEN
+        } else {
+            0.0
+        };
+        let values: Vec<f64> = at.iter().map(|&(_, v)| five_significant(v)).collect();
+        let texts = ticks::auto_labels(&values);
+        let size = label_size(axis);
+        let c = color(axis.label_color);
+        let (mut max_w, mut max_h) = (0.0_f64, 0.0_f64);
+        let (h, v) = side.label_align();
+        for (&(a, _), label) in at.iter().zip(&texts) {
+            let mut label = label.clone();
+            if axis.format.decimal_comma {
+                label.text = label.text.replace('.', ",");
+            }
+            let runs = label.to_runs(size, c);
+            max_w = max_w.max(runs_width(self.metrics, &runs));
+            max_h = max_h.max(runs_height(self.metrics, &runs));
+            self.items.push(Item::Text {
+                at: side.at(a, out_len + LABEL_GAP),
+                runs,
+                h,
+                v,
+                rotation: 0.0,
+            });
+        }
+        if ol.title.is_empty() {
+            return;
+        }
+        let context = format!("layer {li} {name} axis opposite title");
+        let runs = self.rich(
+            &ol.title,
+            &Style::new(
+                if axis.title_size > 0.0 {
+                    axis.title_size
+                } else {
+                    TITLE_SIZE
+                },
+                FontFamily::Sans,
+                color(axis.title_color),
+            ),
+            &context,
+        );
+        let extent = if side.horizontal { max_h } else { max_w };
+        let off = out_len + LABEL_GAP + extent + TITLE_GAP;
+        // Facing away from the frame, as the titles of the axis's own side.
+        let (v, rotation) = match (side.horizontal, side.far) {
+            (true, true) => (VAlign::Bottom, 0.0),
+            (true, false) => (VAlign::Top, 0.0),
+            (false, true) => (VAlign::Top, 90.0),
+            (false, false) => (VAlign::Bottom, 90.0),
+        };
+        self.items.push(Item::Text {
+            at: side.at(length / 2.0, off),
+            runs,
+            h: HAlign::Center,
+            v,
+            rotation,
+        });
     }
 
     /// Ticks for one segment, thinned until the labels do not touch (automatic steps only).
@@ -2450,17 +2879,24 @@ impl<'a> Ctx<'a> {
             m::Notation::DateYearMonthDay | m::Notation::DateMonthDay
         );
         let lo = s.d0.min(s.d1);
+        // A date axis without a stored step is ticked in calendar units (`ticks::date_step`).
+        let date_auto = date && major_step.is_none() && f.is_none() && !is_log(scale);
         loop {
             let shift = if date && step.is_some() && f.is_none() && lo.is_finite() {
                 lo
             } else {
                 0.0
             };
+            let step_now = if date_auto {
+                Some(ticks::date_step((s.d1 - s.d0).abs(), target))
+            } else {
+                step
+            };
             let tried = ticks::ticks(
                 scale,
                 (s.d0 - shift) / k,
                 (s.d1 - shift) / k,
-                step.map(|st| st / k.abs()),
+                step_now.map(|st| st / k.abs()),
                 minor_count,
                 target,
             )
@@ -2746,6 +3182,11 @@ fn label_runs(axis: &m::Axis, label: &TickLabel, size: f64) -> Vec<TextRun> {
     } else {
         label.to_runs(size, c)
     }
+}
+
+/// `v` rounded to five significant digits.
+fn five_significant(v: f64) -> f64 {
+    format!("{v:.4e}").parse().unwrap_or(v)
 }
 
 /// Tick label font size of an axis: from the file, else the default.
