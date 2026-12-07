@@ -25,9 +25,9 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 
 The 15 missing or partial items worth most, in order.
 
-1. **Save graph edits into the `.opju`/`.opj`**: today every change to a file's own graph (ranges, titles, fits) is lost on close; the figure is the deliverable.
-2. **Insert, edit, move and delete text labels on a graph**: annotations and panel letters (a), (b) are in every paper figure; texts are only read and drawn.
-3. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; the plot inspector shows data only.
+1. **Insert, edit, move and delete text labels on a graph**: annotations and panel letters (a), (b) are in every paper figure; texts are only read and drawn. The writer already saves a text's new text (`ProjectEdit::set_text`); the app has no editor for it.
+2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; the plot inspector shows data only. The writer already saves colour, width, dash, symbol, size and symbol colour ([saving.md](saving.md) "Graphs"); the app needs the inspector and the Save plan for them.
+3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: value edits of a file's graphs are saved; adding or deleting an object is refused until Origin's lists of objects are understood ([saving.md](saving.md) "Structural edits").
 4. **Change the plot type of an existing plot**: line to scatter, scatter to line + symbol, without making a new graph.
 5. **Legend editing (entries, text, position, frame, font size)**: the legend is read and drawn, nothing in it can be changed.
 6. **Export a graph from the window (PNG, SVG, PDF via the system, copy as image)**: export exists only as the command line `--svg` / `--png`; papers need a file or a paste.
@@ -47,7 +47,8 @@ The 15 missing or partial items worth most, in order.
 |---|---|---|
 | Open `.opj` | done | `crates/opj`; 124 of 124 real files byte-identical round trip ([saving.md](saving.md)) |
 | Open `.opju` | done | `crates/opj/src/opju_project.rs`; [format/opju.md](format/opju.md) |
-| **Save into `.opj` / `.opju`** | partial | worksheet changes only (cells, rows, columns, labels, designation); graph, fit, note and matrix changes are never written ([saving.md](saving.md) "In the app") |
+| **Save into `.opj` / `.opju`** | partial | worksheet changes (cells, rows, columns, labels, designation) and the axes of the file's own graphs (range, scale, major step, minor ticks, title); fit, note and matrix changes and new or deleted graph objects are not written ([saving.md](saving.md) "In the app", "Graphs") |
+| **Save graph edits into the file** | partial | the app saves axis range, scale, step, minor ticks and title of the file's graphs (`save.rs` `graph_steps`, test `axis_edits_of_the_files_graphs_are_saved`); the writer also saves plot colour, line width and style, symbol shape, size and colour, a plot hidden, a text's and a legend's text, which the app cannot edit yet. Refused with a reason: ranges and scales of axes with breaks, a title where the file has no title object, texts the reader shows otherwise than stored, adding or deleting objects ([saving.md](saving.md) "Graphs") |
 | Save As (same format) | done | `saveview.rs`; extension kept, companion files copied ([saving.md](saving.md)) |
 | Save as the other format (`.opj` to `.opju` and back) | missing | refused by design today: no conversion |
 | Save a copy without refused changes | done | `saveview.rs`, script `q9-copy-without-count` |
@@ -275,7 +276,7 @@ The 15 missing or partial items worth most, in order.
 | Multi-layer graphs | read-only | layers read and drawn; layer inspector lists them |
 | Select a plot (click curve or legend) | done | `view.rs` `select_plot` |
 | **Plot style: colour** | missing | read and drawn, not editable |
-| **Plot style: line width, dash** | missing | read and drawn, not editable |
+| **Plot style: line width, dash** | missing | read and drawn, not editable in the app; the writer saves them (`set_plot_line_width`, `set_plot_line_style`) |
 | **Plot style: symbol shape, size, fill, edge** | missing | read and drawn, not editable |
 | Plot style: area fill, hatch | read-only | |
 | Per-point colours (`PointStyle`) | read-only | |
@@ -283,7 +284,7 @@ The 15 missing or partial items worth most, in order.
 | **Delete a plot from a graph** | missing | Backspace does nothing |
 | **Add a plot to a graph (Layer Contents, drag a column)** | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
 | Reorder plots | missing | |
-| Show / hide a plot | missing | hidden plots are read, never shown or toggled |
+| Show / hide a plot | missing | hidden plots are read, never shown or toggled; the writer can hide one (`hide_plot`, refused where plot numbers or axis colours would change) |
 | Change a plot's data columns | missing | |
 | Add / remove / move / resize a layer | missing | |
 | Layer frame size and position | read-only | |
@@ -302,14 +303,14 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Axis From / To | done | `edit.rs` `Field::From/To`; session only for file graphs |
+| Axis From / To | done | `edit.rs` `Field::From/To`; saved into the file ([saving.md](saving.md) "Graphs"; refused on an axis with breaks) |
 | Drag an axis end | done | `interact.rs` handles |
 | Option-drag zoom rectangle, double-click reset | done | [mac-app.md](mac-app.md) "Zoom to a rectangle" |
 | Major step, minor tick count | done | `edit.rs` |
 | Scale: Linear, Log10, Ln | done | inspector segment |
 | Scale: Log2, Probability, Reciprocal | partial | read and drawn; offered only when already set |
 | Scale: logit, offset reciprocal, custom formula | missing | |
-| **Axis title: edit text** | done | inspector field or double-click on the page; session only for file graphs |
+| **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
 | **Tick label font, size, colour** | read-only | `Axis::label_size`, `label_color` |
 | **Axis title size, colour, offset** | read-only | |
@@ -335,7 +336,7 @@ The 15 missing or partial items worth most, in order.
 |---|---|---|
 | **Text labels: drawn** | read-only | `TextLabel`, rich text escapes ([format/opju.md](format/opju.md) "Text escapes") |
 | **Insert a text label** | missing | |
-| **Edit a text label's text** | missing | double-click edits axis titles only |
+| **Edit a text label's text** | missing | double-click edits axis titles only; the writer saves a new text (`set_text`) |
 | **Move a text label** | missing | |
 | **Delete a text label** | missing | |
 | Text font, size, colour, rotation, frame | read-only | |
@@ -344,7 +345,7 @@ The 15 missing or partial items worth most, in order.
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
 | LaTeX labels (`\[...\]`, LaTeX objects) | partial | `\q(...)` drawn; LaTeX objects warned, not drawn |
 | **Legend: drawn** | read-only | `Layer::legend`, samples ([format/opju.md](format/opju.md) "Legends") |
-| **Legend: edit text, move, resize, frame** | missing | |
+| **Legend: edit text, move, resize, frame** | missing | the writer saves a new legend text (`set_legend_text`); no editor in the app |
 | Legend: rebuild / update from plots | partial | made automatically for new graphs; not for file graphs |
 | Second legend in a layer | missing | warned "second legend not drawn" |
 | Lines, arrows, rectangles, ellipses: drawn | read-only | `Shape` |
@@ -373,7 +374,7 @@ The 15 missing or partial items worth most, in order.
 | Rename a graph, edit its long name | missing | |
 | Duplicate a graph | missing | |
 | **Graph edits persist for graphs made in ordinate** | done | written to the companion file ([companion-graphs.md](companion-graphs.md) "Load, merge, write") |
-| **Graph edits persist for the file's own graphs** | missing | session only; the close question warns ([mac-app.md](mac-app.md)) |
+| **Graph edits persist for the file's own graphs** | partial | axis range, scale, step, minor ticks and title are saved into the file; fits last for the session and the close question says so ([saving.md](saving.md) "Graphs") |
 
 ## Analysis: mathematics and data manipulation
 

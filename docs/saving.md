@@ -165,18 +165,153 @@ Most refusals: columns of books without a worksheet window (301), string-set col
 deleting a dataset that is not the file's last (332) or is plotted (87), text that a fixed
 `.opj` cell or Windows-1252 cannot hold (443), files with the search index (109).
 
+## Graphs
+
+The file's own graphs take value edits: fields the reader already decodes at known places, each
+written into the one record that holds it (`crates/opj/src/write/graph_edit.rs`). A graph is
+named by its window id, then a layer, an axis, a plot by its place in `Layer::plots`, a text
+by its place in `Layer::texts`.
+
+| Edit | API | Record and bytes |
+|---|---|---|
+| Axis From, To | `set_axis_range` | layer header f64 at 0x0F and 0x17 (x), 0x3A and 0x42 (y) |
+| Axis scale | `set_axis_scale` | layer header u8 0x38 (x), 0x63 (y): 0 linear, 1 log10, 2 probability, 4 reciprocal, 7 ln, 8 log2 |
+| Major step, minor ticks | `set_axis_step`, `set_axis_minor` | layer header f64 0x1F / 0x4A, u8 0x37 / 0x62 |
+| Axis title text | `set_axis_title` | the title object's block 2 (`XB`, `XT`, `YL`, `YR`: the one the reader shows) |
+| Plot colour | `set_plot_color` | curve header 0x16A (line), and 0x132 (symbols) for scatter plots, box charts and line and symbol plots whose symbols follow the line; `r g b 01` |
+| Line width, line style | `set_plot_line_width`, `set_plot_line_style` | curve header u16 0x15 in 1/500 pt divided by the layer's element factor (f64 0x8B); u8 0x12, codes 0 to 7 |
+| Symbol shape, size, colour | `set_plot_symbol`, `set_plot_symbol_size`, `set_plot_symbol_color` | curve header u8 0x17, u16 0x19 (as the width), 0x132 |
+| Hide a plot | `hide_plot` | curve header byte 0x26, bit 0x40 cleared (Origin's "Show" unticked) |
+| Text of a free text, of the legend | `set_text`, `set_legend_text` | the text object's block 2 |
+
+**Texts.** A text's block 2 holds the text and a NUL. In `.opju` it is a raw record
+(`<varint n> <n bytes> 0a`, all 29 314 texts, titles and legends of the corpus, each ending
+with its NUL), so a longer or shorter text is a record of another length and nothing else
+changes. In `.opj` the record is framed by its size like every record, and the text's
+header holds that size again: u16 at 0x25 (5 398 of 5 398 texts in the `.opj` files; byte 0x27
+is 0 and 0x28 the attachment byte). The writer sets both. A text that fits keeps the record's
+size, padded with NULs (4 889 `.opj` texts are stored padded), a longer one ends with its NUL
+(1 107 are). No field of a `.opju` text header holds the length (no offset matches it in more
+than 652 of 29 314 texts).
+
+**What the model shows is what is stored.** Before a text is written, its stored text must be
+the one shown: the reader renumbers plots in legends (`\l(n)`, `%(n)`: Origin counts curves,
+error bars and plots the model leaves out included), drops legend lines of plots it does not
+draw, and fills in `%(page.longname$)` and `$(x)`. The writer numbers the new text back the
+file's way (`\l(1)` of the model becomes `\l(2)` where an error bar is the layer's first curve)
+and refuses a text whose stored form differs otherwise.
+
+**Sizes read back rounded.** A width or size is stored in 1/500 pt and divided by the layer's
+element factor; the edited project holds the value the file reads back as (`2.5` pt in a layer
+with factor 0.26 reads back as 2.4999...), and the dash pattern and an open symbol's edge, which
+the reader derives from them, with it.
+
+**The proof.** As for sheets, `to_bytes` reads the written file back: every record that no edit
+touched must be the original bytes, and the project read back must be the edited one, every
+field of every graph (function plots' points excepted: the reader computes them from the
+formula over the x range, the file holds none). Warnings of an edited graph may change (a line
+style the reader did not know is now known).
+
+`crates/opj/tests/graph_write.rs` runs 14 edits over every graph of the corpus (4 002 graphs),
+one written file per file and edit, each read back and checked for the edit itself, for the
+rest of the graph and for every record outside the edited ones:
+
+| Edit | Written and read back | Refused with a reason |
+|---|---|---|
+| Axis range | 11 122 | 58 |
+| Axis scale | 11 122 | 58 |
+| Major step and minor ticks | 11 180 | 0 |
+| Axis title, same length / longer | 8 605 / 8 605 | 2 575 / 2 575 |
+| Plot colour | 22 681 | 38 |
+| Line width | 22 681 | 38 |
+| Line style | 20 147 | 2 572 |
+| Symbol shape and size | 5 793 | 16 926 |
+| Symbol colour | 2 689 | 20 030 |
+| Free text, same length / longer | 7 558 / 7 590 | 491 / 459 |
+| Legend text | 2 714 | 266 |
+| Hide the last plot | 861 | 2 754 |
+| All | 143 348 | 48 840 |
+
+None was refused by the read back, none read back wrong. Most refusals are edits that do not
+apply (symbols of a line plot, a title where the graph has none, a hidden plot that legends
+name by number).
+
+**liborigin.** `write_graph_edits` (example) wrote edited copies of 8 `.opj` files (every 20th
+of the corpus): x ranges, x titles, plot colour, width and dash, a free text in every graph.
+liborigin (`crates/opj/tools/oracle_dump.cpp`) reads each copy without error, with the same
+number of lines as the original, and the only lines that differ are the edited layers' `LAYER`
+lines, holding the new range and title (`7393125__Fig8.opj` Graph7: x 0 to 2000 became 500 to
+1500, the title gained " (edited)").
+
+**Refused, with the reason:**
+
+| Refused | Why |
+|---|---|
+| A range or scale change on an axis with a break | the reader places and drops breaks by the range and scale |
+| An automatic major step where the file has a step | how Origin marks a step as automatic is not known |
+| A title on an axis that has no title object; a legend where there is none; an empty free text | that is a new or deleted object, not a value |
+| A text whose stored form differs from the one shown, or that would read back otherwise (`%(page.longname$)`, `$(`, a font that names its own code page, characters Windows-1252 lacks in `.opj`) | writing it would lose what the file holds |
+| Texts in a layer that stores another number of texts than it shows (point labels) | which object is meant cannot be told |
+| A text inside a group of objects (`.opj`) | the group's framing is not known well enough |
+| Symbol edits on a plot that draws none (line, column); a symbol colour of a scatter plot (it is the plot colour) | the reader ignores the stored symbol there |
+| A symbol shape on a plot whose points have their own styles | a point's open or filled state follows the plot's shape |
+| Style edits of colour-mapped plots and box chart line styles | their style is stored elsewhere |
+| Colours with transparency | Origin's plot colours have none |
+| Hiding the first plot, a plot with error bars, in a layer with a colour scale, or where a legend or text names plots by number | the axes' automatic colour, the error bars, the colour scale and every plot number after it would change too |
+| A record framed otherwise than Origin frames it there (an LZ4 text block) | none in the corpus; the writer writes only the frames Origin uses |
+
+**Not written:** new and deleted objects (a text label added or deleted, a plot added or
+deleted, a title where there is none), fits (a fit curve is a new plot), plot type changes,
+moving texts, fonts and sizes of texts, the axis fields the inspector does not edit. See
+"Structural edits" below for what deleting would need.
+
+**What Origin would see.** No file written this way has been opened in Origin, and that cannot
+be tested here. Origin would see, per edit and nothing else:
+
+| Edit | Bytes that change |
+|---|---|
+| Axis range, scale, ticks | 8 or 1 bytes of the layer header; in `.opju` the layer header's token record is re-encoded (its length may change) |
+| Plot colour, width, style, symbol, hide | 1 to 4 bytes of the curve header (two colour fields for a colour); in `.opju` its token record re-encoded |
+| Any text | the block 2 record, of the new length; in `.opj` also the 2 bytes at 0x25 of the text's header |
+| `.opju` only, every edit | every absolute offset after the edited records: the `PrvwOPJU` field, the thumbnail table entries, the search index offset (as for sheet edits) |
+
+Not changed: the window's PNG thumbnail (Origin's preview of the graph keeps showing the graph
+as it was until Origin saves the file again), the window tail, every other record. The token
+encoder reproduces Origin's bytes for every graph layer header and curve header of the corpus
+and the raw encoder for the 24 631 texts at a layer's top level (`graph_records_re_encode_to_origins_bytes`), so an
+edited record is framed the way Origin frames it.
+
+### Structural edits
+
+Not written: deleting a text label or a plot, adding either. Each is refused, because no edit
+API for it exists. What would settle it, on corpus pairs (one project saved by Origin before
+and after the object was deleted):
+
+- whether a layer header counts its curves or objects. No layer header byte or u16 equals the
+  number of curves or objects in more than 921 of 4 445 `.opju` and 568 of 1 743 `.opj` graph
+  layers, so the lists look closed by their empty record alone, but that is a survey, not a
+  pair;
+- what else names a curve by its place: legends (`\l(n)`), the axes' automatic colour (the
+  first plot), error bars (the curve before them), colour scales, and the window's
+  `PlotDetails` blobs in the tail;
+- whether Origin keeps a deleted curve's dataset or its book column link.
+
+The corpus holds no such pair today.
+
 ## In the app
 
 `crates/app/src/save.rs` (rules, pure) and `crates/app/src/saveview.rs` (window, sheets).
 
 **What is unsaved.** A sheet step in the undo history (cells, rows, columns, designation, long
 name, units, comments, Set Column Values) between the state last saved and now, done or undone.
-Undoing past a save makes the window edited again; redoing back clears it. A graphs companion file
-that could not be written also keeps the window edited until a later write succeeds. Axis ranges,
-titles, fits and cells of fit curve books are not written into the file: graphs made here stay in
-their companion file, changes to the file's own graphs and fits last for the session. Closing or
-quitting asks about those too (Close or Cancel when there is nothing Save could write), and a Save
-leaves them as they are.
+Undoing past a save makes the window edited again; redoing back clears it. An axis step of a
+graph the file holds (range, scale, major step, minor ticks, title) counts the same way
+(`History::dirty_with`); when a new step drops a saved one from the redo list, the window stays
+edited until the next Save, which finds the net change. A graphs companion file that could not
+be written also keeps the window edited until a later write succeeds. Fits and cells of fit
+curve books are not written into the file: graphs made here stay in their companion file, fits
+last for the session. Closing or quitting asks about those too (Close or Cancel when there is
+nothing Save could write), and a Save leaves them as they are.
 
 **Save (Cmd-S)** does not replay the history. It compares each worksheet with the same worksheet
 as the file holds it and turns the net difference into `ProjectEdit` calls:
@@ -189,6 +324,7 @@ as the file holds it and turns the net difference into `ProjectEdit` calls:
 | Columns after all kept ones | `add_column`, then `set_label` |
 | A column gone | `delete_column`, last dataset first, retried while one more goes |
 | A column moved, or added before a kept one | refused: no edit for it |
+| An axis of a graph the file holds: range, scale, major step, minor ticks, title | `set_axis_range`, `set_axis_scale`, `set_axis_step`, `set_axis_minor`, `set_axis_title` (a graph is one unit for "a copy without": a refused axis change leaves its whole graph as the file has it) |
 
 Cells compare bit for bit; in a Text & Numeric column an empty cell, an empty text and Origin's
 missing value are three different cells. Only where one side is a column of numbers only (or

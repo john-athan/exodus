@@ -1,20 +1,23 @@
-//! Saving worksheet edits into the Origin file. Pure apart from the file helpers at the end:
-//! no drawing, no window.
+//! Saving worksheet and graph edits into the Origin file. Pure apart from the file helpers at
+//! the end: no drawing, no window.
 //!
 //! Save does not replay the undo history. It compares each worksheet as it is now with the
 //! same worksheet as the file holds it, and turns the net difference into the edits
 //! [`ProjectEdit`] knows (`docs/saving.md`): a block of rows inserted or deleted, a column's
-//! values, its designation, its labels, a column added at the end, a column deleted. Whatever
-//! the writer refuses is collected with its reason, and then nothing is written.
+//! values, its designation, its labels, a column added at the end, a column deleted. The axes
+//! of the file's own graphs are compared the same way: range, scale, major step, minor ticks
+//! and title. Whatever the writer refuses is collected with its reason, and then nothing is
+//! written.
 //!
 //! What a copy without the refused changes leaves out is a whole sheet, never part of one: a
 //! row insertion refused in one column but written in the next would shift one against the
 //! other.
 
 use ordinate_model::{
-    Cell, Column, ColumnData, ColumnRef, Designation, Folder, Project, Window, WindowId, is_missing,
+    Axis, Cell, Column, ColumnData, ColumnRef, Designation, Folder, Graph, Project, Scale, Window,
+    WindowId, is_missing,
 };
-use ordinate_opj::{ErrorKind, ProjectEdit};
+use ordinate_opj::{ErrorKind, GraphAxis, ProjectEdit};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -61,6 +64,25 @@ pub enum Step {
     DeleteColumn {
         col: ColumnRef,
     },
+    /// One field of an axis of a graph the file holds.
+    Axis {
+        graph: String,
+        graph_id: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        change: AxisChange,
+    },
+}
+
+/// A change of one axis field, as the axis inspector makes them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AxisChange {
+    Range(f64, f64),
+    Scale(Scale),
+    /// `None`: automatic.
+    Step(Option<f64>),
+    Minor(u32),
+    Title(String),
 }
 
 impl Step {
@@ -74,6 +96,7 @@ impl Step {
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col } => col.book_id,
+            Step::Axis { graph_id, .. } => *graph_id,
         };
         let (b, s) = self.sheet();
         (id, b.to_string(), s.to_string())
@@ -89,6 +112,7 @@ impl Step {
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col } => (&col.book, &col.sheet),
+            Step::Axis { graph, .. } => (graph, ""),
         }
     }
 
@@ -136,6 +160,28 @@ impl Step {
                 "new column".into(),
             ),
             Step::DeleteColumn { col: c } => (col(c), "column deleted".into()),
+            Step::Axis {
+                graph,
+                layer,
+                axis,
+                change,
+                ..
+            } => {
+                let name = if *axis == GraphAxis::X { "X" } else { "Y" };
+                let layer = if *layer > 0 {
+                    format!(", layer {}", layer + 1)
+                } else {
+                    String::new()
+                };
+                let what = match change {
+                    AxisChange::Range(..) => "range",
+                    AxisChange::Scale(_) => "scale",
+                    AxisChange::Step(_) => "major step",
+                    AxisChange::Minor(_) => "minor ticks",
+                    AxisChange::Title(_) => "title",
+                };
+                (format!("{name} axis of {graph}{layer}"), what.into())
+            }
         }
     }
 }
@@ -170,7 +216,8 @@ pub struct Refused {
     pub why: String,
 }
 
-/// The net change of the worksheets: the steps, and the changes no step can express.
+/// The net change of the worksheets and of the file's graphs' axes: the steps, and the changes
+/// no step can express.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub steps: Vec<Step>,
@@ -200,6 +247,69 @@ pub fn sheet_names(p: &Project) -> BTreeSet<(WindowId, String)> {
     all.iter()
         .flat_map(|b| b.sheets.iter().map(|s| (b.id, s.name.clone())))
         .collect()
+}
+
+/// Every graph, in tree order.
+fn graphs<'a>(f: &'a Folder, out: &mut Vec<&'a Graph>) {
+    for w in &f.windows {
+        if let Window::Graph(g) = w {
+            out.push(g);
+        }
+    }
+    for s in &f.folders {
+        graphs(s, out);
+    }
+}
+
+/// The axis fields the inspector edits that differ from `old` to `new`, as steps. Numbers
+/// compare bit for bit.
+fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Axis) -> Vec<Step> {
+    let bits = |v: Option<f64>| v.map(f64::to_bits);
+    let mut changes = Vec::new();
+    if old.from.to_bits() != new.from.to_bits() || old.to.to_bits() != new.to.to_bits() {
+        changes.push(AxisChange::Range(new.from, new.to));
+    }
+    if old.scale != new.scale {
+        changes.push(AxisChange::Scale(new.scale));
+    }
+    if bits(old.major_step) != bits(new.major_step) {
+        changes.push(AxisChange::Step(new.major_step));
+    }
+    if old.minor_count != new.minor_count {
+        changes.push(AxisChange::Minor(new.minor_count));
+    }
+    if old.title != new.title {
+        changes.push(AxisChange::Title(new.title.clone()));
+    }
+    changes
+        .into_iter()
+        .map(|change| Step::Axis {
+            graph: graph.name.clone(),
+            graph_id: graph.id,
+            layer,
+            axis,
+            change,
+        })
+        .collect()
+}
+
+/// The axis steps of every graph the file holds, from the file (`base`) to the window (`now`).
+/// Graphs made here are not in `base`; plots of fits added to a graph are not compared (fits
+/// last for the session).
+fn graph_steps(base: &Project, now: &Project) -> Vec<Step> {
+    let mut all = Vec::new();
+    graphs(&base.root, &mut all);
+    let mut out = Vec::new();
+    for og in all {
+        let Some(Window::Graph(ng)) = now.root.window(og.id) else {
+            continue;
+        };
+        for (li, (ol, nl)) in og.layers.iter().zip(&ng.layers).enumerate() {
+            out.extend(axis_steps(og, li, GraphAxis::X, &ol.x, &nl.x));
+            out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
+        }
+    }
+    out
 }
 
 /// The `k`-th workbook called `name` (from 0), in tree order.
@@ -372,6 +482,7 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
                 .extend(bad.into_iter().map(|r| (key.clone(), r)));
         }
     }
+    out.steps.extend(graph_steps(base, now));
     out
 }
 
@@ -568,6 +679,22 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 Ok(())
             }),
         Step::DeleteColumn { col } => pe.delete_column(col),
+        Step::Axis {
+            graph_id,
+            layer,
+            axis,
+            change,
+            ..
+        } => {
+            let (g, l, a) = (*graph_id, *layer, *axis);
+            match change {
+                AxisChange::Range(from, to) => pe.set_axis_range(g, l, a, *from, *to),
+                AxisChange::Scale(s) => pe.set_axis_scale(g, l, a, *s),
+                AxisChange::Step(s) => pe.set_axis_step(g, l, a, *s),
+                AxisChange::Minor(n) => pe.set_axis_minor(g, l, a, *n),
+                AxisChange::Title(t) => pe.set_axis_title(g, l, a, t),
+            }
+        }
     };
     r.map(|()| true).map_err(|e| edit_message(&e))
 }

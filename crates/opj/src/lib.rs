@@ -47,7 +47,7 @@ pub use opju::{Opju, OpjuColumn};
 pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, WindowState};
 pub use opju_thumbs::MAX_THUMBNAILS;
 pub use records::RecordFile;
-pub use write::ProjectEdit;
+pub use write::{GraphAxis, ProjectEdit};
 
 use decode::{Decoder, DsKind};
 use ordinate_model::{ColumnData, ColumnRef, MISSING};

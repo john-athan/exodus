@@ -38,13 +38,13 @@ icon and a file dropped on a window; a file that is already open brings its wind
 From a shell, `ordinate a.opj b.opju` opens both; a file that cannot be read stops the process
 with its reason, as before. Started from the Finder with no file, the open panel asks for one.
 
-Closing a window or quitting with unsaved sheet changes asks first, in a sheet drawn over the
-window: Save (Return), Don't Save (Cmd-D), Cancel (Esc). Changes that last only for the session
-(axis ranges, fits) ask too, with Close and Cancel when there is nothing to save. Quitting asks
+Closing a window or quitting with unsaved sheet or graph axis changes asks first, in a sheet
+drawn over the window: Save (Return), Don't Save (Cmd-D), Cancel (Esc). Changes that last only
+for the session (fits) ask too, with Close and Cancel when there is nothing to save. Quitting asks
 each such window in turn (`App::needs_asking`); Cancel, or a window showing why a save failed,
 stops the quit, and so does a window list that cannot be read at that moment. The close button
-shows AppKit's dot and the title strip says "Edited" while the file lacks a sheet change
-(`App::edited`, `App::should_close`, `App::requests`).
+shows AppKit's dot and the title strip says "Edited" while the file lacks a sheet change or
+an axis change of one of its graphs (`App::edited`, `App::should_close`, `App::requests`).
 
 ## Text input
 

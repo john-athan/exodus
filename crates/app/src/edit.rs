@@ -210,12 +210,16 @@ impl History {
     }
 
     /// Drops what could be redone. When the saved state is among it, the saved state can no
-    /// longer be reached; if only graph steps lie between, the sheets are as saved now.
+    /// longer be reached; if only fit steps lie between, the file is as saved now. An axis
+    /// step counts as unsaved here: whether its graph is the file's is not known to the history.
     fn drop_redo(&mut self) {
         if let Saved::After(id) = self.saved
             && let Some(k) = self.redo.iter().position(|e| e.id == id)
         {
-            self.saved = if self.redo[k..].iter().any(|e| self.saveable(&e.cmd)) {
+            self.saved = if self.redo[k..]
+                .iter()
+                .any(|e| self.saveable(&e.cmd) || !e.cmd.changes.is_empty())
+            {
                 Saved::Lost
             } else {
                 self.top()
@@ -232,7 +236,14 @@ impl History {
 
     /// Whether the sheets differ from the file as last saved (or opened): a cell, row, column
     /// or label step lies between the saved state and now, done or undone.
+    #[cfg(test)]
     pub fn dirty(&self) -> bool {
+        self.dirty_with(&|_| false)
+    }
+
+    /// [`History::dirty`], also counting the steps `also` names (the axis steps of the file's
+    /// own graphs, which Save writes too).
+    pub fn dirty_with(&self, also: &dyn Fn(&Command) -> bool) -> bool {
         let between: &[Entry] = match self.saved {
             Saved::Lost => return true,
             // Saved before the first step: every step done since lies between.
@@ -248,7 +259,9 @@ impl History {
                 }
             }
         };
-        between.iter().any(|e| self.saveable(&e.cmd))
+        between
+            .iter()
+            .any(|e| self.saveable(&e.cmd) || also(&e.cmd))
     }
 
     /// The file now holds the sheets as they are: the state reached now is the saved one.
@@ -860,19 +873,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_step_after_undoing_only_graph_steps_keeps_the_save() {
+    fn axis_steps_of_the_files_graphs_count_as_unsaved() {
         let mut s = store();
         let mut h = History::default();
+        let file_axes = |c: &Command| !c.changes.is_empty();
         h.record(sheet_step("a"));
         let c = axis_step(&s, "30");
         h.run(&mut s, c);
+        assert!(h.dirty_with(&file_axes));
         h.mark_saved();
-        // The axis step is undone and replaced: the sheets are still as saved.
+        assert!(!h.dirty_with(&file_axes));
+        // The saved axis step undone: the sheets are as saved, the file's axis is not.
         h.undo(&mut s);
         assert!(!h.dirty());
+        assert!(h.dirty_with(&file_axes));
+        // Replaced by another: the saved state cannot be reached again, so it is unsaved.
         let c = axis_step(&s, "40");
         h.run(&mut s, c);
-        assert!(!h.dirty());
+        assert!(h.dirty());
     }
 
     #[test]

@@ -40,6 +40,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+mod graph_edit;
+pub use graph_edit::GraphAxis;
+
 /// Dataset header: rows, first and last row of the range Origin uses (u32 each).
 const ROWS: usize = 0x19;
 const FIRST: usize = 0x1D;
@@ -472,6 +475,8 @@ pub struct ProjectEdit {
     /// Datasets in the file as read.
     n_datasets: usize,
     edited_books: HashSet<WindowId>,
+    /// The file's graph records and the edits of them (`graph_edit.rs`).
+    graph: graph_edit::GraphEdits,
 }
 
 fn find_column<'a>(f: &'a Folder, c: &ColumnRef) -> Option<&'a Column> {
@@ -696,6 +701,16 @@ impl ProjectEdit {
                 loose: place.is_none(),
             });
         }
+        let graph = graph_edit::GraphEdits {
+            ds_names: rf
+                .datasets
+                .iter()
+                .map(|r| ds_info(r, cp).map(|i| i.name))
+                .collect::<Result<Vec<_>>>()?,
+            windows: rf.windows,
+            cp,
+            ..Default::default()
+        };
         Ok(ProjectEdit {
             bytes,
             backend,
@@ -706,6 +721,7 @@ impl ProjectEdit {
             layers: HashMap::new(),
             n_datasets,
             edited_books: HashSet::new(),
+            graph,
         })
     }
 
@@ -1844,6 +1860,7 @@ impl ProjectEdit {
         for (&(w, l), e) in &self.layers {
             rf.windows[w].layers[l].header.payload = e.header.clone();
         }
+        self.graph_into_opj(&mut rf)?;
         Ok(rf)
     }
 
@@ -1892,6 +1909,7 @@ impl ProjectEdit {
             let h = &t.windows[w].layers[l].header;
             ch.put(h.offset, h.end, Item::Token(e.header.clone()));
         }
+        self.graph_into_opju(t, &mut ch)?;
         let mut new_cols: Vec<&Col> = self.cols.iter().filter(|c| c.new).collect();
         new_cols.sort_by_key(|c| c.ds);
         let last = t
@@ -2113,6 +2131,12 @@ impl ProjectEdit {
                 .is_some_and(|(b, _)| self.edited_book_named(b))
     }
 
+    /// Whether a warning names a graph an edit touched: its warnings may change with the edit
+    /// (a line style the reader did not know, a function's points drawn over a new range).
+    fn of_edited_graph(&self, subject: &str) -> bool {
+        self.graph.edited_names.contains(subject)
+    }
+
     fn verify_model(&self, out: &[u8]) -> Result<()> {
         // A point label shows its point's values, which an edit may change (the cell, or the
         // rows before it). Its text and link are in records compared byte by byte above; here
@@ -2193,6 +2217,8 @@ impl ProjectEdit {
         }
         blank_columns(&mut want.root);
         blank_columns(&mut have.root);
+        graph_edit::blank_function_points(&mut want.root, &self.graph.edited);
+        graph_edit::blank_function_points(&mut have.root, &self.graph.edited);
         // Matrix values are compared by their bits, not through their text below: printing
         // millions of doubles took seconds (`22207821__origin_fields.opju`).
         let (mut ma, mut mb) = (Vec::new(), Vec::new());
@@ -2224,13 +2250,13 @@ impl ProjectEdit {
             .before
             .warnings
             .iter()
-            .filter(|w| !self.of_edited_book(&w.subject))
+            .filter(|w| !self.of_edited_book(&w.subject) && !self.of_edited_graph(&w.subject))
             .map(key)
             .collect();
         let mut b: Vec<_> = got
             .warnings
             .iter()
-            .filter(|w| !self.of_edited_book(&w.subject))
+            .filter(|w| !self.of_edited_book(&w.subject) && !self.of_edited_graph(&w.subject))
             .map(key)
             .collect();
         a.sort();

@@ -18,8 +18,9 @@ frameworks. Work in progress; macOS first.
 
 ## What it does not do yet
 
-- Save edits to the file's own graphs (they last for the session), edit graph texts, styles
-  and plot types, export from the window, or run on Windows and Linux.
+- Save new or deleted graph objects and fits into the file (axis edits of the file's graphs
+  are saved), edit graph texts, styles and plot types in the window, export from the window, or
+  run on Windows and Linux.
 
 Every feature against Origin, done, partial or missing: [`docs/features.md`](docs/features.md).
 

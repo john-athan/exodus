@@ -42,7 +42,7 @@ fn is_special_graph_type(code: u8) -> bool {
     matches!(code, 101..=192 | 210..=212 | 225 | 236..=242 | 245)
 }
 
-fn scale_of(code: u8) -> Option<Scale> {
+pub(crate) fn scale_of(code: u8) -> Option<Scale> {
     Some(match code {
         0 => Scale::Linear,
         1 => Scale::Log10,
@@ -60,13 +60,13 @@ fn palette(index: u8) -> Option<Rgba> {
     ordinate_model::indexed_color(index)
 }
 
-enum Colour {
+pub(crate) enum Colour {
     Rgb(Rgba),
     Unresolved(&'static str),
 }
 
 /// Decodes a 4-byte colour field.
-fn colour(b: &[u8]) -> Colour {
+pub(crate) fn colour(b: &[u8]) -> Colour {
     match b[3] {
         0 if b[0] < 0x64 => palette(b[0]).map_or(
             Colour::Unresolved("palette index above the 24 indexed colours"),
@@ -988,7 +988,7 @@ fn looks_double_byte(bytes: &[u8]) -> bool {
 /// Origin symbol shape index to the model. LabPlot's importer and the curve types agree on
 /// these: line plots always store 0, and LabPlot draws no symbol for 0. 11 to 14 (numbers,
 /// letters) have no model equivalent.
-fn symbol_of(code: u8) -> Option<Symbol> {
+pub(crate) fn symbol_of(code: u8) -> Option<Symbol> {
     Some(match code {
         0 => Symbol::None,
         1 => Symbol::Square,
@@ -2695,7 +2695,7 @@ fn connect_of(code: u8) -> Option<Connect> {
 
 /// Origin's line styles (curve header 0x12; liborigin's `GraphCurve::LineStyle`, LabPlot maps
 /// them to Qt pens) as dash and gap lengths in line widths. Solid is empty.
-fn dash_pattern(code: u8) -> Option<&'static [f64]> {
+pub(crate) fn dash_pattern(code: u8) -> Option<&'static [f64]> {
     Some(match code {
         0 => &[],
         1 => &[4.0, 2.0],                     // dash

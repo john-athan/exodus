@@ -9,8 +9,9 @@
 //! * before the file is first overwritten, it is kept as it was in `<file>.ordinate-backup`;
 //!   an existing backup is never replaced (delete it to keep a newer state);
 //! * a file changed on disk since it was read is never overwritten, nor a read-only one;
-//! * graph changes (axis ranges, titles, fits) are not written into the file, and the close
-//!   question says so when there are some.
+//! * the axes of the file's own graphs (range, scale, ticks, title) are written like sheet
+//!   changes; fits are not written into the file, and the close question says so when there
+//!   are some.
 
 use crate::paint::{Painter, sans, with_alpha};
 use crate::save::{self, Refused};
@@ -153,24 +154,23 @@ pub struct SheetGeom {
 
 const WIDTH: f64 = 520.0;
 
-const SESSION: &str = "Graph changes (axis ranges, titles, fits) are not written into the file: they last for this session only. Graphs made in ordinate stay in their companion file.";
+const SESSION: &str = "Fits are not written into the file: they last for this session only. Graphs made in ordinate stay in their companion file.";
 const LINE: f64 = 17.0;
 
 impl Viewer {
     /// Whether the files lack changes the window has: a cell, row, column or label step of a
-    /// sheet the file holds since it was opened or saved, or graphs made here whose companion
-    /// file could not be written.
+    /// sheet the file holds, or an axis step of a graph the file holds, since it was opened or
+    /// saved, or graphs made here whose companion file could not be written.
     pub fn edited(&self) -> bool {
-        self.save.doc.is_some() && (self.history.dirty() || self.newgraph.failed)
+        let file_axes =
+            |c: &crate::edit::Command| c.changes.iter().any(|a| !self.made_here(a.axis.graph));
+        self.save.doc.is_some() && (self.history.dirty_with(&file_axes) || self.newgraph.failed)
     }
 
-    /// Changes that last only for this session: axis ranges and titles of the file's own
-    /// graphs, fits, cells of books made here (fit curves). Save does not write them.
+    /// Changes that last only for this session: fits, cells of books made here (fit curves).
+    /// Save does not write them.
     pub fn session_only(&self) -> bool {
-        self.history.has_unwritten_sheet_change()
-            || self.history.any_done(|c| {
-                c.fit.is_some() || c.changes.iter().any(|a| !self.made_here(a.axis.graph))
-            })
+        self.history.has_unwritten_sheet_change() || self.history.any_done(|c| c.fit.is_some())
     }
 
     /// Whether closing now would lose something, so the window asks first: unsaved sheet
@@ -297,7 +297,7 @@ impl Viewer {
             s.push_str(&format!("; the file as it was is kept as {b}"));
         }
         if self.session_only() {
-            s.push_str("; graph changes and fits stay in ordinate, not in the file");
+            s.push_str("; fits stay in ordinate, not in the file");
         }
         if self.newgraph.failed {
             s.push_str("; the graphs made here could not be written (see the status bar)");
@@ -695,7 +695,7 @@ impl Viewer {
                     &mut text,
                 );
                 para(
-                    "Changes to cells, rows, columns and labels are lost if you don\u{2019}t save them.",
+                    "Changes to cells, rows, columns, labels and graph axes are lost if you don\u{2019}t save them.",
                     false,
                     true,
                     &mut text,
@@ -1022,7 +1022,7 @@ pub fn preview_states(file: &str, dir: &Path, dark: bool) -> Result<(), String> 
         };
         v.run_sheet(book, 0, sheetedit::set_meta(&ws, 1, meta), "Units");
     }
-    // A graph change too, which the close question names as not saved into the file.
+    // An axis range of a graph the file holds too, which Save writes like the sheets.
     if let Some(g) = (0..v.rows.len()).find(|&r| v.rows[r].kind == Kind::Graph) {
         let id = crate::edit::AxisId {
             graph: g,
@@ -1087,9 +1087,9 @@ pub fn preview_states(file: &str, dir: &Path, dark: bool) -> Result<(), String> 
     v.undo(false);
     v.save_document(false);
     shot(&mut v, "save-05-saved")?;
-    // Saved, but the axis range lasts only for this session: closing still asks.
+    // Saved with the axis range: closing no longer asks.
     if !v.request_close() {
-        shot(&mut v, "save-06-close-session")?;
+        shot(&mut v, "save-06-close-after-save")?;
     }
     Ok(())
 }
@@ -1589,19 +1589,50 @@ mod tests {
         }
     }
 
+    /// The axis range and title of the first graph a file holds, edited in the window: the
+    /// window is edited, Save writes both (read back by a fresh reader they are the window's),
+    /// and undoing past the save and saving again gives the file's axes back. A file whose
+    /// title the writer cannot write is refused with nothing written. Opening a file gives no
+    /// axis step at all: the window's graphs are the file's.
     #[test]
-    fn closing_asks_about_changes_that_last_only_this_session() {
+    fn axis_edits_of_the_files_graphs_are_saved() {
         let Some(files) = corpus() else {
             eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
             return;
         };
-        let dir = scratch("session");
-        for file in &files {
+        let dir = scratch("axes");
+        let step = if cfg!(debug_assertions) { 8 } else { 1 };
+        let (mut saved, mut refused) = (0, 0);
+        let mut why: std::collections::BTreeMap<String, usize> = Default::default();
+        for file in files.iter().step_by(step) {
             let path = copy_in(file, &dir);
+            let original = std::fs::read(&path).unwrap();
             let Ok(mut v) = Viewer::open_with_layout(&path.to_string_lossy()) else {
                 continue;
             };
-            let Some(g) = (0..v.rows.len()).find(|&r| v.rows[r].kind == Kind::Graph) else {
+            let Ok(first) = ordinate_opj::read_project(&original) else {
+                continue;
+            };
+            let plan = save::plan(&first.project, &v.project);
+            // A window may differ from its file in a sheet right after open (a formula the app
+            // recomputes); its graphs never do.
+            let axes: Vec<_> = plan
+                .steps
+                .iter()
+                .filter(|s| matches!(s, Step::Axis { .. }))
+                .map(Step::describe)
+                .collect();
+            assert!(
+                axes.is_empty(),
+                "{}: opened, the graphs already differ: {axes:?}",
+                path.display()
+            );
+            if !plan.steps.is_empty() || !plan.unwritable.is_empty() {
+                continue;
+            }
+            let Some(g) =
+                (0..v.rows.len()).find(|&r| v.rows[r].kind == Kind::Graph && !v.made_here(r))
+            else {
                 continue;
             };
             let id = crate::edit::AxisId {
@@ -1612,32 +1643,64 @@ mod tests {
             let Some(a) = v.axis_of(id).cloned() else {
                 continue;
             };
-            assert!(v.request_close(), "nothing changed: closes unasked");
-            let after = ordinate_model::Axis {
-                to: a.to + (a.to - a.from) * 0.5,
-                ..a
-            };
-            v.run_axis(
-                id,
-                after,
-                "range",
-                crate::layout::Slot::Field(crate::edit::Field::To),
-            );
-            // An axis range of the file's own graph: not edited (no dot), but closing asks.
             assert!(!v.edited());
-            assert!(v.needs_asking());
-            assert!(!v.request_close());
-            let g = v.sheet_geom().unwrap();
-            let buttons: Vec<Button> = g.buttons.iter().map(|b| b.0).collect();
-            assert!(!buttons.contains(&Button::Save), "{buttons:?}");
-            assert_eq!(g.default, Button::Discard);
-            v.press_button(Button::Discard);
-            assert_eq!(v.save.requests, vec![Request::Close]);
-            if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
-                std::fs::remove_dir_all(&dir).unwrap();
+            let to = a.to + (a.to - a.from) * 0.5;
+            let after = ordinate_model::Axis { to, ..a.clone() };
+            let field = |f| crate::layout::Slot::Field(f);
+            v.run_axis(id, after.clone(), "range", field(crate::edit::Field::To));
+            let titled = ordinate_model::Axis {
+                title: format!("{} (saved)", a.title),
+                ..after
+            };
+            v.run_axis(id, titled, "title", field(crate::edit::Field::Title));
+            assert!(v.edited(), "{}", path.display());
+            assert!(!v.session_only());
+            v.save_document(false);
+            let on_disk = std::fs::read(&path).unwrap();
+            let gid = match v.window(g) {
+                Some(Window::Graph(gr)) => gr.id,
+                _ => unreachable!(),
+            };
+            let axis_in = |p: &Project| match p.root.window(gid) {
+                Some(Window::Graph(gr)) => gr.layers[0].x.clone(),
+                _ => panic!("graph gone"),
+            };
+            match &v.save.sheet {
+                None => {
+                    saved += 1;
+                    assert!(!v.edited());
+                    let back = ordinate_opj::read_project(&on_disk).unwrap().project;
+                    assert_eq!(axis_in(&back), axis_in(&v.project), "{}", path.display());
+                    assert_eq!(axis_in(&back).to, to);
+                    // Undo past the save: edited again; saving puts the file's axis back.
+                    v.undo(false);
+                    v.undo(false);
+                    assert!(v.edited());
+                    v.save_document(false);
+                    assert!(v.save.sheet.is_none(), "{:?}", v.save.sheet);
+                    let again = std::fs::read(&path).unwrap();
+                    let back = ordinate_opj::read_project(&again).unwrap().project;
+                    assert_eq!(axis_in(&back), axis_in(&first.project));
+                    assert_eq!(std::fs::read(save::backup_path(&path)).unwrap(), original);
+                }
+                Some(SaveSheet::Refused { items }) => {
+                    refused += 1;
+                    for i in items {
+                        *why.entry(format!("{}: {}", i.change, i.why)).or_default() += 1;
+                    }
+                    assert_eq!(on_disk, original, "{}: refused but written", path.display());
+                    assert!(v.edited());
+                }
+                Some(other) => panic!("{}: {other:?}", path.display()),
             }
-            return;
         }
-        panic!("no corpus file with a graph axis");
+        eprintln!("axis edits: saved {saved}, refused {refused}");
+        for (k, n) in &why {
+            eprintln!("{n:6}  {k}");
+        }
+        assert!(saved > 0);
+        if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
