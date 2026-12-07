@@ -163,6 +163,7 @@ pub fn run(app: impl App + 'static) -> Result<(), Error> {
     let launch = ffi::Launch {
         name: app.title(),
         extensions: Vec::new(),
+        import_extensions: Vec::new(),
         panel_if_empty: false,
     };
     ffi::run(
@@ -178,6 +179,9 @@ pub struct Documents {
     pub name: String,
     /// File name extensions it opens, lower case without the dot.
     pub extensions: Vec<String>,
+    /// File name extensions of data files it imports (lower case without the dot): File >
+    /// Import... offers these, and they are taken when dropped on a window as [`Event::Files`].
+    pub import_extensions: Vec<String>,
     /// Documents already opened, each with its file, one window each.
     pub initial: Vec<(PathBuf, Box<dyn App>)>,
     /// Shows the open panel when the launch opened no window (a start from the Finder).
@@ -195,6 +199,7 @@ pub fn run_documents(
     let launch = ffi::Launch {
         name: docs.name,
         extensions: docs.extensions,
+        import_extensions: docs.import_extensions,
         panel_if_empty: docs.panel_if_empty,
     };
     let opener: ffi::Opener =

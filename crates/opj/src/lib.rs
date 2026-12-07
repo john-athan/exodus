@@ -49,7 +49,13 @@ pub use opju::{Opju, OpjuColumn};
 pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, WindowState};
 pub use opju_thumbs::MAX_THUMBNAILS;
 pub use records::RecordFile;
-pub use write::{GraphAxis, ProjectEdit};
+pub use write::{AxisSupport, GraphAxis, ProjectEdit};
+
+/// Inflates a raw DEFLATE stream (RFC 1951, the form a zip entry holds); output above `max_out`
+/// bytes is an error, so a hostile stream cannot grow without bound.
+pub fn inflate_raw(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+    inflate::inflate(data, max_out).map_err(|e| e.to_string())
+}
 
 use decode::{Decoder, DsKind};
 use ordinate_model::{ColumnData, ColumnRef, MISSING};

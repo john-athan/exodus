@@ -11,9 +11,9 @@ use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, Hatch, Layer, MISSING,
-    Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba,
-    Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
+    ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch, Layer,
+    MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect,
+    Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
 };
 
 /// Curve type codes of plots the model can hold.
@@ -165,7 +165,7 @@ pub(crate) fn legend_sample(extra: &[u8]) -> (f64, f64) {
 /// a framed white box over the data); `15300633__Carbon_Trends_Paper_Data.opju` Graph1 "1.0 V"
 /// (500, black, white) and Graph11 (100, no fill: the line only); `10715905__FigureS6.opju`
 /// Graph2's legend (0, none, none: no box). `None` when block 1 is too short to hold them.
-fn text_frame(b1: &[u8]) -> Option<TextFrame> {
+pub(crate) fn text_frame(b1: &[u8]) -> Option<TextFrame> {
     let width = u16::from_le_bytes([*b1.get(0x28)?, *b1.get(0x29)?]);
     let field = |o: usize| match b1.get(o..o + 4).map(colour) {
         Some(Colour::Rgb(c)) => Some(c),
@@ -352,7 +352,7 @@ fn flat<'r>(list: &'r [AnnotationRec], out: &mut Vec<&'r AnnotationRec>) {
 /// Whether the axis line of one side is shown, from the axis parameter list (liborigin's
 /// `formatAxis[i].hidden`: record 3 is the bottom or left side, record 5 the top or right one;
 /// byte 0x26 is zero when the side is hidden). `None` when the list does not have the record.
-fn side_shown(params: &[Record], index: usize) -> Option<bool> {
+pub(crate) fn side_shown(params: &[Record], index: usize) -> Option<bool> {
     let r = params.get(index)?;
     r.payload.get(0x26).map(|&b| b != 0)
 }
@@ -362,7 +362,7 @@ fn side_shown(params: &[Record], index: usize) -> Option<bool> {
 /// `18667820__HBC-Naph-Anth_repository.opju` Fig5_Anth_HBC_IR: the top panels hide the labels
 /// of record 2 and show those of record 4 (bit 0x40 of 0x26), and Origin writes them and the
 /// title "Wavenumber" above the panel.
-fn axis_side(params: &[Record], near: AxisSide, far: AxisSide) -> AxisSide {
+pub(crate) fn axis_side(params: &[Record], near: AxisSide, far: AxisSide) -> AxisSide {
     match (side_shown(params, 3), side_shown(params, 5)) {
         (Some(false), Some(true)) => far,
         (Some(true), Some(true))
@@ -621,6 +621,46 @@ fn label_size(params: &[Record], side: AxisSide) -> f64 {
         .map_or(0.0, f64::from)
 }
 
+/// One family of grid lines of an axis, from the axis parameter list: record 0 is the minor grid
+/// and record 1 the major grid (liborigin's `minorGrid` and `majorGrid`). Byte 0x26 is zero when
+/// the lines are hidden (`0x40` is the only other value seen: 92 of 1 946 axes in every sixth
+/// corpus file), byte 0x0F the colour's palette index, byte 0x12 the line style code and the
+/// u16 at 0x15 the width in 1/500 pt (250 is 0.5 pt, the stored default gray 19, solid).
+fn grid_line(params: &[Record], index: usize) -> GridLine {
+    let d = GridLine::default();
+    let Some(r) = params.get(index) else {
+        return d;
+    };
+    let f = Fields::new(r, "grid lines");
+    let (Ok(shown), Ok(c), Ok(style), Ok(w)) = (f.u8(0x26), f.u8(0x0F), f.u8(0x12), f.u16(0x15))
+    else {
+        return d;
+    };
+    GridLine {
+        shown: shown != 0,
+        color: palette(c).unwrap_or(d.color),
+        style: style.min(7),
+        width: f64::from(w) / 500.0,
+    }
+}
+
+/// The major tick length of the axis line of the side an axis is drawn on: the u16 at 0x4A of
+/// record 3 (near side) or 5 (far side) divided by 10, as liborigin's `majorTickLength`; `0` for
+/// a record without the field and for a stored 0 (the corpus stores 0 beside ticks that point
+/// out, which Origin cannot draw as nothing: kept as "not set", the default length).
+fn tick_length(params: &[Record], side: AxisSide) -> f64 {
+    let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+        5
+    } else {
+        3
+    };
+    params
+        .get(index)
+        .filter(|r| r.payload.len() > 0x4B)
+        .and_then(|r| Fields::new(r, "axis line").u16(0x4A).ok())
+        .map_or(0.0, |v| f64::from(v) / 10.0)
+}
+
 /// Origin numbers the plots a legend names (`\l(n)`, `%(n)`, `\l(L.n)`) by the layer's curves,
 /// error bars and plots the model cannot hold included; the model's [`Layer::plots`] leave
 /// those out. Rewrites each plain number to the model's numbering (both from 1) and returns the
@@ -628,7 +668,11 @@ fn label_size(params: &[Record], side: AxisSide) -> f64 {
 /// is not drawn, so neither is its entry (rewriting it to `\l(0)` left sample-less lines with an
 /// unresolved name, 113 of them in one .opju legend of 15300633, whose box plots are skipped).
 /// References that are not numbers (`%(?X)`) are left as they are.
-fn renumber_legend(text: &str, li: usize, maps: &[Vec<Option<usize>>]) -> (String, Vec<String>) {
+pub(crate) fn renumber_legend(
+    text: &str,
+    li: usize,
+    maps: &[Vec<Option<usize>>],
+) -> (String, Vec<String>) {
     let mut out = String::with_capacity(text.len());
     let mut lost = Vec::new();
     for line in text.split_inclusive('\n') {
@@ -1868,6 +1912,11 @@ impl Decoder<'_> {
         }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
+        for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
+            axis.grid_minor = grid_line(&layer.axis_params[k], 0);
+            axis.grid_major = grid_line(&layer.axis_params[k], 1);
+            axis.tick_length = tick_length(&layer.axis_params[k], axis.side);
+        }
         x.factor = self.factor(&texts, xo, gname);
         y.factor = self.factor(&texts, yo, gname);
         for b in &layer.axis_breaks {
@@ -2293,6 +2342,9 @@ impl Decoder<'_> {
                 for a in [&mut x, &mut y] {
                     a.title_size *= f;
                     a.label_size *= f;
+                    a.tick_length *= f;
+                    a.grid_major.width *= f;
+                    a.grid_minor.width *= f;
                 }
                 // Text attached to the page keeps its size (16144462 fig6, factor 0.2: the
                 // page-attached "I ac = 0.05 mA" is 13.9 pt in an 83 pt wide rect unscaled).
@@ -2680,7 +2732,7 @@ impl Decoder<'_> {
 /// 13 (step, horizontal centre) in 3, 2 in 3, 15 (Bezier) in 1 and 0 (no line) in 8 line-symbol
 /// plots. Proof of 8: the plots of `10715905__FigureS6.opju` Graph1 store 8 and Origin's
 /// thumbnail draws them as smooth curves, the 20 series bending past x = 0.05.
-fn connect_of(code: u8) -> Option<Connect> {
+pub(crate) fn connect_of(code: u8) -> Option<Connect> {
     Some(match code {
         0 => Connect::NoLine,
         1 => Connect::Straight,
@@ -2763,6 +2815,63 @@ fn drop_unusable_breaks(axis: &mut ordinate_model::Axis) -> Vec<String> {
 /// the model holds a fraction.
 fn break_fraction(percent: f64) -> f64 {
     percent / 100.0
+}
+
+/// The breaks of the axis with record code `code` (2 x, 4 y), derived from the break records'
+/// payloads exactly as the reader derives them (shown records of that axis in order, positions
+/// made proportional, unusable breaks dropped), for the writer to predict what a changed list
+/// reads back as. Returns what was dropped and why. `Err` when a record holds something the
+/// reader would warn about (a log scale after the break, an unusable step or minor count), which
+/// the writer cannot prove it keeps.
+pub(crate) fn derive_breaks(
+    axis: &mut ordinate_model::Axis,
+    code: u8,
+    records: &[&[u8]],
+) -> std::result::Result<Vec<String>, String> {
+    axis.breaks.clear();
+    for p in records {
+        let rec = Record {
+            offset: 0,
+            payload: p.to_vec(),
+        };
+        let bh = Fields::new(&rec, "axis break");
+        let c = bh.u8(0x02).map_err(|e| e.to_string())?;
+        if c != code {
+            continue;
+        }
+        let percent = bh.f64(0x23).map_err(|e| e.to_string())?;
+        let (from, to) = (
+            bh.f64(0x0B).map_err(|e| e.to_string())?,
+            bh.f64(0x13).map_err(|e| e.to_string())?,
+        );
+        let auto = percent == AUTO_BREAK_PERCENT && from != to;
+        let (step_after, minor_after) = if auto {
+            (None, None)
+        } else {
+            if bh.u8(0x2B).is_ok_and(|v| v != 0) {
+                return Err("a break with a log scale after it".into());
+            }
+            let step = bh.f64(0x1B).map_err(|e| e.to_string())?;
+            let (step, minor, why) = after_break_ticks(step, bh.u8(0x2C).ok());
+            if let Some(why) = why {
+                return Err(format!("a break with {why}"));
+            }
+            (step, minor)
+        };
+        axis.breaks.push(AxisBreak {
+            from,
+            to,
+            position: if auto {
+                f64::NAN
+            } else {
+                break_fraction(percent)
+            },
+            step_after,
+            minor_after,
+        });
+    }
+    proportional_breaks(axis);
+    Ok(drop_unusable_breaks(axis))
 }
 
 /// The title of a colour scale from its `SPECTRUM` block 2: after the tag `69 11 11 11` come

@@ -120,9 +120,38 @@ pub struct SaveState {
     /// (`ProjectEdit::new_column_stores_numbers`). Filled on the first ask from the file's
     /// bytes, dropped when a save changes them.
     pub new_numeric: Option<std::collections::BTreeMap<(ordinate_model::WindowId, String), bool>>,
+    /// The writer, opened on the document's bytes for `ProjectEdit::axis_support`, and what it
+    /// answered per axis. Both are dropped when a save changes the bytes.
+    pub axis_pe: Option<Option<ordinate_opj::ProjectEdit>>,
+    pub axis_support: std::collections::BTreeMap<
+        (ordinate_model::WindowId, usize, bool),
+        ordinate_opj::AxisSupport,
+    >,
 }
 
 impl SaveState {
+    /// What the document's file can store of axis `axis` of layer `layer` of graph `graph`;
+    /// `None` where there is no file to ask.
+    pub fn axis_support(
+        &mut self,
+        graph: ordinate_model::WindowId,
+        layer: usize,
+        axis: ordinate_opj::GraphAxis,
+    ) -> Option<ordinate_opj::AxisSupport> {
+        let key = (graph, layer, axis == ordinate_opj::GraphAxis::X);
+        if let Some(s) = self.axis_support.get(&key) {
+            return Some(s.clone());
+        }
+        let doc = self.doc.as_ref()?;
+        let pe = self
+            .axis_pe
+            .get_or_insert_with(|| ordinate_opj::ProjectEdit::open(doc.bytes.clone()).ok())
+            .as_mut()?;
+        let s = pe.axis_support(graph, layer, axis);
+        self.axis_support.insert(key, s.clone());
+        Some(s)
+    }
+
     /// Whether a new column of numbers on `book`/`sheet` is stored numeric in this document's
     /// file; `true` where there is no file to ask (a project made in memory, an unreadable one).
     pub fn new_column_numeric(&mut self, book: ordinate_model::WindowId, sheet: &str) -> bool {
@@ -156,7 +185,7 @@ pub struct SheetGeom {
 
 const WIDTH: f64 = 520.0;
 
-const SESSION: &str = "Fits are not written into the file: they last for this session only. Graphs made in ordinate stay in their companion file.";
+const SESSION: &str = "Fits, and workbooks or sheets imported here, are not written into the file: they last for this session only. Graphs made in ordinate stay in their companion file.";
 const LINE: f64 = 17.0;
 
 impl Viewer {
@@ -174,7 +203,9 @@ impl Viewer {
     /// Changes that last only for this session: fits, cells of books made here (fit curves).
     /// Save does not write them.
     pub fn session_only(&self) -> bool {
-        self.history.has_unwritten_sheet_change() || self.history.any_done(|c| c.fit.is_some())
+        self.history.has_unwritten_sheet_change()
+            || self.history.any_done(|c| c.fit.is_some())
+            || self.import.has_unsaved(&self.project)
     }
 
     /// Whether closing now would lose something, so the window asks first: unsaved sheet
@@ -545,7 +576,7 @@ impl Viewer {
                 file_name(target)
             )));
         }
-        let built = if without {
+        let mut built = if without {
             save::build_without(&doc.bytes, &self.project, &self.computed)
         } else {
             save::build(doc.bytes.clone(), &self.project, &self.computed)
@@ -555,6 +586,9 @@ impl Viewer {
                 "ordinate cannot write into this file: {e}. The file is unchanged."
             ))
         })?;
+        // Imported workbooks, sheets and date columns: the writer cannot make them, so each is
+        // refused with its reason (`importview.rs`).
+        built.refused.extend(self.import.unsaved(&self.project));
         if !without && !built.refused.is_empty() {
             return Err(SaveSheet::Refused {
                 items: built.refused,
@@ -605,6 +639,8 @@ impl Viewer {
         if !without && let Some(doc) = self.save.doc.as_mut() {
             doc.bytes = built.bytes;
             self.save.new_numeric = None;
+            self.save.axis_pe = None;
+            self.save.axis_support.clear();
             if let Some(shown) = built.shown {
                 self.adopt_recomputed(&shown);
             }

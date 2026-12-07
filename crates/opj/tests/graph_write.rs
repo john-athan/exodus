@@ -77,7 +77,16 @@ fn comparable(g: &Graph) -> String {
             f.y.clear();
         }
     }
-    format!("{g:#?}")
+    // Pixels as a hash: printed they are a line per byte.
+    let mut pixels = Vec::new();
+    for pic in g.layers.iter_mut().flat_map(|l| l.pictures.iter_mut()) {
+        let bytes = std::mem::take(&mut pic.rgba);
+        let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+        });
+        pixels.push((bytes.len(), h));
+    }
+    format!("{g:#?}{pixels:?}")
 }
 
 /// What one edit should read back as.

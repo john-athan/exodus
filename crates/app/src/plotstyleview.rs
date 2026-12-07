@@ -736,7 +736,7 @@ impl Viewer {
         });
     }
 
-    fn style_hide(&mut self) {
+    pub(crate) fn style_hide(&mut self) {
         let Some(t) = self.style_targets() else {
             return;
         };
@@ -752,13 +752,22 @@ impl Viewer {
             }
         }
         places.sort_unstable_by(|a, b| b.cmp(a));
-        let edits: Vec<PlotEdit> = places
+        // The legend and texts lose the lines that name the plots, the rest is renumbered.
+        let before = crate::objects::Objects::of(&t.graph.layers[layer]);
+        let after = places
             .iter()
-            .map(|&pi| PlotEdit::Hide {
-                plot: pi,
-                was: Box::new(t.plot(pi).clone()),
-            })
-            .collect();
+            .fold(before.clone(), |o, &pi| o.without_plot(pi));
+        let mut edits: Vec<PlotEdit> = Vec::new();
+        if before != after {
+            edits.push(PlotEdit::Objects {
+                before: Box::new(before),
+                after: Box::new(after),
+            });
+        }
+        edits.extend(places.iter().map(|&pi| PlotEdit::Hide {
+            plot: pi,
+            was: Box::new(t.plot(pi).clone()),
+        }));
         let who = match places.len() {
             1 => t.plot(places[0]).y.column.clone(),
             n => format!("{n} plots"),
@@ -943,7 +952,10 @@ impl Viewer {
         };
         if !matches!(
             self.sel,
-            Selection::None | Selection::Plot { .. } | Selection::Axis { .. }
+            Selection::None
+                | Selection::Plot { .. }
+                | Selection::Axis { .. }
+                | Selection::Object { .. }
         ) {
             return false;
         }

@@ -1,0 +1,61 @@
+# file: synth:20x3
+# I5: File > Import. A German CSV (semicolons, decimal commas, a units row, a date column) and a
+# UTF-16 TSV are previewed with every guess shown, overridden by a click, and imported as new
+# books; a two-sheet .xlsx with formulas comes in with its cached values and says so; columns are
+# appended to the focused sheet as one undoable step; Save would refuse what the writer cannot make.
+size 1100 760
+mkfile $DIR/messung.csv utf8 Zeit;Spannung;Datum\r\ns;V;\r\n0,5;1,25;09.03.2024 10:00\r\n1,0;2,50;10.03.2024 11:30\r\n1,5;;11.03.2024\r\n
+mkfile $DIR/kraft.tsv utf16 "# bench log\r\nTime\tForce\tNote\r\ns\tN\t\r\n0\t1.5\tok\r\n1\t2.5\tbad\r\n"
+mkfile $DIR/latin.csv latin1 x;y\n1,5;Märze\n2,5;Über\n
+mkxlsx $DIR/spektrum.xlsx
+import $DIR/messung.csv
+expect import guess: encoding UTF-8 delimiter Semicolon decimal Comma headers 2
+expect import roles: Long name, Units
+expect import column C: Date
+shot i5-preview-german
+# A click on a guess overrides it, the preview follows, a second click gives it back.
+importset delimiter comma
+expect import guess: encoding UTF-8 delimiter Comma decimal Point
+importset delimiter comma
+expect import guess: encoding UTF-8 delimiter Semicolon
+importset type B
+expect import column B: Text
+importgo
+expect Imported messung.csv as Book1
+expect save refuses: Book1 | new workbook imported from messung.csv
+tree
+# A second file, UTF-16 with a comment line.
+import $DIR/kraft.tsv
+expect import guess: encoding UTF-16 LE delimiter Tab
+expect import column C: Text
+shot i5-preview-utf16
+importgo
+expect Imported kraft.tsv as Book2
+# Latin-1, said and read right.
+import $DIR/latin.csv
+expect encoding Latin-1
+importcancel
+# A workbook: both sheets, formulas noted, dates typed.
+import $DIR/spektrum.xlsx
+expect import sheet: Run
+expect formula
+importset sheet 1
+expect import sheet: Extra
+shot i5-preview-xlsx
+importgo
+expect Imported spektrum.xlsx as Book3
+# Several files in one workbook, a sheet each.
+import $DIR/messung.csv $DIR/kraft.tsv
+importset multi sheet
+importgo
+expect a sheet each
+# Append columns to the focused sheet: undoable, and Save can write them.
+click tree:Book1
+click cell:0,0
+import $DIR/kraft.tsv
+importset dest append
+importgo
+expect Import 3 columns
+menu Undo
+expect redo: Some(Import 3 columns)
+menu Redo

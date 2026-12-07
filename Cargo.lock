@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "ordinate-expr",
  "ordinate-fit",
+ "ordinate-import",
  "ordinate-model",
  "ordinate-opj",
  "ordinate-platform-mac",
@@ -26,6 +27,14 @@ dependencies = [
 [[package]]
 name = "ordinate-fit"
 version = "0.1.0"
+
+[[package]]
+name = "ordinate-import"
+version = "0.1.0"
+dependencies = [
+ "ordinate-model",
+ "ordinate-opj",
+]
 
 [[package]]
 name = "ordinate-model"

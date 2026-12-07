@@ -242,6 +242,7 @@ impl Prop {
 pub struct Where<'a> {
     pub file: bool,
     pub layer: &'a Layer,
+    #[allow(dead_code)]
     pub index: usize,
     pub fits: bool,
 }
@@ -321,9 +322,6 @@ fn hide_refusal(at: &Where<'_>, plot: &Plot) -> Option<String> {
     if plot.y_error.is_some() || plot.x_error.is_some() {
         return Some("The plot has error bars, which are hidden with it; not written yet.".into());
     }
-    if at.file && at.index == 0 {
-        return Some("The layer's first plot gives the axes their automatic colour; hiding it is not written yet.".into());
-    }
     if at.layer.color_scale.is_some() {
         return Some(
             "The layer has a colour scale, which names its plot by number; not written yet.".into(),
@@ -339,6 +337,7 @@ fn hide_refusal(at: &Where<'_>, plot: &Plot) -> Option<String> {
 }
 
 /// Whether a legend or text of the graph names plots by number, which hiding one renumbers.
+#[allow(dead_code)]
 pub fn graph_names_plots(g: &Graph) -> bool {
     g.layers
         .iter()
@@ -347,13 +346,10 @@ pub fn graph_names_plots(g: &Graph) -> bool {
 }
 
 /// The refusal of hiding a plot, with the graph-wide rule (legends that name plots) first.
-pub fn hide_refusal_in(g: &Graph, at: &Where<'_>, plot: &Plot) -> Option<String> {
-    refusal(Prop::Hide, at, plot).or_else(|| {
-        graph_names_plots(g).then(|| {
-            "A legend or text names plots by number, which hiding one renumbers; not written yet."
-                .into()
-        })
-    })
+pub fn hide_refusal_in(_g: &Graph, at: &Where<'_>, plot: &Plot) -> Option<String> {
+    // A legend or text that names plots by number is rewritten by the writer when the plot goes
+    // (`delete_plot`); where it cannot be, Save refuses with the reason.
+    refusal(Prop::Hide, at, plot)
 }
 
 /// Choices `Match` copies, in order (the colour before the symbol colour, which follows it).
@@ -420,6 +416,11 @@ pub enum PlotEdit {
     },
     /// The plot at `plot` is left out of the graph (Origin's "Show" unticked), or put back.
     Hide { plot: usize, was: Box<Plot> },
+    /// The layer's texts and legend (`objects.rs`).
+    Objects {
+        before: Box<crate::objects::Objects>,
+        after: Box<crate::objects::Objects>,
+    },
 }
 
 /// Plot styles of one layer changed in one undoable step. Hides come last, from the highest
@@ -452,6 +453,9 @@ pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
                 if let Some(p) = layer.plots.get_mut(*plot) {
                     p.style = (**if forward { after } else { before }).clone();
                 }
+            }
+            PlotEdit::Objects { before, after } => {
+                (**if forward { after } else { before }).put(layer);
             }
             PlotEdit::Hide { plot, was } => {
                 if forward {
@@ -686,11 +690,7 @@ mod tests {
             index: 0,
             ..file_like(&layer)
         };
-        assert!(
-            refusal(Prop::Hide, &first, &line)
-                .unwrap()
-                .contains("first plot")
-        );
+        assert_eq!(refusal(Prop::Hide, &first, &line), None);
         assert_eq!(refusal(Prop::Hide, &file, &line), None);
         let fitted = Where {
             fits: true,
@@ -709,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn a_legend_naming_plots_blocks_hiding() {
+    fn a_legend_naming_plots_does_not_block_deleting() {
         let mut g = Graph::default();
         let l = Layer {
             legend: Some(ordinate_model::TextLabel {
@@ -725,11 +725,7 @@ mod tests {
             index: 1,
             fits: false,
         };
-        assert!(
-            hide_refusal_in(&g, &at, &plot(PlotKind::Line))
-                .unwrap()
-                .contains("names plots by number")
-        );
+        assert_eq!(hide_refusal_in(&g, &at, &plot(PlotKind::Line)), None);
         g.layers[0].legend = None;
         let at = Where {
             file: true,

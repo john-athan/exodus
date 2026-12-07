@@ -26,6 +26,12 @@ pub enum Selection {
         layer: usize,
         plot: usize,
     },
+    /// A text or the legend of a layer of the graph at tree row `graph` (`objects.rs`).
+    Object {
+        graph: usize,
+        layer: usize,
+        which: crate::objects::Which,
+    },
     /// Rows of one worksheet, and so the points plotted from them. The book by its window id:
     /// two books of one name are two books.
     Rows {

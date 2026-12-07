@@ -32,7 +32,7 @@ share is checked against the rows below):
 | Enter and edit worksheet data | 12 | 55 % | 7 | typing, paste, structure, Set Column Values, dates; no sort, no formats, no stored formulas |
 | Get data in from files | 8 | 5 % | 0 | paste only; no CSV, no Excel |
 | Make a 2D graph | 12 | 40 % | 5 | six types with live previews; not saved into the `.opju`, no multi-panel, no histogram |
-| Edit a graph's look (styles, texts, legend, axis format) | 18 | 15 % | 3 | axis range, scale, ticks, title only |
+| Edit a graph's look (styles, texts, legend, axis format) | 18 | 15 % | 3 | axis range, scale, ticks, title, number format, sizes, tick direction and length, opposite axis, grid lines, reverse, rescale, breaks |
 | Get the figure out (export, copy) | 10 | 15 % | 1.5 | SVG and PNG from the command line only |
 | Fit curves | 10 | 50 % | 5 | solid core verified on NIST; no peaks, bounds, bands, library |
 | Process data (smooth, baseline, derivative, integrate, normalize) | 7 | 3 % | 0 | formulas only |
@@ -60,7 +60,7 @@ graph windows; no locale in numbers; it runs on a Mac.
 4. **Structural saves**: new and deleted plots, texts and layers, graphs made in ordinate and
    fits written into the `.opju`. Until then edits beyond values live in a sidecar Origin cannot
    see.
-5. **Axis formatting**: tick label size and font, number format, tick direction, opposite axes,
+5. ~~Axis formatting~~ done 2026-12-07 except tick label font, axis colour and width, prefix and suffix: tick label size and font, number format, tick direction, opposite axes,
    grid lines, reverse, rescale to data, breaks.
 6. **Import CSV / TXT with a live preview, and many files at once by drop.**
 7. **Plot editing beyond style**: change plot type, add a plot by dragging a column, delete,
@@ -143,14 +143,14 @@ lines and XYZ contours, the digitizer.
 | Origin capability | ordinate today | Verdict | Note |
 |---|---|---|---|
 | Paste tab-separated data from the clipboard | done | have | 1,000,000 x 20 cells in 0.33 s, no locale |
-| Import CSV / TXT / DAT (Import Single ASCII) | missing | need | the most common way data enters Origin |
-| Import Wizard (delimiters, header lines, long name / units rows, partial import) | missing | rethink | one import sheet with a live preview that guesses separator, header rows and units, and lets each guess be corrected by clicking the preview; no wizard pages |
+| Import CSV / TXT / DAT (Import Single ASCII) | partial | need | the most common way data enters Origin |
+| Import Wizard (delimiters, header lines, long name / units rows, partial import) | partial | rethink | one import sheet with a live preview that guesses separator, header rows and units, and lets each guess be corrected by clicking the preview; no wizard pages |
 | Import filters saved as `.oif` files | missing | rethink | keep the import settings with the book (and in the file), so re-import needs no filter file |
-| Import Multiple ASCII (many files into books, sheets or columns) | missing | need | drop 40 spectra, get one book with 40 Y columns named by file |
-| Drag a data file onto the window to import | missing | need | the natural Mac gesture; part of the import row above |
+| Import Multiple ASCII (many files into books, sheets or columns) | partial | need | drop 40 spectra, get one book with 40 Y columns named by file |
+| Drag a data file onto the window to import | done | need | the natural Mac gesture; part of the import row above |
 | Re-import / Data Connector with auto-update (file, folder, web) | missing | rethink | watch the source file and offer a one-click refresh when it changes; no connector dialog |
 | Data Connector to a folder (newest file) | missing | rethink | same watcher on a folder |
-| Excel `.xlsx` import (Data Connector Excel) | missing | need | second most common source; zip plus XML, and `crates/opj` already has an inflater |
+| Excel `.xlsx` import (Data Connector Excel) | partial | need | second most common source; zip plus XML, and `crates/opj` already has an inflater |
 | Excel `.xls` (BIFF) import | missing | need | still common from lab instruments; lower priority than `.xlsx` |
 | Open Excel inside Origin (Excel workbook window, OLE) | missing | skip | Windows OLE; import covers the need |
 | LibreOffice `.ods` | missing | skip | rare among Origin users; export to `.xlsx` |
@@ -467,28 +467,28 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 |---|---|---|---|
 | Range From / To, typed or by dragging an axis end | done | have | saved into the file |
 | Zoom rectangle, reset | done | have | Option-drag, double-click; undoable |
-| Rescale to data (Ctrl-R) | partial | need | double-click goes back to the file's ranges, not to the data extent |
+| Rescale to data (Ctrl-R) | done | need | button in the axis inspector; no Ctrl-R key yet |
 | Rescale modes (Normal, Auto, Fixed, Manual, margin %) | missing | file-only | read so ranges stay as Origin shows them; ordinate's own rule is "range follows data until typed" |
 | Major step, minor count | done | have | |
 | Major ticks by count, anchor tick, first tick | missing | rethink | one Step field plus "at nice numbers" covers it; read and keep Origin's settings |
 | Scale Linear, Log10, Ln | done | have | |
 | Scale Log2, Probability, Reciprocal | partial | need | drawn; offered only when the axis already has one |
 | Scale Probit, Logit, Offset Reciprocal, Weibull, custom formula | missing | file-only | the reader refuses an unknown scale code today ("graph not decoded"); draw them at least |
-| Reverse axis | partial | need | a toggle |
-| Axis breaks (several, break symbol, scale per segment) | read-only | need | drawn; adding and editing breaks is common for spectra with a strong peak |
+| Reverse axis | done | need | button in the axis inspector, saved |
+| Axis breaks (several, break symbol, scale per segment) | partial | need | drawn; added and removed in the inspector and saved; no break symbol or per-segment scale editing |
 | Axis position: frame, at a value, offset | read-only | need | |
-| Opposite axes (top, right) on / off | read-only | need | |
-| Tick direction, length, width; axis line colour and width | read-only | need | |
-| Tick label font, size, colour, rotation, offset | read-only | need | features.md Next 8 |
-| Number format: decimal, scientific, engineering, thousands, decimals, prefix / suffix, factor | read-only | need | `NumberFormat` read |
+| Opposite axes (top, right) on / off | done | need | saved |
+| Tick direction, length, width; axis line colour and width | partial | need | direction and length done and saved; width, line colour read-only |
+| Tick label font, size, colour, rotation, offset | partial | need | size done; font, colour, rotation, offset read-only |
+| Number format: decimal, scientific, engineering, thousands, decimals, prefix / suffix, factor | partial | need | all but prefix and suffix, saved; the factor only where the file has its object |
 | Tick labels from a column, tick-indexed labels, categories | read-only | need | |
 | Tick label table (rows under the axis, 2020b) | missing | file-only | |
 | Date / time axis | done | have | calendar steps |
 | Special ticks (a labelled tick at a chosen value) | missing | need | low priority; marking a transition temperature |
-| Grid lines major / minor, line at zero | missing | need | not in the model; polar grids are drawn fixed |
+| Grid lines major / minor, line at zero | partial | need | major and minor with style and colour, saved; line at zero missing |
 | Reference lines at values or statistics with fill between (2020+) | missing | need | a line at y = 0 or at a known value is common; one object |
 | Axis title: edit text | done | have | inspector or double-click |
-| Axis title size, colour, offset | read-only | need | |
+| Axis title size, colour, offset | partial | need | size done |
 | Axis title from column long name and units (`%(?Y)`) | done | have | new graphs; file titles keep their substitution |
 | Linked axes between layers (Origin's link by formula) | read-only | file-only | read so linked layers draw right; ordinate's own Link X spans graphs |
 | Link X across graphs | done | have | Origin cannot link axes across graph windows |
@@ -518,8 +518,8 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Origin capability | ordinate today | Verdict | Note |
 |---|---|---|---|
 | Legend drawn with samples | read-only | have | |
-| Legend: edit text, move, resize, frame, font size | missing | need | writer saves its text (features.md Next 5) |
-| Update legend from plots (auto legend) | partial | need | made for new graphs only |
+| Legend: edit text, move, resize, frame, font size | partial | need | text, drag, size, delete done and saved; frame not editable |
+| Update legend from plots (auto legend) | partial | need | Regenerate button in the legend inspector (`\l(n) %(n)` per plot); saved as a text change |
 | Legend substitutions (`%(1)`, `@LL`, `@LC`) | partial | need | `\l(n) %(n)` handled; more `@` forms to decode |
 | Legend in several columns, reversed order | missing | need | |
 | Second legend in a layer | missing | file-only | warned today |
@@ -531,7 +531,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Origin capability | ordinate today | Verdict | Note |
 |---|---|---|---|
 | Text labels drawn with rich text escapes | read-only | have | sub, super, Greek, bold, italic, symbol font |
-| Insert, edit, move, delete text labels | missing | need | features.md Next 1; the writer already saves edited text |
+| Insert, edit, move, delete text labels | done | need | `objects.rs`, saved by `structure.rs`; refused where the file holds no text to copy |
 | Text font, size, colour, rotation, frame, background | read-only | need | |
 | Rich text toolbar | missing | rethink | type `\+(2)` or use shortcut keys on a selection (Cmd-= superscript); show the escapes as their result while editing |
 | LaTeX labels (built-in since 2023b, math escape 2025) | partial | need | `\q(...)` drawn; LaTeX objects warned; a small TeX-math subset drawn by the plot crate is enough |

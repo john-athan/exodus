@@ -179,6 +179,12 @@ by its place in `Layer::texts`.
 | Axis scale | `set_axis_scale` | layer header u8 0x38 (x), 0x63 (y): 0 linear, 1 log10, 2 probability, 4 reciprocal, 7 ln, 8 log2 |
 | Major step, minor ticks | `set_axis_step`, `set_axis_minor` | layer header f64 0x1F / 0x4A, u8 0x37 / 0x62 |
 | Axis title text | `set_axis_title` | the title object's block 2 (`XB`, `XT`, `YL`, `YR`: the one the reader shows) |
+| Tick label size, number format, decimals | `set_axis_label_size`, `set_axis_notation`, `set_axis_decimals` | the near tick label record, [format/axis.md](format/axis.md) |
+| Axis title size | `set_axis_title_size` | the title object's block 1, byte 0x04 |
+| Divide by factor | `set_axis_factor` | the factor object's text; refused where the file has none |
+| Tick direction, length, opposite axis | `set_axis_line`, `set_axis_tick_length` | the axis line records |
+| Grid lines (major, minor) | `set_axis_grid` | the grid records: shown, one of Origin's 24 colours, style, width |
+| Axis breaks | `add_axis_break`, `remove_axis_break` | 0x2D byte break records; the axis format section of the inspector disables what is refused, with the reason (`ProjectEdit::axis_support`) |
 | Plot colour | `set_plot_color` | curve header 0x16A (line), and 0x132 (symbols) for scatter plots, box charts and line and symbol plots whose symbols follow the line; `r g b 01` |
 | Line width, line style | `set_plot_line_width`, `set_plot_line_style` | curve header u16 0x15 in 1/500 pt divided by the layer's element factor (f64 0x8B); u8 0x12, codes 0 to 7 |
 | Symbol shape, size, colour | `set_plot_symbol`, `set_plot_symbol_size`, `set_plot_symbol_color` | curve header u8 0x17, u16 0x19 (as the width), 0x132 |
@@ -284,9 +290,20 @@ edited record is framed the way Origin frames it.
 
 ### Structural edits
 
-Not written: deleting a text label or a plot, adding either. Each is refused, because no edit
-API for it exists. What would settle it, on corpus pairs (one project saved by Origin before
-and after the object was deleted):
+Written (`structure.rs`, record layouts in [format/graph-objects.md](format/graph-objects.md)):
+adding a text or a legend, deleting either, moving and resizing either, and deleting a plot, in
+`.opj` and `.opju`. A new object is a copy of a plain object of the same file; the records of
+everything else stay byte for byte, and the read-back check compares the record trees and the
+model. Refused with a reason: no object to copy, a layer with groups, a rotated text, stored
+positions that disagree with the model, plots with error bars, functions, colour scales or styled
+points, a layer's only plot. Test: `crates/opj/tests/graph_struct.rs` (40 files, each edit, 0
+wrong); the app script `y1-text-and-legend`. Origin itself has not opened a file with such
+edits; the object counter at header 0x67 is written 0 for new objects (the corpus has 0 on
+some).
+
+Not written: adding a plot, adding or deleting a layer, showing a hidden plot, hollow symbols,
+a line switched off. What would settle the rest, on corpus pairs (one project saved by Origin
+before and after the object was deleted):
 
 - whether a layer header counts its curves or objects. No layer header byte or u16 equals the
   number of curves or objects in more than 921 of 4 445 `.opju` and 568 of 1 743 `.opj` graph

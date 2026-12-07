@@ -1015,6 +1015,8 @@ pub struct Launch {
     /// File name extensions it opens, lower case without the dot: the open panel shows only
     /// these, and only these are taken when dropped on a window.
     pub extensions: Vec<String>,
+    /// Data file extensions the importer takes (File > Import..., and drops on a window).
+    pub import_extensions: Vec<String>,
     /// Shows the open panel when the launch opened no window (a start from the Finder).
     pub panel_if_empty: bool,
 }
@@ -2028,6 +2030,21 @@ fn build_menus(app: Id, name: &str, delegate: Id) -> Result<(), Error> {
                     unsafe { msg!((), it, "setTarget:", Id => delegate) };
                     it
                 }
+                menu::Item::Import => {
+                    let it = new_item(
+                        "Import\u{2026}",
+                        sel("ordinateImport:\0"),
+                        Some(menu::Key {
+                            key: "i",
+                            cmd: true,
+                            shift: false,
+                            alt: false,
+                        }),
+                    )?;
+                    // SAFETY: `it` is an NSMenuItem; the delegate lives for the process.
+                    unsafe { msg!((), it, "setTarget:", Id => delegate) };
+                    it
+                }
                 menu::Item::Recent => {
                     let it = new_item("Open Recent", ptr::null_mut(), None)?;
                     let recent = new_menu("Open Recent")?;
@@ -2153,6 +2170,58 @@ extern "C" fn open_action(_this: Id, _sel: Sel, _sender: Id) {
     run_open_panel();
 }
 
+/// File > Import...: the open panel for data files; the key window gets what was chosen.
+extern "C" fn import_action(_this: Id, _sel: Sel, _sender: Id) {
+    // SAFETY: NSOpenPanel and UTType are used on the main thread as documented; the URLs are
+    // copied into paths before the pool drains.
+    let paths = unsafe {
+        let panel = msg!(Id, class("NSOpenPanel\0"), "openPanel");
+        if panel.is_null() {
+            return;
+        }
+        msg!((), panel, "setCanChooseFiles:", bool => true);
+        msg!((), panel, "setCanChooseDirectories:", bool => false);
+        msg!((), panel, "setAllowsMultipleSelection:", bool => true);
+        let types = msg!(Id, class("NSMutableArray\0"), "array");
+        let ut = class("UTType\0");
+        if !ut.is_null() {
+            let exts = LAUNCH.with(|l| {
+                l.borrow()
+                    .as_ref()
+                    .map(|l| l.import_extensions.clone())
+                    .unwrap_or_default()
+            });
+            for ext in exts {
+                if let Ok(e) = cf_string(&ext) {
+                    let t = msg!(Id, ut, "typeWithFilenameExtension:", *const c_void => e.ptr());
+                    if !t.is_null() {
+                        msg!((), types, "addObject:", Id => t);
+                    }
+                }
+            }
+            if msg!(usize, types, "count") > 0 {
+                msg!((), panel, "setAllowedContentTypes:", Id => types);
+            }
+        }
+        // NSModalResponseOK.
+        if msg!(isize, panel, "runModal") != 1 {
+            return;
+        }
+        array_items(msg!(Id, panel, "URLs"))
+            .into_iter()
+            .filter_map(url_path)
+            .collect::<Vec<_>>()
+    };
+    if paths.is_empty() {
+        return;
+    }
+    // SAFETY: the shared application's key window is nil or one of our windows.
+    let window = unsafe { msg!(Id, shared_app(), "keyWindow") };
+    if let Some(view) = view_of_window(window) {
+        dispatch(view, Event::Files(paths));
+    }
+}
+
 // -- documents ---------------------------------------------------------------------------------
 
 fn extensions() -> Vec<String> {
@@ -2161,6 +2230,18 @@ fn extensions() -> Vec<String> {
             .as_ref()
             .map(|l| l.extensions.clone())
             .unwrap_or_default()
+    })
+}
+
+fn imports(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    LAUNCH.with(|l| {
+        l.borrow()
+            .as_ref()
+            .is_some_and(|l| l.import_extensions.contains(&ext))
     })
 }
 
@@ -2313,7 +2394,7 @@ fn dragged_paths(info: Id) -> Vec<PathBuf> {
     array_items(urls)
         .into_iter()
         .filter_map(url_path)
-        .filter(|p| takes(p))
+        .filter(|p| takes(p) || imports(p))
         .collect()
 }
 
@@ -2322,10 +2403,15 @@ extern "C" fn dragging_entered(_this: Id, _sel: Sel, info: Id) -> usize {
     if dragged_paths(info).is_empty() { 0 } else { 1 }
 }
 
-extern "C" fn perform_drag(_this: Id, _sel: Sel, info: Id) -> bool {
+extern "C" fn perform_drag(this: Id, _sel: Sel, info: Id) -> bool {
     let paths = dragged_paths(info);
-    for p in &paths {
+    let (documents, data): (Vec<PathBuf>, Vec<PathBuf>) =
+        paths.iter().cloned().partition(|p| takes(p));
+    for p in &documents {
         open_path(p);
+    }
+    if !data.is_empty() {
+        dispatch(this, Event::Files(data));
     }
     !paths.is_empty()
 }
@@ -2685,6 +2771,7 @@ fn make_delegate_class() -> Class {
             extern "C" fn(Id, Sel, Id)
         );
         add_method!(cls, "ordinateOpen:", "v@:@", open_action, EvFn);
+        add_method!(cls, "ordinateImport:", "v@:@", import_action, EvFn);
         add_method!(cls, "ordinateOpenRecent:", "v@:@", open_recent, EvFn);
         add_method!(cls, "menuNeedsUpdate:", "v@:@", menu_needs_update, EvFn);
         add_method!(

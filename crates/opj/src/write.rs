@@ -42,7 +42,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod graph_edit;
-pub use graph_edit::GraphAxis;
+pub use graph_edit::{AxisSupport, GraphAxis};
 
 /// Dataset header: rows, first and last row of the range Origin uses (u32 each).
 const ROWS: usize = 0x19;
@@ -2280,6 +2280,14 @@ impl ProjectEdit {
         if bits(&ma) != bits(&mb) {
             return Err(refuse("read back: the matrix values differ"));
         }
+        // Picture pixels likewise: the pretty-printed text has a line per byte (`FigS4.opju`:
+        // 16 s and gigabytes for one check).
+        let (mut pa, mut pb) = (Vec::new(), Vec::new());
+        take_picture_pixels(&mut want.root, &mut pa);
+        take_picture_pixels(&mut have.root, &mut pb);
+        if pa != pb {
+            return Err(refuse("read back: the pixels of a picture differ"));
+        }
         let (a, b) = (format!("{want:#?}"), format!("{have:#?}"));
         if a != b {
             let line = a
@@ -2432,6 +2440,23 @@ fn take_matrix_values(f: &mut Folder, out: &mut Vec<Vec<f64>>) {
     }
 }
 
+/// Moves every picture's pixels out of the folder's graphs (leaving an empty buffer), so the
+/// project can be compared as text and the pixels as bytes.
+fn take_picture_pixels(f: &mut Folder, out: &mut Vec<std::sync::Arc<Vec<u8>>>) {
+    for w in &mut f.windows {
+        if let Window::Graph(g) = w {
+            for l in &mut g.layers {
+                for p in &mut l.pictures {
+                    out.push(std::mem::take(&mut p.rgba));
+                }
+            }
+        }
+    }
+    for s in &mut f.folders {
+        take_picture_pixels(s, out);
+    }
+}
+
 fn blank_columns(f: &mut Folder) {
     for w in &mut f.windows {
         if let Window::Workbook(b) = w {
@@ -2577,19 +2602,21 @@ fn flatten<'a>(
                         end: usize,
                         payload: Cow<'a, [u8]>| {
         if let Some(ch) = ch {
-            if start < removed_until {
-                return;
-            }
-            match ch.of(start) {
-                Some(None) => {
-                    removed_until = ch.put[&start].0;
-                    return;
+            // A removed record still has the insertions that follow it (a deleted last object
+            // and an added one at the end of its list).
+            if start >= removed_until {
+                match ch.of(start) {
+                    Some(None) => removed_until = ch.put[&start].0,
+                    Some(Some(it)) => out.push((kind, Cow::Owned(it.payload().into_owned()))),
+                    None => out.push((kind, payload)),
                 }
-                Some(Some(it)) => out.push((kind, Cow::Owned(it.payload().into_owned()))),
-                None => out.push((kind, payload)),
             }
             if let Some(items) = ch.insert.get(&end) {
-                let kinds = if kind == "dataset extra" {
+                let kinds = if kind == "annotation record" || kind == "layer record" {
+                    ["annotation record"].as_slice()
+                } else if kind == "axis record" {
+                    ["axis record"].as_slice()
+                } else if kind == "dataset extra" {
                     [
                         "dataset header",
                         "dataset data",
@@ -2667,10 +2694,19 @@ fn flatten<'a>(
                 let (s, e, p) = rec(&c.extra);
                 push_rec(&mut out, "column extra", s, e, p);
             }
-            for list in &l.axis {
+            for (j, list) in l.axis.iter().enumerate() {
                 for r in list {
                     let (s, e, p) = rec(r);
                     push_rec(&mut out, "axis record", s, e, p);
+                }
+                // A break added to a layer that has none goes where the list's end marker is,
+                // which is no record's end.
+                if let (0, true, Some(ch)) = (j, list.is_empty(), ch)
+                    && let Some(items) = ch.insert.get(&graph_edit::break_list_end(l))
+                {
+                    for it in items {
+                        out.push(("axis record", Cow::Owned(it.payload().into_owned())));
+                    }
                 }
             }
             let (s, e, p) = rec(&l.tail);

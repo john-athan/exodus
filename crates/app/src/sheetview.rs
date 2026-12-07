@@ -1707,7 +1707,7 @@ impl Viewer {
 
     /// The names a new column must not take in sheet `sheet` of `book_row`: its columns' and
     /// every name a plot still points at there.
-    fn taken_names(&self, book_row: usize, sheet: usize) -> BTreeSet<String> {
+    pub(crate) fn taken_names(&self, book_row: usize, sheet: usize) -> BTreeSet<String> {
         let Some(ws) = self.worksheet(book_row, sheet) else {
             return BTreeSet::new();
         };

@@ -557,7 +557,7 @@ impl Viewer {
     }
 
     /// Gives every tree row the window keeps its new number (`map`; `None`: the row is gone).
-    fn renumber_rows(&mut self, map: &dyn Fn(usize) -> Option<usize>) {
+    pub(crate) fn renumber_rows(&mut self, map: &dyn Fn(usize) -> Option<usize>) {
         self.newgraph.strip = None;
         remap_ws(&mut self.ws, map);
         remap_keys(&mut self.zooms, &|(p, r)| Some((p, map(r)?)));

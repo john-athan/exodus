@@ -1,0 +1,67 @@
+# file: corpus:17948755__Material_characterization.opju
+# Y1: a text is added (T, then a click), typed into, moved by a drag, edited in place with bold,
+# made larger; the legend is moved by a drag; a plot is deleted with Delete; each is one undo
+# step. Save writes them into the file and a reopened file has them.
+open corpus:17948755__Material_characterization.opju
+objects
+expect "layer 0 plots: 2"
+shot y1-before
+key t
+click frame:0.5,0.12
+type Peak
+shot y1-typing
+key return
+objects
+expect "layer 0 text 1: "
+shot y1-added
+# Undo takes the text away, redo brings it back.
+menu Undo
+objects
+expectnot "text 1"
+menu Redo
+objects
+expect "text 1"
+# Move it by a drag.
+drag text:1 frame:0.3,0.4
+objects
+expect "at 0.2"
+# Edit in place with a double click, bold by Cmd-B.
+dclick text:1
+key a cmd
+type Fit
+key a cmd
+key b cmd
+shot y1-editing
+key return
+objects
+expect "Fit"
+# Larger by the inspector button.
+click text:1
+click obj:larger
+objects
+expect "size 13"
+shot y1-selected
+# The legend moves by a drag on its box.
+drag legendbox frame:0.55,0.3
+objects
+expect "legend:"
+shot y1-legend-moved
+# A plot is chosen on its legend entry and deleted with Delete.
+dclick pt:0.5
+key backspace
+objects
+expect "layer 0 plots: 1"
+shot y1-plot-deleted
+state
+expect edited true
+filesave
+state
+expect edited false
+reopen
+objects
+expect "Fit"
+objects
+expect "layer 0 plots: 1"
+objects
+expect "adsorption"
+shot y1-reopened

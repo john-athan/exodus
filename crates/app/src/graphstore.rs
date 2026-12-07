@@ -14,9 +14,9 @@
 
 use ordinate_model::{
     Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnRef, Connect, FunctionCurve, Graph, Hatch, Layer, Notation, NumberFormat,
-    OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale,
-    Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir, WindowId,
+    ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch, Layer, Notation,
+    NumberFormat, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect,
+    Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir, WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -510,6 +510,9 @@ fn write_axis(w: &mut W, a: &Axis) {
         label_color,
         title_color,
         opposite_labels,
+        grid_major,
+        grid_minor,
+        tick_length,
     } = a;
     w.line(&format!("from {}", num(*from)));
     w.line(&format!("to {}", num(*to)));
@@ -582,6 +585,20 @@ fn write_axis(w: &mut W, a: &Axis) {
             quote(title)
         ));
     }
+    for (key, g) in [("grid-major", grid_major), ("grid-minor", grid_minor)] {
+        let GridLine {
+            shown,
+            color,
+            style,
+            width,
+        } = *g;
+        w.line(&format!(
+            "{key} {shown} {} {style} {}",
+            rgba(color),
+            num(width)
+        ));
+    }
+    w.line(&format!("tick-length {}", num(*tick_length)));
 }
 
 fn write_plot(w: &mut W, p: &Plot) {
@@ -1475,6 +1492,25 @@ fn read_axis(p: &mut P) -> R<Axis> {
     } else {
         None
     };
+    // Grid lines and the tick length came later; absent is none and the default length.
+    let mut grids = [GridLine::default(); 2];
+    for (g, key) in grids.iter_mut().zip(["grid-major", "grid-minor"]) {
+        if p.peek() == Some(key) {
+            let mut a = p.take(key)?;
+            let v = GridLine {
+                shown: a.boolean()?,
+                color: a.rgba()?,
+                style: a.int::<u8>()?,
+                width: a.num()?,
+            };
+            *g = a.done(v)?;
+        }
+    }
+    let tick_length = if p.peek() == Some("tick-length") {
+        one_num(p, "tick-length")?
+    } else {
+        0.0
+    };
     Ok(Axis {
         from,
         to,
@@ -1498,6 +1534,9 @@ fn read_axis(p: &mut P) -> R<Axis> {
         label_color,
         title_color,
         opposite_labels,
+        grid_major: grids[0],
+        grid_minor: grids[1],
+        tick_length,
     })
 }
 
@@ -1780,6 +1819,13 @@ mod tests {
             ..Axis::default()
         };
         x.opposite.major = TickDir::In;
+        x.grid_major = ordinate_model::GridLine {
+            shown: true,
+            color: ordinate_model::Rgba(255, 0, 0, 255),
+            style: 3,
+            width: 0.75,
+        };
+        x.tick_length = 11.0;
         let y = Axis {
             from: ordinate_model::MISSING,
             to: f64::MAX,

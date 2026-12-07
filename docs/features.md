@@ -25,14 +25,14 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 
 The 15 missing or partial items worth most, in order.
 
-1. **Insert, edit, move and delete text labels on a graph**: annotations and panel letters (a), (b) are in every paper figure; texts are only read and drawn. The writer already saves a text's new text (`ProjectEdit::set_text`); the app has no editor for it.
+1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Open: rotation, frame and colour editing, a file with no text to copy.
 2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, symbol shape and size (inspector Style tab, saved); open: hollow symbols and edge in files, switching a line off in files.
-3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: value edits of a file's graphs are saved; adding or deleting an object is refused until Origin's lists of objects are understood ([saving.md](saving.md) "Structural edits").
+3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: adding a plot, layers, a title where there is none.
 4. **Change the plot type of an existing plot**: line to scatter, scatter to line + symbol, without making a new graph.
-5. **Legend editing (entries, text, position, frame, font size)**: the legend is read and drawn, nothing in it can be changed.
+5. **Legend editing (entries, text, position, frame, font size)**: text, position (drag), size, delete and regenerate from the plots are done; saved where the stored position agrees with the model. Open: frame, columns, a second legend.
 6. **Export a graph from the window (PNG, SVG, PDF via the system, copy as image)**: export exists only as the command line `--svg` / `--png`; papers need a file or a paste.
 7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
-8. **Axis formatting in the inspector (tick label size, font, number format, decimals, tick direction, axis colour, opposite axes)**: read from the file and drawn, not editable; only range, step, minor ticks, scale and title are.
+8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); open: tick label font, axis colour and width, prefix and suffix.
 9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: a graph's plots are fixed to what the file or the plot strip gave.
 10. **Context menu on the graph, the tree and tabs**: right-click does nothing outside the worksheet; no Delete, Rename, Duplicate, Copy Page, Export.
 11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
@@ -76,9 +76,9 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Import CSV / ASCII / TSV file into a book | missing | only paste from the clipboard |
+| Import CSV / ASCII / TSV file into a book | partial | File > Import (Cmd-I) and drop: live preview sheet, detected delimiter, decimal, header lines, column types, encoding, each overridable; new book, new sheet or append; many files; script `i5-import`. Saving a new book or sheet into an Origin file is refused with its reason (no writer for new windows); appended columns save |
 | Paste tab-separated values into a sheet | done | [worksheet.md](worksheet.md) "Copy and paste"; script `p4-paste-copy` |
-| Import Excel (`.xlsx`) | missing | |
+| Import Excel (`.xlsx`) | partial | own zip and SpreadsheetML reader, no dependencies: shared and inline strings, dates by number format, 1900 and 1904 epochs, several sheets; formulas give their cached value and the sheet says so; `.xls`, encrypted and ZIP64 files are refused with a reason |
 | Excel workbook windows inside a project | missing | not handled by the reader: such a window is not shown as a workbook |
 | Origin column data filters stored in files | missing | not decoded; a filtered column shows all its rows |
 | Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | missing | |
@@ -286,6 +286,7 @@ The 15 missing or partial items worth most, in order.
 | **Plot style: line width, dash** | done | stepper and typed width, solid, dash, dot, dash dot as drawn previews; saved. "No line" only in graphs made in ordinate (a file stores 8 codes) |
 | **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, saved. Hollow or filled only in graphs made in ordinate (the writer does not store the interior); edge width not editable |
 | Plot style: several plots at once, match | done | Shift-click plots (page or inspector rows), one choice reaches all; "Match others" copies style fields from the selected plot; what the file cannot hold is named, not dropped |
+| Plot: delete (Delete key) | done | the plot leaves the window; Save deletes its curve (`delete_plot`, legend lines and numbers follow) or hides it; refused with error bars, colour scale, a layer's only plot |
 | Plot: hide | partial | "Hide plot" saved through `hide_plot`; refused (control off with the reason) for the first plot, plots with error bars, graphs whose legend names plots by number, graphs with fits. A hidden plot comes back by Undo only |
 | Plot style: area fill, hatch | read-only | |
 | Per-point colours (`PointStyle`) | read-only | |
@@ -321,21 +322,21 @@ The 15 missing or partial items worth most, in order.
 | Scale: logit, offset reciprocal, custom formula | missing | |
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
-| **Tick label font, size, colour** | read-only | `Axis::label_size`, `label_color` |
-| **Axis title size, colour, offset** | read-only | |
-| **Number format: decimals, scientific, engineering, comma** | read-only | `NumberFormat` |
-| Tick direction (in, out, both, none) | read-only | `AxisLine::major/minor` |
+| **Tick label font, size, colour** | partial | size done: stepper in the inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font and colour read-only |
+| **Axis title size, colour, offset** | partial | size done: stepper, saved where the file has the title object; colour and offset read-only |
+| **Number format: decimals, scientific, engineering, comma** | done | notation segment (decimal, scientific, engineering, 1,000, E), decimals and divide-by steppers, saved; refused with a tooltip where the labels are dates or text or the file has no factor object. Prefix and suffix are not stored |
+| Tick direction (in, out, both, none) and length | done | major and minor segments and a length stepper, drawn and saved (script `x2-axis-format`, [format/axis.md](format/axis.md)) |
 | Axis line colour and width | read-only | |
-| Opposite axes (top, right) on / off | read-only | |
+| Opposite axes (top, right) on / off | done | Hidden / Shown segment for its line and ticks, saved; refused where the reader would then draw the axis on its other side |
 | Axis position (at zero, offset) | read-only | `AxisPosition` |
 | Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula; the formulas of the opposite axis' tick labels are read and drawn too (`OppositeLabels`, `crates/model/src/formula.rs`) |
 | Axis breaks | read-only | listed in the inspector as text; drawn, with a zero-length break (from = to) as two touching segments with their own range and step, at its stored percent (`axis.rs` `AxisMap::new`, test `a_zero_length_break_gives_each_side_its_own_scale_and_step`); labels of a segment are thinned to every n-th with a gap when they would touch |
-| Add / edit an axis break | missing | |
+| Add / edit an axis break | partial | add with From and To typed, remove with x; saved, refused outside the range or overlapping another; editing a break is remove and add |
 | Categorical axis labels | read-only | |
 | Date axis ticks | done | `date_step`, [worksheet.md](worksheet.md) "Dates" |
-| Grid lines (major, minor) | partial | none on Cartesian axes (not in the model); polar layers draw rings and spokes (`layout.rs` "Grid: rings and spokes") |
-| Reverse an axis (From > To) | partial | accepted when typed; no toggle |
-| Rescale to data (Origin's Rescale, Ctrl-R) | partial | double-click resets to the file's ranges, not to the data extent |
+| Grid lines (major, minor) | done | on / off, style and colour per family, drawn under the data and saved (`GridLine`; script `x2-axis-format`, [format/axis.md](format/axis.md)); polar layers draw rings and spokes (`layout.rs` "Grid: rings and spokes") |
+| Reverse an axis (From > To) | done | Reverse button swaps From and To, one undo step, saved; off on an axis with a break |
+| Rescale to data (Origin's Rescale, Ctrl-R) | done | the button sets the range to the layer's data, rounded outward (`newgraph::auto_range`); double-click still resets to the file's ranges |
 | Edit the Y axis of a second layer / right axis | partial | each layer's X and Y; right and top axes are not selectable |
 | Axis dialog keyboard flow (Return, Tab, Esc) | done | inspector hints |
 
@@ -344,17 +345,17 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | **Text labels: drawn** | read-only | `TextLabel`, rich text escapes ([format/opju.md](format/opju.md) "Text escapes") |
-| **Insert a text label** | missing | |
-| **Edit a text label's text** | missing | double-click edits axis titles only; the writer saves a new text (`set_text`) |
-| **Move a text label** | missing | |
-| **Delete a text label** | missing | |
+| **Insert a text label** | done | T, then a click; saved where the file holds a text to copy |
+| **Edit a text label's text** | done | double-click types in place, Cmd-B and Cmd-I wrap bold and italic escapes |
+| **Move a text label** | done | drag; not written for rotated texts |
+| **Delete a text label** | done | Backspace or the inspector |
 | Text font, size, colour, rotation, frame | read-only | |
 | Rich text: sub-, superscript, Greek, bold, italic | read-only | `ordinate_plot::parse_rich_text`; typed escapes work in axis titles |
 | Rich text toolbar (buttons for sub/super/Greek) | missing | |
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
 | LaTeX labels (`\[...\]`, LaTeX objects) | partial | `\q(...)` drawn; LaTeX objects warned, not drawn |
 | **Legend: drawn** | read-only | `Layer::legend`, samples ([format/opju.md](format/opju.md) "Legends"); one stored partly past the page edge is shown whole (the scene grows to it, test `a_legend_hanging_over_the_page_edge_grows_the_scene_to_hold_it`) |
-| **Legend: edit text, move, resize, frame** | missing | the writer saves a new legend text (`set_legend_text`); no editor in the app |
+| **Legend: edit text, move, resize, frame** | partial | text, drag, size, delete and regenerate done; frame missing |
 | Legend: rebuild / update from plots | partial | made automatically for new graphs; not for file graphs |
 | Second legend in a layer | missing | warned "second legend not drawn" |
 | Lines, arrows, rectangles, ellipses: drawn | read-only | `Shape` |

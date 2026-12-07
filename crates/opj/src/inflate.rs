@@ -321,9 +321,9 @@ fn inflate_inner(data: &[u8], max_out: usize) -> Res<(Vec<u8>, usize)> {
     Ok((out, br.consumed()))
 }
 
-/// Inflates a raw DEFLATE stream; output above `max_out` bytes is an error. The readers only
-/// need zlib streams ([`zlib_decompress`]); the tests drive the raw form directly.
-#[cfg(test)]
+/// Inflates a raw DEFLATE stream; output above `max_out` bytes is an error. The project readers
+/// need zlib streams ([`zlib_decompress`]); zip entries (xlsx import) are raw, through
+/// [`crate::inflate_raw`].
 pub(crate) fn inflate(data: &[u8], max_out: usize) -> Result<Vec<u8>, InflateError> {
     inflate_inner(data, max_out).map(|(v, _)| v)
 }

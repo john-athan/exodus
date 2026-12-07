@@ -55,6 +55,9 @@ pub enum Item {
     },
     /// File > Open..., which shows the open panel.
     Open,
+    /// File > Import..., which shows the open panel for data files; the key window gets them
+    /// as [`crate::Event::Files`].
+    Import,
     /// The Open Recent submenu, filled from the system's recent documents when it opens.
     Recent,
     Separator,
@@ -133,6 +136,7 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
             items: vec![
                 Item::Open,
                 Item::Recent,
+                Item::Import,
                 Item::Separator,
                 Item::App {
                     title: "Save",
@@ -293,6 +297,7 @@ pub fn menu_outline(name: &str, mut app: Option<&mut dyn App>) -> String {
                     continue;
                 }
                 Item::Open => ("Open...".to_string(), cmd("o"), "on".to_string()),
+                Item::Import => ("Import...".to_string(), cmd("i"), "on".to_string()),
                 Item::Recent => ("Open Recent  >".to_string(), None, "system".to_string()),
                 Item::System { title, key, .. } => (title.clone(), *key, "system".to_string()),
                 Item::App { title, action, key } => {
@@ -341,6 +346,7 @@ mod tests {
             .filter_map(|i| match i {
                 Item::App { key, .. } | Item::System { key, .. } => key.map(|k| key_text(Some(k))),
                 Item::Open => Some("Cmd-O".into()),
+                Item::Import => Some("Cmd-I".into()),
                 _ => None,
             })
             .collect();

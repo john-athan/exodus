@@ -381,6 +381,8 @@ impl Grid {
 pub enum Slot {
     Field(crate::edit::Field),
     Scale,
+    /// The format section below the fields (`axisformat.rs`).
+    Format,
 }
 
 /// Inset of the inspector's content.

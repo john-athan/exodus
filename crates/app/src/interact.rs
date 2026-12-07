@@ -463,6 +463,9 @@ impl Viewer {
             self.begin_edit(id, f, None);
             return;
         }
+        if self.fmt_press(ins, p) {
+            return;
+        }
         if layout::contains(panel.scale, p)
             && let Some(axis) = self.axis_of(id).cloned()
         {
@@ -778,6 +781,7 @@ impl Viewer {
                 AxisKind::Y => Cursor::ResizeUpDown,
             },
             Drag::Band { .. } | Drag::Zoom { .. } => Cursor::Crosshair,
+            Drag::Object { .. } => Cursor::ClosedHand,
             _ => return None,
         })
     }

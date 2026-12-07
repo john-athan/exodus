@@ -28,9 +28,13 @@
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
 //! | `noteinfo` | logs the focused note's wrapped lines (`note line: TEXT` each), the widest, and the pane's room |
 //! | `graphinfo` | logs the focused graph's layer ranges and, per plot, its points drawn or why none |
+//! | `axisinfo` | logs every axis of the focused graph: range, number format, decimals, factor, sizes, tick directions and length, the opposite axis, the grids and the number of breaks |
+//! | `objects` | logs every text and the legend of the focused graph (`layer 0 text 1: ".." at x,y size S`) and the plot count of each layer |
 //! | `plotstyle` | logs every plot of the focused graph with its colour, width, line, symbol, size, symbol colour and hollowness, and the style editor's note |
 //! | `warnings` | logs each warning of the panel: subject, the tree row it opens, message, offset |
 //! | `tooltip T` | logs `tooltip: TEXT` the pointer at T would show (`(none)` when nothing) |
+//! | `mkfile PATH ENC TEXT`, `mkxlsx PATH` | writes a data file for an import: ENC is utf8, utf8bom, utf16, utf16be or latin1 (`\t`, `\n` escapes in TEXT); `mkxlsx` a small two-sheet workbook with a units row, dates and formula cells |
+//! | `import PATH...`, `importset KEY VALUE`, `importgo`, `importcancel` | the import sheet: files chosen or dropped, a click on a setting (encoding utf8\|utf16le\|utf16be\|latin1, delimiter comma\|tab\|semicolon\|whitespace, decimal point\|comma, comments, headers plus\|minus, role N, type COLUMNLETTER, dest book\|sheet\|append, multi book\|sheet, file N, sheet N), Import, Cancel; `state` lists the guesses as `import ...` lines and what Save would refuse as `save refuses: ...` |
 //! | `shot NAME` | renders `<outdir>/NAME.png` |
 //! | `fitcheck` | fails unless every unzoomed graph pane, as drawn now (animated rectangles) and at its target, shows its page whole, centred, with the page touching the pane's drawing area on its width or height 8 pt inside (within 1 pt); logs each page against its pane |
 //! | `shown R C` | logs the text the grid draws in that cell, with `(muted)` for a report link the file holds no value for and `(masked)` for a cell in a masked row |
@@ -55,7 +59,7 @@
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
-//! `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P` and `axisrow:L,x\|y` (rows of the graph inspector), `legend:K`, `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
+//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P` and `axisrow:L,x\|y` (rows of the graph inspector), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -610,6 +614,11 @@ impl Run {
                     .find(|(c, _)| *c == ctl)
                     .map(|(_, b)| mid(b))
             }
+            "axfmt" => {
+                let ctl = crate::axisformat::Ctl::named(arg)?;
+                let ins = self.v.chrome().inspector?;
+                self.v.fmt_box(ins, ctl).map(mid)
+            }
             "plotrow" | "axisrow" => {
                 // The graph inspector's row of plot P in layer L, or of axis x or y.
                 use crate::plotstyleview::InsHit;
@@ -649,6 +658,29 @@ impl Run {
                     x: w.x + w.width * (k + 0.5) / 2.0,
                     y: w.y + w.height / 2.0,
                 })
+            }
+            "text" | "legendbox" => {
+                // The middle of a text of the first layer (`text:K`), or of the legend.
+                let pv = self.focused()?;
+                let t = pv.tab?;
+                let pl = self.v.placement(pv.id, t, pv.parts.body)?;
+                let which = if kind == "legendbox" {
+                    crate::objects::Which::Legend
+                } else {
+                    crate::objects::Which::Text(arg.parse().ok()?)
+                };
+                let r = self.v.object_box(t, 0, which)?;
+                Some(pl.to_screen(mid(r)))
+            }
+            "obj" => {
+                let b = crate::objects::Btn::named(arg)?;
+                self.v
+                    .objs
+                    .buttons
+                    .borrow()
+                    .iter()
+                    .find(|(_, k)| *k == b)
+                    .map(|(r, _)| mid(*r))
             }
             "legend" => {
                 let k: usize = arg.parse().ok()?;
@@ -913,6 +945,18 @@ impl Run {
         if let Some(g) = self.v.export_geom() {
             let text: Vec<&str> = g.lines.iter().map(|l| l.0.as_str()).collect();
             let _ = writeln!(s, "  export sheet: {}", text.join(" | "));
+        }
+        if self.v.import_open() {
+            for l in self.v.import_info().lines() {
+                let _ = writeln!(s, "  {l}");
+            }
+        }
+        for r in self.v.import.unsaved(&self.v.project) {
+            let _ = writeln!(
+                s,
+                "  save refuses: {} | {} | {}",
+                r.subject, r.change, r.why
+            );
         }
         if let Some(f) = &self.v.set_values {
             let check = self
@@ -1253,6 +1297,31 @@ impl Run {
                     let _ = writeln!(self.log, "  note line: {l}");
                 }
             }
+            "objects" => {
+                // The texts and legend of every layer of the focused graph as the window has
+                // them.
+                let t = self.v.ws.focused().current().ok_or("no window")?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return Err("the focused window is no graph".into());
+                };
+                for (li, l) in g.layers.iter().enumerate() {
+                    for (i, x) in l.texts.iter().enumerate() {
+                        let _ = writeln!(
+                            self.log,
+                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}",
+                            x.text, x.x, x.y, x.size
+                        );
+                    }
+                    if let Some(x) = &l.legend {
+                        let _ = writeln!(
+                            self.log,
+                            "  layer {li} legend: {:?} at {:.3},{:.3} size {:.0}",
+                            x.text, x.x, x.y, x.size
+                        );
+                    }
+                    let _ = writeln!(self.log, "  layer {li} plots: {}", l.plots.len());
+                }
+            }
             "graphinfo" => {
                 // What the graph inspector says of the focused graph: each layer's ranges and
                 // each plot's points or the reason it draws none.
@@ -1274,6 +1343,38 @@ impl Run {
                             "  plot {}: {}",
                             pl.y.column,
                             crate::draw::plot_points(&data, pl).0
+                        );
+                    }
+                }
+            }
+            "axisinfo" => {
+                // Every axis of the focused graph: the format settings the section edits.
+                let t = self.v.ws.focused().current().ok_or("no window")?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return Err("the focused window is no graph".into());
+                };
+                for (li, l) in g.layers.iter().enumerate() {
+                    for (name, a) in [("x", &l.x), ("y", &l.y)] {
+                        let _ = writeln!(
+                            self.log,
+                            "  axisinfo L{li} {name}: from {} to {} notation {:?} decimals {:?} factor {:?} label size {} title size {} major {:?} minor {:?} length {} opposite {} grid major {} {} {:?} grid minor {} {} breaks {}",
+                            a.from,
+                            a.to,
+                            a.format.notation,
+                            a.format.decimals,
+                            a.factor,
+                            a.label_size,
+                            a.title_size,
+                            a.line.major,
+                            a.line.minor,
+                            a.tick_length,
+                            if a.opposite.shown { "shown" } else { "hidden" },
+                            if a.grid_major.shown { "on" } else { "off" },
+                            a.grid_major.style,
+                            a.grid_major.color,
+                            if a.grid_minor.shown { "on" } else { "off" },
+                            a.grid_minor.style,
+                            a.breaks.len(),
                         );
                     }
                 }
@@ -1474,6 +1575,115 @@ impl Run {
                     text.len()
                 ));
             }
+            "mkfile" => {
+                // `mkfile PATH ENC TEXT`: a data file for an import, ENC one of utf8, utf8bom,
+                // utf16 (little endian with a BOM), utf16be, latin1 (every character below 256).
+                let path = writable(rest.first().ok_or("mkfile PATH ENC TEXT")?)?;
+                let enc = rest.get(1).ok_or("mkfile PATH ENC TEXT")?.as_str();
+                let text = unescape(&rest[2..].join(" "));
+                let bytes: Vec<u8> = match enc {
+                    "utf8" => text.into_bytes(),
+                    "utf8bom" => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
+                    "utf16" => [0xFF, 0xFE]
+                        .into_iter()
+                        .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+                        .collect(),
+                    "utf16be" => [0xFE, 0xFF]
+                        .into_iter()
+                        .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
+                        .collect(),
+                    "latin1" => text
+                        .chars()
+                        .map(|c| {
+                            u8::try_from(u32::from(c)).map_err(|_| format!("{c:?} is not Latin-1"))
+                        })
+                        .collect::<Result<_, _>>()?,
+                    other => return Err(format!("unknown encoding {other}")),
+                };
+                std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                self.note(&format!(
+                    "  wrote {} ({} bytes)",
+                    path.display(),
+                    bytes.len()
+                ));
+            }
+            "mkxlsx" => {
+                // `mkxlsx PATH`: a small workbook of two sheets, with a units row, dates and a
+                // formula cell.
+                let path = writable(rest.first().ok_or("mkxlsx PATH")?)?;
+                let first = r#"
+<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>
+<row r="2"><c r="A2" t="s"><v>3</v></c><c r="B2" t="s"><v>4</v></c></row>
+<row r="3"><c r="A3" s="1"><v>45000</v></c><c r="B3"><v>1.5</v></c><c r="C3"><f>B3*2</f><v>3</v></c></row>
+<row r="4"><c r="A4" s="1"><v>45001</v></c><c r="B4"><v>2.5</v></c><c r="C4"><f>B4*2</f><v>5</v></c></row>"#;
+                let second = r#"<row r="1"><c r="A1"><v>7</v></c></row><row r="2"><c r="A2"><v>8</v></c></row>"#;
+                let bytes = ordinate_import::xlsx::build(
+                    &[("Run", first), ("Extra", second)],
+                    &["When", "Signal", "Double", "date", "mV"],
+                );
+                std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                self.note(&format!(
+                    "  wrote {} ({} bytes)",
+                    path.display(),
+                    bytes.len()
+                ));
+            }
+            "import" => {
+                // `import PATH...`: files chosen in File > Import... or dropped on the window.
+                let paths = rest.iter().map(std::path::PathBuf::from).collect();
+                self.v.handle(Event::Files(paths));
+            }
+            "importset" => {
+                // `importset KEY VALUE`: a click on the import sheet. Keys: encoding, delimiter,
+                // decimal, comments, headers (a number), role N, type C (numeric|text|date),
+                // dest (book|sheet|append), multi (book|sheet), file N, sheet N.
+                use crate::importview::{Chip, Dest, Multi};
+                use ordinate_import::{Decimal, Delimiter, Encoding};
+                let key = rest.first().ok_or("importset KEY VALUE")?.as_str();
+                let val = rest.get(1).map(String::as_str).unwrap_or("");
+                let num = || {
+                    val.parse::<usize>()
+                        .map_err(|_| format!("{key} needs a number"))
+                };
+                let chip = match (key, val) {
+                    ("encoding", "utf8") => Chip::Enc(Encoding::Utf8),
+                    ("encoding", "utf16le") => Chip::Enc(Encoding::Utf16Le),
+                    ("encoding", "utf16be") => Chip::Enc(Encoding::Utf16Be),
+                    ("encoding", "latin1") => Chip::Enc(Encoding::Latin1),
+                    ("delimiter", "comma") => Chip::Delim(Delimiter::Comma),
+                    ("delimiter", "tab") => Chip::Delim(Delimiter::Tab),
+                    ("delimiter", "semicolon") => Chip::Delim(Delimiter::Semicolon),
+                    ("delimiter", "whitespace") => Chip::Delim(Delimiter::Whitespace),
+                    ("decimal", "point") => Chip::Dec(Decimal::Point),
+                    ("decimal", "comma") => Chip::Dec(Decimal::Comma),
+                    ("comments", _) => Chip::Comments,
+                    ("headers", "plus") => Chip::Headers(1),
+                    ("headers", "minus") => Chip::Headers(-1),
+                    ("role", _) => Chip::Role(num()?),
+                    ("type", _) => Chip::Type(
+                        crate::importview::column_index(val).ok_or("type needs a column letter")?,
+                    ),
+                    ("dest", "book") => Chip::Dest(Dest::NewBook),
+                    ("dest", "sheet") => Chip::Dest(Dest::NewSheet),
+                    ("dest", "append") => Chip::Dest(Dest::Append),
+                    ("multi", "book") => Chip::Multi(Multi::BookPerFile),
+                    ("multi", "sheet") => Chip::Multi(Multi::SheetPerFile),
+                    ("file", _) => Chip::File(num()?),
+                    ("sheet", _) => Chip::Sheet(num()?),
+                    _ => return Err(format!("importset {key} {val}: not a setting")),
+                };
+                if !self.v.import_open() {
+                    return Err("the import sheet is not open".into());
+                }
+                self.v.press_import(chip);
+            }
+            "importgo" => {
+                if !self.v.import_open() {
+                    return Err("the import sheet is not open".into());
+                }
+                self.v.press_import(crate::importview::Chip::Import);
+            }
+            "importcancel" => self.v.press_import(crate::importview::Chip::Cancel),
             "shot" => {
                 let name = rest.first().ok_or("shot NAME")?.clone();
                 self.shot(&name)?;

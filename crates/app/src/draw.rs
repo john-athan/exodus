@@ -132,6 +132,7 @@ impl Viewer {
         self.draw_plot_strip(&mut p);
         self.draw_save_sheet(&mut p);
         self.draw_export_sheet(&mut p);
+        self.draw_import_sheet(&mut p);
         // A tab or tree item being dragged with nowhere to land follows the pointer.
         if let Drag::Moving { src, at } = self.drag
             && self.drop_target(src, at).is_none()
@@ -881,6 +882,7 @@ impl Viewer {
             p.unclip();
             return;
         };
+        self.draw_object_selection(p, &pl, t, th.accent);
         // Selected axis: a wash along it and square handles at its ends.
         if let Selection::Axis {
             graph: g,
@@ -1024,6 +1026,14 @@ impl Viewer {
                 Some(th.soft),
                 Some(stroke(th.accent, 1.0)),
             );
+        }
+        // A text being typed into where it is on the page.
+        if let Some(e) = self.objs.edit.clone()
+            && e.pane == v.id
+            && let Some(b) = self.obj_field()
+        {
+            p.shadow(b);
+            self.edit_box(p, b, &e.edit, false);
         }
         // A title being typed into where it is on the page.
         if let Some(e) = self.editing.clone()
@@ -1470,6 +1480,11 @@ impl Viewer {
                 self.inspect_rows(p, x, &mut y, w, book, &sheet, &rows)
             }
             Selection::Cells { .. } => self.inspect_cells(p, a),
+            Selection::Object {
+                graph,
+                layer,
+                which,
+            } => self.inspect_object(p, a, graph, layer, which),
             // The style tab of a plot; its fit tab is the card above.
             Selection::Plot { .. } => self.draw_plot_style(p, a),
             Selection::None => match self.ws.focused().current() {
@@ -1621,18 +1636,7 @@ impl Viewer {
                 );
             }
         }
-        y = panel.bottom;
-        for (i, b) in axis.breaks.iter().enumerate() {
-            let s = format!(
-                "Break {}: {} to {} at {:.0} %",
-                i + 1,
-                num(b.from),
-                num(b.to),
-                b.position * 100.0
-            );
-            p.text(x, y + 6.0, &s, 12.0, false, th.text, HAlign::Left);
-            y += 20.0;
-        }
+        y = self.draw_axis_format(p, ins, id) + 4.0;
         if id.kind == AxisKind::X && self.linked_x.contains(&id.graph) {
             let n = self.linked_x.len() - 1;
             p.text(

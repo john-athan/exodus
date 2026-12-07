@@ -117,6 +117,9 @@ pub enum Event {
     /// The system's Reduce Motion setting: sent once when the window opens and again whenever
     /// it changes. While true, things should arrive at once instead of moving there.
     ReduceMotionChanged(bool),
+    /// Data files the person chose in File > Import... or dropped on the window, to import into
+    /// this window's project (files the application opens as documents get windows instead).
+    Files(Vec<PathBuf>),
 }
 
 /// The pointer's shape. The window shows what [`App::cursor`] answers after each event.

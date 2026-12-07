@@ -243,7 +243,7 @@ impl Viewer {
                     rows: Some(rows.clone()),
                 })
             }
-            Selection::Axis { graph, .. } => of_graph(*graph),
+            Selection::Axis { graph, .. } | Selection::Object { graph, .. } => of_graph(*graph),
             // Cells being edited or measured: the inspector is the sheet's.
             Selection::Cells { .. } => None,
             Selection::None => of_graph(focused_graph?),
@@ -504,7 +504,7 @@ impl Viewer {
                 crate::plotstyleview::content_top(y0)
             }
             Selection::Rows { .. } => y0 + layout::HEADING_H + 20.0 + 16.0,
-            Selection::Cells { .. } => return None,
+            Selection::Cells { .. } | Selection::Object { .. } => return None,
             Selection::None => y0 + layout::HEADING_H + 21.0 + 16.0,
         })
     }
@@ -983,7 +983,7 @@ impl Viewer {
                 heading(p, x, &mut y, "GRAPH", &name);
                 kv(p, x, &mut y, w, "Fitted", what.as_deref().unwrap_or(""));
             }
-            Selection::Axis { .. } | Selection::Cells { .. } => return,
+            Selection::Axis { .. } | Selection::Cells { .. } | Selection::Object { .. } => return,
         }
         p.hline(x, x + w, y + 2.0, th.line);
     }

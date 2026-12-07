@@ -71,6 +71,7 @@ pub fn layout_with_warnings(
         items: Vec::new(),
         warnings: Vec::new(),
         first_plot: None,
+        grids: Vec::new(),
         page: (graph.width, graph.height),
         extent: (graph.width, graph.height),
     };
@@ -103,6 +104,8 @@ struct Ctx<'a> {
     page: (f64, f64),
     /// The page grown to the legends that hang over its right or bottom edge.
     extent: (f64, f64),
+    /// Grid lines of the layer's axes, drawn under the data once both axes are laid out.
+    grids: Vec<(m::GridLine, Vec<PathCommand>)>,
 }
 
 fn color(c: m::Rgba) -> Color {
@@ -1498,6 +1501,7 @@ impl<'a> Ctx<'a> {
         stack_and_place(layer, &mut prepared);
         // Filled shapes lie behind the data (the integration range of Origin's peak tools,
         // `13959907__NF_GapRadDam_Data.opju` Graph21, a light yellow box under the curve).
+        let grid_slot = self.items.len();
         self.shapes(layer, &frame, &xm, &ym, true);
         // Columns and bars of one orientation sit side by side; the stacked columns of a
         // layer share one place.
@@ -1611,7 +1615,7 @@ impl<'a> Ctx<'a> {
                 self.items.push(Item::PopClip);
             }
         }
-        self.axes(li, layer, &frame, &xm, &ym)?;
+        self.axes(li, layer, &frame, &xm, &ym, grid_slot)?;
         if let Some(cs) = &layer.color_scale {
             self.color_scale(li, layer, cs, &frame);
         }
@@ -2577,6 +2581,7 @@ impl<'a> Ctx<'a> {
         frame: &Frame,
         xm: &AxisMap,
         ym: &AxisMap,
+        grid_slot: usize,
     ) -> Result<(), PlotError> {
         let x_side = if layer.x.side == m::AxisSide::Top {
             Side::top(frame)
@@ -2614,6 +2619,22 @@ impl<'a> Ctx<'a> {
         } else if let Item::Path { commands, .. } = &mut self.items[slot] {
             *commands = far;
         }
+        // Grid lines go under the data and the filled shapes, minor ones first.
+        let grids = std::mem::take(&mut self.grids);
+        let at = grid_slot.min(self.items.len());
+        let paths: Vec<Item> = grids
+            .into_iter()
+            .filter(|(_, c)| !c.is_empty())
+            .map(|(g, commands)| Item::Path {
+                commands,
+                stroke: Some(Stroke {
+                    dash: grid_dash(g.style, g.width),
+                    ..stroke(color(g.color), g.width.max(0.1))
+                }),
+                fill: None,
+            })
+            .collect();
+        self.items.splice(at..at, paths);
         Ok(())
     }
 
@@ -2660,8 +2681,9 @@ impl<'a> Ctx<'a> {
         let mut far = Vec::new();
         let own = axis.line;
         // Tick labels sit beyond the part of a tick that points outward.
+        let (major_len, minor_len) = tick_lengths(axis);
         let out_len = if own.shown && matches!(own.major, m::TickDir::Out | m::TickDir::Both) {
-            MAJOR_LEN
+            major_len
         } else {
             0.0
         };
@@ -2726,15 +2748,40 @@ impl<'a> Ctx<'a> {
             let ticks_of = |out: &mut Vec<PathCommand>, l: &m::AxisLine, sd: &Side| {
                 for t in &set.majors {
                     if let Some(a) = s.along(map.scale, t.value) {
-                        tick(out, sd, a, l.major, MAJOR_LEN);
+                        tick(out, sd, a, l.major, major_len);
                     }
                 }
                 for v in &set.minors {
                     if let Some(a) = s.along(map.scale, *v) {
-                        tick(out, sd, a, l.minor, MINOR_LEN);
+                        tick(out, sd, a, l.minor, minor_len);
                     }
                 }
             };
+            // Grid lines run across the frame from the axis's own side to the opposite one.
+            let base = Side {
+                shift: 0.0,
+                origin: side.origin,
+                horizontal: side.horizontal,
+                far: side.far,
+            };
+            for (g, ticks) in [
+                (
+                    axis.grid_major,
+                    set.majors.iter().map(|t| t.value).collect::<Vec<_>>(),
+                ),
+                (axis.grid_minor, set.minors.clone()),
+            ] {
+                if !g.shown {
+                    continue;
+                }
+                let mut cmds = Vec::new();
+                for v in ticks {
+                    if let Some(a) = s.along(map.scale, v) {
+                        cmds.extend(line(base.at(a, 0.0), opposite.at(a, 0.0)));
+                    }
+                }
+                self.grids.push((g, cmds));
+            }
             if axis.opposite.shown {
                 far.extend(line(opposite.at(s.a0, 0.0), opposite.at(s.a1, 0.0)));
                 ticks_of(&mut far, &axis.opposite, opposite);
@@ -2899,7 +2946,7 @@ impl<'a> Ctx<'a> {
         at: &[(f64, f64)],
     ) {
         let out_len = if matches!(axis.opposite.major, m::TickDir::Out | m::TickDir::Both) {
-            MAJOR_LEN
+            tick_lengths(axis).0
         } else {
             0.0
         };
@@ -3325,6 +3372,34 @@ fn five_significant(v: f64) -> f64 {
     format!("{v:.4e}").parse().unwrap_or(v)
 }
 
+/// Dash lengths of Origin's line style `code` for grid lines `width` points wide (the plot lines'
+/// patterns, in line widths).
+fn grid_dash(code: u8, width: f64) -> Vec<f64> {
+    let unit = if width > 0.0 { width.max(0.5) } else { 1.0 };
+    let pattern: &[f64] = match code {
+        1 => &[4.0, 2.0],
+        2 => &[1.0, 2.0],
+        3 => &[4.0, 2.0, 1.0, 2.0],
+        4 => &[4.0, 2.0, 1.0, 2.0, 1.0, 2.0],
+        5 => &[2.0, 1.0],
+        6 => &[1.0, 1.0],
+        7 => &[2.0, 1.0, 1.0, 1.0],
+        _ => &[],
+    };
+    pattern.iter().map(|d| d * unit).collect()
+}
+
+/// Major and minor tick length of an axis in points: the file's length (Origin's unit, 8 drawn
+/// as the 5 pt the drawing always had) or the defaults; minor ticks are 0.6 of the major ones.
+fn tick_lengths(axis: &m::Axis) -> (f64, f64) {
+    if axis.tick_length > 0.0 && axis.tick_length.is_finite() {
+        let major = (axis.tick_length * MAJOR_LEN / 8.0).min(50.0);
+        (major, major * MINOR_LEN / MAJOR_LEN)
+    } else {
+        (MAJOR_LEN, MINOR_LEN)
+    }
+}
+
 /// Tick label font size of an axis: from the file, else the default.
 fn label_size(axis: &m::Axis) -> f64 {
     if axis.label_size > 0.0 && axis.label_size.is_finite() {
@@ -3544,6 +3619,31 @@ mod symbol_tests {
         assert!(close(h, r), "{h}");
         let (w, _) = extent(m::Symbol::Hexagon, 10.0);
         assert!(close(w, r), "{w}");
+    }
+}
+
+#[cfg(test)]
+mod axis_format_tests {
+    use super::{grid_dash, tick_lengths};
+    use ordinate_model::Axis;
+
+    #[test]
+    fn tick_length_scales_the_defaults_and_zero_keeps_them() {
+        let a = Axis::default();
+        assert_eq!(tick_lengths(&a), (5.0, 3.0));
+        let b = Axis {
+            tick_length: 16.0,
+            ..Axis::default()
+        };
+        let (major, minor) = tick_lengths(&b);
+        assert!((major - 10.0).abs() < 1e-9 && (minor - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn grid_styles_dash_by_code() {
+        assert!(grid_dash(0, 0.5).is_empty());
+        assert_eq!(grid_dash(1, 1.0), [4.0, 2.0]);
+        assert_eq!(grid_dash(2, 1.0), [1.0, 2.0]);
     }
 }
 

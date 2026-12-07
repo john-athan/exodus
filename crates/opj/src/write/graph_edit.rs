@@ -19,6 +19,10 @@
 //! [`ProjectEdit::to_bytes`] then reads the whole file back and refuses it unless the project is
 //! the edited one: the proof that the bytes say what the edit meant.
 
+mod axis_edit;
+pub use axis_edit::AxisSupport;
+pub(super) use axis_edit::{AxisPatches, break_list_end};
+
 use super::{Backend, Changes, Item, ProjectEdit, refuse};
 use crate::codepage::CodePage;
 use crate::error::Result;
@@ -30,6 +34,8 @@ use ordinate_model::{
     AxisSide, Folder, Layer, PlotKind, Rgba, Scale, Symbol, Window, WindowId, indexed_color,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+mod structure;
 
 /// Which axis of a layer an edit is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +106,8 @@ pub(super) enum GRec {
     Curve(usize, usize, usize),
     AnnHeader(usize, usize, usize),
     AnnText(usize, usize, usize),
+    /// An annotation's block 1 (size, rotation and box of a text).
+    AnnBlock1(usize, usize, usize),
 }
 
 /// The graph records as read, and the payloads the edits gave some of them.
@@ -111,10 +119,14 @@ pub(super) struct GraphEdits {
     pub(super) ds_names: Vec<String>,
     pub(super) cp: CodePage,
     pub(super) patches: BTreeMap<GRec, Vec<u8>>,
+    /// Axis formatting edits (`axis_edit.rs`).
+    pub(super) axis: AxisPatches,
     /// The graphs an edit touched.
     pub(super) edited: BTreeSet<WindowId>,
     /// Their names, for the reader's warnings (which name their graph by name).
     pub(super) edited_names: BTreeSet<String>,
+    /// Objects added and deleted (`graph_edit/structure.rs`).
+    pub(super) st: structure::Structure,
 }
 
 /// The annotations of a layer depth first, with whether each sits inside a group.
@@ -349,16 +361,20 @@ impl GraphEdits {
         if let Some(p) = self.patches.get(&loc) {
             return Some(p);
         }
+        if let Some(p) = self.new_payload(loc) {
+            return Some(p);
+        }
         let layer = |w: usize, l: usize| self.windows.get(w)?.layers.get(l);
         match loc {
             GRec::Layer(w, l) => Some(&layer(w, l)?.header.payload),
             GRec::Curve(w, l, c) => Some(&layer(w, l)?.curves.get(c)?.header.payload),
-            GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) => {
+            GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                 let mut all = Vec::new();
                 flat(&layer(w, l)?.annotations, false, &mut all);
                 let (a, _) = all.get(k)?;
                 match loc {
                     GRec::AnnHeader(..) => Some(&a.header.payload),
+                    GRec::AnnBlock1(..) => Some(&a.block1.payload),
                     _ => match &a.block2 {
                         Block2::Data(r) => Some(&r.payload),
                         Block2::Group { .. } => None,
@@ -390,7 +406,11 @@ impl GraphEdits {
         };
         let mut all = Vec::new();
         flat(&layer.annotations, false, &mut all);
-        for (k, _) in all.iter().enumerate() {
+        let _ = &all;
+        for k in 0..self.ann_total(w, l) {
+            if self.st.ann_del.contains(&(w, l, k)) {
+                continue;
+            }
             let (Some(h), text) = (
                 self.payload(GRec::AnnHeader(w, l, k)),
                 self.payload(GRec::AnnText(w, l, k)),
@@ -480,6 +500,9 @@ impl ProjectEdit {
         let Backend::Opju(o, _) = &self.backend else {
             return Ok(());
         };
+        if self.graph.is_new(loc) {
+            return Ok(());
+        }
         let t = o.tree();
         let found = |w: usize, l: usize| t.windows.get(w).and_then(|x| x.layers.get(l));
         let (frame, want) = match loc {
@@ -496,7 +519,18 @@ impl ProjectEdit {
                     .map(|x| x.block2.frame),
                 Frame::Raw,
             ),
-            GRec::AnnHeader(..) => return Err(refuse("an .opju text header is not written")),
+            GRec::AnnHeader(w, l, k) => (
+                found(w, l)
+                    .and_then(|x| x.annotations.get(k))
+                    .map(|x| x.header.frame),
+                Frame::Token,
+            ),
+            GRec::AnnBlock1(w, l, k) => (
+                found(w, l)
+                    .and_then(|x| x.annotations.get(k))
+                    .map(|x| x.block1.frame),
+                Frame::Token,
+            ),
         };
         match frame {
             Some(f) if f == want => Ok(()),
@@ -874,9 +908,11 @@ impl ProjectEdit {
     /// The curve of each model plot of a layer, as the reader pairs them: curves in order,
     /// error bars and hidden curves left out, each plot the next curve of its dataset.
     fn plot_curves(&self, wi: usize, li: usize, layer: &Layer) -> Result<Vec<usize>> {
-        let curves = &self.graph.windows[wi].layers[li].curves;
         let mut cands = Vec::new();
-        for ci in 0..curves.len() {
+        for ci in 0..self.graph.curve_total(wi, li) {
+            if self.graph.st.cur_del.contains(&(wi, li, ci)) {
+                continue;
+            }
             let Some(h) = self.graph.payload(GRec::Curve(wi, li, ci)) else {
                 continue;
             };
@@ -1265,6 +1301,9 @@ impl ProjectEdit {
     pub(super) fn graph_into_opj(&self, rf: &mut RecordFile) -> Result<()> {
         for (&loc, p) in &self.graph.patches {
             let missing = || refuse("an edited graph record is gone");
+            if self.graph.is_new(loc) {
+                continue;
+            }
             match loc {
                 GRec::Layer(w, l) => {
                     rf.windows[w].layers[l].header.payload = p.clone();
@@ -1272,19 +1311,21 @@ impl ProjectEdit {
                 GRec::Curve(w, l, c) => {
                     rf.windows[w].layers[l].curves[c].header.payload = p.clone();
                 }
-                GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) => {
+                GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                     let mut n = k;
                     let a = nth_mut(&mut rf.windows[w].layers[l].annotations, &mut n)
                         .ok_or_else(missing)?;
                     match (loc, &mut a.block2) {
                         (GRec::AnnHeader(..), _) => a.header.payload = p.clone(),
+                        (GRec::AnnBlock1(..), _) => a.block1.payload = p.clone(),
                         (_, Block2::Data(r)) => r.payload = p.clone(),
                         _ => return Err(missing()),
                     }
                 }
             }
         }
-        Ok(())
+        self.structure_into_opj(rf)?;
+        self.axis_into_opj(rf)
     }
 
     /// The edited graph records of an `.opju`, as changes by file offset.
@@ -1292,6 +1333,9 @@ impl ProjectEdit {
         let missing = || refuse("an edited graph record is gone");
         for (&loc, p) in &self.graph.patches {
             let layer = |w: usize, l: usize| t.windows.get(w).and_then(|x| x.layers.get(l));
+            if self.graph.is_new(loc) {
+                continue;
+            }
             match loc {
                 GRec::Layer(w, l) => {
                     let r = &layer(w, l).ok_or_else(missing)?.header;
@@ -1311,10 +1355,24 @@ impl ProjectEdit {
                         .block2;
                     ch.put(r.offset, r.end, Item::Raw(p.clone()));
                 }
-                GRec::AnnHeader(..) => return Err(refuse("an .opju text header is not written")),
+                GRec::AnnHeader(w, l, k) => {
+                    let r = &layer(w, l)
+                        .and_then(|x| x.annotations.get(k))
+                        .ok_or_else(missing)?
+                        .header;
+                    ch.put(r.offset, r.end, Item::Token(p.clone()));
+                }
+                GRec::AnnBlock1(w, l, k) => {
+                    let r = &layer(w, l)
+                        .and_then(|x| x.annotations.get(k))
+                        .ok_or_else(missing)?
+                        .block1;
+                    ch.put(r.offset, r.end, Item::Token(p.clone()));
+                }
             }
         }
-        Ok(())
+        self.structure_into_opju(t, ch)?;
+        self.axis_into_opju(t, ch)
     }
 }
 

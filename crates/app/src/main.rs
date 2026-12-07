@@ -15,6 +15,8 @@ mod animate;
 #[cfg(target_os = "macos")]
 mod animview;
 #[cfg(target_os = "macos")]
+mod axisformat;
+#[cfg(target_os = "macos")]
 mod bandzoom;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod customfit;
@@ -55,6 +57,8 @@ mod gridsel;
 #[cfg(target_os = "macos")]
 mod icon;
 #[cfg(target_os = "macos")]
+mod importview;
+#[cfg(target_os = "macos")]
 mod interact;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layout;
@@ -70,6 +74,8 @@ mod motion;
 mod newgraph;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod numfmt;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod objects;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod paint;
 #[cfg(target_os = "macos")]

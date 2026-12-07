@@ -1,0 +1,14 @@
+[package]
+name = "ordinate-import"
+version = "0.1.0"
+description = "Reads CSV, TSV, text and Excel (.xlsx) files into worksheets"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ordinate-model = { path = "../model" }
+ordinate-opj = { path = "../opj" }
+
+[lints]
+workspace = true

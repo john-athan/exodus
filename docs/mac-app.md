@@ -13,6 +13,7 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 | Item | Key | Does |
 |---|---|---|
 | Open..., Open Recent | Cmd-O | Open panel for .opj and .opju; the system's recent list |
+| Import... | Cmd-I | Open panel for data files (.csv .tsv .txt .dat .tab .xlsx .xlsm), then the import sheet |
 | Save | Cmd-S | Writes the sheet changes into the file, or explains why nothing was written ([saving.md](saving.md), "In the app") |
 | Save As... | Shift-Cmd-S | Save panel for the file's own extension; the window then shows the new file, its layout and graphs files copied beside it |
 | Close Tab | Cmd-W | Closes the open tab; with none, the window (the title says so) |
@@ -46,6 +47,26 @@ embedded), SVG by the scene's own writer, PNG and TIFF through ImageIO with the 
 Scripts: `export pdf|svg|png|tiff MM [DPI] PATH`, `menu ExportGraph`, `click exp:png|w114|d600|custom`
 (`crates/app/tests/scripts/e1-export-graph.txt`). The live save panel has not been driven in a real
 window yet.
+
+## Import
+
+File > Import... and a data file dropped on a window open the import sheet (`importview.rs`, reading
+by the `ordinate-import` crate). The sheet previews the first 2000 rows as they will land and shows
+every guess as an outlined chip: encoding (UTF-8, UTF-16 with a byte order mark, Latin-1 read as
+Windows-1252), delimiter (comma, tab, semicolon, whitespace), decimal point or comma, the header
+lines with the role of each (long name, units, comments, skipped), and the type of each column
+(numeric, text, date). A click sets one (filled chip); a second click gives the guess back. Import
+goes into a new workbook, a new sheet of the focused book, or appended columns of the focused
+sheet; several files make a workbook each or a sheet each in one workbook, with the same settings,
+and the problems of each file are listed in the warnings panel (`W`). The whole file is read in a
+stream (4 MiB longest line, 32 million cells, 256 MiB of text); a cut file says so. An `.xlsx` is
+read by our own zip and XML readers; formulas show their cached value, and the sheet says so.
+Return imports, Esc cancels. Scripts: `import`, `importset`, `importgo` (`i5-import`).
+
+Saving: the file writer edits the windows a file holds and cannot create one yet, so a new
+workbook, a new sheet and a date column imported here are session-only: Save lists each with its
+reason and closing asks first. Columns appended as numbers or text save like any edit. The imported
+file's name is the book's comment.
 
 ## Documents
 

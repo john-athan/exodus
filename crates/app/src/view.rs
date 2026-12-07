@@ -87,6 +87,11 @@ pub enum Drag {
         at: Point,
     },
     Divider(Divider),
+    /// A press on a text or the legend of a page; the details are in `objs.drag`.
+    Object {
+        pane: PaneId,
+        graph: usize,
+    },
     /// An end handle of the selected axis, held. `start` is the axis when it was pressed
     /// (boxed: an axis is large, and a drag is moved around a lot).
     Handle {
@@ -210,6 +215,8 @@ pub struct Viewer {
     pub ui: CoreTextMetrics,
     pub history: History,
     pub editing: Option<Editing>,
+    /// Texts and the legend on a page (`objects.rs`).
+    pub objs: crate::objects::ObjState,
     pub refusal: Option<Refusal>,
     /// A handle drag's changes, applied but not yet recorded.
     pub live: Option<Command>,
@@ -290,6 +297,8 @@ pub struct Viewer {
     pub stat_hits: Vec<(Rect, f64)>,
     /// The plot style editor of the inspector (`plotstyleview.rs`).
     pub style: crate::plotstyleview::StyleUi,
+    /// The axis format section: the break being added.
+    pub fmt: crate::axisformat::FmtUi,
     /// What is on its way on screen (`animate.rs`).
     pub motion: crate::animate::Motion,
     /// Graphs made here: the plot strip, the ones not in the Origin file, their companion file
@@ -299,6 +308,8 @@ pub struct Viewer {
     pub save: crate::saveview::SaveState,
     /// The export sheet and its last settings (`exportview.rs`).
     pub export: crate::exportview::ExportState,
+    /// The import sheet and what imports made (`importview.rs`).
+    pub import: crate::importview::ImportState,
     /// The cell formulas and links of the file, recomputed after every edit (`links.rs`).
     pub computed: crate::links::Computed,
     /// The analysis report trees the cell links of the file point into (`docs/worksheet.md`,
@@ -442,6 +453,7 @@ impl Viewer {
             graphs: HashMap::new(),
             hover: Hover::None,
             drag: Drag::None,
+            objs: crate::objects::ObjState::default(),
             reveal: false,
             metrics: CoreTextMetrics::new(),
             ui: CoreTextMetrics::interface(),
@@ -466,6 +478,7 @@ impl Viewer {
             column_formulas: std::collections::BTreeMap::new(),
             param_edit: None,
             style: Default::default(),
+            fmt: Default::default(),
             fit_refusal: None,
             report_scroll: HashMap::new(),
             note_max: HashMap::new(),
@@ -488,6 +501,7 @@ impl Viewer {
             newgraph: crate::plotstrip::NewGraphs::default(),
             save: crate::saveview::SaveState::default(),
             export: crate::exportview::ExportState::default(),
+            import: crate::importview::ImportState::default(),
             computed: crate::links::Computed::default(),
             reports: ordinate_opj::report::Reports::default(),
             date_cols: std::collections::HashSet::new(),
@@ -1130,6 +1144,7 @@ impl Viewer {
             && layout::contains(ins, pos)
         {
             if !self.press_plot_style(ins, pos)
+                && !self.press_object_panel(pos)
                 && !self.press_fit_card(ins, pos)
                 && !self.press_inspector_row(pos, mods.shift)
                 && !self.press_sheet_inspector(ins, pos)
@@ -1256,6 +1271,9 @@ impl Viewer {
                 end,
                 start: Box::new(start),
             };
+            return;
+        }
+        if self.objects_press(v.id, tab, v.parts.body, pos, clicks, mods) {
             return;
         }
         let Some((hit, pl)) = self.figure_hit(v.id, tab, v.parts.body, pos) else {
@@ -1396,6 +1414,7 @@ impl Viewer {
                     add,
                 }
             }
+            Drag::Object { pane, graph } => self.object_drag(pane, graph, pos),
             Drag::None => {}
         }
     }
@@ -1404,6 +1423,7 @@ impl Viewer {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
             Drag::Handle { .. } => self.finish_handle(),
+            Drag::Object { .. } => self.object_release(),
             Drag::Zoom {
                 pane, graph, from, ..
             } => self.finish_zoom(pane, graph, from, pos),
@@ -1710,10 +1730,12 @@ impl Viewer {
         self.sheet_warning = None;
         if self.strip_key(text, key, mods)
             || self.style_key(text, key, mods)
+            || self.fmt_key(text, key, mods)
             || self.param_key(text, key, mods)
             || self.formula_key(text, key, mods)
             || self.form_key(text, key, mods)
             || self.edit_key(text, key, mods)
+            || self.object_key(text, key, mods)
         {
             return Redraw::Yes;
         }
@@ -1802,6 +1824,15 @@ impl Viewer {
     /// Handles one event at its target; `handle` (in `animview.rs`) wraps it with the
     /// transitions it starts. The window and the offscreen previews both come through there.
     pub fn handle_event(&mut self, event: Event) -> Redraw {
+        if let Event::Files(paths) = &event
+            && !self.import_open()
+        {
+            self.open_import(paths.clone());
+            return Redraw::Yes;
+        }
+        if let Some(r) = self.import_sheet_event(&event) {
+            return r;
+        }
         if let Some(r) = self.export_sheet_event(&event) {
             return r;
         }
@@ -2066,6 +2097,10 @@ pub fn open_files(files: &[&str]) -> i32 {
     let docs = Documents {
         name: "ordinate".into(),
         extensions: EXTENSIONS.iter().map(|e| e.to_string()).collect(),
+        import_extensions: ordinate_import::EXTENSIONS
+            .iter()
+            .map(|e| e.to_string())
+            .collect(),
         initial,
         panel_if_empty: bundled(),
     };
@@ -2110,7 +2145,9 @@ impl Viewer {
         if let Some(ins) = chrome.inspector
             && layout::contains(ins, pos)
         {
-            return self.style_tooltip(ins, pos);
+            return self
+                .style_tooltip(ins, pos)
+                .or_else(|| self.fmt_tooltip(ins, pos));
         }
         if layout::contains(chrome.tree, pos) {
             let vis = self.visible_rows();

@@ -82,6 +82,30 @@ pub enum Step {
         name: String,
         change: PlotChange,
     },
+    /// A text or the legend of a layer of a graph the file holds, added, changed or deleted
+    /// (`objects.rs`). Texts are by their place among the layer's texts at that step: the
+    /// steps of one layer run deletions first (highest place first), then changes, then adds.
+    Text {
+        graph: String,
+        graph_id: WindowId,
+        layer: usize,
+        op: TextOp,
+    },
+}
+
+/// One change of a text or the legend of a layer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextOp {
+    Add(ordinate_model::TextLabel),
+    Delete(usize),
+    Text(usize, String),
+    Move(usize, f64, f64),
+    Size(usize, f64),
+    AddLegend(ordinate_model::TextLabel),
+    DeleteLegend,
+    LegendText(String),
+    LegendMove(f64, f64),
+    LegendSize(f64),
 }
 
 /// A change of one style field of a plot, as the plot style editor makes them.
@@ -108,6 +132,27 @@ pub enum AxisChange {
     Step(Option<f64>),
     Minor(u32),
     Title(String),
+    /// Tick label and title font sizes in points.
+    LabelSize(f64),
+    TitleSize(f64),
+    Notation(ordinate_model::Notation),
+    Decimals(Option<u8>),
+    /// The divide-by factor of the tick labels; `None`: none.
+    Factor(Option<f64>),
+    /// The tick marks of the axis's own line or, with `opposite`, of the line across the frame
+    /// and whether that one is shown.
+    Line {
+        opposite: bool,
+        line: ordinate_model::AxisLine,
+    },
+    TickLength(f64),
+    Grid {
+        major: bool,
+        grid: ordinate_model::GridLine,
+    },
+    BreakAdd(f64, f64),
+    /// By its place among the breaks the axis shows when the step runs.
+    BreakRemove(usize),
 }
 
 impl Step {
@@ -121,7 +166,9 @@ impl Step {
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col } => col.book_id,
-            Step::Axis { graph_id, .. } | Step::Plot { graph_id, .. } => *graph_id,
+            Step::Axis { graph_id, .. }
+            | Step::Plot { graph_id, .. }
+            | Step::Text { graph_id, .. } => *graph_id,
         };
         let (b, s) = self.sheet();
         (id, b.to_string(), s.to_string())
@@ -137,7 +184,9 @@ impl Step {
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col } => (&col.book, &col.sheet),
-            Step::Axis { graph, .. } | Step::Plot { graph, .. } => (graph, ""),
+            Step::Axis { graph, .. } | Step::Plot { graph, .. } | Step::Text { graph, .. } => {
+                (graph, "")
+            }
         }
     }
 
@@ -204,6 +253,20 @@ impl Step {
                     AxisChange::Step(_) => "major step",
                     AxisChange::Minor(_) => "minor ticks",
                     AxisChange::Title(_) => "title",
+                    AxisChange::LabelSize(_) => "tick label size",
+                    AxisChange::TitleSize(_) => "title size",
+                    AxisChange::Notation(_) => "tick label format",
+                    AxisChange::Decimals(_) => "decimal places",
+                    AxisChange::Factor(_) => "divide-by factor",
+                    AxisChange::Line {
+                        opposite: false, ..
+                    } => "tick marks",
+                    AxisChange::Line { opposite: true, .. } => "opposite axis",
+                    AxisChange::TickLength(_) => "tick length",
+                    AxisChange::Grid { major: true, .. } => "major grid",
+                    AxisChange::Grid { major: false, .. } => "minor grid",
+                    AxisChange::BreakAdd(..) => "break added",
+                    AxisChange::BreakRemove(_) => "break removed",
                 };
                 (format!("{name} axis of {graph}{layer}"), what.into())
             }
@@ -229,6 +292,28 @@ impl Step {
                     PlotChange::Hide => "plot hidden",
                 };
                 (format!("Plot {name} of {graph}{layer}"), what.into())
+            }
+            Step::Text {
+                graph, layer, op, ..
+            } => {
+                let layer = if *layer > 0 {
+                    format!(", layer {}", layer + 1)
+                } else {
+                    String::new()
+                };
+                let (what, of) = match op {
+                    TextOp::Add(_) => ("text added", "Text"),
+                    TextOp::Delete(_) => ("text deleted", "Text"),
+                    TextOp::Text(..) => ("text changed", "Text"),
+                    TextOp::Move(..) => ("text moved", "Text"),
+                    TextOp::Size(..) => ("text size", "Text"),
+                    TextOp::AddLegend(_) => ("legend added", "Legend"),
+                    TextOp::DeleteLegend => ("legend deleted", "Legend"),
+                    TextOp::LegendText(_) => ("legend text", "Legend"),
+                    TextOp::LegendMove(..) => ("legend moved", "Legend"),
+                    TextOp::LegendSize(_) => ("legend size", "Legend"),
+                };
+                (format!("{of} of {graph}{layer}"), what.into())
             }
         }
     }
@@ -329,7 +414,60 @@ fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Ax
     if old.title != new.title {
         changes.push(AxisChange::Title(new.title.clone()));
     }
-    changes
+    let fbits = |v: f64| v.to_bits();
+    if fbits(old.label_size) != fbits(new.label_size) {
+        changes.push(AxisChange::LabelSize(new.label_size));
+    }
+    if fbits(old.title_size) != fbits(new.title_size) {
+        changes.push(AxisChange::TitleSize(new.title_size));
+    }
+    if old.format.notation != new.format.notation {
+        changes.push(AxisChange::Notation(new.format.notation));
+    }
+    if old.format.decimals != new.format.decimals {
+        changes.push(AxisChange::Decimals(new.format.decimals));
+    }
+    if bits(old.factor) != bits(new.factor) {
+        changes.push(AxisChange::Factor(new.factor));
+    }
+    for (opposite, a, b) in [
+        (false, old.line, new.line),
+        (true, old.opposite, new.opposite),
+    ] {
+        if a != b {
+            changes.push(AxisChange::Line { opposite, line: b });
+        }
+    }
+    if fbits(old.tick_length) != fbits(new.tick_length) {
+        changes.push(AxisChange::TickLength(new.tick_length));
+    }
+    for (major, a, b) in [
+        (true, old.grid_major, new.grid_major),
+        (false, old.grid_minor, new.grid_minor),
+    ] {
+        if a != b {
+            changes.push(AxisChange::Grid { major, grid: b });
+        }
+    }
+    // Breaks the window dropped go first, highest first (each place is the one the file has
+    // when its step runs), those it added last.
+    let key = |b: &ordinate_model::AxisBreak| (b.from.to_bits(), b.to.to_bits());
+    let mut ordered: Vec<AxisChange> = old
+        .breaks
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, b)| !new.breaks.iter().any(|n| key(n) == key(b)))
+        .map(|(i, _)| AxisChange::BreakRemove(i))
+        .collect();
+    ordered.extend(changes);
+    ordered.extend(
+        new.breaks
+            .iter()
+            .filter(|n| !old.breaks.iter().any(|b| key(b) == key(n)))
+            .map(|n| AxisChange::BreakAdd(n.from, n.to)),
+    );
+    ordered
         .into_iter()
         .map(|change| Step::Axis {
             graph: graph.name.clone(),
@@ -421,6 +559,7 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
             out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
             let (steps, bad) = plot_steps(og, li, &ol.plots, &nl.plots);
             out.extend(steps);
+            out.extend(crate::objects::text_steps(og, li, ol, nl));
             unwritable.extend(bad.into_iter().map(|what| {
                 (
                     (og.id, og.name.clone(), String::new()),
@@ -736,7 +875,8 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         Step::InsertRows { .. }
         | Step::DeleteRows { .. }
         | Step::Axis { .. }
-        | Step::Plot { .. } => false,
+        | Step::Plot { .. }
+        | Step::Text { .. } => false,
     });
     for s in shared {
         let (subject, change) = s.describe();
@@ -851,6 +991,36 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 AxisChange::Step(s) => pe.set_axis_step(g, l, a, *s),
                 AxisChange::Minor(n) => pe.set_axis_minor(g, l, a, *n),
                 AxisChange::Title(t) => pe.set_axis_title(g, l, a, t),
+                AxisChange::LabelSize(v) => pe.set_axis_label_size(g, l, a, *v),
+                AxisChange::TitleSize(v) => pe.set_axis_title_size(g, l, a, *v),
+                AxisChange::Notation(n) => pe.set_axis_notation(g, l, a, *n),
+                AxisChange::Decimals(d) => pe.set_axis_decimals(g, l, a, *d),
+                AxisChange::Factor(f) => pe.set_axis_factor(g, l, a, *f),
+                AxisChange::Line { opposite, line } => pe.set_axis_line(g, l, a, *opposite, *line),
+                AxisChange::TickLength(v) => pe.set_axis_tick_length(g, l, a, *v),
+                AxisChange::Grid { major, grid } => pe.set_axis_grid(g, l, a, *major, *grid),
+                AxisChange::BreakAdd(f, t) => pe.add_axis_break(g, l, a, *f, *t),
+                AxisChange::BreakRemove(i) => pe.remove_axis_break(g, l, a, *i),
+            }
+        }
+        Step::Text {
+            graph_id,
+            layer,
+            op,
+            ..
+        } => {
+            let (g, l) = (*graph_id, *layer);
+            match op {
+                TextOp::Add(t) => pe.add_text(g, l, t).map(|_| ()),
+                TextOp::Delete(i) => pe.delete_text(g, l, *i),
+                TextOp::Text(i, t) => pe.set_text(g, l, *i, t),
+                TextOp::Move(i, x, y) => pe.set_text_position(g, l, *i, *x, *y),
+                TextOp::Size(i, z) => pe.set_text_size(g, l, *i, *z),
+                TextOp::AddLegend(t) => pe.add_legend(g, l, t),
+                TextOp::DeleteLegend => pe.delete_legend(g, l),
+                TextOp::LegendText(t) => pe.set_legend_text(g, l, t),
+                TextOp::LegendMove(x, y) => pe.set_legend_position(g, l, *x, *y),
+                TextOp::LegendSize(z) => pe.set_legend_size(g, l, *z),
             }
         }
         Step::Plot {
@@ -868,7 +1038,12 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 PlotChange::Symbol(s) => pe.set_plot_symbol(g, l, p, *s),
                 PlotChange::Size(z) => pe.set_plot_symbol_size(g, l, p, *z),
                 PlotChange::SymbolColor(c) => pe.set_plot_symbol_color(g, l, p, *c),
-                PlotChange::Hide => pe.hide_plot(g, l, p),
+                // A plot taken off the page is deleted from the file's layer where the writer can
+                // prove it; else it is hidden (Origin's "Show" unticked), which keeps its record.
+                PlotChange::Hide => match pe.delete_plot(g, l, p) {
+                    Ok(()) => Ok(()),
+                    Err(_) => pe.hide_plot(g, l, p),
+                },
             }
         }
     };
@@ -1344,6 +1519,58 @@ mod tests {
             data: ColumnData::Numeric(v.to_vec()),
             ..Column::default()
         }
+    }
+
+    #[test]
+    fn axis_steps_drop_breaks_first_and_add_them_last() {
+        use ordinate_model::{AxisBreak, GridLine, Notation};
+        let brk = |a: f64, b: f64| AxisBreak {
+            from: a,
+            to: b,
+            position: 0.5,
+            step_after: None,
+            minor_after: None,
+        };
+        let old = Axis {
+            from: 0.0,
+            to: 10.0,
+            breaks: vec![brk(1.0, 2.0), brk(3.0, 4.0)],
+            ..Axis::default()
+        };
+        let mut new = old.clone();
+        new.breaks = vec![brk(3.0, 4.0), brk(6.0, 7.0)];
+        new.format.notation = Notation::Scientific;
+        new.grid_major = GridLine {
+            shown: true,
+            ..GridLine::default()
+        };
+        new.tick_length = 9.0;
+        let steps = axis_steps(&Graph::default(), 0, GraphAxis::X, &old, &new);
+        let kinds: Vec<&AxisChange> = steps
+            .iter()
+            .map(|s| match s {
+                Step::Axis { change, .. } => change,
+                _ => panic!("not an axis step"),
+            })
+            .collect();
+        assert!(matches!(kinds[0], AxisChange::BreakRemove(0)));
+        assert!(matches!(kinds.last(), Some(AxisChange::BreakAdd(f, t)) if *f == 6.0 && *t == 7.0));
+        assert!(
+            kinds
+                .iter()
+                .any(|c| matches!(c, AxisChange::Notation(Notation::Scientific)))
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|c| matches!(c, AxisChange::Grid { major: true, .. }))
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|c| matches!(c, AxisChange::TickLength(l) if *l == 9.0))
+        );
+        assert_eq!(kinds.len(), 5);
     }
 
     /// A cell the written file stores as a link is shown as the file reads back (Origin

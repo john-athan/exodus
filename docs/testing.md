@@ -26,6 +26,7 @@ script reproduces one QA finding and proves its fix:
 | `d2-numbers-and-text` | text that looks like a number, `1e309`, -0, cell names |
 | `d4-writer-limits`, `d4-rows` | what the writer refuses is refused while typing and pasting |
 | `p4-paste-copy` | a large paste and copy, whole and undoable |
+| `i5-import` | the import sheet: guesses, overrides, UTF-16, Latin-1, xlsx sheets, append, save refusals |
 | `i1-click-after-refusal` | a click lands on the field that was on screen |
 | `i2-i3-splits` | a split of a maximized pane, the least pane size |
 | `i4-fit-messages` | division by zero, more parameters than points |
@@ -55,6 +56,7 @@ script reproduces one QA finding and proves its fix:
 | `f1-fit-pane-and-folder-switch` | a graph pane is fitted (8 pt margin) and neither scrolls nor pans at the fit; clicking a window of another folder switches to that folder, a root window alone |
 | `f2-fit-touches-pane` | `fitcheck`: every unzoomed graph page touches its pane's drawing area on width or height, 8 pt margin, centred (1 pt), wide, tall and square pages, grid and single pane, after resizes, with motion |
 | `a6-report-links` | report links show the stored report's values (row label, value ± error, statistic) or a muted `Sheet · Node`; the model keeps the link text, `verify` finds no difference |
+| `x2-axis-format` | the axis format section: number format, decimals, label size, tick direction and length, opposite axis, grid, reverse, rescale, a break; one undo step each; Save and reopen read them back (`axisinfo` logs the axes, `axfmt:CTL` targets) |
 | `v1-names-alike` | two windows of one name are `Book1 #1` and `Book1 #2` wherever a name shows |
 | `u1-sheet-tabs-and-headers`, `u2-header-alignment` | the grid ends on a whole row above the sheet tabs, every tab is in the bar, a column fits its header, headers align with their cells, and a hint says columns continue right (`state` logs `grid layout`) |
 | `u3-link-x-and-tree-dot-tips` | the Link X icon and the tree dot have tooltips (`tooltip T`) and the icon's state flips |

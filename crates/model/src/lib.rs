@@ -647,6 +647,36 @@ pub struct Axis {
     /// Tick labels on the opposite side as well, each a formula of the tick value (Origin's
     /// top or right labels beside the bottom or left ones). `None` for none.
     pub opposite_labels: Option<OppositeLabels>,
+    /// The major grid lines (Origin's "Major Grids"), across the frame at the major ticks.
+    pub grid_major: GridLine,
+    /// The minor grid lines, at the minor ticks.
+    pub grid_minor: GridLine,
+    /// Length of the major tick marks in Origin's unit (`0` when the file stores none): 8 is
+    /// what the drawing has always used, 5 pt; minor ticks are 0.6 of it.
+    pub tick_length: f64,
+}
+
+/// A family of grid lines of an axis (Origin's major or minor grid of one axis).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridLine {
+    /// The lines are drawn.
+    pub shown: bool,
+    pub color: Rgba,
+    /// Origin's line style code, 0 solid, 1 dash, 2 dot, 3 dash dot (see the plot line styles).
+    pub style: u8,
+    /// Line width in points.
+    pub width: f64,
+}
+
+impl Default for GridLine {
+    fn default() -> Self {
+        GridLine {
+            shown: false,
+            color: Rgba(192, 192, 192, 255),
+            style: 0,
+            width: 0.5,
+        }
+    }
 }
 
 /// The labels of an axis's opposite side: every major tick labelled with `formula` of its value
@@ -689,6 +719,9 @@ impl Default for Axis {
             label_color: Rgba::default(),
             title_color: Rgba::default(),
             opposite_labels: None,
+            grid_major: GridLine::default(),
+            grid_minor: GridLine::default(),
+            tick_length: 0.0,
         }
     }
 }

@@ -1,0 +1,75 @@
+# file: corpus:10715905__Fig2b.opju
+# X2: the axis format section of the inspector: number format, tick label size, tick direction
+# and length, the opposite axis, grid lines, reverse, rescale to data and an axis break. Each
+# click is one undo step; Save writes them into the file and a reopened file reads them back.
+size 1400 900
+open corpus:10715905__Fig2b.opju
+click tree:Graph1
+click pane:1,0.5,0.5
+click axis:y
+axisinfo
+expect "axisinfo L0 y: from 0.5 to 1.04 notation Decimal decimals None"
+shot x2-before
+# Number format and decimals.
+click axfmt:sci
+click axfmt:dec+
+click axfmt:dec+
+axisinfo
+expect "notation Scientific decimals Some(1)"
+# Tick label size, tick direction and length.
+click axfmt:label+
+click axfmt:major-in
+click axfmt:len+
+axisinfo
+expect "label size 19 title size 22 major In minor Out length 9"
+# The opposite axis and the grid.
+click axfmt:opp-off
+click axfmt:grid-major
+click axfmt:gridstyle-major
+axisinfo
+expect "opposite hidden grid major on 1"
+# Reverse, then rescale to the data.
+click axfmt:reverse
+axisinfo
+expect "from 1.04 to 0.5"
+click axfmt:rescale
+axisinfo
+expect "L0 y: from 1.025 to 0.65"
+shot x2-formatted
+# One undo step each: the rescale goes, the reverse stays.
+menu Undo
+axisinfo
+expect "L0 y: from 1.04 to 0.5"
+menu Redo
+# A reversed axis takes no break; reversed back it does.
+click axfmt:reverse
+axisinfo
+expect "L0 y: from 0.65 to 1.025"
+# A break.
+click axfmt:addbreak
+click axfmt:breakfrom
+key a cmd
+type 0.7
+key tab
+key a cmd
+type 0.8
+key return
+axisinfo
+expect "breaks 1"
+shot x2-break
+state
+expect edited true
+filesave
+state
+expect edited false
+reopen
+click tree:Graph1
+axisinfo
+expect "notation Scientific decimals Some(1)"
+axisinfo
+expect "label size 19 title size 22 major In minor Out length 9"
+axisinfo
+expect "opposite hidden grid major on 1"
+axisinfo
+expect "breaks 1"
+verify
