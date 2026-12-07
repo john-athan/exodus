@@ -71,7 +71,10 @@ open (`ordinate_opj::cellformula::formula_cells`) and recomputes every such cell
 edit, undo and redo with the reader's own evaluator (`cellformula::recompute`), in its book and
 in any other, so a link never shows a value its source no longer has. A formula the evaluator
 cannot compute shows its text, as on open; one that read a column's parameter row (`B[D2]`, not
-in the model) keeps the value read. Code: `links.rs`.
+in the model) keeps the value read, as does one that reads such a cell. Without the parameter
+rows the evaluator refuses such a cell rather than read the row as missing: before
+2026-12-07 any edit in `22828403__Solubility Data.opju` turned Calibration C (0.2885 as read)
+and Solubility_Output D, G to L of all 55 books into missing values. Code: `links.rs`.
 
 They are drawn with a small muted triangle in their top right corner (at the left it sat against the right-aligned numbers of the column before and read as theirs). The writer cannot change them,
 so the window refuses at edit time: typing into one ("B[1] not changed: this cell is a link to

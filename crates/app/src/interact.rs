@@ -645,6 +645,12 @@ impl Viewer {
     fn set_view(&mut self, pane: PaneId, t: usize, body: Rect, pl: Placement) {
         let Some(g) = self.graphs.get(&t) else { return };
         let (w, h) = (g.width, g.height);
+        let fit = Placement::fit(w, h, body, layout::PAGE_MARGIN);
+        if pl.scale <= fit.scale * 1.001 {
+            // At or below the fit the page is shown whole and centred, with no pan kept.
+            self.zooms.remove(&(pane, t));
+            return;
+        }
         let pl = pl.keep_in(w, h, body, 40.0);
         self.zooms.insert((pane, t), Zoom::of(pl, w, h, body));
     }

@@ -136,7 +136,8 @@ The 15 missing or partial items worth most, in order.
 | Zoom percentage shown | done | title bar (109 %) |
 | Type a zoom percentage | missing | the percentage is a label only |
 | Zoom to 100 % (actual size) | missing | |
-| Pan a page | done | scroll over a graph zoomed in past its fit; over a graph shown whole, scroll moves the folder grid |
+| Graph page fitted to its pane by default (contain, 8 pt margin, centred, follows resizes); no inner scroll or pan at the fit | done | `Placement::fit`, `view.rs` `placement`; script `f1-fit-pane-and-folder-switch` |
+| Pan a page | done | only after zooming in past the fit; at the fit scroll moves the folder grid (or nothing when it fits); zooming back to the fit or Cmd-0 centres it |
 | Status bar notes | partial | notes stay until the next action; a stale layout note ("Layout: Fit report 2 no longer in the project, left out") cannot be dismissed or explained |
 | Dismiss a status note | missing | no close button, no click |
 | Warnings panel (`w`) | done | `view.rs`; lists every reader warning with offset |
@@ -173,6 +174,7 @@ The 15 missing or partial items worth most, in order.
 | Windows of one name told apart (`Book1 #2`) | done | script `v1-names-alike` |
 | Fold folders | done | disclosure triangle |
 | Open in this pane, Cmd-click new tab, drag into a pane | done | `view.rs` `Drag::Tree` |
+| Clicking a window of another folder switches the view to that folder (a root window is shown alone) | done | `view.rs` `open_row`; script `f1-fit-pane-and-folder-switch` |
 | Graph made in ordinate marked | done | ring, tooltip ([companion-graphs.md](companion-graphs.md)) |
 | **Rename a window or folder** | missing | short name, long name |
 | **Delete a window or folder** | missing | a graph made here only goes by Undo |

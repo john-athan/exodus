@@ -502,15 +502,18 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         why: why.into(),
     };
     let mut bad = Vec::new();
-    let kept: Vec<(&Column, &Column)> = old
-        .iter()
-        .filter_map(|o| Some((o, new.iter().find(|n| n.name == o.name)?)))
+    // A column is the same column in both when it has the same name and is the same one of
+    // that name: a sheet can hold two columns of one name (`17713921__Master_Origin_data.opju`,
+    // data6pwaveA: A, C, A, B), and the second is not the first.
+    let in_old = |n: &[Column], i: usize| nth_named(old, &n[i].name, rank(n, i));
+    let in_new = |o: &[Column], i: usize| nth_named(new, &o[i].name, rank(o, i));
+    let kept: Vec<(&Column, &Column)> = (0..old.len())
+        .filter_map(|i| Some((&old[i], in_new(old, i)?)))
         .collect();
     // Kept columns keep their order, and new ones come after all of them.
-    let order: Vec<&str> = new
-        .iter()
-        .filter(|n| old.iter().any(|o| o.name == n.name))
-        .map(|n| n.name.as_str())
+    let order: Vec<&str> = (0..new.len())
+        .filter(|&i| in_old(new, i).is_some())
+        .map(|i| new[i].name.as_str())
         .collect();
     let base_order: Vec<&str> = kept.iter().map(|(o, _)| o.name.as_str()).collect();
     if order != base_order {
@@ -521,16 +524,12 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         ));
         return (Vec::new(), bad);
     }
-    let last_kept = new
-        .iter()
-        .rposition(|n| old.iter().any(|o| o.name == n.name));
+    let last_kept = (0..new.len()).rev().find(|&i| in_old(new, i).is_some());
     let mut steps = Vec::new();
-    for o in old
-        .iter()
-        .rev()
-        .filter(|o| !new.iter().any(|n| n.name == o.name))
-    {
-        steps.push(Step::DeleteColumn { col: cref(&o.name) });
+    for i in (0..old.len()).rev().filter(|&i| in_new(old, i).is_none()) {
+        steps.push(Step::DeleteColumn {
+            col: cref(&old[i].name),
+        });
     }
     match row_block(&kept) {
         Some((true, at, count)) => steps.push(Step::InsertRows {
@@ -578,7 +577,7 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         }
     }
     for (i, n) in new.iter().enumerate() {
-        if old.iter().any(|o| o.name == n.name) {
+        if in_old(new, i).is_some() {
             continue;
         }
         if last_kept.is_some_and(|k| i < k) {
@@ -596,7 +595,37 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
             column: n.clone(),
         });
     }
+    // The writer names a column by its name: a change to one whose name the sheet holds twice
+    // could reach the other, so it is refused.
+    let twice = |name: &str| {
+        old.iter().filter(|c| c.name == name).count() > 1
+            || new.iter().filter(|c| c.name == name).count() > 1
+    };
+    let (shared, steps): (Vec<Step>, Vec<Step>) = steps.into_iter().partition(|s| match s {
+        Step::Values { col, .. }
+        | Step::Designation { col, .. }
+        | Step::Label { col, .. }
+        | Step::DeleteColumn { col } => twice(&col.column),
+        Step::AddColumn { column, .. } => twice(&column.name),
+        Step::InsertRows { .. } | Step::DeleteRows { .. } | Step::Axis { .. } => false,
+    });
+    for s in shared {
+        let (subject, change) = s.describe();
+        bad.push(no(subject, &change, SHARED_COLUMN));
+    }
     (steps, bad)
+}
+
+const SHARED_COLUMN: &str = "two columns of this sheet share this name, so the file cannot say which one the change belongs to";
+
+/// Which column of its name `cols[i]` is in `cols` (0 for the first).
+fn rank(cols: &[Column], i: usize) -> usize {
+    cols[..i].iter().filter(|c| c.name == cols[i].name).count()
+}
+
+/// The `k`-th column named `name` in `cols` (from 0).
+fn nth_named<'a>(cols: &'a [Column], name: &str, k: usize) -> Option<&'a Column> {
+    cols.iter().filter(|c| c.name == name).nth(k)
 }
 
 /// The column `c` points to in `p` (by its book's id).
@@ -874,7 +903,8 @@ fn recomputed(now: &Project, back: &Project, stored: &Project) -> Project {
     for w in stored.root.all_windows() {
         let Window::Workbook(sb) = w else { continue };
         for (si, ss) in sb.sheets.iter().enumerate() {
-            for sc in &ss.columns {
+            for (ci, sc) in ss.columns.iter().enumerate() {
+                let k = rank(&ss.columns, ci);
                 let rows: Vec<usize> = cells(&sc.data)
                     .iter()
                     .enumerate()
@@ -890,7 +920,7 @@ fn recomputed(now: &Project, back: &Project, stored: &Project) -> Project {
                 let Some(bc) = bb
                     .sheets
                     .get(si)
-                    .and_then(|s| s.columns.iter().find(|c| c.name == sc.name))
+                    .and_then(|s| nth_named(&s.columns, &sc.name, k))
                 else {
                     continue;
                 };
@@ -900,7 +930,7 @@ fn recomputed(now: &Project, back: &Project, stored: &Project) -> Project {
                 let Some(nc) = nb
                     .sheets
                     .get_mut(si)
-                    .and_then(|s| s.columns.iter_mut().find(|c| c.name == sc.name))
+                    .and_then(|s| s.columns.iter_mut().filter(|c| c.name == sc.name).nth(k))
                 else {
                     continue;
                 };
@@ -1405,6 +1435,34 @@ mod tests {
         let p = plan(&base(), &moved);
         assert!(p.steps.is_empty());
         assert!(p.unwritable[0].1.why.contains("moved"));
+    }
+
+    /// Two columns of one name (`17713921__Master_Origin_data.opju`, data6pwaveA: A, C, A, B):
+    /// each is compared with itself, so an unedited sheet has no change; a change to either is
+    /// refused, since the writer names columns by name; the other columns save as usual.
+    #[test]
+    fn two_columns_of_one_name_are_told_apart_by_place() {
+        let mut second = num("A", &[]);
+        second.long_name = String::new();
+        let mut first = num("A", &[1.0, 2.0]);
+        first.long_name = "T".into();
+        let file = project(vec![first, num("C", &[3.0]), second, num("B", &[4.0])]);
+        let p = plan(&file, &file.clone());
+        assert!(p.steps.is_empty() && p.unwritable.is_empty(), "{p:?}");
+        let mut now = file.clone();
+        cols(&mut now)[2].units = "K".into();
+        cols(&mut now)[3].data = ColumnData::Numeric(vec![5.0]);
+        let p = plan(&file, &now);
+        assert_eq!(
+            p.steps,
+            vec![Step::Values {
+                col: cref("B"),
+                data: ColumnData::Numeric(vec![5.0]),
+            }]
+        );
+        assert_eq!(p.unwritable.len(), 1);
+        assert_eq!(p.unwritable[0].1.why, SHARED_COLUMN);
+        assert_eq!(p.unwritable[0].1.change, "units");
     }
 
     #[test]

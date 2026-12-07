@@ -8,5 +8,5 @@ expect "Book1 #1"
 click cell:0,0
 type 5\r
 expect "undo: Some(Edit A[1] in Book1 #1)"
-click treerow:1
+click treerow:1 cmd
 expect "Book1 #2"

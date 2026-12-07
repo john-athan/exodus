@@ -4,7 +4,7 @@
 # in two panes.
 size 1400 900
 open "corpus:23555251__LACOSAMIDE_new_2026.opj"
-click treerow:2
+click treerow:2 cmd
 click cell:0,0
 expect book: Book1 id 30
 reopen

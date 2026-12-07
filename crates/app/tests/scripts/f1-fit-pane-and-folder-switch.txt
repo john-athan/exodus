@@ -1,0 +1,44 @@
+# file: corpus:19114867__Urbach.opju
+# Two decided UI changes. (1) A graph pane shows its page fitted (contain, 8 pt margin,
+# centred) and has no inner scroll or pan until the user zooms in past the fit; zooming back to
+# the fit, or Cmd-0, centres it again. (2) Clicking a window whose folder is not on screen
+# switches to that folder; a window of the root stands alone. Folder1 (16 views) is on screen
+# at the start; Table7..Table14 sit in the root.
+size 1440 900
+theme light
+shot f1-before-folder1
+# Scroll over a graph shown whole moves the grid, never the page inside the pane.
+scroll 0 -50 465 450 begin
+expect grid scroll 180 of 1733
+expectnot zoomed
+# Zoomed in, the page pans inside the pane.
+pinch 0.6 465 450
+expect pane 2 zoomed
+shot f1-zoomed-in
+# Zoomed back out to the fit: no offset kept.
+pinch -0.6 465 450
+expectnot zoomed
+pinch 0.6 465 450
+expect pane 2 zoomed
+click 465 450
+key 0 cmd
+expectnot zoomed
+shot f1-fit-again
+# A window of the root: the view leaves Folder1 and shows that window alone.
+click tree:Table7
+expect pane 0 (focus) at 241,40
+expectnot pane 1
+expectnot Graph13
+expectnot pane 2
+shot f1-root-window-alone
+# A window of Folder1 brings its folder back as it was left, focused on that window.
+click tree:Graph3
+expect Graph3
+expect pane 5
+expectnot pane 11
+state
+shot f1-folder1-back
+# Clicking a window already on screen only focuses it.
+click tree:Graph6
+expect Graph6
+expect pane 5

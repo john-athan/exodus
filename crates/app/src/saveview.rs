@@ -1703,4 +1703,132 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
+
+    /// Every workbook column of `a` against the same column of `b` (book by id, sheet by place,
+    /// column by name and which of that name), strictly: cells bit for bit and of the same
+    /// kind of column, labels, designation. The differences, described.
+    fn strict_differences(a: &Project, b: &Project) -> Vec<String> {
+        use ordinate_model::{ColumnData, Workbook};
+        let books = |p: &Project| -> Vec<Workbook> {
+            p.root
+                .all_windows()
+                .into_iter()
+                .filter_map(|w| match w {
+                    Window::Workbook(b) => Some(b.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let kind = |d: &ColumnData| std::mem::discriminant(d);
+        let (ab, bb) = (books(a), books(b));
+        let mut out = Vec::new();
+        for x in &ab {
+            let Some(y) = bb.iter().find(|y| y.id == x.id) else {
+                out.push(format!("book {} missing", x.name));
+                continue;
+            };
+            if x.sheets.len() != y.sheets.len() {
+                out.push(format!("{}: sheet count", x.name));
+            }
+            for (s, t) in x.sheets.iter().zip(&y.sheets) {
+                if s.columns.len() != t.columns.len() {
+                    out.push(format!("{}!{}: column count", x.name, s.name));
+                }
+                for (c, d) in s.columns.iter().zip(&t.columns) {
+                    let at = format!("{}!{} {}", x.name, s.name, c.name);
+                    let cells = |d: &ColumnData| -> Vec<Cell> {
+                        match d {
+                            ColumnData::Numeric(v) => v.iter().map(|&x| Cell::Number(x)).collect(),
+                            ColumnData::Text(v) => {
+                                v.iter().map(|s| Cell::Text(s.clone())).collect()
+                            }
+                            ColumnData::Mixed(v) => v.clone(),
+                        }
+                    };
+                    let (p, q) = (cells(&c.data), cells(&d.data));
+                    let same = p.len() == q.len()
+                        && p.iter()
+                            .zip(&q)
+                            .all(|(u, v)| crate::links::same(Some(u), Some(v)));
+                    if c.name != d.name || kind(&c.data) != kind(&d.data) || !same {
+                        out.push(format!("{at}: cells"));
+                    }
+                    if (&c.long_name, &c.units, &c.comments, c.designation)
+                        != (&d.long_name, &d.units, &d.comments, d.designation)
+                    {
+                        out.push(format!("{at}: labels or designation"));
+                    }
+                }
+            }
+        }
+        out
+    }
+    use ordinate_model::Cell;
+
+    /// A file opened and saved without an edit stays the bytes it was: the window holds what
+    /// the reader gives (strictly), Save's own comparison finds no change, recomputing the
+    /// computed cells as after any edit changes none, and Save says there is nothing to save
+    /// and leaves the file and no backup (`docs/saving.md`, "Open is not an edit").
+    #[test]
+    fn corpus_files_opened_and_saved_without_an_edit_stay_the_same() {
+        let Some(files) = corpus() else {
+            eprintln!("corpus absent: skipping (set ORDINATE_CORPUS)");
+            return;
+        };
+        // Its own folder: the copies are removed as it goes, and other tests share `scratch`.
+        let dir = scratch("unedited").join("unedited");
+        std::fs::create_dir_all(&dir).unwrap();
+        let step = if cfg!(debug_assertions) { 8 } else { 1 };
+        let (mut checked, mut unopened) = (0, 0);
+        for file in files.iter().step_by(step) {
+            let path = copy_in(file, &dir);
+            let original = std::fs::read(&path).unwrap();
+            let Ok(mut v) = Viewer::open_with_layout(&path.to_string_lossy()) else {
+                unopened += 1;
+                let _ = std::fs::remove_file(&path);
+                continue;
+            };
+            let name = file_name(&path);
+            // One copy of the project at a time: the largest corpus file is 148 MB.
+            let diff = {
+                let read = ordinate_opj::read_project(&original).unwrap().project;
+                strict_differences(&read, &v.project)
+            };
+            assert!(
+                diff.is_empty(),
+                "{name}: the window differs at open: {diff:?}"
+            );
+            let moved = {
+                let mut after = v.project.clone();
+                let changed = v.computed.apply(&mut after);
+                (!changed.is_empty()).then(|| strict_differences(&v.project, &after))
+            };
+            assert!(
+                moved.is_none(),
+                "{name}: recomputing changes cells no edit touched: {moved:?}"
+            );
+            // Save itself compares the window with the file (`save::build`): nothing to write.
+            v.save_document(false);
+            assert!(v.save.sheet.is_none(), "{name}: {:?}", v.save.sheet);
+            assert_eq!(
+                v.flash.as_deref(),
+                Some(format!("{} has no changes to save", v.doc_name()).as_str()),
+                "{name}"
+            );
+            assert!(std::fs::read(&path).unwrap() == original, "{name}: written");
+            assert!(!save::backup_path(&path).exists(), "{name}: backup made");
+            checked += 1;
+            drop(v);
+            let _ = std::fs::remove_file(&path);
+            for c in save::companions(&path) {
+                let _ = std::fs::remove_file(c);
+            }
+        }
+        eprintln!("unedited: {checked} files the same, {unopened} not opened");
+        let _ = std::fs::remove_dir_all(&dir);
+        if std::env::var_os("ORDINATE_SAVE_OUT").is_none() {
+            let _ = std::fs::remove_dir(dir.parent().unwrap());
+        }
+        assert!(checked > 0);
+    }
 }

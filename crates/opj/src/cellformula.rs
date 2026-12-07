@@ -112,7 +112,7 @@ pub(crate) type Referenced = HashSet<(WindowId, String)>;
 
 struct Book<'a> {
     wb: &'a Workbook,
-    params: &'a Params,
+    params: Option<&'a Params>,
     shared: &'a Shared,
     done: HashMap<At, Val>,
     /// Sheets read by name, collected while evaluating.
@@ -520,7 +520,9 @@ impl Parser<'_, '_> {
     }
 
     /// User parameter row `k` of a column as a number: its text read as one, or its formula
-    /// evaluated in the column's sheet.
+    /// evaluated in the column's sheet. Without the parameter rows ([`recompute`]: the model
+    /// does not hold them) the cell cannot be evaluated: missing would be a value the file does
+    /// not give (`22828403__Solubility Data.opju`, Calibration C, 0.2885 shown as missing).
     fn param(&self, si: usize, ci: usize, k: usize) -> Result<f64, Stop> {
         let wb = self.book.wb;
         let key = (
@@ -528,7 +530,10 @@ impl Parser<'_, '_> {
             wb.sheets[si].name.clone(),
             wb.sheets[si].columns[ci].name.clone(),
         );
-        let Some(text) = self.book.params.get(&key).and_then(|p| p.get(k - 1)) else {
+        let Some(params) = self.book.params else {
+            return never("parameter rows are not in the model");
+        };
+        let Some(text) = params.get(&key).and_then(|p| p.get(k - 1)) else {
             return Ok(MISSING);
         };
         if self.depth + 1 > MAX_DEPTH {
@@ -685,7 +690,7 @@ type ColumnResult = (Vec<(usize, Val)>, usize, Option<String>);
 /// first reason a cell was left.
 fn book(
     wb: &Workbook,
-    params: &Params,
+    params: Option<&Params>,
     shared: &Shared,
     read: &mut Referenced,
 ) -> HashMap<(usize, usize), ColumnResult> {
@@ -795,7 +800,7 @@ fn rebuild(d: &ColumnData, vals: &[(usize, Val)]) -> ColumnData {
 /// and the first column.
 fn books(
     f: &mut Folder,
-    params: &Params,
+    params: Option<&Params>,
     shared: &Shared,
     read: &mut Referenced,
     warnings: &mut Vec<Warning>,
@@ -979,7 +984,13 @@ pub(crate) fn evaluate_with(
     let shared = shared_names(project);
     let mut read = Referenced::new();
     other_book_links(project, &mut read);
-    books(&mut project.root, params, &shared, &mut read, warnings);
+    books(
+        &mut project.root,
+        Some(params),
+        &shared,
+        &mut read,
+        warnings,
+    );
     text_columns_in_plots(project, warnings);
     read
 }
@@ -1172,13 +1183,7 @@ pub fn recompute(project: &Project, cells: &[FormulaCell]) -> Vec<Option<Cell>> 
     let shared = shared_names(&scratch);
     let mut read = Referenced::new();
     other_book_links(&mut scratch, &mut read);
-    books(
-        &mut scratch.root,
-        &Params::new(),
-        &shared,
-        &mut read,
-        &mut Vec::new(),
-    );
+    books(&mut scratch.root, None, &shared, &mut read, &mut Vec::new());
     cells
         .iter()
         .map(|c| {
@@ -1409,8 +1414,19 @@ mod tests {
             vec![String::new(), "=A[list(max(B2:B4),B)]".into()],
         );
         params.insert(r("Calibration", "B"), vec!["506.43".into()]);
+        let stored = p.clone();
         let mut w = Vec::new();
         evaluate_with(&mut p, &params, &mut w);
+        // Computed again without the parameter rows (the window's recompute): a cell that reads
+        // one cannot be, rather than turning missing; the others still are.
+        let cells = formula_cells(&stored);
+        let again = recompute(&p, &cells);
+        for (c, v) in cells.iter().zip(&again) {
+            // `Calibration!C[1]` is itself such a cell.
+            let reads_one = c.text.contains("[D") || c.text.contains("C[1]");
+            assert_eq!(v.is_none(), reads_one, "{} gave {v:?}", c.text);
+        }
+        assert_eq!(again[3], Some(Cell::Number(6.0)), "{:?}", cells[3]);
         let Window::Workbook(b) = &p.root.windows[0] else {
             unreachable!()
         };

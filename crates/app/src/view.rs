@@ -852,9 +852,11 @@ impl Viewer {
     pub fn placement(&self, pane: PaneId, row: usize, body: Rect) -> Option<Placement> {
         let g = self.graphs.get(&row)?;
         g.scene.as_ref()?;
+        let fit = Placement::fit(g.width, g.height, body, layout::PAGE_MARGIN);
         Some(match self.zooms.get(&(pane, row)) {
-            Some(z) => z.placement(g.width, g.height, body),
-            None => Placement::fit(g.width, g.height, body, layout::PAGE_MARGIN),
+            // A zoom at or below the fit is the fit: centred, nothing to pan.
+            Some(z) if z.scale > fit.scale * 1.001 => z.placement(g.width, g.height, body),
+            _ => fit,
         })
     }
 
@@ -903,9 +905,20 @@ impl Viewer {
         {
             self.sel = Selection::None;
         }
+        let folder = self.folder_of(row);
         if new_tab {
             let f = self.ws.focus;
             self.ws.add_tab(f, row);
+        } else if let Some(f) = folder.filter(|f| *f != self.folder) {
+            // A window of another folder: that folder comes on screen as if its row had been
+            // clicked. A window of the root stands alone, not mixed into the grid.
+            let root = f.is_empty();
+            self.switch_folder(f);
+            if root {
+                self.ws = Workspace::new(Some(row));
+                self.ws.rearranged = true;
+            }
+            self.ws.open(row);
         } else {
             self.ws.open(row);
         }
@@ -1580,7 +1593,7 @@ impl Viewer {
         {
             return if mods.cmd {
                 Target::Zoom
-            } else if fits || self.zoomed_in(pane, t, body) {
+            } else if self.zoomed_in(pane, t, body) {
                 Target::Pan
             } else {
                 Target::Grid

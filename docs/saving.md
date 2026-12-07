@@ -58,6 +58,7 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 | More than 2^22 rows | the reader reads no more |
 | An edit that names its book by name only (`ColumnRef` without a window id) when the file has several workbooks of that name; the reason counts them | the name cannot say which one is meant |
 | An edit in a book that holds two sheets of one name (old `.opj` files with unnamed sheets) | the writer finds a sheet by its name within the book |
+| In the app: a change to a column whose name its sheet holds twice (`17713921__Master_Origin_data.opju`, data6pwaveA) | the writer finds a column by its name within the sheet |
 
 ## Empty cells and missing values
 
@@ -339,6 +340,27 @@ Books made in ordinate (fit curves) are not part of the file.
 
 Before anything is written, the edited bytes are read back by a fresh reader and compared with
 the window sheet by sheet; a sheet that differs is refused like any other change.
+
+**Open is not an edit.** Save writes what differs between the window and the file, so the
+window must hold what the file holds until the person edits it: what the file stores is what
+Save keeps. Every corpus file is checked for it (2026-12-07, release build, all 550 files): the
+window right after open equals `read_project` of the same bytes strictly (cells bit for bit and
+of the same column kind, labels, designation), recomputing its computed cells as after any edit
+changes none, and Save then says "has no changes to save", leaves the bytes and makes no backup
+(`saveview.rs` `corpus_files_opened_and_saved_without_an_edit_stay_the_same`). The run found
+two files that broke this, both fixed:
+
+| File | What differed | Cause | Fix |
+|---|---|---|---|
+| `17713921__Master_Origin_data.opju` | Save saw "cell values" and "long name, units" of Column A in data6pwaveA unedited, and refused every Save of the file (a graph edit included) with "verification failed" | that sheet holds two columns named A (A, C, A, B); Save paired each file column with the first window column of its name, so the empty second A was compared with the first (`save.rs` `sheet_plan`) | columns are paired by name and by which of that name they are; a change to a column whose name the sheet holds twice is refused (the writer finds a column by name) |
+| `22828403__Solubility Data.opju`, 55 books | not at open: after any edit, the window recomputed Calibration C (`=numberValue(Spectra!B[D2]$)`, 0.2885 as read) and Solubility_Output D, G to L as missing | the window's recompute does not have the columns' user parameter rows (`D2`), and the evaluator read an absent parameter row as missing (`cellformula.rs` `param`) | without the parameter rows such a cell cannot be computed and keeps the value read (`docs/worksheet.md`, "Formula and link cells") |
+
+Neither reached a file: the first was refused by the read-back check, the second only showed,
+since Save compares computed cells by their stored text. Origin recomputes cell formulas and
+links on open; the file stores only their text (`docs/format/opju.md`, "Cell formulas"), so
+there is no stored value a recompute could overwrite. The reader does not decode column
+formulas (Set Column Values, with or without auto-update), so none is recomputed on open: the
+window shows the values the file stores.
 
 | Rule | Why |
 |---|---|

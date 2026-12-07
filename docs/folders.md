@@ -9,9 +9,26 @@ disclosure triangle only folds it; the rest of the row switches to it. The folde
 an accent tint and bar in the tree, and its name in the title strip.
 
 A window belongs to exactly one folder, as in Origin. Data are shared: a graph in one folder may
-plot a book in another, and a window of another folder opened from the tree (Cmd-click for a new
-tab) comes in as a tab of the current workspace, without moving in the tree. Subfolders inherit
-nothing from their parent.
+plot a book in another. Subfolders inherit nothing from their parent.
+
+**Clicking a window in the tree** whose folder is not the one on screen switches the view to
+that folder, exactly as clicking the folder does (its side-by-side grid, its remembered layout,
+selection and zoom), then focuses the window's pane and scrolls it into view. Only that window
+changing while the rest of the old folder stays would mix two folders. A window that sits
+directly in the project root is shown alone, filling the view as one pane, not mixed into the
+root's grid. A window already on screen is only focused. Cmd-click still opens a window of
+another folder as a tab of the current workspace. Navigation is not an edit: Undo is
+unaffected. Proof: `crates/app/tests/scripts/f1-fit-pane-and-folder-switch.txt`.
+
+## A graph pane shows its page fitted
+
+A graph pane scales its page to contain it: the whole page is visible and touches the pane's
+width or height, with an 8 point margin (`layout::PAGE_MARGIN`), centred. It is recomputed
+whenever the pane changes size (grid, split, window resize) as long as the user has not zoomed
+that pane. At the fit there is no scroll or pan inside the pane and no stale offset: a zoom
+that ends at or below the fit is dropped, so the page is centred again. Scrolling over it moves
+the grid. Only zoomed in past the fit does the page pan; zooming out to the fit, or Cmd-0,
+returns to the fitted state. The zoom percentage in the title follows the fitted scale.
 
 ## The first arrangement of a folder
 
@@ -60,7 +77,7 @@ grid or what is inside a pane by these rules (`crates/app/src/gridscroll.rs`):
 
 | Where the gesture starts | What it moves | Why |
 |---|---|---|
-| A graph shown whole | the grid | A page that fits its pane has nothing to pan; the grid does. |
+| A graph shown whole | the grid | A page that fits its pane has nothing to pan; the grid does (when the grid fits too, nothing moves). |
 | A graph the user zoomed into | the page pans, as before | Until it is shown whole again (zoomed back out to the fit or past it, or Cmd-0), then the grid. |
 | Cmd over a graph | zooms the page around the pointer | Unchanged. |
 | A worksheet, note or fit report | its content, until its edge in that direction | The gesture that reaches the edge stops there; the next gesture pushing further at that edge moves the grid. |
@@ -75,8 +92,8 @@ that ran a sheet to its end never spills into the grid. A trackpad tells gesture
 gesture after a pause of 300 ms or a change of modifier. A glide that finds no gesture moves
 nothing.
 
-When the grid fits the work area (nine panes or fewer, a maximized pane), nothing of this
-applies: every pane keeps its own scrolling, a graph shown whole pans as before.
+When the grid fits the work area (nine panes or fewer, a maximized pane), worksheets and notes
+keep their own scrolling; a graph shown whole never pans.
 
 **The scroll bar.** While the grid overflows, an overlay bar sits at the work area's right
 edge: a faint lane and a thumb 8 points wide, as long as the share on show. The strip 16

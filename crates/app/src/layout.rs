@@ -38,7 +38,7 @@ pub const GRID_MIN_COL: f64 = 132.0;
 pub const SHEET_BAR_H: f64 = 26.0;
 
 /// Room around the page of a figure.
-pub const PAGE_MARGIN: f64 = 28.0;
+pub const PAGE_MARGIN: f64 = 8.0;
 
 /// The fixed regions of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
