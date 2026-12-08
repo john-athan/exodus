@@ -12,6 +12,7 @@ use crate::edit::AxisId;
 use crate::figure::Hit;
 use crate::layout;
 use crate::objects::{Btn, Which};
+use crate::platform::{Action, Modifiers, Request};
 use crate::plotstyle::PlotType;
 use crate::plotstyleview::Ctl as StyleCtl;
 use crate::rows::Kind;
@@ -19,7 +20,6 @@ use crate::selection::Selection;
 use crate::split::{Edge, PaneId};
 use crate::view::{Hover, PaneView, Viewer};
 use exodus_model::{Designation, PlotKind, Window};
-use exodus_platform_mac::{Action, Modifiers, Request};
 use exodus_scene::{HAlign, Point, Rect};
 
 pub const MENU_W: f64 = 236.0;

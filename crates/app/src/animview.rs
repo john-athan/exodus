@@ -11,6 +11,7 @@ use crate::folderview::FolderId;
 use crate::motion::{self, AxisRange};
 use crate::overlay::{self, Look};
 use crate::paint::{Painter, with_alpha};
+use crate::platform::{Event, Redraw, media_time};
 use crate::plotstyleview::PlotTab;
 use crate::rows::Kind;
 use crate::selection::Selection;
@@ -18,7 +19,6 @@ use crate::sheetedit::Op;
 use crate::split::PaneId;
 use crate::view::{Hover, Viewer};
 use exodus_model::{Axis, ColumnData, Window};
-use exodus_platform_mac::{Event, Redraw, media_time};
 use exodus_plot::{ProjectData, layout_with_warnings};
 use exodus_scene::{Color, Item, Rect, Scene};
 
@@ -735,7 +735,7 @@ mod tests {
     use super::*;
     use crate::edit::Field;
     use crate::layout::Slot;
-    use exodus_platform_mac::{App, Modifiers, Size};
+    use crate::platform::{App, Modifiers, Size};
 
     const KEY_BACKSLASH: u16 = 42;
     const KEY_I: u16 = 34;

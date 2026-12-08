@@ -22,8 +22,8 @@ pub use app::{
     Action, App, Appearance, Cursor, Event, Fonts, Frame, Layer, Mapping, MenuState, Modifiers,
     MouseButton, Performed, Redraw, Request, ScrollPhase, Size, TitleDoubleClick,
 };
-pub use exodus_shell as shell;
 pub use draw::LayerCache;
+pub use exodus_shell as shell;
 pub use ffi::{media_time, reduce_motion};
 pub use menu::menu_outline;
 pub use render::{

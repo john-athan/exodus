@@ -3,7 +3,7 @@
 //! never the window around it. Vector formats keep text as text; the size is the page's width
 //! in millimetres, its height follows the page's aspect.
 
-use exodus_platform_mac::{Raster, render_pdf, render_png, render_raster};
+use crate::platform::{Raster, render_pdf, render_png, render_raster};
 use exodus_scene::{Color, Item, SHIFT_SCALE, Scene, Shift};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

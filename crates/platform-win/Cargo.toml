@@ -1,0 +1,17 @@
+[package]
+name = "exodus-platform-win"
+version = "0.1.0"
+description = "Windows platform layer of Exodus: Win32 window and input, Direct2D and DirectWrite drawing of a scene"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+exodus-scene = { path = "../scene" }
+exodus-shell = { path = "../shell" }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

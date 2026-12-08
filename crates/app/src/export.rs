@@ -1,7 +1,7 @@
 //! Headless export: every graph of a project as SVG or PNG, with timings.
 
+use crate::platform::{CoreTextMetrics, render_png};
 use crate::rows;
-use exodus_platform_mac::{CoreTextMetrics, render_png};
 use exodus_plot::{ProjectData, layout_with_warnings, to_svg};
 use exodus_scene::Color;
 use std::path::Path;

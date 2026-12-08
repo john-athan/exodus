@@ -3,7 +3,7 @@
 //! <dir.iconset>` writes it at every size `iconutil` wants; `tools/bundle.sh` makes the .icns.
 
 use crate::paint::{circle_path, round_path};
-use exodus_platform_mac::render_png;
+use crate::platform::render_png;
 use exodus_scene::{Color, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Stroke};
 use std::path::Path;
 

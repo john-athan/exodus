@@ -1,0 +1,13 @@
+[package]
+name = "exodus-shell"
+version = "0.1.0"
+description = "What every platform layer of Exodus shares: the App trait, events, requests, actions and the menu bar as data"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+exodus-scene = { path = "../scene" }
+
+[lints]
+workspace = true

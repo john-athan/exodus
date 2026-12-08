@@ -8,11 +8,11 @@ use crate::edit::AxisId;
 use crate::figure::AxisKind;
 use crate::layout::{INSPECTOR_PAD, Slot};
 use crate::paint::{Painter, inset, with_alpha};
+use crate::platform::Modifiers;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::Viewer;
 use exodus_model::{Axis, AxisBreak, GridLine, Notation, Rgba, TickDir, Window};
 use exodus_opj::{AxisSupport, GraphAxis};
-use exodus_platform_mac::Modifiers;
 use exodus_scene::{Color, HAlign, Point, Rect};
 
 const ROW_H: f64 = 28.0;

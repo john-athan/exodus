@@ -6,10 +6,10 @@
 use crate::gridsel::GridSel;
 use crate::layout::{self, Grid};
 use crate::paint::{Painter, sans};
+use crate::platform::Modifiers;
 use crate::selection::Selection;
 use crate::view::Viewer;
 use exodus_model::Window;
-use exodus_platform_mac::Modifiers;
 use exodus_scene::{HAlign, Point, Rect, TextMetrics};
 
 const KEY_PAGE_UP: u16 = 116;

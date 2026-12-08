@@ -8,6 +8,7 @@ use crate::layout::Slot;
 use crate::layout::{self, Grid};
 use crate::overlay::Look;
 use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
+use crate::platform::Frame;
 use crate::plotstyleview::InsHit;
 use crate::rows::{self, Kind};
 use crate::selection::Selection;
@@ -15,7 +16,6 @@ use crate::split::{Edge, PaneId};
 use crate::table::{self, number};
 use crate::view::{Drag, DragSrc, GridKey, Hover, PaneView, Viewer, tab_label};
 use exodus_model::{Designation, PlotKind, Window};
-use exodus_platform_mac::Frame;
 use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextRun};
 use std::collections::BTreeSet;
 
@@ -72,8 +72,8 @@ fn tag(d: Designation) -> &'static str {
 }
 
 /// Where the title strip's text may start: right of the window buttons AppKit draws (three of
-/// 12 pt, 20 pt apart from x = 14) and a gap.
-const TITLE_BUTTONS: f64 = 80.0;
+/// 12 pt, 20 pt apart from x = 14) and a gap; on Windows the buttons are in the caption above.
+const TITLE_BUTTONS: f64 = crate::platform::TITLE_INSET;
 
 /// A number as a person reads it in a field: the table's fixed format.
 fn num(v: f64) -> String {

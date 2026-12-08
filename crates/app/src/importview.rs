@@ -10,6 +10,7 @@
 //! undoable edit that Save writes.
 
 use crate::paint::{Painter, sans, with_alpha};
+use crate::platform::{Event, MouseButton, Redraw};
 use crate::rows::{self, Kind};
 use crate::save::Refused;
 use crate::sheetedit::{self, Op};
@@ -19,7 +20,6 @@ use exodus_import::{
     ColType, Decimal, Delimiter, Encoding, HeaderRole, Limit, Loaded, Settings, Shown, Table,
 };
 use exodus_model::{Cell, ColumnData, Folder, Project, Window, WindowId, Workbook, Worksheet};
-use exodus_platform_mac::{Event, MouseButton, Redraw};
 use exodus_scene::{Color, HAlign, Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 

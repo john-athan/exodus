@@ -71,7 +71,8 @@ The 15 missing or partial items worth most, in order.
 | Window layout of each folder kept between sessions | done | layout file ([layout-file.md](layout-file.md)) |
 | Project properties / description | missing | `Project::description` is read, not shown |
 | Print, Page Setup, Print Preview | missing | no print path |
-| Windows and Linux builds | missing | macOS only; `platform-*` per OS planned (ARCHITECTURE.md) |
+| Windows build | partial | `platform-win`: Direct2D, DirectWrite, Win32 menus and dialogs; built and linted from a Mac, never yet run on Windows hardware; gaps in [windows.md](windows.md) |
+| Linux build | missing | `platform-*` per OS planned (ARCHITECTURE.md) |
 
 ## Import and export
 

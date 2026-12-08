@@ -72,11 +72,11 @@
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
-use crate::view::Viewer;
-use exodus_model::{Cell, ColumnData, ColumnRef, Project, Window};
-use exodus_platform_mac::{
+use crate::platform::{
     Action, App, Event, Modifiers, MouseButton, Request, Size, render_frame_png,
 };
+use crate::view::Viewer;
+use exodus_model::{Cell, ColumnData, ColumnRef, Project, Window};
 use exodus_scene::{Point, Rect};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -1836,13 +1836,13 @@ impl Run {
                     precise: !tail.iter().any(|s| s == "lines"),
                     mods: m,
                     phase: if tail.iter().any(|s| s == "begin") {
-                        exodus_platform_mac::ScrollPhase::Begin
+                        crate::platform::ScrollPhase::Begin
                     } else if tail.iter().any(|s| s == "fingers") {
-                        exodus_platform_mac::ScrollPhase::Fingers
+                        crate::platform::ScrollPhase::Fingers
                     } else if tail.iter().any(|s| s == "momentum") {
-                        exodus_platform_mac::ScrollPhase::Momentum
+                        crate::platform::ScrollPhase::Momentum
                     } else {
-                        exodus_platform_mac::ScrollPhase::None
+                        crate::platform::ScrollPhase::None
                     },
                 });
             }
@@ -2171,7 +2171,7 @@ impl Run {
                 self.note(&format!("  texts: {}", texts.join(" | ")));
             }
             "menus" => {
-                let s = exodus_platform_mac::menu_outline("Exodus", Some(&mut self.v));
+                let s = crate::platform::menu_outline("Exodus", Some(&mut self.v));
                 self.note(&s);
             }
             "shown" => {

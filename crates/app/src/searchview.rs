@@ -301,12 +301,7 @@ impl Viewer {
     // -- keys ---------------------------------------------------------------------------------
 
     /// Cmd-F anywhere; while the field has the keyboard: typing, Up and Down, Return, Esc.
-    pub fn search_key(
-        &mut self,
-        text: &str,
-        key: u16,
-        mods: exodus_platform_mac::Modifiers,
-    ) -> bool {
+    pub fn search_key(&mut self, text: &str, key: u16, mods: crate::platform::Modifiers) -> bool {
         if key == KEY_F && mods.cmd && !mods.alt && !mods.ctrl {
             self.search_open();
             return true;

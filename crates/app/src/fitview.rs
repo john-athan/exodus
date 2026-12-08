@@ -11,13 +11,13 @@ use crate::interact::note_lines;
 use crate::layout::{self, CardShape, FitCard, INSPECTOR_PAD, NOTE_LINE};
 use crate::numfmt;
 use crate::paint::{self, Painter, inset, mono, sans, stroke, with_alpha};
+use crate::platform::Modifiers;
 use crate::rows::Kind;
 use crate::selection::Selection;
 use crate::split::{Edge, PaneId};
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::{Hover, PaneView, Viewer};
 use exodus_model::{Plot, Window, WindowId};
-use exodus_platform_mac::Modifiers;
 use exodus_scene::{Color, HAlign, PathCommand, Point, Rect};
 use std::collections::BTreeSet;
 

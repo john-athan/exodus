@@ -7,9 +7,9 @@
 //! reaches its edge stops there; the next gesture that pushes further at that edge moves the
 //! grid. Pure: the viewer asks, `view.rs` acts.
 
+use crate::platform::{Modifiers, ScrollPhase};
 use crate::split::PaneId;
 use crate::view::GridKey;
-use exodus_platform_mac::{Modifiers, ScrollPhase};
 use exodus_scene::Rect;
 
 /// Without phases (a wheel), a pause this long in seconds ends a gesture.

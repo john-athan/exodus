@@ -1,0 +1,91 @@
+# Exodus on Windows
+
+`crates/platform-win` is the Windows layer: Win32 for the window, menus, dialogs, clipboard and
+input, Direct2D for drawing, DirectWrite for text, WIC for PNG and TIFF. No crate and no
+binding generator: the calls are declared by hand in `ffi.rs`, the only file with `unsafe`
+(COM objects are called through vtable slot numbers read from the mingw-w64 headers). Shared
+types (`App`, events, actions, the menu outline) live in `crates/shell`, also used by the Mac
+layer, so `crates/app` has one code path; it picks the platform crate in `src/platform.rs`.
+
+## Build
+
+On Windows (release, what people get):
+
+    cargo build --release -p exodus-app          # target/release/exodus.exe
+
+`crates/app/build.rs` runs `rc.exe` (Windows SDK) and puts `windows/exodus.manifest` (per-monitor
+v2 DPI, common controls 6, UTF-8 code page, long paths) and the icon into the exe. Without a
+resource compiler the exe still builds and says so.
+
+From a Mac or Linux (a real exe, for Wine and for a look):
+
+    brew install mingw-w64 && rustup target add x86_64-pc-windows-gnu
+    tools/build-windows.sh            # release; "debug" as argument for a debug build
+
+The exe is a console program: a double click opens a console window next to the app window.
+That keeps `--script`, `--png` and `--svg` printing as on the Mac; a later change can make it a
+GUI program that attaches to the parent console.
+
+File types: `exodus.exe --register-file-types` registers `.opj` and `.opju` for the current
+user (HKCU, no administrator; Open With and double click); `--unregister-file-types` removes it.
+No installer is made; one would call the same flag.
+
+## Testing without a Windows machine
+
+| Where | What | Proves |
+|---|---|---|
+| `tools/validate.sh` on a Mac | `cargo clippy --target x86_64-pc-windows-msvc` for everything but `platform-mac`, `-D warnings`; unit tests of the pure parts | the code type-checks against the Windows API as declared; key and modifier mapping, DPI math, menu outline to Win32 menu, accelerators, the PDF writer, glyph outline parsing, paths |
+| `tools/build-windows.sh` | links a real `exodus.exe` with mingw | every function imported from a DLL exists (a wrong name fails at link time), the manifest and icon embed |
+| `tools/wine-script.sh` | runs the corpus-free `--script` regression scripts natively and under Wine, diffs the state log, keeps both sets of PNGs | the app logic and drawing path on Windows binaries |
+| CI job `windows` (`ci.yml`) | `tools/validate.sh` on `windows-latest` with MSVC: tests, the scripts through the binary, PNGs uploaded as `windows-shots` | the same on real Windows. Not yet run: nothing has been pushed |
+
+What none of these show: a window on a real screen, the feel of mouse and touchpad, Direct2D
+device loss, IME, high DPI between two monitors, the dark title bar, dialogs, clipboard to other
+programs, drag and drop from Explorer. Those need one session on Windows (open a project,
+scroll, zoom, type in a cell, Save, Open Recent, drop a CSV, change the system theme). The
+vtable slot numbers and struct layouts were checked against the headers, but a wrong one is a
+crash that only a run on Windows finds.
+
+### Wine
+
+Install with `brew install gcenx/wine/wine-stable` (the cask in homebrew-cask is disabled). The
+app is unsigned, so macOS refuses to start it until you run, once,
+`xattr -dr com.apple.quarantine "/Applications/Wine Stable.app"`. On the machine this was written
+on that step was not done (it is the owner's to do), so `tools/wine-script.sh` has not run yet
+and no log comparison exists. Expect these differences, which are Wine's or the fonts', not bugs
+to bend the code around: Wine draws Direct2D through its own renderer, so anti-aliasing and text
+rasterization differ from Windows; it ships few fonts (Segoe UI, Consolas and Cascadia are often
+missing, so measurements fall back and widths in the state log differ); IME, the dark title bar,
+per-monitor DPI and shell items in the file dialog are partial. Lines that depend on text width
+(column widths, tab widths) are the ones likely to differ between the Mac and Windows logs; they
+differ on real Windows too, since CoreText and DirectWrite measure differently.
+
+## Decisions
+
+- **Title strip.** The app's own title strip stays (document name; on the Mac also the window
+  buttons). On Windows the native caption sits above it with the standard buttons, so the strip
+  reserves less space (`TITLE_INSET` 16 instead of 80). Double click on the strip maximizes;
+  the caption follows the system theme through `DwmSetWindowAttribute`.
+- **Keys.** Ctrl is Cmd: menus show `Ctrl+S`, the app sees `cmd`. Tab, Page Up and Page Down keep
+  `ctrl`. AltGr gives no modifier; the Windows key is never reported. Accelerators are matched
+  in the key handler (not a Win32 accelerator table), so a disabled item does nothing, as on
+  the Mac.
+- **Menus.** The outline is the Mac one without the application and Window menus; Quit is
+  File > Exit, About is in Help. Open Recent is kept in `%APPDATA%\Exodus\recent.txt` and in the
+  shell's own recent list.
+- **Fonts.** Document Sans is Arial, Serif Times New Roman, Mono Consolas; the interface uses
+  Segoe UI Variable Text then Segoe UI, with Cascadia Mono then Consolas for code.
+- **PDF.** Our own writer (`pdf.rs`, pure). Text becomes glyph outlines from GDI
+  (`GetGlyphOutlineW`), so a PDF embeds no fonts and looks the same everywhere.
+- **Clipboard.** Text, PNG and PDF (as `application/pdf`); no EMF or SVG.
+- **Touchpad.** Precision touchpads send small wheel deltas, taken as precise scrolling; Ctrl
+  with the wheel (also the pinch) zooms; Shift with the wheel scrolls sideways.
+
+## Known gaps
+
+- No pinch rotate, smart zoom or lookup gesture.
+- Open hand and closed hand cursors are the four-arrow move cursor.
+- TIFF export is encoded by WIC but not checked in a viewer.
+- No EMF or SVG on the clipboard; no installer; only x86_64 is linted.
+- The exe is unsigned: SmartScreen warns on first start.
+- Never run on Windows or Wine so far, see above.

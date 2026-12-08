@@ -15,11 +15,11 @@ use crate::formula::{self, Diag};
 use crate::gridsel::Shape;
 use crate::layout::{self, FIELD_H, FIELD_LABEL, INSPECTOR_PAD, NOTE_LINE};
 use crate::paint::{Painter, sans};
+use crate::platform::Modifiers;
 use crate::sheetedit;
 use crate::textedit::{Outcome, TextEdit};
 use crate::view::Viewer;
 use exodus_model::Worksheet;
-use exodus_platform_mac::Modifiers;
 use exodus_scene::{Color, HAlign, Point, Rect};
 
 /// Shown in an empty formula field.

@@ -1754,7 +1754,6 @@ pub fn target_path(chosen: &Path, ext: &str) -> PathBuf {
 }
 
 /// The companion files of a document: its layout and the graphs made in exodus.
-#[cfg(target_os = "macos")]
 pub fn companions(file: &Path) -> [PathBuf; 2] {
     [
         crate::interact::layout_path_for(file),
@@ -1778,10 +1777,21 @@ pub fn proposed_name(file: &Path, suffix: &str) -> String {
 /// Whether two paths name one file: the same device and inode (the second may not exist yet,
 /// then they are not one).
 pub fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => (x.dev(), x.ino()) == (y.dev(), y.ino()),
-        _ => false,
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => (x.dev(), x.ino()) == (y.dev(), y.ino()),
+            _ => false,
+        }
+    }
+    // Windows has no inode in std: two names for one file canonicalize to one path.
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => false,
+        }
     }
 }
 
@@ -2230,6 +2240,7 @@ mod tests {
         assert_eq!(p.unwritable[0].1.why, SHARED);
     }
 
+    #[cfg(unix)]
     #[test]
     fn files_are_replaced_whole_and_keep_their_permissions() {
         use std::os::unix::fs::PermissionsExt;

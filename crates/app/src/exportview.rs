@@ -4,12 +4,12 @@
 
 use crate::figexport::{self, DPIS, FigFormat, PRESETS, Spec};
 use crate::paint::{Painter, sans, with_alpha};
+use crate::platform::{Event, MouseButton, Redraw, Request};
 use crate::rows::Kind;
 use crate::saveview::Purpose;
 use crate::textedit::{KEY_BACKSPACE, KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
 use exodus_model::Window;
-use exodus_platform_mac::{Event, MouseButton, Redraw, Request};
 use exodus_scene::{Color, HAlign, Point, Rect, Scene, TextMetrics};
 use std::path::{Path, PathBuf};
 

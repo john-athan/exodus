@@ -6,6 +6,11 @@ use crate::figure::{self, FigureGeom, Hit, Placement, Zoom};
 use crate::gridscroll::Target;
 use crate::interact::{Editing, Refusal};
 use crate::layout::{self, Chrome, Grid, PaneParts};
+use crate::platform::{
+    Action, App, Appearance, CoreTextMetrics, Cursor, Documents, Event, Frame, MenuState,
+    Modifiers, MouseButton, Performed, Redraw, Request, ScrollPhase, Size, quit_after,
+    run_documents,
+};
 use crate::rows::{self, Kind, Row};
 use crate::selection::{Click, Selection};
 use crate::split::{self, Divider, Edge, PaneId, Workspace};
@@ -13,11 +18,6 @@ use crate::table;
 use crate::theme::{Mode, Theme};
 use exodus_model::Axis;
 use exodus_model::{Project, Window};
-use exodus_platform_mac::{
-    Action, App, Appearance, CoreTextMetrics, Cursor, Documents, Event, Frame, MenuState,
-    Modifiers, MouseButton, Performed, Redraw, Request, ScrollPhase, Size, quit_after,
-    run_documents,
-};
 use exodus_plot::{DataSource, ProjectData, layout_with_warnings};
 use exodus_scene::{Point, Rect, Scene, TextMetrics};
 use std::collections::{BTreeSet, HashMap};
@@ -2144,13 +2144,28 @@ impl App for Viewer {
     }
 }
 
-/// Whether this process runs from an application bundle (started by the Finder, the Dock or
-/// `open`), not from a shell.
+/// Whether this process was started as a desktop application (from the Finder, the Dock or
+/// `open` inside a bundle; from Explorer or the Start menu on Windows), not from a shell.
 pub fn bundled() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.canonicalize().ok())
-        .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+    crate::platform::started_as_app()
+}
+
+/// Windows: makes `.opj` and `.opju` open with this program for the current user (or takes
+/// that back). Returns the exit code.
+#[cfg(windows)]
+pub fn register_file_types(on: bool) -> i32 {
+    let exts: Vec<String> = EXTENSIONS.iter().map(|e| e.to_string()).collect();
+    let ok = if on {
+        crate::platform::register_file_types("Exodus", &exts)
+    } else {
+        crate::platform::unregister_file_types("Exodus", &exts)
+    };
+    if ok {
+        0
+    } else {
+        eprintln!("exodus: could not change the file type registration");
+        1
+    }
 }
 
 /// The file name extensions Exodus opens.

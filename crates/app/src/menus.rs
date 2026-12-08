@@ -3,13 +3,13 @@
 //! being typed into takes Undo, Cut, Copy, Paste and Select All; otherwise they act on the
 //! worksheet selection and the undo history.
 
+use crate::platform::{Action, MenuState, Performed};
 use crate::rows::Kind;
 use crate::selection::Selection;
 use crate::table;
 use crate::textedit::TextEdit;
 use crate::view::Viewer;
 use exodus_model::Window;
-use exodus_platform_mac::{Action, MenuState, Performed};
 use exodus_scene::{Color, Rect, TextMetrics};
 
 fn on(enabled: bool) -> MenuState {

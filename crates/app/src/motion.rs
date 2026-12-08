@@ -6,7 +6,7 @@
 //! animations still running, and a key with none is drawn from the target itself. At rest the
 //! drawn value is the target, bit for bit, because it is the target.
 //!
-//! Time is seconds on the display clock (`exodus_platform_mac::media_time`, which the frame
+//! Time is seconds on the display clock (`crate::platform::media_time`, which the frame
 //! timestamps use too), never the wall clock. Everything here is a pure function of the times
 //! it is given, so the same inputs give the same frames on every machine.
 //!

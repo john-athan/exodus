@@ -1,0 +1,47 @@
+//! The one place that names the platform layer. The application imports everything the
+//! window system gives it from here: the shared types come from `exodus-shell`, the functions
+//! from the crate of the operating system it was built for, under the same names, so nothing
+//! else in the application forks by OS.
+
+pub use exodus_shell::menu::menu_outline;
+pub use exodus_shell::{
+    Action, App, Appearance, Cursor, Event, Frame, MenuState, Modifiers, MouseButton, Performed,
+    Redraw, Request, ScrollPhase, Size,
+};
+
+#[cfg(target_os = "macos")]
+pub use exodus_platform_mac::{
+    CoreTextMetrics, Documents, Raster, media_time, quit_after, render_frame_png, render_pdf,
+    render_png, render_raster, render_rgba, run_documents,
+};
+
+#[cfg(windows)]
+pub use exodus_platform_win::{
+    DirectWriteMetrics as CoreTextMetrics, Documents, Raster, media_time, quit_after,
+    register_file_types, render_frame_png, render_pdf, render_png, render_raster, render_rgba,
+    run_documents, unregister_file_types,
+};
+
+/// How far right of the window's left edge the title strip's text starts: on the Mac the
+/// window buttons sit in the strip (three of 12 pt, 20 pt apart from x = 14, and a gap); on
+/// Windows the buttons are in the native caption above it.
+#[cfg(target_os = "macos")]
+pub const TITLE_INSET: f64 = 80.0;
+#[cfg(windows)]
+pub const TITLE_INSET: f64 = 16.0;
+
+/// Whether this program was started the way the platform starts a document application with
+/// no file: from the Finder inside an app bundle, or from Explorer (there is no bundle).
+pub fn started_as_app() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+    }
+}

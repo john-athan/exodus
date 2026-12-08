@@ -3,9 +3,9 @@
 //! handler the window uses, so the renders also exercise clicks, drags and keys.
 
 use crate::figure::AxisKind;
+use crate::platform::{Event, Modifiers, MouseButton, Size, render_frame_png};
 use crate::rows::Kind;
 use crate::view::Viewer;
-use exodus_platform_mac::{Event, Modifiers, MouseButton, Size, render_frame_png};
 use exodus_scene::Point;
 use std::path::Path;
 
@@ -539,7 +539,7 @@ fn linked_states(
             dy: 60.0,
             precise: true,
             mods: cmd(),
-            phase: exodus_platform_mac::ScrollPhase::None,
+            phase: crate::platform::ScrollPhase::None,
         });
         v.handle(Event::Magnify {
             pos: at,
@@ -552,7 +552,7 @@ fn linked_states(
             dy: -30.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: exodus_platform_mac::ScrollPhase::None,
+            phase: crate::platform::ScrollPhase::None,
         });
         save(&mut v, dir, &format!("20-zoomed-{tone}"))?;
         // What the pointer shows over the divider and a tab, for the log.
@@ -673,7 +673,7 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
             dy: 50.0,
             precise: true,
             mods: cmd(),
-            phase: exodus_platform_mac::ScrollPhase::None,
+            phase: crate::platform::ScrollPhase::None,
         });
     }
     save(&mut v, dir, &format!("50-folder-arranged-{tone}"))?;
@@ -863,7 +863,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
         dy: -600.0,
         precise: true,
         mods: alt(),
-        phase: exodus_platform_mac::ScrollPhase::None,
+        phase: crate::platform::ScrollPhase::None,
     });
     eprintln!("Option-scrolled to {:.0}", v.ws.scroll);
     save(&mut v, dir, &format!("a15-scrolled-{tone}"))?;
@@ -882,7 +882,7 @@ fn arrange_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), 
             dy: 5000.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: exodus_platform_mac::ScrollPhase::None,
+            phase: crate::platform::ScrollPhase::None,
         });
     }
     eprintln!("scrolled over a tab bar to {:.0}", v.ws.scroll);
@@ -1106,7 +1106,7 @@ fn fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), Stri
             dy: -400.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: exodus_platform_mac::ScrollPhase::None,
+            phase: crate::platform::ScrollPhase::None,
         });
         save(&mut v, dir, &format!("43-report-scrolled-{tone}"))?;
     }
@@ -1150,7 +1150,7 @@ fn frame_point(v: &mut Viewer, fx: f64, fy: f64) -> Option<Point> {
 fn outline(v: &mut Viewer, heading: &str) -> String {
     format!(
         "== {heading}\n{}\n",
-        exodus_platform_mac::menu_outline("Exodus", Some(v))
+        crate::platform::menu_outline("Exodus", Some(v))
     )
 }
 
@@ -1158,7 +1158,7 @@ fn outline(v: &mut Viewer, heading: &str) -> String {
 /// zooming with an Option-drag rectangle and back with a double click, Select All and Copy on
 /// a worksheet, and text from input methods (a dead key, a Japanese composition) in a field.
 fn mac_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
-    use exodus_platform_mac::{Action, App};
+    use crate::platform::{Action, App};
     let mut menus = String::new();
     let mut v = fresh(file, dark)?;
     menus.push_str(&outline(&mut v, "as the project opens"));
@@ -1540,8 +1540,8 @@ fn custom_fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(
 }
 
 fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), String> {
+    use crate::platform::{Action, App};
     use crate::textedit::{KEY_ESC, KEY_RETURN};
-    use exodus_platform_mac::{Action, App};
     let mut v = fresh(file, dark)?;
     let Some((graph, book, col)) = plotted_column(&v) else {
         eprintln!("{file} has no graph plotted from a workbook: no sheet states");
@@ -1677,7 +1677,7 @@ fn sheet_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), St
                 dy: -1.0e6,
                 precise: true,
                 mods: Modifiers::default(),
-                phase: exodus_platform_mac::ScrollPhase::None,
+                phase: crate::platform::ScrollPhase::None,
             });
             v.paint();
         }
@@ -1795,7 +1795,7 @@ fn long_sheet(dir: &Path) -> Result<(), String> {
             dy: -4100.0 - (i as f64) * 3.0,
             precise: true,
             mods: Modifiers::default(),
-            phase: exodus_platform_mac::ScrollPhase::None,
+            phase: crate::platform::ScrollPhase::None,
         });
         let t = Instant::now();
         let frame = v.paint();
@@ -1845,8 +1845,8 @@ fn long_sheet(dir: &Path) -> Result<(), String> {
 }
 
 /// Draws a frame offscreen and throws the pixels away: the time it takes is the drawing.
-fn render_rgba_frame(frame: &exodus_platform_mac::Frame) -> Result<(), String> {
-    exodus_platform_mac::render_rgba(&frame.scene, 2.0)
+fn render_rgba_frame(frame: &crate::platform::Frame) -> Result<(), String> {
+    crate::platform::render_rgba(&frame.scene, 2.0)
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
@@ -1862,7 +1862,7 @@ fn moving(file: &str, dark: bool) -> Result<Viewer, String> {
 
 /// The clock at `ms` milliseconds, one display frame there.
 fn moment(v: &mut Viewer, ms: f64) {
-    use exodus_platform_mac::App;
+    use crate::platform::App;
     let t = ms / 1000.0;
     v.motion.fixed = Some(t);
     v.advance(t);

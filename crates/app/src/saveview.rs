@@ -14,11 +14,11 @@
 //!   are some.
 
 use crate::paint::{Painter, sans, with_alpha};
+use crate::platform::{Event, MouseButton, Redraw, Request};
 use crate::save::{self, Refused};
 use crate::textedit::{KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
 use exodus_model::{Project, Window};
-use exodus_platform_mac::{Event, MouseButton, Redraw, Request};
 use exodus_scene::{Color, HAlign, Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 
@@ -1017,9 +1017,9 @@ impl Viewer {
 /// Offscreen renders of saving (`EXODUS_UI_ONLY=save exodus --ui <file> <dir>`): a copy of
 /// `file` in `dir` is opened, edited and saved; `file` is only read.
 pub fn preview_states(file: &str, dir: &Path, dark: bool) -> Result<(), String> {
+    use crate::platform::{Size, render_frame_png};
     use crate::rows::Kind;
     use crate::sheetedit::{self, Meta, Value};
-    use exodus_platform_mac::{Size, render_frame_png};
     let tone = if dark { "dark" } else { "light" };
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let work = dir.join(format!("work-{tone}"));
@@ -1373,7 +1373,7 @@ mod tests {
         v.handle_event(Event::KeyDown {
             text: "d".into(),
             key: KEY_D,
-            mods: exodus_platform_mac::Modifiers {
+            mods: crate::platform::Modifiers {
                 cmd: true,
                 ..Default::default()
             },

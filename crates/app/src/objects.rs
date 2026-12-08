@@ -13,6 +13,7 @@ use crate::edit::Command;
 use crate::figure;
 use crate::interact::ProjectAxes;
 use crate::layout;
+use crate::platform::Modifiers;
 use crate::plotstyle::{PlotEdit, StyleChange};
 use crate::save::{Step, TextOp};
 use crate::selection::Selection;
@@ -20,7 +21,6 @@ use crate::split::PaneId;
 use crate::textedit::{self, Outcome, TextEdit};
 use crate::view::{Drag, Viewer};
 use exodus_model::{Graph, Layer, Rgba, TextLabel, Window};
-use exodus_platform_mac::Modifiers;
 use exodus_scene::{Point, Rect};
 
 /// The pilcrow stands for a line break in the one-line field.

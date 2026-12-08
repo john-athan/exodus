@@ -11,6 +11,7 @@ use crate::interact::ProjectAxes;
 use crate::layout::{self, HEADING_H, INSPECTOR_PAD};
 use crate::newgraph::COLORS;
 use crate::paint::{self, Painter, inset, stroke, with_alpha};
+use crate::platform::Modifiers;
 use crate::plotstyle::{
     self as ps, LineKind, MATCH, PlotEdit, PlotType, Prop, StyleChange, Where, hex, parse_hex,
     parse_points,
@@ -19,7 +20,6 @@ use crate::selection::Selection;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::Viewer;
 use exodus_model::{Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
-use exodus_platform_mac::Modifiers;
 use exodus_scene::{Color, HAlign, Point, Rect, Stroke, TextMetrics};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
