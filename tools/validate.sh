@@ -29,7 +29,7 @@ case "$(uname)" in MINGW*|MSYS*|CYGWIN*) native_windows=1 ;; esac
 
 fail=0
 step() { printf '\n== %s\n' "$1"; }
-check() { if "$@"; then echo "ok"; else echo "FAILED: $*"; fail=1; fi; }
+check() { if "$@"; then echo "ok"; else echo "FAILED (exit $?): $*"; fail=1; fi; }
 
 step "format"
 check cargo fmt --all --check
