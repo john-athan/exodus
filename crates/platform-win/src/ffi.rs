@@ -22,6 +22,7 @@ use exodus_scene::{Color, LineCap, LineJoin, PathCommand, Point, Rect, Stroke};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
@@ -711,11 +712,14 @@ unsafe fn from_wide_ptr(p: *const u16) -> String {
     }
 }
 
+// The caches below are never dropped: a thread-local destructor runs while the process
+// exits, after Direct2D, DirectWrite and WIC may have shut down, and a Release then crashes
+// (exit 127 in CI, after every script that rendered a PNG). The system frees them at exit.
 thread_local! {
     static COM_READY: Cell<bool> = const { Cell::new(false) };
-    static D2D: RefCell<Option<Com>> = const { RefCell::new(None) };
-    static DWRITE: RefCell<Option<Com>> = const { RefCell::new(None) };
-    static WIC: RefCell<Option<Com>> = const { RefCell::new(None) };
+    static D2D: ManuallyDrop<RefCell<Option<Com>>> = const { ManuallyDrop::new(RefCell::new(None)) };
+    static DWRITE: ManuallyDrop<RefCell<Option<Com>>> = const { ManuallyDrop::new(RefCell::new(None)) };
+    static WIC: ManuallyDrop<RefCell<Option<Com>>> = const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 /// Starts COM on this thread (once).
@@ -1971,7 +1975,7 @@ pub fn save_dialog(
 type FormatKey = (String, u32, bool, u32);
 
 thread_local! {
-    static FORMATS: RefCell<HashMap<FormatKey, Com>> = RefCell::new(HashMap::new());
+    static FORMATS: ManuallyDrop<RefCell<HashMap<FormatKey, Com>>> = ManuallyDrop::new(RefCell::new(HashMap::new()));
     static FAMILIES: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
 }
 
@@ -2475,7 +2479,7 @@ struct GState {
 type StrokeKey = (u32, u32, Vec<u32>);
 
 thread_local! {
-    static STROKES: RefCell<HashMap<StrokeKey, Com>> = RefCell::new(HashMap::new());
+    static STROKES: ManuallyDrop<RefCell<HashMap<StrokeKey, Com>>> = ManuallyDrop::new(RefCell::new(HashMap::new()));
 }
 
 /// A Direct2D render target with a drawing state that can be saved and restored, as a

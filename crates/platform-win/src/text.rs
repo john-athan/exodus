@@ -76,7 +76,9 @@ type Key = (bool, u8, bool, bool, bool, u64, String);
 thread_local! {
     /// Layouts made so far, by what makes them. Shaping a short line is cheap, but the chrome
     /// asks for the same few hundred strings every frame.
-    static LAYOUTS: RefCell<HashMap<Key, TextLayout>> = RefCell::new(HashMap::new());
+    /// Never dropped, like the caches in ffi.rs: a Release while the process exits can crash.
+    static LAYOUTS: std::mem::ManuallyDrop<RefCell<HashMap<Key, TextLayout>>> =
+        std::mem::ManuallyDrop::new(RefCell::new(HashMap::new()));
 }
 
 const MAX_CACHED: usize = 4096;
