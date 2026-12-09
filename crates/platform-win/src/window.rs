@@ -305,9 +305,9 @@ fn after_input(hwnd: Hwnd) {
             }
             Request::TitleDoubleClick => {
                 let (style, before) = (ffi::window_style(hwnd), ffi::is_maximized(hwnd));
-                let sent = ffi::maximize_toggle(hwnd);
+                let (sent, fell_back) = ffi::maximize_toggle(hwnd);
                 selftest::note(&format!(
-                    "maximize_toggle: style {style:#010x} zoomed {before} -> SendMessage returned {sent}, style {:#010x} zoomed {}",
+                    "maximize_toggle: style {style:#010x} zoomed {before} -> SendMessage returned {sent}, ShowWindow fallback needed {fell_back}, style {:#010x} zoomed {}",
                     ffi::window_style(hwnd),
                     ffi::is_maximized(hwnd)
                 ));

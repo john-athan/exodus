@@ -1223,18 +1223,24 @@ pub fn window_style(hwnd: Hwnd) -> u32 {
     unsafe { GetWindowLongW(hwnd, -16) as u32 }
 }
 
-/// Maximizes the window, or restores it when it is maximized; returns the message's result.
-pub fn maximize_toggle(hwnd: Hwnd) -> isize {
-    // SAFETY: WM_SYSCOMMAND with SC_MAXIMIZE (0xF030) or SC_RESTORE (0xF120).
+/// Maximizes the window, or restores it when it is maximized. Returns the result of the system
+/// command and whether the window did not follow it, so ShowWindow was called as well.
+pub fn maximize_toggle(hwnd: Hwnd) -> (isize, bool) {
+    // SAFETY: WM_SYSCOMMAND with SC_MAXIMIZE (0xF030) or SC_RESTORE (0xF120); ShowWindow with
+    // SW_MAXIMIZE (3) or SW_RESTORE (9); a live window of this thread.
     unsafe {
+        // The press that asked for this holds the mouse capture; a system command while the
+        // window has it is not carried out.
+        ReleaseCapture();
         // The style bit WS_MAXIMIZE says whether the window is maximized; GWL_STYLE is -16.
-        let style = GetWindowLongW(hwnd, -16) as u32;
-        let cmd = if style & 0x0100_0000 != 0 {
-            0xF120
-        } else {
-            0xF030
-        };
-        SendMessageW(hwnd, 0x0112, cmd, 0)
+        let was = GetWindowLongW(hwnd, -16) as u32 & 0x0100_0000 != 0;
+        let sent = SendMessageW(hwnd, 0x0112, if was { 0xF120 } else { 0xF030 }, 0);
+        let now = GetWindowLongW(hwnd, -16) as u32 & 0x0100_0000 != 0;
+        if now == was {
+            ShowWindow(hwnd, if was { 9 } else { 3 });
+            return (sent, true);
+        }
+        (sent, false)
     }
 }
 
