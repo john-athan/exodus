@@ -39,7 +39,7 @@ const TAG_W: f64 = 50.0;
 const PAD: f64 = 10.0;
 
 pub const PLACEHOLDER: &str = "Search project";
-pub const BUTTON_TIP: &str = "Search the project (\u{2318}F)";
+pub const BUTTON_TIP: &str = concat!("Search the project (", crate::platform::shortcut!("F"), ")");
 
 type Rev = (usize, usize, u64, u64, usize);
 
@@ -668,7 +668,7 @@ impl Viewer {
                 p.text(
                     field.x + field.width - 8.0,
                     field.y + field.height / 2.0,
-                    "\u{2318}F",
+                    crate::platform::shortcut!("F"),
                     11.0,
                     false,
                     th.muted,

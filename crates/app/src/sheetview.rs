@@ -535,7 +535,7 @@ impl Viewer {
             }
             self.clipboard_items(&mut it);
             it.sep();
-            it.add(MenuItem::new("Plot...", MenuCmd::Plot).key("\u{2318}P"));
+            it.add(MenuItem::new("Plot...", MenuCmd::Plot).key(crate::platform::shortcut!("P")));
             let kinds = [
                 ("Line", PlotKind::Line),
                 ("Scatter", PlotKind::Scatter),
@@ -609,7 +609,9 @@ impl Viewer {
                 self.clipboard_items(&mut it);
                 it.add(MenuItem::new("Clear", MenuCmd::Clear));
                 it.sep();
-                it.add(MenuItem::new("Plot...", MenuCmd::Plot).key("\u{2318}P"));
+                it.add(
+                    MenuItem::new("Plot...", MenuCmd::Plot).key(crate::platform::shortcut!("P")),
+                );
                 it.sep();
                 it.add(MenuItem::new("Insert Row Above", MenuCmd::InsertRowsAbove));
                 it.add(MenuItem::new("Delete Row", MenuCmd::DeleteRows));
@@ -1617,7 +1619,11 @@ impl Viewer {
         }
         let mut s = parts.join("; ");
         if !gone.is_empty() {
-            s.push_str(" (Cmd-Z brings it back)");
+            s.push_str(concat!(
+                " (",
+                crate::platform::keys!("Z"),
+                " brings it back)"
+            ));
         }
         Some(s)
     }
@@ -2311,7 +2317,11 @@ impl Viewer {
             ]
         } else {
             &[
-                "Shift-click or drag selects a range; Cmd-V pastes.",
+                concat!(
+                    "Shift-click or drag selects a range; ",
+                    crate::platform::keys!("V"),
+                    " pastes."
+                ),
                 "Right-click a header or a cell for its menu.",
             ]
         };

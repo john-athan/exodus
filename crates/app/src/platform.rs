@@ -45,3 +45,47 @@ pub fn started_as_app() -> bool {
             .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
     }
 }
+
+/// A shortcut as a menu shows it: `⌘X` and `⇧⌘C` on the Mac, `Ctrl+X` and `Ctrl+Shift+C` on
+/// Windows, where Control does what Command does.
+#[cfg(target_os = "macos")]
+macro_rules! shortcut {
+    (shift $k:literal) => {
+        concat!("\u{21e7}\u{2318}", $k)
+    };
+    ($k:literal) => {
+        concat!("\u{2318}", $k)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! shortcut {
+    (shift $k:literal) => {
+        concat!("Ctrl+Shift+", $k)
+    };
+    ($k:literal) => {
+        concat!("Ctrl+", $k)
+    };
+}
+pub(crate) use shortcut;
+
+/// A shortcut inside a sentence: `Cmd-Z` and `Cmd-Opt-arrows` on the Mac, `Ctrl+Z` and
+/// `Ctrl+Alt+arrows` on Windows.
+#[cfg(target_os = "macos")]
+macro_rules! keys {
+    (opt $k:literal) => {
+        concat!("Cmd-Opt-", $k)
+    };
+    ($k:literal) => {
+        concat!("Cmd-", $k)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! keys {
+    (opt $k:literal) => {
+        concat!("Ctrl+Alt+", $k)
+    };
+    ($k:literal) => {
+        concat!("Ctrl+", $k)
+    };
+}
+pub(crate) use keys;

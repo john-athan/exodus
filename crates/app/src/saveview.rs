@@ -748,7 +748,11 @@ impl Viewer {
                 (
                     vec![Button::DontSave, Button::Cancel, Button::Save],
                     Button::Save,
-                    "Return saves \u{b7} Esc cancels \u{b7} Cmd-D does not save",
+                    concat!(
+                        "Return saves \u{b7} Esc cancels \u{b7} ",
+                        crate::platform::keys!("D"),
+                        " does not save"
+                    ),
                 )
             }
             SaveSheet::Close => {

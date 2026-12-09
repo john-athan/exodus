@@ -337,16 +337,16 @@ fn next_enabled(items: &[Option<MenuItem>], from: Option<usize>, dir: isize) -> 
 
 // -- shortcuts shown beside items ----------------------------------------------------------------
 
-const K_CUT: &str = "\u{2318}X";
-const K_COPY: &str = "\u{2318}C";
-const K_PASTE: &str = "\u{2318}V";
-const K_ALL: &str = "\u{2318}A";
-const K_EXPORT: &str = "\u{2318}E";
-const K_COPY_GRAPH: &str = "\u{21e7}\u{2318}C";
-const K_FIT: &str = "\u{2318}0";
-const K_CLOSE: &str = "\u{2318}W";
-const K_SPLIT_RIGHT: &str = "\u{2318}\\";
-const K_SPLIT_BELOW: &str = "\u{21e7}\u{2318}\\";
+const K_CUT: &str = crate::platform::shortcut!("X");
+const K_COPY: &str = crate::platform::shortcut!("C");
+const K_PASTE: &str = crate::platform::shortcut!("V");
+const K_ALL: &str = crate::platform::shortcut!("A");
+const K_EXPORT: &str = crate::platform::shortcut!("E");
+const K_COPY_GRAPH: &str = crate::platform::shortcut!(shift "C");
+const K_FIT: &str = crate::platform::shortcut!("0");
+const K_CLOSE: &str = crate::platform::shortcut!("W");
+const K_SPLIT_RIGHT: &str = crate::platform::shortcut!("\\");
+const K_SPLIT_BELOW: &str = crate::platform::shortcut!(shift "\\");
 
 impl Viewer {
     /// An item for a menu bar action: enabled as the bar's item is.

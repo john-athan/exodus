@@ -244,7 +244,7 @@ impl Viewer {
         p.fill(a, th.side);
         p.hline(a.x, a.x + a.width, a.y + a.height - 1.0, th.line);
         let cy = a.y + (a.height - 1.0) / 2.0;
-        if self.preview {
+        if self.preview && cfg!(target_os = "macos") {
             // On screen AppKit draws these; the offscreen render shows where they sit.
             for (i, c) in [0xFF5F57u32, 0xFEBC2E, 0x28C840].iter().enumerate() {
                 let col = Color {
@@ -382,11 +382,22 @@ impl Viewer {
         ];
         if self.ws.panes.len() > 1 {
             parts.push(
-                "Cmd-\\ split \u{b7} Cmd-Opt-arrows move between views \u{b7} double-click a tab to maximize"
-                    .to_string(),
+                concat!(
+                    crate::platform::keys!("\\"),
+                    " split \u{b7} ",
+                    crate::platform::keys!(opt "arrows"),
+                    " move between views \u{b7} double-click a tab to maximize"
+                )
+                .to_string(),
             );
         } else {
-            parts.push("Cmd-\\ split \u{b7} drag a tab or item to a pane edge".to_string());
+            parts.push(
+                concat!(
+                    crate::platform::keys!("\\"),
+                    " split \u{b7} drag a tab or item to a pane edge"
+                )
+                .to_string(),
+            );
         }
         let mut x = a.x + 14.0;
         let warn_n = self.warning_lines().len();
