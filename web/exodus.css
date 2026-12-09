@@ -93,3 +93,4 @@ html, body {
 body.open #example { display: none; }
 [hidden] { display: none !important; }
 .plain { padding: 24px; }
+#example #install { margin-right: 6px; }

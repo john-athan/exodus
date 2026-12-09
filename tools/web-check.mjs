@@ -136,7 +136,8 @@ async function main() {
   await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   // Policy violations are events of the page: collect them where this script can read them.
   await cdp("Page.addScriptToEvaluateOnNewDocument", {
-    source: `window.__violations = []; document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));`,
+    source: `window.__violations = []; document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + e.blockedURI));
+      Object.defineProperty(window, "launchQueue", { configurable: true, value: { setConsumer(c) { window.__consumer = c; } } });`,
   });
   const evaluate = async (expression) => {
     const r = await cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
@@ -173,6 +174,43 @@ async function main() {
   await shot("web-empty.png");
   const headline = await evaluate(`document.getElementById("example").textContent.includes("CC BY 4.0")`);
   if (!headline) problems.push("the example's attribution is missing from the page");
+
+  // 1a. installable: the manifest parses and lists the file handler, nothing blocks the install
+  const manifest = await cdp("Page.getAppManifest", {});
+  for (const e of manifest.errors || []) problems.push("manifest: " + e.message);
+  let manifestJson = {};
+  try { manifestJson = JSON.parse(manifest.data || "{}"); } catch (e) { problems.push("manifest is not JSON: " + e.message); }
+  const handlers = manifestJson.file_handlers || [];
+  const exts = handlers.flatMap((h) => Object.values(h.accept || {}).flat());
+  if (!(exts.includes(".opj") && exts.includes(".opju"))) problems.push("the manifest's file handler does not list .opj and .opju: " + JSON.stringify(handlers));
+  const maskable = (manifestJson.icons || []).some((i) => (i.purpose || "").includes("maskable"));
+  if (!maskable) problems.push("the manifest has no maskable icon");
+  const { installabilityErrors } = await cdp("Page.getInstallabilityErrors", {});
+  for (const e of installabilityErrors || []) problems.push("installability: " + e.errorId + " " + JSON.stringify(e.errorArguments));
+  console.log(`manifest: ${manifest.errors?.length || 0} errors, file handler ${exts.join(" ")}, installability errors ${installabilityErrors?.length || 0}`);
+
+  // 1a2. the service worker activates, then the page is offline-capable: reload under its control
+  const state = await evaluate(`navigator.serviceWorker.ready.then((r) => r.active.state)`);
+  await waitFor(() => evaluate(`navigator.serviceWorker.getRegistration().then((r) => r && r.active && r.active.state === "activated")`), "the service worker to activate");
+  const names = await evaluate(`caches.keys()`);
+  console.log(`service worker: ${state} then activated, caches ${names.join(", ")}`);
+  await cdp("Page.navigate", { url });
+  await waitFor(async () => (await evaluate(`!!navigator.serviceWorker.controller`)) && (await frames()) >= 1, "the page under the worker");
+  await cdp("Network.enable");
+  await cdp("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await cdp("Page.navigate", { url });
+  await waitFor(async () => (await frames()) >= 1, "the first frame offline");
+  await settle();
+  await evaluate(`document.getElementById("try").click()`);
+  await waitFor(() => evaluate(`document.body.classList.contains("open")`), "the example to open offline", 60000);
+  await sleep(1500);
+  const offlineColors = await inkOnCanvas();
+  await shot("web-offline.png");
+  if (!(offlineColors > emptyColors && offlineColors > 8)) problems.push(`offline: the canvas looks empty after the example (${offlineColors} colours)`);
+  await cdp("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await cdp("Page.navigate", { url });
+  await waitFor(async () => !(await evaluate(`document.body.classList.contains("open")`)) && (await frames()) >= 1, "the page back online");
+  console.log(`offline: the page booted from the worker, the example drew (${offlineColors} colours)`);
 
   // 1b. the example button opens the example in one click; then the page starts over
   await evaluate(`document.getElementById("try").click()`);
@@ -256,6 +294,58 @@ async function main() {
   if (!inPlace) problems.push("the in-place write differs from the file, or a download happened as well");
   await settle();
   await shot("web-saved.png");
+
+  // 6. a launch from the file manager: the launch queue hands over a handle, Save writes through it
+  await cdp("Page.navigate", { url });
+  await waitFor(() => evaluate(`!!window.__consumer`), "the launch consumer");
+  await evaluate(`(() => {
+    const bin = atob(${JSON.stringify(b64)});
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    window.__lwritten = [];
+    window.__lclosed = 0;
+    window.__consumer({ files: [{
+      kind: "file",
+      name: "launched.opju",
+      getFile: async () => new File([bytes], "launched.opju"),
+      queryPermission: async () => "granted",
+      requestPermission: async () => "granted",
+      createWritable: async () => ({
+        write: async (b) => { window.__lwritten.push(b); },
+        close: async () => { window.__lclosed++; },
+        abort: async () => {},
+      }),
+    }] });
+  })()`);
+  await waitFor(() => evaluate(`document.body.classList.contains("open")`), "the launched project to open", 60000);
+  const launchTitle = await evaluate("document.title");
+  if (!launchTitle.includes("launched.opju")) problems.push("the launched project's title does not name it: " + launchTitle);
+  await sleep(1000);
+  // an edit: the app's own undoable change, then Save (Ctrl+S) must write through the handle
+  await shot("web-launched.png");
+  // edit a cell of Book2 (double-click, type, Enter): the project is then edited and Save writes it
+  const click = async (x, y, n) => {
+    await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    for (let i = 1; i <= n; i++) {
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: i });
+      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: i });
+    }
+  };
+  await click(851, 624, 2);
+  await settle();
+  await cdp("Input.insertText", { text: "81" });
+  await key("Enter", "Enter", 13, 0);
+  await settle();
+  await shot("web-edited.png");
+  await key("s", "KeyS", 83, 2);
+  await waitFor(() => evaluate(`window.__lclosed > 0`), "the launched file's in-place write");
+  // the edit must be in the written bytes: they differ from the file that was launched
+  const launchSaved = await evaluate(`(() => {
+    const got = window.__lwritten[0];
+    window.__bytes = Uint8Array.from(atob(${JSON.stringify(b64)}), (c) => c.charCodeAt(0));
+    return !!got && got.length > 0 && (got.length !== window.__bytes.length || got.some((v, i) => v !== window.__bytes[i]));
+  })()`);
+  if (!launchSaved) problems.push("Save did not write the edited project through the launched handle");
+  console.log(`launch: opened "${launchTitle}", Save wrote ${launchSaved ? "through its handle" : "NOTHING"}`);
 
   const violations = await evaluate("window.__violations");
   for (const v of violations) problems.push("content security policy violation: " + v);

@@ -671,6 +671,44 @@ function scheme() {
   call("exodus_scheme", matchMedia("(prefers-color-scheme: dark)").matches ? 1 : 0, matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0);
 }
 
+// -- launch with a file (installed app registered for .opj / .opju) and install --------------------------------
+// The launch queue may deliver before boot has finished: the files wait here until it has.
+let booted = false;
+const launched = [];
+function openLaunched() {
+  const h = launched.shift();
+  launched.length = 0; // one window shows one project: the first file wins
+  if (h) h.getFile().then((f) => openFile(f, h.createWritable ? h : null), (e) => say(`Could not open the file (${e.message || e.name}).`));
+}
+if (window.launchQueue) {
+  launchQueue.setConsumer((params) => {
+    for (const h of params.files || []) if (h.kind !== "directory") launched.push(h);
+    if (booted) openLaunched();
+  });
+}
+
+let installEvent = null;
+const installBtn = document.getElementById("install");
+addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installEvent = e;
+  installBtn.hidden = false;
+});
+addEventListener("appinstalled", () => { installEvent = null; installBtn.hidden = true; });
+installBtn.addEventListener("click", async () => {
+  if (!installEvent) return;
+  const e = installEvent;
+  installEvent = null;
+  installBtn.hidden = true;
+  await e.prompt().catch(() => {});
+});
+
+function registerWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") return;
+  navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch((e) => console.warn("exodus: no offline copy: " + (e && e.message || e)));
+}
+
 async function boot() {
   const bytes = Uint8Array.fromBase64
     ? Uint8Array.fromBase64(wasmBase64)
@@ -686,6 +724,9 @@ async function boot() {
   document.getElementById("try").addEventListener("click", openExample);
   sink.focus({ preventScroll: true });
   schedule();
+  booted = true;
+  openLaunched();
+  registerWorker();
 }
 
 boot().catch((e) => {

@@ -6,7 +6,11 @@
 <meta name="color-scheme" content="light dark">
 <meta name="description" content="Open Origin .opj and .opju projects in the browser. The file never leaves your computer.">
 <title>Exodus</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#f5f5f3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#18191b" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="exodus.css">
 <script type="module" src="exodus.js"></script>
 </head>
@@ -19,7 +23,9 @@
 <aside id="example">
   Nothing to open? <button id="try" type="button">Open the example project</button>
   or <a href="example.opju" download>download it</a>.
+  <button id="install" type="button" hidden>Install Exodus</button>
   <a href="https://github.com/john-athan/exodus" rel="noopener noreferrer">Source, and the Mac and Windows apps</a>.
+  <span class="credit">Installed, Exodus works offline: the worker only loads Exodus&rsquo;s own files from exodus.kaleve.dev, and the page itself cannot send anything.</span>
   <span class="credit">Data: &ldquo;When Cubic Is Not Isotropic: Phonon-Exciton Decoupling in CuInSnS4 Single Crystals&rdquo;,
   <a href="https://zenodo.org/records/19114867" rel="noopener noreferrer">Zenodo record 19114867</a>,
   licensed CC BY 4.0.</span>

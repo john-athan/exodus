@@ -72,7 +72,7 @@ The 15 missing or partial items worth most, in order.
 | Project properties / description | missing | `Project::description` is read, not shown |
 | Print, Page Setup, Print Preview | missing | no print path |
 | Windows build | partial | `platform-win`: Direct2D, DirectWrite, Win32 menus and dialogs; built and linted from a Mac, never yet run on Windows hardware; gaps in [windows.md](windows.md) |
-| Web build | partial | `platform-web`: the same app as WebAssembly in a page (exodus.kaleve.dev, not yet deployed), Canvas 2D drawing, drop or pick an `.opj` / `.opju`, nothing sent anywhere; saves into the opened file where the browser has the File System Access API, else downloads; no PDF or TIFF export, no Import, no Open Recent; gaps in [web.md](web.md) |
+| Web build | partial | `platform-web`: the same app as WebAssembly in a page (exodus.kaleve.dev, not yet deployed), Canvas 2D drawing, drop or pick an `.opj` / `.opju`, nothing sent anywhere; installable and offline (service worker), registers for `.opj` / `.opju` in Chromium (not Safari or Firefox); saves into the opened file where the browser has the File System Access API, else downloads; no PDF or TIFF export, no Import, no Open Recent; gaps in [web.md](web.md) |
 | Linux build | missing | `platform-*` per OS planned (ARCHITECTURE.md) |
 
 ## Import and export

@@ -20,7 +20,8 @@ wasm="${CARGO_TARGET_DIR:-target}/$target/release/exodus.wasm"
 out=web/dist
 rm -rf "$out"
 mkdir -p "$out"
-cp web/index.html web/exodus.css web/exodus.js web/_headers web/example.opju "$out/"
+cp web/index.html web/exodus.css web/exodus.js web/_headers web/example.opju web/manifest.webmanifest web/sw.js \
+  web/icon-192.png web/icon-512.png web/icon-maskable-512.png web/apple-touch-icon.png "$out/"
 # The page may not fetch anything (connect-src 'none'), the module's own file included, so the
 # module's bytes travel inside a script of the page's own origin.
 {
@@ -33,5 +34,17 @@ cp web/index.html web/exodus.css web/exodus.js web/_headers web/example.opju "$o
   base64 < web/example.opju | tr -d '\n'
   printf '";\n'
 } > "$out/example-data.js"
+# The service worker precaches every served file but the example under a cache named by a hash
+# of all of them,
+# so a new build is a new cache and the old one is deleted when the new worker activates.
+files=$(cd "$out" && ls | grep -v -e '^_headers$' -e '^sw\.js$' | LC_ALL=C sort)
+version=$(cd "$out" && for f in $files; do printf '%s\n' "$f"; cat "$f"; done | shasum -a 256 | cut -c1-12)
+list='"/"'
+for f in $files; do
+  case "$f" in example.opju|example-data.js) continue ;; esac
+  list="$list, \"/$f\""
+done
+sed -e "s|^const VERSION = .*|const VERSION = \"$version\";|" -e "s|^const FILES = .*|const FILES = [$list];|" web/sw.js > "$out/sw.js"
 echo "wasm: $(wc -c < "$wasm" | tr -d ' ') bytes; exodus-wasm.js: $(wc -c < "$out/exodus-wasm.js" | tr -d ' ') bytes"
+echo "service worker cache: exodus-$version, $(echo "$files" | wc -l | tr -d ' ') files; dist: $(du -sk "$out" | cut -f1) KiB"
 echo "$out"

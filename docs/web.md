@@ -46,13 +46,35 @@ writes its bytes into `exodus-wasm.js` (base64, about a third larger before comp
 the page imports. The example project is a plain download link next to the page's attribution
 (Zenodo record 19114867, CC BY 4.0), to be dropped back on the page.
 
+## Install, offline, file association
+
+- **Install.** `manifest.webmanifest` (name, icons 192 and 512 plus a maskable 512, standalone) makes
+  the page installable in Chromium (Chrome, Edge, Brave; Safari adds it to the Dock or Home Screen
+  from the share menu). Where `beforeinstallprompt` fires, an "Install Exodus" button appears in the
+  line under the empty window, and goes away once installed.
+- **Offline.** `sw.js` precaches every file of `web/dist` under a cache named by a hash of those
+  files (`build-web.sh` writes the version and the file list into the dist copy), answers same-origin
+  GETs cache first, and never touches other origins. It is registered after boot, on https or
+  localhost only. There is no `skipWaiting`: a new build takes over at the next launch, and the old
+  cache is deleted then. The precache is the whole dist, about 13 MB, mostly the example project.
+  The worker only loads Exodus's own files from exodus.kaleve.dev; the page itself cannot send anything.
+- **File association (Chromium only).** The manifest's `file_handlers` register `.opj` and `.opju`
+  for the installed app; "Open with" in Finder or Explorer launches Exodus, and `launchQueue`
+  hands the file handle to the open path, so Save writes back into that file in place. The first
+  file wins, one window shows one project. Safari and Firefox support neither file handlers nor
+  `launchQueue`: there the page opens by drop or pick as before. Firefox desktop cannot install a
+  site, but the page works.
+- `web-check.mjs` checks the manifest, `Page.getInstallabilityErrors`, the worker's activation, a
+  reload with the network off that still draws the example, and a launch through a stubbed
+  `launchQueue` followed by an edit and Ctrl+S written through the handle.
+
 ## What does not work
 
 - **PDF and TIFF export**: a page cannot read the fonts' outlines (the PDF writer embeds none),
   and has no TIFF encoder. SVG and PNG export work (PNG is encoded here, fixed Huffman with runs).
   Copy Graph puts the PNG on the clipboard.
 - **Import (CSV, XLSX)**: it reads from paths; dropping a data file on an open project is not wired.
-- **Open Recent, Show in Finder, file type registration, window management**: no meaning on a page.
+- **Open Recent, Show in Finder, window management**: no meaning on a page. File type registration is the installed app's, Chromium only (above).
 - **Layout and graph companion files** (`.exodus-layout`, graphs made in Exodus): there is no
   folder beside the file, so the arrangement is not remembered, and a graph made with the Plot
   strip lasts until the page closes.
