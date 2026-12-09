@@ -26,5 +26,8 @@ exodus-platform-mac = { path = "../platform-mac" }
 [target.'cfg(windows)'.dependencies]
 exodus-platform-win = { path = "../platform-win" }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+exodus-platform-web = { path = "../platform-web" }
+
 [lints]
 workspace = true

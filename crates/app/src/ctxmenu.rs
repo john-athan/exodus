@@ -91,6 +91,10 @@ pub enum MenuCmd {
     TabMove(PaneId, usize, Edge),
     // -- a note --
     CopyNote(usize),
+    // -- the web page's menu (`web.rs`) --
+    /// File > Open...: the page's file picker.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    WebOpen,
 }
 
 /// One item: its title, what it does, whether it can be chosen, the shortcut shown beside it
@@ -950,6 +954,10 @@ impl Viewer {
         match c {
             MenuCmd::Act(a) => self.save.requests.push(Request::Perform(a)),
             MenuCmd::Sub => {}
+            #[cfg(target_arch = "wasm32")]
+            MenuCmd::WebOpen => crate::platform::pick_file(),
+            #[cfg(not(target_arch = "wasm32"))]
+            MenuCmd::WebOpen => {}
             MenuCmd::Designate(_)
             | MenuCmd::InsertColumnsLeft
             | MenuCmd::InsertColumnsRight

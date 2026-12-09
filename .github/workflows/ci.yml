@@ -41,6 +41,15 @@ jobs:
         env:
           EXODUS_SHOTS: ${{ github.workspace }}/shots
         run: tools/validate.sh
+      # The real window: messages through the real window procedure, Direct2D presenting to
+      # it, a picture of the window after each step (shots/live-window, uploaded below).
+      - name: Live window test
+        if: always()
+        shell: bash
+        timeout-minutes: 8
+        env:
+          EXODUS_SHOTS: ${{ github.workspace }}/shots
+        run: tools/windows-live-test.sh
       - name: Shots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

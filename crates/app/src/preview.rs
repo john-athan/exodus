@@ -1766,7 +1766,7 @@ fn long_project(rows: usize, cols: usize) -> exodus_model::Project {
 /// Builds a sheet of a million rows by twenty columns, scrolls through it frame by frame and
 /// reports how long each frame takes to build and to draw; renders one frame from the middle.
 fn long_sheet(dir: &Path) -> Result<(), String> {
-    use std::time::Instant;
+    use exodus_model::host::Instant;
     let (rows, cols) = (1_000_000, 20);
     let t0 = Instant::now();
     let project = long_project(rows, cols);
@@ -1974,7 +1974,7 @@ fn glide_costs(file: &str) -> Result<(), String> {
         .filter(|&i| v.rows[i].kind == Kind::Graph)
         .collect();
     for t in graphs {
-        let t0 = std::time::Instant::now();
+        let t0 = exodus_model::host::Instant::now();
         v.ensure_graph(t);
         let first = t0.elapsed().as_secs_f64() * 1000.0;
         let Some(gv) = v.graphs.get(&t) else { continue };
@@ -1994,7 +1994,7 @@ fn glide_costs(file: &str) -> Result<(), String> {
         }
         let mut ms: Vec<f64> = (0..5)
             .map(|_| {
-                let t0 = std::time::Instant::now();
+                let t0 = exodus_model::host::Instant::now();
                 let _ = v.build_graph(&g);
                 t0.elapsed().as_secs_f64() * 1000.0
             })

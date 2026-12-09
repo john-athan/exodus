@@ -2,10 +2,10 @@
 
 use crate::platform::{CoreTextMetrics, render_png};
 use crate::rows;
+use exodus_model::host::Instant;
 use exodus_plot::{ProjectData, layout_with_warnings, to_svg};
 use exodus_scene::Color;
 use std::path::Path;
-use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {

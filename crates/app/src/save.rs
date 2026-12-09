@@ -1700,6 +1700,32 @@ pub fn backup_path(file: &Path) -> PathBuf {
 /// folder, flushed to disk and read back, then renamed over it. A file that is replaced keeps
 /// its permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The page has no disk: it writes into the file the person opened where the browser
+        // allows that, and downloads the bytes otherwise (`docs/web.md`).
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let in_place = crate::platform::deliver(&name, bytes);
+        DELIVERY.with(|d| d.set(Some(in_place)));
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    write_to_disk(path, bytes)
+}
+
+thread_local! {
+    /// How the last file left the page: written into the original (`true`) or downloaded.
+    static DELIVERY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// How the file handed over last went out, once: `Some(true)` into the original file,
+/// `Some(false)` as a download, `None` when it was written to a disk.
+pub fn take_delivery() -> Option<bool> {
+    DELIVERY.with(std::cell::Cell::take)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_to_disk(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.exodus-{}.tmp", std::process::id()));

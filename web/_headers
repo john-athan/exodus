@@ -1,0 +1,17 @@
+# Served by Cloudflare's static asset layer. Every security header but the policy is on /*;
+# the policy is on each page path, because a header on /* as well would be a second policy
+# and the two intersect. No inline script, no inline style, no network: connect-src 'none'.
+/*
+  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), microphone=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+
+/
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+
+/index.html
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'

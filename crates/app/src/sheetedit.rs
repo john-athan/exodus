@@ -842,8 +842,7 @@ fn read_column(
 /// first refusal by row wins, so the reason does not depend on the thread count.
 fn read_column_all(lines: &[&str], j: usize, kind: Option<Kind>, opju: bool) -> Result<Built, Bad> {
     const PER_THREAD: usize = 50_000;
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
+    let threads = exodus_model::host::threads()
         .min(lines.len() / PER_THREAD)
         .max(1);
     if threads == 1 {

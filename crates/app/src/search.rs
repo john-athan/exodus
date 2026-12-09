@@ -575,28 +575,24 @@ impl Index {
         let next = AtomicUsize::new(0);
         let used = AtomicUsize::new(0);
         let done: Mutex<Vec<(usize, String, usize)>> = Mutex::new(Vec::new());
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(8));
-        std::thread::scope(|sc| {
-            for _ in 0..threads {
-                sc.spawn(|| {
-                    loop {
-                        let k = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(j) = jobs.get(k) else { break };
-                        if used.load(Ordering::Relaxed) > MAX_CELL_BYTES {
-                            break;
-                        }
-                        let mut text = String::new();
-                        if let Some(n) = fold_column(&mut text, j.column, j.date, MAX_CELL_BYTES)
-                            && n > 0
-                        {
-                            used.fetch_add(text.len(), Ordering::Relaxed);
-                            text.shrink_to_fit();
-                            if let Ok(mut d) = done.lock() {
-                                d.push((k, text, n));
-                            }
-                        }
+        let threads = exodus_model::host::threads().min(8);
+        exodus_model::host::workers(threads, || {
+            loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some(j) = jobs.get(k) else { break };
+                if used.load(Ordering::Relaxed) > MAX_CELL_BYTES {
+                    break;
+                }
+                let mut text = String::new();
+                if let Some(n) = fold_column(&mut text, j.column, j.date, MAX_CELL_BYTES)
+                    && n > 0
+                {
+                    used.fetch_add(text.len(), Ordering::Relaxed);
+                    text.shrink_to_fit();
+                    if let Ok(mut d) = done.lock() {
+                        d.push((k, text, n));
                     }
-                });
+                }
             }
         });
         let mut done = done.into_inner().unwrap_or_default();

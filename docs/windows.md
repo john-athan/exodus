@@ -38,8 +38,11 @@ No installer is made; one would call the same flag.
 | `tools/build-windows.sh` | links a real `exodus.exe` with mingw | every function imported from a DLL exists (a wrong name fails at link time), the manifest and icon embed |
 | `tools/wine-script.sh` | runs the corpus-free `--script` regression scripts natively and under Wine, diffs the state log, keeps both sets of PNGs | the app logic and drawing path on Windows binaries |
 | CI job `windows` (`ci.yml`) | `tools/validate.sh` on `windows-latest` with MSVC: tests, the scripts through the binary, PNGs uploaded as `windows-shots` | the same on real Windows. Not yet run: nothing has been pushed |
+| CI job `windows`, step "Live window test" (`tools/windows-live-test.sh`) | `exodus.exe --selftest-window synth:400x6 <outdir>`: a real window, real messages sent to it by a timer inside the app, a picture of the window (PrintWindow, the screen copy if that is blank) and the app's state after each of 15 steps, in `windows-shots/live-window` | the real Win32 path: window creation, the window procedure, mouse, key and character messages, the wheel, size, DPI and double click on the title strip, the clipboard both ways, Direct2D presenting to the window |
 
-What none of these show: a window on a real screen, the feel of mouse and touchpad, Direct2D
+The live window test sends its messages with SendMessage from inside the process, with the
+modifier keys set by the test, so it does not need the machine's keyboard or mouse; it does need
+a desktop session, which a runner has. What it cannot show: the feel of mouse and touchpad, Direct2D
 device loss, IME, high DPI between two monitors, the dark title bar, dialogs, clipboard to other
 programs, drag and drop from Explorer. Those need one session on Windows (open a project,
 scroll, zoom, type in a cell, Save, Open Recent, drop a CSV, change the system theme). The

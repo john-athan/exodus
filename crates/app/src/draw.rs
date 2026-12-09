@@ -73,7 +73,7 @@ fn tag(d: Designation) -> &'static str {
 
 /// Where the title strip's text may start: right of the window buttons AppKit draws (three of
 /// 12 pt, 20 pt apart from x = 14) and a gap; on Windows the buttons are in the caption above.
-const TITLE_BUTTONS: f64 = crate::platform::TITLE_INSET;
+const TITLE_BUTTONS: f64 = crate::platform::TITLE_INSET + crate::platform::MENU_BUTTON;
 
 /// A number as a person reads it in a field: the table's fixed format.
 fn num(v: f64) -> String {
@@ -272,6 +272,15 @@ impl Viewer {
                     a: 255,
                 };
                 p.circle(Point { x: 20.0, y: cy }, 2.5, Some(dot), None);
+            }
+        }
+        if cfg!(target_arch = "wasm32") {
+            // No menu bar on the web: one small button opens the application's own menu.
+            let b = crate::web::menu_button(a);
+            p.round(b, 6.0, Some(th.field), Some(th.line));
+            for k in 0..3 {
+                let y = b.y + 7.0 + f64::from(k) * 5.0;
+                p.hline(b.x + 7.0, b.x + b.width - 7.0, y, th.text);
             }
         }
         // The views on screen: a maximized pane hides the others.

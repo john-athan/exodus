@@ -218,9 +218,7 @@ fn patch_name(b: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
 
 /// Julian day number of now, as the window header stores its dates.
 fn julian_now() -> f64 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
+    let secs = exodus_model::host::unix_secs();
     2_440_587.5 + secs / 86_400.0
 }
 

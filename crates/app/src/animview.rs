@@ -573,7 +573,7 @@ impl Viewer {
                 }
             }
         }
-        let t0 = std::time::Instant::now();
+        let t0 = exodus_model::host::Instant::now();
         let built = self.build_graph(&g);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.motion.frame_cost(t, ms);

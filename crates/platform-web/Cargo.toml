@@ -1,0 +1,23 @@
+[package]
+name = "exodus-platform-web"
+version = "0.1.0"
+description = "Web platform layer of Exodus: the app as WebAssembly in a page, drawing a scene through a Canvas 2D context the page provides"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+exodus-scene = { path = "../scene" }
+exodus-shell = { path = "../shell" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+exodus-model = { path = "../model" }
+
+[dev-dependencies]
+exodus-opj = { path = "../opj" }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

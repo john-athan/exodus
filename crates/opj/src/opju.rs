@@ -875,7 +875,7 @@ mod tests {
         file.extend_from_slice(PREVIEW_TAG);
         file.extend_from_slice(&(block.len() as u64).to_le_bytes());
         file.extend_from_slice(&block);
-        let t = std::time::Instant::now();
+        let t = exodus_model::host::Instant::now();
         let o = Opju::parse(&file).unwrap();
         assert!(o.columns().is_empty());
         assert_eq!(o.to_bytes(), file);

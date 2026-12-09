@@ -22,6 +22,9 @@ use exodus_model::{Project, Window};
 use exodus_scene::{Color, HAlign, Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 
+/// The page holds the file as bytes: nothing to read back or keep a backup of.
+const WEB: bool = cfg!(target_arch = "wasm32");
+
 const KEY_D: u16 = 2;
 const KEY_PERIOD: u16 = 47;
 
@@ -325,7 +328,14 @@ impl Viewer {
     }
 
     fn say_saved(&mut self, what: &str) {
-        let mut s = what.to_string();
+        let mut s = match save::take_delivery() {
+            Some(true) => format!("Saved to {}", self.doc_name()),
+            Some(false) => format!(
+                "Downloaded {}: this browser cannot write to the original file",
+                self.doc_name()
+            ),
+            None => what.to_string(),
+        };
         if let Some(b) = self.save.backup.take() {
             s.push_str(&format!("; the file as it was is kept as {b}"));
         }
@@ -374,7 +384,8 @@ impl Viewer {
             return;
         };
         let target = save::target_path(&chosen, &save::extension(&doc.path));
-        let own = save::same_file(&target, &doc.path);
+        // On the web every Save As hands the bytes over, even to the name the project has.
+        let own = !WEB && save::same_file(&target, &doc.path);
         if !own && open.iter().any(|o| save::same_file(&target, o)) {
             return self.stop(SaveSheet::Failed {
                 title: "Nothing was saved".into(),
@@ -551,7 +562,9 @@ impl Viewer {
             title: format!("{name} was not saved"),
             message,
         };
-        if own {
+        // On the web the page holds the bytes it was given: no disk to read back, and a
+        // backup would be one more download.
+        if own && !WEB {
             // Never overwrite what another program wrote since the file was read.
             match std::fs::read(&doc.path) {
                 Ok(b) if b == doc.bytes => {}
@@ -598,7 +611,7 @@ impl Viewer {
         // The bytes are verified by now: the file as it was is kept once, and only then is it
         // replaced. An existing backup stays as it is.
         let mut backup_note = None;
-        if own {
+        if own && !WEB {
             let b = save::backup_path(&doc.path);
             match std::fs::symlink_metadata(&b) {
                 Ok(_) => {}

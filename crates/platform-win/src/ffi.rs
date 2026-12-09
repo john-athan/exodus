@@ -86,6 +86,23 @@ struct PAINTSTRUCT {
 }
 
 #[repr(C)]
+struct BITMAPINFO {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pels_per_meter: i32,
+    y_pels_per_meter: i32,
+    colors_used: u32,
+    colors_important: u32,
+    /// The one palette entry the declaration of the C struct has; unused at 32 bits.
+    palette: [u32; 1],
+}
+
+#[repr(C)]
 struct TRACKMOUSEEVENT {
     size: u32,
     flags: u32,
@@ -482,9 +499,14 @@ unsafe extern "system" {
     fn CloseClipboard() -> i32;
     fn RegisterClipboardFormatW(name: *const u16) -> u32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
-    fn GetCursorPos(p: *mut POINT) -> i32;
     fn ScreenToClient(hwnd: isize, p: *mut POINT) -> i32;
     fn ClientToScreen(hwnd: isize, p: *mut POINT) -> i32;
+    fn GetWindowRect(hwnd: isize, rect: *mut RECT) -> i32;
+    fn UpdateWindow(hwnd: isize) -> i32;
+    fn IsZoomed(hwnd: isize) -> i32;
+    fn PrintWindow(hwnd: isize, dc: isize, flags: u32) -> i32;
+    fn GetDC(hwnd: isize) -> isize;
+    fn ReleaseDC(hwnd: isize, dc: isize) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -522,6 +544,26 @@ unsafe extern "system" {
     ) -> isize;
     fn SelectObject(dc: isize, object: isize) -> isize;
     fn DeleteObject(object: isize) -> i32;
+    fn CreateDIBSection(
+        dc: isize,
+        info: *const BITMAPINFO,
+        usage: u32,
+        bits: *mut *mut c_void,
+        section: isize,
+        offset: u32,
+    ) -> isize;
+    fn BitBlt(
+        dst: isize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        src: isize,
+        sx: i32,
+        sy: i32,
+        rop: u32,
+    ) -> i32;
+    fn GdiFlush() -> i32;
     fn GetGlyphOutlineW(
         dc: isize,
         ch: u32,
@@ -1213,6 +1255,12 @@ pub fn rect_from_lparam(l: isize) -> RECT {
 
 /// Starts moving the window by its caption, as if the person had pressed there.
 pub fn begin_window_drag(hwnd: Hwnd) {
+    // The move loop follows the physical mouse and only ends when its button comes up: with
+    // the button not down (synthetic input, or a press that was already released) it would
+    // wait for a release that never comes. VK_LBUTTON is 1.
+    if !key_down(1) {
+        return;
+    }
     // SAFETY: WM_NCLBUTTONDOWN with HTCAPTION (2) starts the system's move loop.
     unsafe {
         ReleaseCapture();
@@ -1362,15 +1410,12 @@ pub fn key_text(vk: u32, scan: u32) -> String {
     String::from_utf16_lossy(&buf[..n as usize])
 }
 
-pub fn cursor_pos_in(hwnd: Hwnd) -> Option<(i32, i32)> {
-    let mut p = POINT::default();
+/// A screen point as client pixels of `hwnd`.
+pub fn screen_to_client(hwnd: Hwnd, x: i32, y: i32) -> (i32, i32) {
+    let mut p = POINT { x, y };
     // SAFETY: a live window; `p` is ours.
-    unsafe {
-        if GetCursorPos(&mut p) == 0 || ScreenToClient(hwnd, &mut p) == 0 {
-            return None;
-        }
-    }
-    Some((p.x, p.y))
+    unsafe { ScreenToClient(hwnd, &mut p) };
+    (p.x, p.y)
 }
 
 /// Shows a message with an OK button, owned by `hwnd` (0 for none).
@@ -3211,4 +3256,164 @@ pub fn glyph_outline(
         DeleteDC(dc);
         result
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The live-window self test: synthetic messages and what the window shows on screen
+// ---------------------------------------------------------------------------------------------
+
+/// Sends a message to `hwnd` and returns once its window procedure has handled it.
+pub fn send_message(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    // SAFETY: a live window of this thread; the caller's lParam is a value or a pointer that
+    // lives through the call.
+    unsafe { SendMessageW(hwnd, msg, w, l) }
+}
+
+/// Paints the window now if part of it is invalid.
+pub fn update_window(hwnd: Hwnd) {
+    // SAFETY: a live window of this thread.
+    unsafe { UpdateWindow(hwnd) };
+}
+
+pub fn is_maximized(hwnd: Hwnd) -> bool {
+    // SAFETY: a live window.
+    unsafe { IsZoomed(hwnd) != 0 }
+}
+
+/// A client point in pixels as screen pixels.
+pub fn client_to_screen(hwnd: Hwnd, x: i32, y: i32) -> (i32, i32) {
+    let mut p = POINT { x, y };
+    // SAFETY: a live window; `p` is ours.
+    unsafe { ClientToScreen(hwnd, &mut p) };
+    (p.x, p.y)
+}
+
+/// Sends WM_DPICHANGED for `dpi` the way the system does, with a suggested window rectangle
+/// that gives a client area of `width` by `height` pixels, where the window is.
+pub fn send_dpi_changed(hwnd: Hwnd, dpi: u32, width: i32, height: i32) {
+    // SAFETY: a live window; both rectangles are ours and live through the call, which is
+    // what the lParam of WM_DPICHANGED points at.
+    unsafe {
+        let mut at = RECT::default();
+        GetWindowRect(hwnd, &mut at);
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        // The frame and the menu bar are still drawn at the density the system gave the window
+        // (the system did not change it, we only say so): the rectangle must fit that.
+        AdjustWindowRectExForDpi(
+            &mut r,
+            WS_OVERLAPPEDWINDOW,
+            1,
+            0,
+            GetDpiForWindow(hwnd).max(96),
+        );
+        let suggested = RECT {
+            left: at.left,
+            top: at.top,
+            right: at.left + (r.right - r.left),
+            bottom: at.top + (r.bottom - r.top),
+        };
+        let w = (((dpi & 0xFFFF) << 16) | (dpi & 0xFFFF)) as usize;
+        SendMessageW(hwnd, WM_DPICHANGED, w, (&raw const suggested) as isize);
+    }
+}
+
+/// A picture of a window's client area: 4 bytes a pixel (B, G, R, unused), rows from the top.
+pub struct Capture {
+    pub width: usize,
+    pub height: usize,
+    pub bgra: Vec<u8>,
+}
+
+/// The client area of `hwnd` as the system shows it. With `from_screen` the pixels are copied
+/// off the screen (what a person would see, including what covers the window); otherwise the
+/// window is asked to print itself with PW_RENDERFULLCONTENT, which takes what the desktop
+/// compositor holds for it, Direct2D's output included, wherever the window is.
+pub fn capture_client(hwnd: Hwnd, from_screen: bool) -> Option<Capture> {
+    let (cw, ch) = client_size(hwnd);
+    if cw <= 0 || ch <= 0 {
+        return None;
+    }
+    let (ox, oy) = client_to_screen(hwnd, 0, 0);
+    let mut wr = RECT::default();
+    // SAFETY: a live window; `wr` is ours.
+    unsafe { GetWindowRect(hwnd, &mut wr) };
+    let (sw, sh) = if from_screen {
+        (cw, ch)
+    } else {
+        (wr.right - wr.left, wr.bottom - wr.top)
+    };
+    let (x0, y0) = if from_screen {
+        (0, 0)
+    } else {
+        (ox - wr.left, oy - wr.top)
+    };
+    if sw <= 0 || sh <= 0 || x0 < 0 || y0 < 0 || x0 + cw > sw || y0 + ch > sh {
+        return None;
+    }
+    let info = BITMAPINFO {
+        size: 40,
+        width: sw,
+        // Negative: rows from the top.
+        height: -sh,
+        planes: 1,
+        bit_count: 32,
+        compression: 0,
+        size_image: 0,
+        x_pels_per_meter: 0,
+        y_pels_per_meter: 0,
+        colors_used: 0,
+        colors_important: 0,
+        palette: [0],
+    };
+    let mut out = None;
+    // SAFETY: a screen DC, a memory DC and a DIB section made here and released here; the
+    // section's memory is `sw * sh * 4` bytes and is only read between the drawing and
+    // DeleteObject, after GdiFlush has finished the drawing.
+    unsafe {
+        let screen = GetDC(0);
+        let mem = CreateCompatibleDC(screen);
+        let mut bits: *mut c_void = ptr::null_mut();
+        let bmp = CreateDIBSection(screen, &info, 0, &mut bits, 0, 0);
+        if screen != 0 && mem != 0 && bmp != 0 && !bits.is_null() {
+            let old = SelectObject(mem, bmp);
+            let ok = if from_screen {
+                // SRCCOPY | CAPTUREBLT.
+                BitBlt(mem, 0, 0, cw, ch, screen, ox, oy, 0x00CC_0020 | 0x4000_0000) != 0
+            } else {
+                // PW_RENDERFULLCONTENT.
+                PrintWindow(hwnd, mem, 0x2) != 0
+            };
+            GdiFlush();
+            if ok {
+                let all =
+                    std::slice::from_raw_parts(bits.cast::<u8>(), sw as usize * sh as usize * 4);
+                let mut px = Vec::with_capacity(cw as usize * ch as usize * 4);
+                for y in 0..ch as usize {
+                    let start = ((y0 as usize + y) * sw as usize + x0 as usize) * 4;
+                    px.extend_from_slice(&all[start..start + cw as usize * 4]);
+                }
+                out = Some(Capture {
+                    width: cw as usize,
+                    height: ch as usize,
+                    bgra: px,
+                });
+            }
+            SelectObject(mem, old);
+        }
+        if bmp != 0 {
+            DeleteObject(bmp);
+        }
+        if mem != 0 {
+            DeleteDC(mem);
+        }
+        if screen != 0 {
+            ReleaseDC(0, screen);
+        }
+    }
+    out
 }

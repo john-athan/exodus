@@ -8,9 +8,17 @@
 //!                                       and the menu bar as text
 //!   exodus --script <file.opj|synth:RxC> <script.txt> <outdir>
 //!                                       events replayed from a script, PNGs at its shots
+//!   exodus --selftest-window <file.opj|synth:RxC> <outdir>
+//!                                       (Windows) checks the real window from inside: sends it
+//!                                       real messages, saves what it shows, exits 1 on a step
+//!                                       without its effect
 //!   exodus --icon <dir.iconset>       the application icon at every size, for iconutil
 //!   exodus --register-file-types      (Windows) opens .opj and .opju with this program, for the
 //!                                       current user; --unregister-file-types takes it back
+
+// The command-line checks (script, preview, export) are not in the web build, and what only
+// they use is dead there.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 mod animate;
 mod animview;
@@ -22,6 +30,7 @@ mod customfit;
 mod dates;
 mod draw;
 mod edit;
+#[cfg(not(target_arch = "wasm32"))]
 mod export;
 mod exportview;
 mod figexport;
@@ -36,6 +45,7 @@ mod formula;
 mod graphstore;
 mod gridscroll;
 mod gridsel;
+#[cfg(not(target_arch = "wasm32"))]
 mod icon;
 mod importview;
 mod interact;
@@ -55,14 +65,18 @@ mod platform;
 mod plotstrip;
 mod plotstyle;
 mod plotstyleview;
+#[cfg(not(target_arch = "wasm32"))]
 mod preview;
 mod rows;
 mod save;
 mod saveview;
+#[cfg(not(target_arch = "wasm32"))]
 mod script;
 mod search;
 mod searchview;
 mod selection;
+#[cfg(windows)]
+mod selftest;
 mod sheetedit;
 mod sheettabs;
 mod sheetview;
@@ -73,8 +87,22 @@ mod textedit;
 mod theme;
 mod valuesview;
 mod view;
+mod web;
 
 fn main() {
+    // On the web the page drives the application; there is no command line and no exit.
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::start();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        native_main();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args
         .iter()
@@ -88,6 +116,8 @@ fn main() {
         ["--script", file, script, dir] => script::run(file, script, dir),
         ["--icon", dir] => icon::run(dir),
         #[cfg(windows)]
+        ["--selftest-window", file, dir] => selftest::run(file, dir),
+        #[cfg(windows)]
         ["--register-file-types"] => view::register_file_types(true),
         #[cfg(windows)]
         ["--unregister-file-types"] => view::register_file_types(false),
@@ -97,7 +127,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: exodus <file.opj> [more.opj ...]\n       exodus --svg <file.opj> <outdir>\n       exodus --png <file.opj> <outdir>\n       exodus --ui <file.opj> <outdir>\n       exodus --script <file.opj|synth:RxC> <script.txt> <outdir>\n       exodus --icon <dir.iconset>\n       exodus --register-file-types | --unregister-file-types   (Windows, per user)"
+                "usage: exodus <file.opj> [more.opj ...]\n       exodus --svg <file.opj> <outdir>\n       exodus --png <file.opj> <outdir>\n       exodus --ui <file.opj> <outdir>\n       exodus --script <file.opj|synth:RxC> <script.txt> <outdir>\n       exodus --selftest-window <file.opj|synth:RxC> <outdir>   (Windows)\n       exodus --icon <dir.iconset>\n       exodus --register-file-types | --unregister-file-types   (Windows, per user)"
             );
             2
         }

@@ -199,8 +199,12 @@ pub fn pasteboard_items(scene: &Scene) -> Result<Vec<(&'static str, Vec<u8>)>, S
         return Err("the page has no size".into());
     }
     let scene = page(scene);
-    let pdf = render_pdf(&scene, scene.width, scene.height).map_err(|e| e.to_string())?;
     let png = render_png(&scene, 3.0).map_err(|e| e.to_string())?;
+    // A page cannot make a PDF (it cannot read the fonts' outlines): the PNG goes alone.
+    if cfg!(target_arch = "wasm32") {
+        return Ok(vec![("public.png", png)]);
+    }
+    let pdf = render_pdf(&scene, scene.width, scene.height).map_err(|e| e.to_string())?;
     Ok(vec![("com.adobe.pdf", pdf), ("public.png", png)])
 }
 

@@ -76,16 +76,16 @@ use crate::platform::{
     Action, App, Event, Modifiers, MouseButton, Request, Size, render_frame_png,
 };
 use crate::view::Viewer;
+use exodus_model::host::Instant;
 use exodus_model::{Cell, ColumnData, ColumnRef, Project, Window};
 use exodus_scene::{Point, Rect};
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::Instant;
 
 const SLOW_MS: f64 = 16.0;
 
-struct Run {
-    v: Viewer,
+pub(crate) struct Run {
+    pub(crate) v: Viewer,
     dir: std::path::PathBuf,
     log: String,
     file: String,
@@ -268,7 +268,7 @@ fn pair(s: &str) -> Option<(f64, f64)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
-fn synth(spec: &str) -> Option<Project> {
+pub(crate) fn synth(spec: &str) -> Option<Project> {
     use exodus_model::{Column, Designation, Folder, Workbook, Worksheet};
     let (r, c) = spec.split_once('x')?;
     let (rows, cols): (usize, usize) = (r.parse().ok()?, c.parse().ok()?);
@@ -318,6 +318,21 @@ fn synth(spec: &str) -> Option<Project> {
 }
 
 impl Run {
+    /// A run over `v` that writes its pictures to `dir`: the live-window self test uses its
+    /// targets and state text. Only that Windows test calls it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn new(v: Viewer, dir: std::path::PathBuf, file: &str) -> Run {
+        Run {
+            v,
+            dir,
+            log: String::new(),
+            file: file.to_string(),
+            clock_ms: 0.0,
+            mark: 0,
+            clip: None,
+        }
+    }
+
     fn note(&mut self, s: &str) {
         let _ = writeln!(self.log, "{s}");
     }
@@ -371,12 +386,12 @@ impl Run {
         }
     }
 
-    fn focused(&mut self) -> Option<crate::view::PaneView> {
+    pub(crate) fn focused(&mut self) -> Option<crate::view::PaneView> {
         let views = self.v.pane_views();
         views.into_iter().find(|p| p.focused)
     }
 
-    fn focused_grid(&mut self) -> Option<(usize, usize)> {
+    pub(crate) fn focused_grid(&mut self) -> Option<(usize, usize)> {
         let pv = self.focused()?;
         let (key, sheet, _) = pv.grid?;
         Some((key.book, sheet))
@@ -417,7 +432,7 @@ impl Run {
             .ok_or_else(|| format!("target {first} not found"))
     }
 
-    fn named(&mut self, kind: &str, arg: &str) -> Option<Point> {
+    pub(crate) fn named(&mut self, kind: &str, arg: &str) -> Option<Point> {
         match kind {
             // The window's own title strip, left of centre: the file name and the zoom pill
             // sit elsewhere.
@@ -1063,7 +1078,7 @@ impl Run {
         self.log.push_str(&s);
     }
 
-    fn state_text(&mut self) -> String {
+    pub(crate) fn state_text(&mut self) -> String {
         let sel = format!("{:?}", self.v.sel);
         let sel: String = sel.chars().take(300).collect();
         let mut s = format!("  sel: {sel}\n");
@@ -1306,7 +1321,7 @@ impl Run {
         }
     }
 
-    fn cell_text(&self, b: usize, sh: usize, r: usize, c: usize) -> String {
+    pub(crate) fn cell_text(&self, b: usize, sh: usize, r: usize, c: usize) -> String {
         let Some(Window::Workbook(wb)) = self.v.window(b) else {
             return "no workbook".into();
         };

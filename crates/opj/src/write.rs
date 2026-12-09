@@ -2374,14 +2374,15 @@ impl ProjectEdit {
         ));
         let result = (|| {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .map_err(io)?;
-            f.write_all(&out).map_err(io)?;
-            f.sync_all().map_err(io)?;
-            drop(f);
+            {
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)
+                    .map_err(io)?;
+                f.write_all(&out).map_err(io)?;
+                f.sync_all().map_err(io)?;
+            }
             let back = std::fs::read(&tmp).map_err(io)?;
             if back != out {
                 return Err(refuse("the file on disk differs from the bytes written"));

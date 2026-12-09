@@ -18,6 +18,7 @@ mod keys;
 mod menu;
 mod paths;
 mod pdf;
+mod png;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -26,6 +27,8 @@ mod ffi;
 mod gfx;
 #[cfg(windows)]
 mod render;
+#[cfg(windows)]
+pub mod selftest;
 #[cfg(windows)]
 mod text;
 #[cfg(windows)]

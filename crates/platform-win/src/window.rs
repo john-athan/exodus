@@ -58,6 +58,8 @@ const CLASS: &str = "ExodusWindow";
 const TIMER_FRAME: usize = 1;
 const TIMER_TIP: usize = 2;
 const TIMER_QUIT: usize = 3;
+/// The self test's clock (`selftest.rs`).
+pub(crate) const TIMER_SELFTEST: usize = 4;
 const FRAME_MS: u32 = 16;
 const TIP_MS: u32 = 500;
 /// Posted to close a window after the callback that asked for it has returned.
@@ -82,6 +84,9 @@ struct Win {
     last_pos: Point,
     tooltip: Option<Tooltip>,
     high_surrogate: Option<u16>,
+    /// The key just handled typed a character through its key down: the WM_CHAR that
+    /// TranslateMessage queued for it is the same character, not a second one.
+    char_taken: bool,
     dark: bool,
     reduce_motion: bool,
     popups: Vec<ffi::Menu>,
@@ -96,6 +101,36 @@ thread_local! {
     static QUIT_AFTER: Cell<Option<f64>> = const { Cell::new(None) };
     static RECENT: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     static BAR: RefCell<Vec<menu::Menu>> = const { RefCell::new(Vec::new()) };
+    /// Frames handed to the screen, and the frames Direct2D refused or asked to be made again
+    /// for: what the live-window self test counts.
+    static PRESENTS: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
+    /// The modifier keys the self test says are held, instead of the keyboard's.
+    static HELD_OVERRIDE: Cell<Option<Held>> = const { Cell::new(None) };
+}
+
+/// Frames presented, frames that failed, and times the target was lost, since the start.
+pub(crate) fn present_counts() -> (u64, u64, u64) {
+    PRESENTS.with(Cell::get)
+}
+
+/// Makes the window procedure see `held` as the modifier keys, or the keyboard again (`None`).
+pub(crate) fn override_held(held: Option<Held>) {
+    HELD_OVERRIDE.with(|h| h.set(held));
+}
+
+/// The density the window works at, which is the system's until a WM_DPICHANGED says another.
+pub(crate) fn window_dpi(hwnd: Hwnd) -> Option<u32> {
+    with_win(hwnd, |w| w.dpi)
+}
+
+/// Pixels per point of the window's Direct2D target, if it has one.
+pub(crate) fn target_scale(hwnd: Hwnd) -> Option<f64> {
+    with_win(hwnd, |w| w.target.as_ref().map(Target::device_scale)).flatten()
+}
+
+/// The clipboard's text, as the window's own Paste reads it.
+pub(crate) fn clipboard_text(hwnd: Hwnd) -> Option<String> {
+    ffi::clipboard_text(hwnd)
 }
 
 /// Runs `f` on the window `hwnd`. A callback that arrives while another one runs gets `None`
@@ -163,6 +198,9 @@ fn xy(l: isize) -> (i32, i32) {
 }
 
 fn held() -> Held {
+    if let Some(h) = HELD_OVERRIDE.with(Cell::get) {
+        return h;
+    }
     Held {
         shift: ffi::key_down(i32::from(keys::VK_SHIFT)),
         ctrl: ffi::key_down(i32::from(keys::VK_CONTROL)),
@@ -605,12 +643,25 @@ fn paint(hwnd: Hwnd) {
             t.clear(Color::WHITE);
             host.draw(t, size);
             match t.end() {
-                ffi::End::Done => {}
+                ffi::End::Done => PRESENTS.with(|p| {
+                    let (a, b, c) = p.get();
+                    p.set((a + 1, b, c));
+                }),
                 ffi::End::RecreateTarget => {
+                    PRESENTS.with(|p| {
+                        let (a, b, c) = p.get();
+                        p.set((a, b, c + 1));
+                    });
                     *target = None;
                     ffi::invalidate(*hwnd);
                 }
-                ffi::End::Failed => eprintln!("exodus: Direct2D could not present the frame"),
+                ffi::End::Failed => {
+                    PRESENTS.with(|p| {
+                        let (a, b, c) = p.get();
+                        p.set((a, b + 1, c));
+                    });
+                    eprintln!("exodus: Direct2D could not present the frame");
+                }
             }
         });
     });
@@ -715,12 +766,13 @@ fn mouse_move(hwnd: Hwnd, l: isize) {
     dispatch(hwnd, event);
 }
 
-fn mouse_wheel(hwnd: Hwnd, w: usize, horizontal: bool) {
+fn mouse_wheel(hwnd: Hwnd, w: usize, l: isize, horizontal: bool) {
     let delta = i32::from(((w >> 16) & 0xFFFF) as u16 as i16);
     let flags = w & 0xFFFF;
-    let Some((cx, cy)) = ffi::cursor_pos_in(hwnd) else {
-        return;
-    };
+    // The lParam of a wheel message is the pointer in screen pixels, where it was when the
+    // wheel turned; the cursor's position now may be elsewhere already.
+    let (sx, sy) = xy(l);
+    let (cx, cy) = ffi::screen_to_client(hwnd, sx, sy);
     let Some(pos) = with_win(hwnd, |win| point_of(cx, cy, win.dpi)) else {
         return;
     };
@@ -770,6 +822,7 @@ fn types_text(vk: u16) -> bool {
 
 fn key_down(hwnd: Hwnd, w: usize, l: isize, system: bool) -> Option<isize> {
     let vk = w as u16;
+    with_win(hwnd, |win| win.char_taken = false);
     let scan = ((l >> 16) & 0xFF) as u32;
     let extended = (l >> 24) & 1 != 0;
     let repeat = (l >> 30) & 1 != 0;
@@ -814,6 +867,11 @@ fn key_down(hwnd: Hwnd, w: usize, l: isize, system: bool) -> Option<isize> {
     } else {
         String::new()
     };
+    // TranslateMessage queued this key's character before the key down arrived here. When the
+    // key down carries it as text, and the application may start a text field with it, the
+    // WM_CHAR that follows would type it a second time.
+    let taken = !text_mode && !m.cmd && !m.ctrl && types_text(vk) && !text.is_empty();
+    with_win(hwnd, |win| win.char_taken = taken);
     dispatch(
         hwnd,
         Event::KeyDown {
@@ -827,6 +885,9 @@ fn key_down(hwnd: Hwnd, w: usize, l: isize, system: bool) -> Option<isize> {
 }
 
 fn on_char(hwnd: Hwnd, w: usize) {
+    if with_win(hwnd, |win| std::mem::take(&mut win.char_taken)) == Some(true) {
+        return;
+    }
     let unit = w as u16;
     let in_field = with_win(hwnd, |win| {
         win.marked.is_some() || win.host.text_field().is_some()
@@ -1031,11 +1092,11 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             0
         }
         ffi::WM_MOUSEWHEEL => {
-            mouse_wheel(hwnd, w, false);
+            mouse_wheel(hwnd, w, l, false);
             0
         }
         ffi::WM_MOUSEHWHEEL => {
-            mouse_wheel(hwnd, w, true);
+            mouse_wheel(hwnd, w, l, true);
             0
         }
         ffi::WM_KEYDOWN => {
@@ -1095,6 +1156,7 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                         });
                     }
                 }
+                TIMER_SELFTEST => crate::selftest::tick(hwnd),
                 TIMER_QUIT => {
                     ffi::kill_timer(hwnd, TIMER_QUIT);
                     QUITTING.with(|q| q.set(true));
@@ -1211,6 +1273,7 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Hwnd, Error
         last_pos: Point { x: 0.0, y: 0.0 },
         tooltip: Tooltip::new(hwnd),
         high_surrogate: None,
+        char_taken: false,
         dark,
         reduce_motion: reduce,
         popups,
@@ -1221,6 +1284,7 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Hwnd, Error
     if let Some(secs) = QUIT_AFTER.with(Cell::take) {
         ffi::set_timer(hwnd, TIMER_QUIT, (secs * 1000.0) as u32);
     }
+    crate::selftest::attach(hwnd);
     dispatch(
         hwnd,
         Event::AppearanceChanged(if dark {

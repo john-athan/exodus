@@ -12,6 +12,7 @@ dependencies = [
  "exodus-model",
  "exodus-opj",
  "exodus-platform-mac",
+ "exodus-platform-web",
  "exodus-platform-win",
  "exodus-plot",
  "exodus-scene",
@@ -53,6 +54,16 @@ dependencies = [
 name = "exodus-platform-mac"
 version = "0.1.0"
 dependencies = [
+ "exodus-scene",
+ "exodus-shell",
+]
+
+[[package]]
+name = "exodus-platform-web"
+version = "0.1.0"
+dependencies = [
+ "exodus-model",
+ "exodus-opj",
  "exodus-scene",
  "exodus-shell",
 ]

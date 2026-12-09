@@ -403,8 +403,22 @@ impl Viewer {
 
     /// [`Viewer::load`], and the bytes it read: what a save edits.
     pub fn load_keeping(file: &str) -> Result<(Viewer, Vec<u8>), String> {
-        let t0 = std::time::Instant::now();
+        let t0 = exodus_model::host::Instant::now();
         let bytes = std::fs::read(file).map_err(|e| format!("cannot read {file}: {e}"))?;
+        Viewer::parse_bytes(file, bytes, t0)
+    }
+
+    /// [`Viewer::load_keeping`] for bytes already in hand.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn load_bytes(name: &str, bytes: Vec<u8>) -> Result<(Viewer, Vec<u8>), String> {
+        Viewer::parse_bytes(name, bytes, exodus_model::host::Instant::now())
+    }
+
+    fn parse_bytes(
+        file: &str,
+        bytes: Vec<u8>,
+        t0: exodus_model::host::Instant,
+    ) -> Result<(Viewer, Vec<u8>), String> {
         let exodus_opj::ProjectFile {
             decoded,
             placements,
@@ -543,26 +557,10 @@ impl Viewer {
     pub fn open_with_layout(file: &str) -> Result<Viewer, String> {
         let (mut v, bytes) = Viewer::load_keeping(file)?;
         let path = std::path::Path::new(file);
-        // Both read the file again, each on its own: side by side.
-        let (computed, dates, reports) = std::thread::scope(|s| {
-            let c = s.spawn(|| crate::links::Computed::read(&bytes, &v.project));
-            let r = s.spawn(|| exodus_opj::report::read_reports(&bytes));
-            let d = crate::dates::columns(&bytes, &v.project);
-            (
-                c.join().unwrap_or_default(),
-                d,
-                r.join().unwrap_or_default(),
-            )
-        });
-        v.computed = computed;
-        v.reports = reports;
-        v.date_cols = dates;
-        v.save.doc = Some(crate::saveview::Document {
-            path: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+        v.finish_open(
+            path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
             bytes,
-        });
-        v.history
-            .set_file_sheets(crate::save::sheet_names(&v.project));
+        );
         // Graphs made in Exodus join the tree before the layout file names them.
         v.load_companion(&crate::graphstore::path_for(std::path::Path::new(file)));
         let path = crate::interact::layout_path_for(std::path::Path::new(file));
@@ -572,6 +570,38 @@ impl Viewer {
         v.read_layout(&path);
         v.layout_path = Some(path);
         Ok(v)
+    }
+
+    /// A window over the project in `bytes`, named `name`, with no file on disk behind it and
+    /// so no layout or graph files beside it (the web page, which holds what it was given).
+    /// Save hands the changed bytes back instead of writing them.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Viewer, String> {
+        let (mut v, bytes) = Viewer::load_bytes(name, bytes)?;
+        v.finish_open(std::path::PathBuf::from(name), bytes);
+        Ok(v)
+    }
+
+    /// What opening a project besides reading it needs: the values Origin computed, the date
+    /// columns and the report sheets (each read from the bytes again, side by side), and the
+    /// document the window saves into.
+    fn finish_open(&mut self, path: std::path::PathBuf, bytes: Vec<u8>) {
+        let project = &self.project;
+        let ((computed, reports), dates) = exodus_model::host::join(
+            || {
+                exodus_model::host::join(
+                    || crate::links::Computed::read(&bytes, project),
+                    || exodus_opj::report::read_reports(&bytes),
+                )
+            },
+            || crate::dates::columns(&bytes, project),
+        );
+        self.computed = computed;
+        self.reports = reports;
+        self.date_cols = dates;
+        self.save.doc = Some(crate::saveview::Document { path, bytes });
+        self.history
+            .set_file_sheets(crate::save::sheet_names(&self.project));
     }
 
     pub fn theme(&self) -> Theme {
@@ -639,7 +669,7 @@ impl Viewer {
             return;
         }
         let data = ProjectData::from_project(&self.project);
-        let t0 = std::time::Instant::now();
+        let t0 = exodus_model::host::Instant::now();
         let mut geom = figure::geometry(g, &data);
         let geometry_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // A fitted curve is a line to click, not points to select.
@@ -655,7 +685,7 @@ impl Viewer {
             let w = self.window(book)?;
             Some((book, table::sheet_index(w, &p.y.sheet)))
         });
-        let t0 = std::time::Instant::now();
+        let t0 = exodus_model::host::Instant::now();
         let laid = layout_with_warnings(g, &data, &self.metrics);
         // What one frame of an axis glide of this graph costs: a layout and its geometry.
         let cost = t0.elapsed().as_secs_f64() * 1000.0 + geometry_ms;
@@ -1104,6 +1134,17 @@ impl Viewer {
     /// title bar AppKit would otherwise see: a double click asks the platform for what System
     /// Settings says, any other press for a window drag.
     fn press_title(&mut self, pos: Point, clicks: u32) -> bool {
+        if cfg!(target_arch = "wasm32")
+            && self.context_menu.is_none()
+            && layout::contains(crate::web::menu_button(self.chrome().title), pos)
+        {
+            let b = crate::web::menu_button(self.chrome().title);
+            self.open_web_menu(Point {
+                x: b.x,
+                y: b.y + b.height + 3.0,
+            });
+            return true;
+        }
         if self.context_menu.is_some()
             || !layout::contains(self.chrome().title, pos)
             || self.zoom_pill.is_some_and(|z| layout::contains(z, pos))

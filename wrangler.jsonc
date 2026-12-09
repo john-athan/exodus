@@ -1,0 +1,12 @@
+{
+  // exodus.kaleve.dev: the web build of Exodus, one static page (web/ built into web/dist by
+  // tools/build-web.sh). The file a visitor opens never leaves their browser.
+  "name": "exodus-web",
+  "compatibility_date": "2026-10-01",
+  // Only web/dist is uploaded: the page, its script, the module, the example and _headers.
+  "assets": { "directory": "./web/dist", "not_found_handling": "404-page" },
+  // One origin only; no workers.dev mirror.
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "exodus.kaleve.dev", "custom_domain": true }]
+}

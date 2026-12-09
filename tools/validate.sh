@@ -50,6 +50,24 @@ if [ "$native_windows" = 0 ] && [ "$windows" = 1 ]; then
   fi
 fi
 
+# The web build: the app and its web layer type-checked and linted for WebAssembly (every
+# platform crate but its own left out), then, where a headless Chrome for Testing is named in
+# $CHROME, the page run end to end: tools/build-web.sh, then tools/web-check.mjs.
+wasm=wasm32-unknown-unknown
+if PATH="$HOME/.cargo/bin:$PATH" rustup target list --installed 2>/dev/null | grep -q "^$wasm\$"; then
+  step "web: clippy for $wasm"
+  check env PATH="$HOME/.cargo/bin:$PATH" cargo clippy --workspace --exclude exodus-platform-mac --exclude exodus-platform-win --target "$wasm" --quiet -- -D warnings
+  if [ -n "${CHROME:-}" ] && command -v bun >/dev/null 2>&1; then
+    step "web: build and end to end check"
+    check tools/build-web.sh
+    check bun tools/web-check.mjs
+  else
+    echo "skipped the web end to end check: needs CHROME (Chrome for Testing) and bun"
+  fi
+else
+  echo "skipped the web check: rustup target add $wasm"
+fi
+
 # CI on Windows sets EXODUS_SHOTS to a folder: the corpus-free scripts run once more through
 # the real binary and leave their log and PNGs there, for the run to upload.
 if [ -n "${EXODUS_SHOTS:-}" ]; then

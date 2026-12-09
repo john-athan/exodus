@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Open Origin .opj and .opju projects in the browser. The file never leaves your computer.">
+<title>Exodus</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="exodus.css">
+<script type="module" src="exodus.js"></script>
+</head>
+<body>
+<canvas id="screen" aria-label="Exodus, a viewer for Origin projects" role="application"></canvas>
+<textarea id="sink" aria-label="Text input" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="none" rows="1"></textarea>
+<input id="picker" type="file" accept=".opj,.opju" hidden>
+<div id="tip" role="tooltip" hidden></div>
+<div id="note" role="alert" hidden></div>
+<aside id="example">
+  Nothing to open? <button id="try" type="button">Open the example project</button>
+  or <a href="example.opju" download>download it</a>.
+  <a href="https://github.com/john-athan/exodus" rel="noopener noreferrer">Source, and the Mac and Windows apps</a>.
+  <span class="credit">Data: &ldquo;When Cubic Is Not Isotropic: Phonon-Exciton Decoupling in CuInSnS4 Single Crystals&rdquo;,
+  <a href="https://zenodo.org/records/19114867" rel="noopener noreferrer">Zenodo record 19114867</a>,
+  licensed CC BY 4.0.</span>
+</aside>
+<noscript><p class="plain">Exodus needs JavaScript to run. It opens Origin .opj and .opju projects in your browser; the file never leaves your computer.</p></noscript>
+</body>
+</html>

@@ -3,6 +3,7 @@
 //! from the crate of the operating system it was built for, under the same names, so nothing
 //! else in the application forks by OS.
 
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub use exodus_shell::menu::menu_outline;
 pub use exodus_shell::{
     Action, App, Appearance, Cursor, Event, Frame, MenuState, Modifiers, MouseButton, Performed,
@@ -22,22 +23,37 @@ pub use exodus_platform_win::{
     run_documents, unregister_file_types,
 };
 
+#[cfg(target_arch = "wasm32")]
+#[allow(unused_imports)]
+pub use exodus_platform_web::{
+    CoreTextMetrics, Documents, Raster, deliver, media_time, pick_file, quit_after,
+    render_frame_png, render_pdf, render_png, render_raster, render_rgba, report, run_documents,
+    take_file,
+};
+
 /// How far right of the window's left edge the title strip's text starts: on the Mac the
 /// window buttons sit in the strip (three of 12 pt, 20 pt apart from x = 14, and a gap); on
 /// Windows the buttons are in the native caption above it.
 #[cfg(target_os = "macos")]
 pub const TITLE_INSET: f64 = 80.0;
-#[cfg(windows)]
+#[cfg(any(windows, target_arch = "wasm32"))]
 pub const TITLE_INSET: f64 = 16.0;
+
+/// The room the menu button takes at the left of the title strip: there is no menu bar on the
+/// web, so the strip has one small button that opens the application's own menu.
+#[cfg(target_arch = "wasm32")]
+pub const MENU_BUTTON: f64 = 40.0;
+#[cfg(not(target_arch = "wasm32"))]
+pub const MENU_BUTTON: f64 = 0.0;
 
 /// Whether this program was started the way the platform starts a document application with
 /// no file: from the Finder inside an app bundle, or from Explorer (there is no bundle).
 pub fn started_as_app() -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_arch = "wasm32"))]
     {
         true
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_arch = "wasm32")))]
     {
         std::env::current_exe()
             .ok()

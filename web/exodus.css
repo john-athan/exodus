@@ -1,0 +1,95 @@
+:root {
+  color-scheme: light dark;
+  --ground: #f5f5f3;
+  --ink: #1b1b19;
+  --muted: #5f5f5a;
+  --line: #dcdcd7;
+  --accent: #2458e6;
+  --note: #fff4d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #18191b;
+    --ink: #e8e8e4;
+    --muted: #a3a39d;
+    --line: #34363a;
+    --accent: #7aa2ff;
+    --note: #3a3118;
+  }
+}
+:root[data-theme="light"] { --ground: #f5f5f3; --ink: #1b1b19; --muted: #5f5f5a; --line: #dcdcd7; --accent: #2458e6; --note: #fff4d6; }
+:root[data-theme="dark"] { --ground: #18191b; --ink: #e8e8e4; --muted: #a3a39d; --line: #34363a; --accent: #7aa2ff; --note: #3a3118; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ground);
+  color: var(--ink);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+#screen {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  outline: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#sink {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 2px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  overflow: hidden;
+  pointer-events: none;
+}
+#tip {
+  position: fixed;
+  max-width: 340px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ground);
+  color: var(--ink);
+  font-size: 12px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.15);
+  pointer-events: none;
+}
+#note {
+  position: fixed;
+  left: 50%;
+  top: 56px;
+  transform: translateX(-50%);
+  max-width: min(560px, calc(100% - 32px));
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--note);
+  color: var(--ink);
+  cursor: pointer;
+}
+#example {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 14px;
+  padding: 0 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+#example .credit { display: block; margin-top: 2px; }
+#example a { color: var(--accent); }
+#example button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
+body.open #example { display: none; }
+[hidden] { display: none !important; }
+.plain { padding: 24px; }

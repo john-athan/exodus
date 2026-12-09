@@ -334,7 +334,7 @@ pub fn tsv_block(
     // Rounds of one chunk of rows per thread, each round appended to the text and dropped
     // before the next: the text is held about once, plus a round.
     const CHUNK: usize = 20_000;
-    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    let threads = exodus_model::host::threads();
     if threads == 1 || rows.len() <= CHUNK {
         return write_rows(rows);
     }

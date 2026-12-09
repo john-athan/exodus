@@ -21,8 +21,8 @@ use crate::search::{At, Hit, Index, MAX_HITS, Query, Results};
 use crate::selection::Selection;
 use crate::textedit::{self, Outcome, TextEdit};
 use crate::view::{Viewer, shown_name};
+use exodus_model::host::Instant;
 use exodus_scene::{HAlign, Point, Rect, TextRun};
-use std::time::Instant;
 
 const KEY_F: u16 = 3;
 const KEY_DOWN: u16 = 125;
