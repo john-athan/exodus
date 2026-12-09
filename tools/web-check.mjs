@@ -5,6 +5,7 @@
 //
 //   tools/build-web.sh && bun tools/web-check.mjs
 //
+// EXODUS_WEB_URL checks a deployed copy instead of web/dist served here.
 // EXODUS_WEB_SHOTS names the folder for the screenshots (default: a folder in the system's
 // temporary directory). Never the installed Chrome app: $CHROME is Chrome for Testing.
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -55,7 +56,9 @@ const server = Bun.serve({
     return new Response(Bun.file(file), { headers });
   },
 });
-const url = `http://127.0.0.1:${server.port}/`;
+// EXODUS_WEB_URL checks a deployed page instead (https://exodus.kaleve.dev/ after a deploy);
+// the example and the bytes it compares still come from web/dist.
+const url = process.env.EXODUS_WEB_URL || `http://127.0.0.1:${server.port}/`;
 
 // -- Chrome ---------------------------------------------------------------------------------
 const profile = mkdtempSync(join(tmpdir(), "exodus-web-chrome-"));

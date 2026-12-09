@@ -4,15 +4,19 @@
 
 # Exodus
 
-**Open, edit and save Origin projects on a Mac, natively and for free.**
+**Open, edit and save Origin projects natively and for free: on the Mac, on Windows and in the browser.**
+
+[Try it in the browser](https://exodus.kaleve.dev): the file stays on your computer.
 
 <img src="assets/window.png" alt="Exodus showing a folder of an Origin project: graphs, a worksheet and the inspector side by side" width="720">
 
 </div>
 
-Exodus reads and writes OriginLab's `.opj` and `.opju` project files. It is a native macOS app
-written in Rust with no dependencies beyond the standard library and the system's own
-frameworks. Every save is read back and compared before the original file is replaced; what
+Exodus reads and writes OriginLab's `.opj` and `.opju` project files. It is a native app for
+macOS and Windows, and the same app compiled to WebAssembly at
+[exodus.kaleve.dev](https://exodus.kaleve.dev), written in Rust with no dependencies beyond the
+standard library and the system's own frameworks. The web version sends nothing anywhere; in
+Chrome and Edge it saves back into the file you opened, elsewhere it downloads the saved copy. Every save is read back and compared before the original file is replaced; what
 Exodus cannot write correctly, it refuses with a reason instead of guessing.
 
 ## What works
@@ -26,7 +30,7 @@ Exodus cannot write correctly, it refuses with a reason instead of guessing.
 - New graphs from columns, curve fits with built-in and typed models (checked against the
   NIST StRD reference suite), import of CSV, TSV and Excel files, export to PDF, SVG, PNG and
   TIFF by journal column width.
-- Search across the whole project (Cmd-F) and right-click menus everywhere.
+- Search across the whole project (Cmd-F, Ctrl+F on Windows) and right-click menus everywhere.
 - Unchanged projects are written back byte for byte.
 
 Every feature against Origin, with what is missing: [`docs/features.md`](docs/features.md).
@@ -38,7 +42,11 @@ How far Exodus is and where it deliberately differs: [`docs/parity.md`](docs/par
 tools/bundle.sh              # build Exodus.app and install it to ~/Applications
 tools/validate.sh            # every check
 tools/validate.sh --corpus   # also require the corpus of real Origin files
+tools/build-windows.sh       # exodus.exe, cross-built with mingw-w64
+tools/build-web.sh           # the web version into web/dist
 ```
+
+Windows and the web: [`docs/windows.md`](docs/windows.md), [`docs/web.md`](docs/web.md).
 
 The tests run against a corpus of published Origin files; [`docs/corpus.md`](docs/corpus.md)
 lists each one with its source and license. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
