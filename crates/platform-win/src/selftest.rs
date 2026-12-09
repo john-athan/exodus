@@ -119,6 +119,20 @@ thread_local! {
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CURRENT: Mutex<String> = Mutex::new(String::new());
+static NOTES: Mutex<String> = Mutex::new(String::new());
+
+/// A line from the window code for the log of the step being run (what the application
+/// answered to a press, what the system said to a request). Free when no test runs.
+pub(crate) fn note(text: &str) {
+    if !ATTACHED.with(Cell::get) {
+        return;
+    }
+    if let Ok(mut n) = NOTES.lock() {
+        n.push_str("  note: ");
+        n.push_str(text);
+        n.push('\n');
+    }
+}
 
 /// Hands the test over; it starts when the first window opens.
 pub fn install(test: SelfTest) {
@@ -259,6 +273,10 @@ fn run_step(d: &mut Driver, hwnd: Hwnd) -> Option<Result<(), String>> {
         if let Err(e) = send(hwnd, i) {
             problems.push(format!("could not send {i:?}: {e}"));
         }
+    }
+
+    if let Ok(mut n) = NOTES.lock() {
+        log.push_str(&std::mem::take(&mut *n));
     }
 
     // Make the window paint now, as WM_PAINT would at the next idle moment, and see that a

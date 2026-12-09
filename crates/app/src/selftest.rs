@@ -111,6 +111,8 @@ struct Memo {
     before_paste: String,
     /// The application's size in points before the title strip maximized the window.
     before_maximize: (f64, f64),
+    /// Whether the window was maximized when step 11 ended (else step 12 restores nothing).
+    maximized: bool,
     /// The vertical scroll of every grid before the wheel turned.
     before_scroll: f64,
 }
@@ -456,6 +458,7 @@ fn plan(i: usize, app: &Shared, memo: &Rc<RefCell<Memo>>) -> Option<Step> {
                     move |p| {
                         let (w, h) = p.client_points();
                         let s = run.borrow().v.size;
+                        memo.borrow_mut().maximized = p.maximized();
                         if !p.maximized() {
                             return Err(format!(
                                 "a double click on the title strip should maximize the window; client {w:.0} x {h:.0} pt"
@@ -490,6 +493,9 @@ fn plan(i: usize, app: &Shared, memo: &Rc<RefCell<Memo>>) -> Option<Step> {
                     move |p| {
                         let (w, h) = p.client_points();
                         let before = memo.borrow().before_maximize;
+                        if !memo.borrow().maximized {
+                            return Err("the window was not maximized before this step, so there was nothing to restore".to_string());
+                        }
                         if p.maximized() {
                             return Err("a second double click on the title strip should restore the window, it is still maximized".to_string());
                         }

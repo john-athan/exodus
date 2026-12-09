@@ -1217,7 +1217,14 @@ pub fn show_window(hwnd: Hwnd) {
     }
 }
 
-pub fn maximize_toggle(hwnd: Hwnd) {
+/// The window's style bits (GWL_STYLE).
+pub fn window_style(hwnd: Hwnd) -> u32 {
+    // SAFETY: a live window; GWL_STYLE is -16.
+    unsafe { GetWindowLongW(hwnd, -16) as u32 }
+}
+
+/// Maximizes the window, or restores it when it is maximized; returns the message's result.
+pub fn maximize_toggle(hwnd: Hwnd) -> isize {
     // SAFETY: WM_SYSCOMMAND with SC_MAXIMIZE (0xF030) or SC_RESTORE (0xF120).
     unsafe {
         // The style bit WS_MAXIMIZE says whether the window is maximized; GWL_STYLE is -16.
@@ -1227,7 +1234,7 @@ pub fn maximize_toggle(hwnd: Hwnd) {
         } else {
             0xF030
         };
-        SendMessageW(hwnd, 0x0112, cmd, 0);
+        SendMessageW(hwnd, 0x0112, cmd, 0)
     }
 }
 

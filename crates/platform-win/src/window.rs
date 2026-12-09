@@ -8,6 +8,7 @@ use crate::input::{self, ClickCounter};
 use crate::keys::{self, Held};
 use crate::menu::{self, Command, Entry};
 use crate::paths;
+use crate::selftest;
 use exodus_scene::{Color, Point, Rect};
 use exodus_shell::{
     Action, Appearance, Cursor, Event, MenuState, Modifiers, MouseButton, Performed, Redraw,
@@ -269,6 +270,7 @@ fn after_input(hwnd: Hwnd) {
         ffi::set_title(hwnd, &t);
     }
     for r in requests {
+        selftest::note(&format!("request {r:?}"));
         match r {
             Request::Close => {
                 // After this callback: closing drops the application, which is still on the
@@ -301,7 +303,15 @@ fn after_input(hwnd: Hwnd) {
                 sync_clock(hwnd);
                 after_input(hwnd);
             }
-            Request::TitleDoubleClick => ffi::maximize_toggle(hwnd),
+            Request::TitleDoubleClick => {
+                let (style, before) = (ffi::window_style(hwnd), ffi::is_maximized(hwnd));
+                let sent = ffi::maximize_toggle(hwnd);
+                selftest::note(&format!(
+                    "maximize_toggle: style {style:#010x} zoomed {before} -> SendMessage returned {sent}, style {:#010x} zoomed {}",
+                    ffi::window_style(hwnd),
+                    ffi::is_maximized(hwnd)
+                ));
+            }
             Request::WindowDrag => ffi::begin_window_drag(hwnd),
             Request::Perform(action) => run_action(hwnd, action),
             Request::CopyText(text) => {
@@ -705,6 +715,9 @@ fn mouse_down(hwnd: Hwnd, l: isize, button: MouseButton) {
     };
     ffi::capture(hwnd, true);
     ffi::set_focus(hwnd);
+    selftest::note(&format!(
+        "mouse down {button:?} at client px ({x}, {y}) = {pos:?}, click count {clicks}"
+    ));
     dispatch(
         hwnd,
         Event::MouseDown {
