@@ -17,7 +17,7 @@
 //! | `size W H` | resizes the window |
 //! | `theme dark\|light` | the system appearance |
 //! | `motion on\|off` | animations (off: targets at once); with on, `wait MS` moves the clock |
-//! | `overlay NAME mid\|slide\|noslide\|rest` | NAME is export, import, save, strip, menu, warnings, results, flash or inspector: logs its fade (`overlay export amount=0.43 dy=-6.8 scale=1.000`) and fails unless it is on its way (`mid`: amount strictly between 0 and 1), on its way and sliding (`slide`) or not sliding (`noslide`, Reduce Motion), or at rest |
+//! | `overlay NAME mid\|slide\|noslide\|rest` | NAME is export, import, save, strip, menu, warnings, results, flash, source or inspector: logs its fade (`overlay export amount=0.43 dy=-6.8 scale=1.000`) and fails unless it is on its way (`mid`: amount strictly between 0 and 1), on its way and sliding (`slide`) or not sliding (`noslide`, Reduce Motion), or at rest |
 //! | `animating yes\|no` | fails unless the window asks for frames (yes) or is idle and would be drawn from its targets (no) |
 //! | `click T [mods]`, `dclick T`, `rclick T`, `hover T` | a click, double click, right click, move |
 //! | `down T [mods]`, `move T`, `up T` | the parts of a drag |
@@ -43,6 +43,7 @@
 //! | `tooltip T` | logs `tooltip: TEXT` the pointer at T would show (`(none)` when nothing) |
 //! | `mkfile PATH ENC TEXT`, `mkxlsx PATH` | writes a data file for an import: ENC is utf8, utf8bom, utf16, utf16be or latin1 (`\t`, `\n` escapes in TEXT); `mkxlsx` a small two-sheet workbook with a units row, dates and formula cells |
 //! | `import PATH...`, `importset KEY VALUE`, `importgo`, `importcancel` | the import sheet: files chosen or dropped, a click on a setting (encoding utf8\|utf16le\|utf16be\|latin1, delimiter comma\|tab\|semicolon\|whitespace, decimal point\|comma, comments, headers plus\|minus, role N, type COLUMNLETTER, dest book\|sheet\|append, multi book\|sheet, file N, sheet N), Import, Cancel; `state` lists the guesses as `import ...` lines and what Save would refuse as `save refuses: ...` |
+//! | `sourcecheck` | looks at every file an imported sheet remembers now; the bar over a book whose file changed (`source bar:` in `state`) is what it shows, and `source:reimport` and `source:dismiss` are the bar's buttons as targets |
 //! | `shot NAME` | renders `<outdir>/NAME.png` |
 //! | `fitcheck` | fails unless every unzoomed graph pane, as drawn now (animated rectangles) and at its target, shows its page whole, centred, with the page touching the pane's drawing area on its width or height 8 pt inside (within 1 pt); logs each page against its pane |
 //! | `shown R C` | logs the text the grid draws in that cell, with `(muted)` for a report link the file holds no value for and `(masked)` for a cell in a masked row |
@@ -856,6 +857,10 @@ impl Run {
                     .find(|(b, _)| format!("{b:?}") == arg)
                     .map(|(_, r)| mid(*r))
             }
+            "source" => {
+                // A button of the first bar over a book: `source:reimport` or `source:dismiss`.
+                self.v.source_bar_button(arg == "reimport")
+            }
             "warning" => {
                 // Entry K of the open warnings panel.
                 let k: usize = arg.parse().ok()?;
@@ -1121,6 +1126,21 @@ impl Run {
                 let _ = writeln!(s, "  {l}");
             }
         }
+        for l in &self.v.import.links {
+            let _ = writeln!(
+                s,
+                "  source: {} -> {} {} {:?}",
+                l.src.path.display(),
+                l.src.window.name,
+                l.src.sheet,
+                l.status
+            );
+        }
+        for row in 0..self.v.rows.len() {
+            if let Some(b) = self.v.source_bar_text(row) {
+                let _ = writeln!(s, "  source bar: {} (re-import {})", b.text, b.can_reimport);
+            }
+        }
         for r in self.v.import.unsaved(&self.v.project) {
             let _ = writeln!(
                 s,
@@ -1381,6 +1401,7 @@ impl Run {
                     "warnings" => O::Warnings,
                     "results" => O::Results,
                     "flash" => O::Flash,
+                    "source" => O::Source,
                     "inspector" => O::Inspector,
                     _ => return Err(format!("overlay: no overlay {name:?}")),
                 };
@@ -2078,6 +2099,14 @@ impl Run {
                 self.v.press_import(crate::importview::Chip::Import);
             }
             "importcancel" => self.v.press_import(crate::importview::Chip::Cancel),
+            "sourcecheck" => {
+                // Looks at every remembered source file now, as the window's clock does.
+                let changed = self.v.check_sources_now();
+                self.note(&format!(
+                    "  sourcecheck: {}",
+                    if changed { "changed" } else { "same" }
+                ));
+            }
             "shot" => {
                 let name = rest.first().ok_or("shot NAME")?.clone();
                 self.shot(&name)?;

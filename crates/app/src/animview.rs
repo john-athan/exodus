@@ -230,7 +230,7 @@ impl Viewer {
     }
 
     /// The overlays the model has open now.
-    fn overlay_states(&self) -> [(Overlay, bool); 7] {
+    fn overlay_states(&self) -> [(Overlay, bool); 8] {
         [
             (Overlay::Export, self.export_open()),
             (Overlay::Import, self.import_open()),
@@ -239,6 +239,7 @@ impl Viewer {
             (Overlay::Menu, self.context_menu.is_some()),
             (Overlay::Warnings, self.show_warnings),
             (Overlay::Results, self.chrome().results.is_some()),
+            (Overlay::Source, self.source_bar_open()),
         ]
     }
 
@@ -370,10 +371,22 @@ impl Viewer {
             self.motion.set_reduce_motion(on);
             return Redraw::No;
         }
+        // Back from another application, where a source file is most likely to have changed.
+        if let Event::Activated = event {
+            return if self.check_sources_now() {
+                Redraw::Yes
+            } else {
+                Redraw::No
+            };
+        }
         let before = self.motion_before(&event);
         let r = self.handle_event(event);
         self.search_sync();
         self.motion_after(before);
+        // A file that changed while the window was elsewhere is seen with the first event back.
+        if self.watch_tick(self.now(), crate::reimport::EVENT_EVERY) && r == Redraw::No {
+            return Redraw::Yes;
+        }
         r
     }
 

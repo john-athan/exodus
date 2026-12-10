@@ -148,10 +148,10 @@ lines and XYZ contours, the digitizer.
 | Import filters saved as `.oif` files | missing | rethink | keep the import settings with the book (and in the file), so re-import needs no filter file |
 | Import Multiple ASCII (many files into books, sheets or columns) | partial | need | drop 40 spectra, get one book with 40 Y columns named by file |
 | Drag a data file onto the window to import | done | need | the natural Mac gesture; part of the import row above |
-| Re-import / Data Connector with auto-update (file, folder, web) | missing | rethink | watch the source file and offer a one-click refresh when it changes; no connector dialog |
-| Data Connector to a folder (newest file) | missing | rethink | same watcher on a folder |
+| Re-import / Data Connector with auto-update (file, folder, web) | partial | rethink | done for a file: an imported book, sheet or appended columns remember path, size, modification time and import settings (companion layout file, `layout-file.md`); a changed file shows a bar over the book with Re-import and Dismiss, and the book, sheet tab and tree menus have Re-import from and Show Source; one undo step; nothing re-imports silently. Folder and web sources are missing; the web build has no paths |
+| Data Connector to a folder (newest file) | missing | rethink | same check on a folder: not done, only single files are watched |
 | Excel `.xlsx` import (Data Connector Excel) | partial | need | second most common source; zip plus XML, and `crates/opj` already has an inflater |
-| Excel `.xls` (BIFF) import | missing | need | still common from lab instruments; lower priority than `.xlsx` |
+| Excel `.xls` (BIFF) import | partial | need | BIFF8 and Excel 5/95 in a compound file, same import sheet as `.xlsx`; encrypted files refused, see features.md |
 | Open Excel inside Origin (Excel workbook window, OLE) | missing | skip | Windows OLE; import covers the need |
 | LibreOffice `.ods` | missing | skip | rare among Origin users; export to `.xlsx` |
 | JSON, HTML tables, web connectors | missing | skip | not lab data; a CSV export upstream is simpler |
@@ -814,7 +814,7 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | Apps from the File Exchange, App Center, Apps Gallery | missing | skip | a store inside the app; the useful Apps are rows of this list |
 | Batch processing with an analysis template over many files (summary sheet) | missing | rethink | command line: `exodus apply <project-with-analysis> <data files...>` writes one project or table per file; in the app, drop files onto a book that has an analysis |
 | Analysis templates (`.ogwu` with report sheets) | missing | rethink | a project with live formulas and fits is itself the template; re-import replaces data and everything follows |
-| Auto import on folder change (2024b) | missing | rethink | the file watcher of the import section |
+| Auto import on folder change (2024b) | missing | rethink | the file check of the import section (size and modification time, every 2 s and after events, no watcher API) is there for single files; folders are not |
 | Scripted offscreen UI driving | done | have | `exodus --script` (a test tool) |
 | Headless export of every graph | done | have | `exodus --svg`, `--png` |
 | Plain-text format for graphs made in Exodus | done | have | `.exodus-graphs`, fully round-tripped over the corpus |

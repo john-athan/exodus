@@ -11,6 +11,7 @@
 
 use crate::paint::{Painter, sans, with_alpha};
 use crate::platform::{Event, MouseButton, Redraw};
+use crate::reimport::{Ctx, Origin};
 use crate::rows::{self, Kind};
 use crate::save::Refused;
 use crate::sheetedit::{self, Op};
@@ -37,6 +38,9 @@ pub enum Dest {
     NewSheet,
     Append,
 }
+
+/// A table to append: its file, its number in it, its name and the table.
+type AppendTable<'a> = (&'a PathBuf, usize, &'a str, &'a Table);
 
 /// With several files: one workbook each, or one sheet each in one workbook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +106,10 @@ pub struct ImportState {
     /// The last choices, kept for the next import.
     pub dest: Option<Dest>,
     pub multi: Option<Multi>,
+    /// The files imported sheets remember, to be offered again when they change.
+    pub links: Vec<crate::reimport::Link>,
+    /// When the files were last looked at, on the window's clock.
+    pub checked: Option<f64>,
 }
 
 const DATES_WHY: &str = "the file writer cannot store a column's date format yet: the dates would come back as plain day numbers";
@@ -197,7 +205,7 @@ fn inside(r: Rect, p: Point) -> bool {
     p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
 }
 
-fn file_name(p: &Path) -> String {
+pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map_or_else(
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -240,7 +248,8 @@ impl Viewer {
             .collect();
         if files.is_empty() {
             self.flash = Some(
-                "Nothing to import: Exodus imports .csv, .tsv, .txt, .dat and .xlsx files".into(),
+                "Nothing to import: Exodus imports .csv, .tsv, .txt, .dat, .xls and .xlsx files"
+                    .into(),
             );
             return;
         }
@@ -970,7 +979,10 @@ impl Viewer {
                 self.open_import(paths);
                 Some(Redraw::Yes)
             }
-            Event::Resize(_) | Event::AppearanceChanged(_) | Event::ReduceMotionChanged(_) => None,
+            Event::Resize(_)
+            | Event::AppearanceChanged(_)
+            | Event::ReduceMotionChanged(_)
+            | Event::Activated => None,
             _ => Some(Redraw::No),
         }
     }
@@ -1075,6 +1087,16 @@ impl Viewer {
         };
         let mut problems: Vec<String> = Vec::new();
         let mut loaded: Vec<(PathBuf, Loaded)> = Vec::new();
+        // A file's stamp is taken before it is read, so a change during the read is seen.
+        let stamps: Vec<(PathBuf, Option<crate::reimport::Stamp>)> = sheet
+            .files
+            .iter()
+            .map(|f| (f.clone(), crate::reimport::stamp_of(f)))
+            .collect();
+        let ctx = crate::reimport::Ctx {
+            settings: &sheet.settings,
+            stamps: &stamps,
+        };
         for f in &sheet.files {
             match exodus_import::load(f, &sheet.settings, Limit::FULL) {
                 Ok(l) => loaded.push((f.clone(), l)),
@@ -1106,19 +1128,24 @@ impl Viewer {
         }
         let made = match dest {
             Dest::Append => {
-                let tables: Vec<(&PathBuf, &Table)> = loaded
+                let tables: Vec<AppendTable<'_>> = loaded
                     .iter()
-                    .flat_map(|(f, l)| l.tables.iter().map(move |t| (f, &t.1)))
+                    .flat_map(|(f, l)| {
+                        l.tables
+                            .iter()
+                            .enumerate()
+                            .map(move |(i, t)| (f, i, t.0.as_str(), &t.1))
+                    })
                     .collect();
-                self.import_append(&tables)
+                self.import_append(&tables, &ctx)
             }
-            Dest::NewSheet => self.import_sheets(&loaded, true),
+            Dest::NewSheet => self.import_sheets(&loaded, true, &ctx),
             Dest::NewBook => match multi {
-                Multi::SheetPerFile if loaded.len() > 1 => self.import_sheets(&loaded, false),
+                Multi::SheetPerFile if loaded.len() > 1 => self.import_sheets(&loaded, false, &ctx),
                 _ => {
                     let mut parts = Vec::new();
                     for (f, l) in &loaded {
-                        parts.push(self.import_book(f, l));
+                        parts.push(self.import_book(f, l, &ctx));
                     }
                     parts.join("; ")
                 }
@@ -1201,7 +1228,7 @@ impl Viewer {
         ids
     }
 
-    fn import_book(&mut self, file: &Path, l: &Loaded) -> String {
+    fn import_book(&mut self, file: &Path, l: &Loaded, ctx: &Ctx<'_>) -> String {
         let id = self.project.next_window_id();
         let source = file_name(file);
         let stem = file
@@ -1221,6 +1248,7 @@ impl Viewer {
             sheets.push(ws);
         }
         let name = self.free_book_name();
+        let book_sheets = sheets.clone();
         let book = Workbook {
             id,
             name: name.clone(),
@@ -1243,11 +1271,30 @@ impl Viewer {
             id,
             source: source.clone(),
         });
+        for (i, ((tname, _), ws)) in l.tables.iter().zip(&book_sheets).enumerate() {
+            self.remember(
+                ctx,
+                Origin {
+                    book: id,
+                    sheet: &ws.name,
+                    dest: Dest::NewBook,
+                    file,
+                    table: i,
+                    table_name: tname,
+                    columns: ws.columns.iter().map(|c| c.name.clone()).collect(),
+                },
+            );
+        }
         format!("{source} as {name} ({} rows)", rows)
     }
 
     /// Sheets into the focused book (`into_focused`), or one new book holding a sheet per file.
-    fn import_sheets(&mut self, loaded: &[(PathBuf, Loaded)], into_focused: bool) -> String {
+    fn import_sheets(
+        &mut self,
+        loaded: &[(PathBuf, Loaded)],
+        into_focused: bool,
+        ctx: &Ctx<'_>,
+    ) -> String {
         let source = if loaded.len() == 1 {
             file_name(&loaded[0].0)
         } else {
@@ -1269,11 +1316,14 @@ impl Viewer {
         };
         let mut names: Vec<String> = existing;
         let mut sheets: Vec<(Worksheet, Vec<String>)> = Vec::new();
+        // Where each sheet came from: its file and the table of it.
+        let mut origins: Vec<(&Path, usize, &str)> = Vec::new();
         for (f, l) in loaded {
             let stem = f
                 .file_stem()
                 .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-            for (name, t) in &l.tables {
+            for (ti, (name, t)) in l.tables.iter().enumerate() {
+                origins.push((f.as_path(), ti, name.as_str()));
                 let base = if l.tables.len() == 1 {
                     exodus_import::sheet_name_of(&stem)
                 } else {
@@ -1317,6 +1367,7 @@ impl Viewer {
                     source: src.clone(),
                 });
             }
+            self.remember_sheets(ctx, id, Dest::NewSheet, &sheets, &origins);
             format!(
                 "{source} as {} new sheets of {n} ({rows} rows)",
                 sheets.len()
@@ -1346,12 +1397,13 @@ impl Viewer {
                 id,
                 source: source.clone(),
             });
+            self.remember_sheets(ctx, id, Dest::NewBook, &sheets, &origins);
             format!("{source} as {name}, a sheet each ({rows} rows)")
         }
     }
 
     /// Columns after the last of the focused sheet, as one undoable edit the file can hold.
-    fn import_append(&mut self, tables: &[(&PathBuf, &Table)]) -> String {
+    fn import_append(&mut self, tables: &[AppendTable<'_>], ctx: &Ctx<'_>) -> String {
         let Some((row, sheet)) = self.import_target() else {
             return "nothing: no sheet is focused".into();
         };
@@ -1364,11 +1416,15 @@ impl Viewer {
         let (id, sname) = (self.window_id(row), ws.name.clone());
         let mut ops: Vec<Op> = Vec::new();
         let mut dates: Vec<(String, String)> = Vec::new();
-        for (f, t) in tables {
+        // The names each table's columns got, to remember them.
+        let mut made_names: Vec<Vec<String>> = Vec::new();
+        for (f, _, _, t) in tables {
             let (w, d) = t.worksheet("", &t.roles());
+            let mut names = Vec::new();
             for mut c in w.columns {
                 let name = sheetedit::next_name(&taken);
                 taken.insert(name.clone());
+                names.push(name.clone());
                 if d.contains(&c.name) {
                     dates.push((name.clone(), file_name(f)));
                 }
@@ -1383,6 +1439,7 @@ impl Viewer {
                 ops.push(Op::InsertColumn { at, column: c });
                 at += 1;
             }
+            made_names.push(names);
         }
         let n = ops.len();
         let label = format!("Import {}", crate::draw::plural(n, "column", "columns"));
@@ -1398,6 +1455,20 @@ impl Viewer {
                 source: src,
             });
         }
+        for ((f, ti, tname, _), columns) in tables.iter().zip(made_names) {
+            self.remember(
+                ctx,
+                Origin {
+                    book: id,
+                    sheet: &sname,
+                    dest: Dest::Append,
+                    file: f,
+                    table: *ti,
+                    table_name: tname,
+                    columns,
+                },
+            );
+        }
         let first = at - n;
         self.select_cells(row, sheet, crate::gridsel::GridSel::columns(first, at - 1));
         format!(
@@ -1405,6 +1476,31 @@ impl Viewer {
             crate::draw::plural(n, "column", "columns"),
             self.sheet_name(row, sheet)
         )
+    }
+
+    /// Remembers each of `sheets` (just made in book `id`) with the file and table it came from.
+    fn remember_sheets(
+        &mut self,
+        ctx: &Ctx<'_>,
+        id: WindowId,
+        dest: Dest,
+        sheets: &[(Worksheet, Vec<String>)],
+        origins: &[(&Path, usize, &str)],
+    ) {
+        for ((ws, _), (file, table, table_name)) in sheets.iter().zip(origins) {
+            self.remember(
+                ctx,
+                Origin {
+                    book: id,
+                    sheet: &ws.name,
+                    dest,
+                    file,
+                    table: *table,
+                    table_name,
+                    columns: ws.columns.iter().map(|c| c.name.clone()).collect(),
+                },
+            );
+        }
     }
 
     /// The preview's state as text, for scripts: what was guessed and what the table holds.

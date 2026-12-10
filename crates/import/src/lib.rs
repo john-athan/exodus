@@ -7,11 +7,13 @@
 //! limits. Nothing here draws or asks: the application shows [`Loaded`] and builds worksheets
 //! from it with [`Table::worksheet`].
 //!
-//! Zero dependencies: the zip reader is `zip.rs`, inflating is `exodus_opj::inflate_raw`.
+//! Zero dependencies: the compound file reader is `cfb.rs`, the zip reader is `zip.rs`, inflating is `exodus_opj::inflate_raw`.
 
+pub mod cfb;
 pub mod lines;
 pub mod text;
 pub mod value;
+pub mod xls;
 pub mod xlsx;
 pub mod xml;
 pub mod zip;
@@ -24,7 +26,7 @@ use std::path::Path;
 pub const MAX_CELLS: usize = 32_000_000;
 /// Most text kept from one file.
 pub const MAX_TEXT_BYTES: usize = 256 << 20;
-/// The largest `.xlsx` read, as a file.
+/// The largest `.xlsx` or `.xls` read, as a file.
 pub const MAX_XLSX_BYTES: u64 = 512 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,37 +355,65 @@ pub enum Kind {
 }
 
 /// Extensions the importer takes, lower case.
-pub const EXTENSIONS: [&str; 7] = ["csv", "tsv", "txt", "dat", "tab", "xlsx", "xlsm"];
+pub const EXTENSIONS: [&str; 8] = ["csv", "tsv", "txt", "dat", "tab", "xlsx", "xlsm", "xls"];
 
 /// What kind of file `path` is by its extension, or `None` when it is not one to import.
 pub fn kind_of(path: &Path) -> Option<Kind> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
     match ext.as_str() {
-        "xlsx" | "xlsm" => Some(Kind::Workbook),
+        "xlsx" | "xlsm" | "xls" => Some(Kind::Workbook),
         e if EXTENSIONS.contains(&e) => Some(Kind::Text),
         _ => None,
     }
 }
 
-/// Reads `path` under `settings`, at most `limit`.
-pub fn load(path: &Path, settings: &Settings, limit: Limit) -> Result<Loaded, String> {
-    match kind_of(path) {
-        Some(Kind::Workbook) => load_workbook(path, settings, limit),
-        Some(Kind::Text) => {
-            let p = path.to_path_buf();
-            let open = move || Ok(Box::new(std::fs::File::open(&p)?) as Box<dyn Read>);
-            let t = text::read(&open, settings, limit)?;
-            let name = path.file_stem().map_or_else(
-                || "Sheet1".to_string(),
-                |s| s.to_string_lossy().into_owned(),
-            );
-            Ok(Loaded {
-                tables: vec![(name, t)],
-                notes: Vec::new(),
-            })
-        }
-        None => Err("exodus imports .csv, .tsv, .txt, .dat and .xlsx files".into()),
+/// The first bytes of a file, for telling what it is by content.
+fn head(path: &Path) -> Vec<u8> {
+    let mut b = Vec::new();
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.take(512).read_to_end(&mut b);
     }
+    b
+}
+
+/// Reads `path` under `settings`, at most `limit`. A compound file (old `.xls`) is read as a
+/// workbook whatever its extension; a `.xls` that is plain text is read as text.
+pub fn load(path: &Path, settings: &Settings, limit: Limit) -> Result<Loaded, String> {
+    let kind = kind_of(path);
+    if kind.is_none() {
+        return Err("exodus imports .csv, .tsv, .txt, .dat, .xls and .xlsx files".into());
+    }
+    let h = head(path);
+    let is_xls_ext = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xls"));
+    let binary = h.starts_with(&cfb::MAGIC) || h.starts_with(b"PK");
+    if kind == Some(Kind::Workbook) && is_xls_ext && !binary {
+        // Excel's "web page" and text exports carry the extension too.
+        let t = String::from_utf8_lossy(&h);
+        if t.trim_start().starts_with('<') {
+            return Err(
+                "this .xls file is a web page (HTML or XML), not an Excel workbook: open it in Excel and save it as .xlsx"
+                    .into(),
+            );
+        }
+    }
+    let as_workbook =
+        h.starts_with(&cfb::MAGIC) || (kind == Some(Kind::Workbook) && (!is_xls_ext || binary));
+    if as_workbook {
+        return load_workbook(path, settings, limit);
+    }
+    let p = path.to_path_buf();
+    let open = move || Ok(Box::new(std::fs::File::open(&p)?) as Box<dyn Read>);
+    let t = text::read(&open, settings, limit)?;
+    let name = path.file_stem().map_or_else(
+        || "Sheet1".to_string(),
+        |s| s.to_string_lossy().into_owned(),
+    );
+    Ok(Loaded {
+        tables: vec![(name, t)],
+        notes: Vec::new(),
+    })
 }
 
 /// Reads delimited text from a source that can be opened again (tests, in-memory files).
@@ -416,7 +446,12 @@ pub fn load_workbook_bytes(
     settings: &Settings,
     limit: Limit,
 ) -> Result<Loaded, String> {
-    let book = xlsx::read(bytes, limit.rows.saturating_add(8))?;
+    let rows = limit.rows.saturating_add(8);
+    let book = if bytes.starts_with(&cfb::MAGIC) {
+        xls::read(bytes, rows)?
+    } else {
+        xlsx::read(bytes, rows)?
+    };
     let tables = book
         .sheets
         .iter()

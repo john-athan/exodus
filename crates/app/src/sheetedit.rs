@@ -474,6 +474,54 @@ pub fn set_cells(
     Ok(ops)
 }
 
+/// The operations that make column `col` hold `new` in place of all it holds: its rows are
+/// replaced, its mask keeps the rows that still exist, and a column of another kind changes
+/// kind first. A Text & Numeric column stays one when the new data is numbers. Nothing when
+/// the data is the same. (A re-import's way of refreshing a column.)
+pub fn replace_column(ws: &Worksheet, col: usize, new: ColumnData) -> Vec<Op> {
+    let Some(c) = ws.columns.get(col) else {
+        return Vec::new();
+    };
+    let new = if kind(&c.data) == Kind::Mixed {
+        to_mixed(&new)
+    } else {
+        new
+    };
+    if c.data == new {
+        return Vec::new();
+    }
+    let mut mask = c.mask.clone();
+    mask.truncate(len(&new));
+    let mask = (mask != c.mask).then(|| (c.mask.clone(), mask));
+    let mut ops = Vec::new();
+    let mut old = c.data.clone();
+    if kind(&old) != kind(&new) {
+        let blank = blanks(kind(&new), len(&old));
+        ops.push(Op::Retype {
+            col,
+            old,
+            new: blank.clone(),
+        });
+        old = blank;
+    }
+    ops.push(Op::Splice {
+        col,
+        start: 0,
+        old,
+        new,
+        mask,
+    });
+    ops
+}
+
+/// [`replace_column`] with no rows at all, in the column's own kind.
+pub fn empty_column(ws: &Worksheet, col: usize) -> Vec<Op> {
+    match ws.columns.get(col) {
+        Some(c) => replace_column(ws, col, blanks(kind(&c.data), 0)),
+        None => Vec::new(),
+    }
+}
+
 /// Empties the cells `rows` x `cols` (missing values, empty text). Cells past the end of a
 /// column are not there and stay so.
 pub fn clear(ws: &Worksheet, rows: Range<usize>, cols: Range<usize>) -> Vec<Op> {

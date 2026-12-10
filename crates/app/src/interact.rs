@@ -431,6 +431,7 @@ impl Viewer {
                 // The ranges glide back (or forward again), and what changed lights up.
                 self.glide_changes(&cmd.changes, redo);
                 self.mark_command(&cmd, redo);
+                self.resync_sources();
                 let verb = if redo { "Redid" } else { "Undid" };
                 self.flash = Some(format!("{verb} {}", cmd.label));
             }
@@ -907,7 +908,8 @@ impl Viewer {
             let id = self.window(r)?.id().0;
             Some(layoutfile::Named::new(id, &self.window_name(r)?))
         };
-        let saved = layoutfile::save(active, &folders, &linked, &named);
+        let mut saved = layoutfile::save(active, &folders, &linked, &named);
+        saved.sources = self.source_list();
         layoutfile::print(&saved)
     }
 
@@ -1016,6 +1018,11 @@ impl Viewer {
                 None => missing.push(n.name.clone()),
             }
         }
+        let sources: Vec<(layoutfile::Source, usize)> = saved
+            .sources
+            .iter()
+            .filter_map(|s| Some((s.clone(), row_of(&s.window)?)))
+            .collect();
         let active = match &saved.active {
             None => self.folder.clone(),
             Some(names) => self.folder_by_names(names).unwrap_or_else(|| {
@@ -1045,6 +1052,7 @@ impl Viewer {
             })
             .collect();
         self.linked_x = linked.into_iter().collect();
+        self.restore_sources(sources);
         self.saved_layout = self.layout_text();
         if !missing.is_empty() {
             missing.dedup();

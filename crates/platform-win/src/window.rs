@@ -1052,6 +1052,13 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             }
             ffi::def_window_proc(hwnd, msg, w, l)
         }
+        ffi::WM_ACTIVATEAPP => {
+            // wParam is TRUE when this application becomes the active one.
+            if w != 0 {
+                dispatch(hwnd, Event::Activated);
+            }
+            0
+        }
         ffi::WM_SETCURSOR => {
             // HTCLIENT.
             if (l & 0xFFFF) == 1 {

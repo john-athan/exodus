@@ -50,6 +50,10 @@ pub enum MenuCmd {
     /// Selects every cell of a sheet and copies them (the sheet tab's menu).
     SheetSelectAll(usize, usize),
     SheetCopy(usize, usize),
+    /// Reads the file an imported book (or its sheet, if given) came from again.
+    Reimport(usize, Option<usize>),
+    /// Names the file an imported book (or its sheet) came from, in the inspector.
+    ShowSource(usize, Option<usize>),
     // -- anywhere --
     /// A menu bar action, carried out by the platform (the pasteboard is its).
     Act(Action),
@@ -470,6 +474,7 @@ impl Viewer {
             MenuCmd::OpenRowSplit(row, Edge::Bottom),
         ));
         it.add(MenuItem::new("Show in Folder", MenuCmd::ShowInFolder(row)));
+        self.source_items(&mut it, row, None);
         if self.rows[row].kind == Kind::Graph {
             let ok = self.graph_exportable(row);
             it.sep();
@@ -488,6 +493,23 @@ impl Viewer {
         m.row = Some(row);
         self.context_menu = Some(m);
         true
+    }
+
+    /// Re-import and Show Source for an imported book (or its sheet): nothing when the window
+    /// has no remembered file.
+    fn source_items(&self, it: &mut Items, row: usize, sheet: Option<usize>) {
+        if self.rows[row].kind != Kind::Workbook {
+            return;
+        }
+        let Some((title, on)) = self.reimport_item(row, sheet) else {
+            return;
+        };
+        it.sep();
+        it.add(MenuItem::new(title, MenuCmd::Reimport(row, sheet)).when(on));
+        it.add(MenuItem::new(
+            "Show Source",
+            MenuCmd::ShowSource(row, sheet),
+        ));
     }
 
     fn folder_menu(&mut self, row: usize, pos: Point) -> bool {
@@ -543,6 +565,9 @@ impl Viewer {
                 MenuCmd::TabMaximize(v.id),
             ));
         }
+        if let Some(&(row, _)) = v.tabs.get(idx) {
+            self.source_items(&mut it, row, None);
+        }
         it.sep();
         it.add(
             MenuItem::new("Split Right", MenuCmd::TabSplit(v.id, Edge::Right)).key(K_SPLIT_RIGHT),
@@ -595,6 +620,7 @@ impl Viewer {
             it.add(MenuItem::new("Select All Cells", MenuCmd::SheetSelectAll(book, k)).key(K_ALL));
             it.add(MenuItem::new("Copy Sheet", MenuCmd::SheetCopy(book, k)));
         }
+        self.source_items(&mut it, book, Some(k));
         let items = it.finish();
         if items.is_empty() {
             return false;
@@ -979,6 +1005,11 @@ impl Viewer {
                 self.save.requests.push(Request::Perform(Action::SelectAll));
                 self.save.requests.push(Request::Perform(Action::Copy));
             }
+            MenuCmd::Reimport(row, sheet) => match sheet {
+                Some(k) => self.reimport_sheet(row, k),
+                None => self.reimport_book(row, false),
+            },
+            MenuCmd::ShowSource(row, sheet) => self.show_source(row, sheet),
             MenuCmd::OpenRow(row) => {
                 self.open_row(row, false);
                 self.search_opened(row);

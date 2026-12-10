@@ -2,8 +2,9 @@
 //! (the workbook by a zip tool, so its entries are deflated, which the unit tests' stored
 //! archives are not).
 
+use exodus_import::xlsx::{XCell, XSheet};
 use exodus_import::{
-    ColType, Decimal, Delimiter, Encoding, HeaderRole, Limit, Settings, Shown, load,
+    ColType, Decimal, Delimiter, Encoding, HeaderRole, Limit, Settings, Shown, load, xls, xlsx,
 };
 use std::path::PathBuf;
 
@@ -121,4 +122,153 @@ fn a_workbook_preview_stops_early_and_a_broken_one_is_refused() {
     let e = load(&cut, &Settings::default(), Limit::FULL).unwrap_err();
     let _ = std::fs::remove_file(&cut);
     assert!(e.contains("not a zip"), "{e}");
+}
+
+fn bytes(name: &str) -> Vec<u8> {
+    std::fs::read(fixture(name)).unwrap()
+}
+
+fn sheets(book: &xlsx::XBook) -> Vec<(&str, usize, &Vec<Vec<XCell>>)> {
+    book.sheets
+        .iter()
+        .map(|s: &XSheet| (s.name.as_str(), s.rows, &s.cols))
+        .collect()
+}
+
+/// The `.xls` that LibreOffice made from the `.xlsx` gives the same sheets as that `.xlsx`.
+fn same_as_xlsx(stem: &str) -> xlsx::XBook {
+    let a = xls::read(&bytes(&format!("{stem}.xls")), usize::MAX).unwrap();
+    let b = xlsx::read(&bytes(&format!("{stem}.xlsx")), usize::MAX).unwrap();
+    assert_eq!(sheets(&a), sheets(&b), "{stem}");
+    a
+}
+
+#[test]
+fn xls_strings_numbers_dates_booleans_formulas_and_sheets_match_the_xlsx() {
+    let book = same_as_xlsx("mixed");
+    assert_eq!(book.sheets.len(), 2);
+    assert_eq!(book.sheets[1].name, "Second sheet");
+    let s = &book.sheets[0];
+    assert_eq!(s.cols[3][2], XCell::Text("TRUE".into()));
+    assert!(matches!(s.cols[2][2], XCell::Date(_)));
+    assert_eq!(s.cols[4][4], XCell::Text("Zo\u{eb} \u{20ac}5!".into()));
+    assert!(s.notes.iter().any(|n| n.contains("hold formulas")));
+}
+
+#[test]
+fn xls_in_the_1904_system_matches_the_xlsx() {
+    let book = same_as_xlsx("epoch1904");
+    let want = exodus_import::value::day_number(1904, 1, 1, 0.0).unwrap() + 40000.0;
+    assert_eq!(book.sheets[0].cols[1][1], XCell::Date(want));
+}
+
+#[test]
+fn an_sst_that_continues_over_records_matches_the_xlsx() {
+    let b = bytes("longsst.xls");
+    assert!(b.len() > 100_000);
+    let book = same_as_xlsx("longsst");
+    let s = &book.sheets[0];
+    assert_eq!(s.rows, 1503);
+    assert_eq!(s.cols[0][1500], XCell::Text("Q".repeat(9000)));
+    assert_eq!(s.cols[0][1501], XCell::Text("W\u{20ac}".repeat(6000)));
+    assert_eq!(s.cols[0][1502], XCell::Text("tail \u{fc}".into()));
+}
+
+#[test]
+fn hidden_sheets_are_left_out_and_said() {
+    let book = xls::read(&bytes("hidden.xls"), usize::MAX).unwrap();
+    let names: Vec<_> = book.sheets.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Shown", "Last"]);
+    assert!(book.notes.iter().any(|n| n.contains("hidden")));
+}
+
+#[test]
+fn xls_written_by_excel() {
+    // Apache POI test data: both date systems read to 2000-01-01.
+    let jan1 = exodus_import::value::day_number(2000, 1, 1, 0.0).unwrap();
+    let book = xls::read(&bytes("1904DateWindowing.xls"), usize::MAX).unwrap();
+    assert_eq!(book.sheets[0].cols[0][0], XCell::Date(jan1));
+    assert_eq!(book.sheets[0].cols[1][0], XCell::Date(jan1));
+    let book = xls::read(&bytes("DateFormats.xls"), usize::MAX).unwrap();
+    let s = &book.sheets[0];
+    assert_eq!(s.rows, 5);
+    assert_eq!(s.cols[0][0], XCell::Text("US date".into()));
+    assert!(s.cols[1].iter().all(|c| matches!(c, XCell::Date(_))));
+    let book = xls::read(&bytes("StringFormulas.xls"), usize::MAX).unwrap();
+    assert_eq!(book.sheets[0].cols[0][0], XCell::Text("XYZ".into()));
+    assert!(book.sheets[0].notes[0].contains("1 cells hold formulas"));
+    let book = xls::read(&bytes("TwoSheetsOneHidden.xls"), usize::MAX).unwrap();
+    assert_eq!(book.sheets.len(), 1);
+    assert_eq!(book.sheets[0].name, "Sheet2");
+}
+
+#[test]
+fn an_excel_95_workbook_is_read() {
+    let book = xls::read(&bytes("testEXCEL_95.xls"), usize::MAX).unwrap();
+    let s = &book.sheets[0];
+    assert_eq!(s.name, "Feuil1");
+    assert_eq!(
+        s.cols[0][0],
+        XCell::Text("Sample Excel Worksheet - Numbers and their Squares".into())
+    );
+    assert_eq!(s.cols[1][3], XCell::Text("Number".into()));
+    assert_eq!(s.cols[2][8], XCell::Num(16.0));
+}
+
+#[test]
+fn encrypted_workbooks_are_refused_with_their_reason() {
+    for n in ["password.xls", "xor-encryption-abc.xls"] {
+        let e = xls::read(&bytes(n), usize::MAX).unwrap_err();
+        assert!(e.contains("password") && e.contains("xlsx"), "{n}: {e}");
+    }
+}
+
+#[test]
+fn a_compound_file_is_a_workbook_whatever_its_name() {
+    let dir = std::env::temp_dir().join(format!("exodus-xls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for ext in ["dat", "csv", "xlsx", "xls"] {
+        let p = dir.join(format!("renamed.{ext}"));
+        std::fs::write(&p, bytes("mixed.xls")).unwrap();
+        let l = load(&p, &Settings::default(), Limit::FULL).unwrap();
+        assert_eq!(l.tables.len(), 2, "{ext}");
+        assert_eq!(l.tables[0].0, "Data");
+        // The same sheets as a `.xlsx` file gives: header lines, types, dates.
+        let t = &l.tables[0].1;
+        assert_eq!(t.header.len(), 2);
+        assert_eq!(t.columns[2].ty, ColType::Date);
+        assert_eq!(t.shown(0, 3), Shown::Text("TRUE"));
+    }
+    // A `.xls` that is plain text is read as text; one that is a web page is refused.
+    let p = dir.join("text.xls");
+    std::fs::write(&p, "a;b\n1;2\n3;4\n").unwrap();
+    assert_eq!(
+        load(&p, &Settings::default(), Limit::FULL).unwrap().tables[0]
+            .1
+            .rows,
+        2
+    );
+    std::fs::write(&p, "<html><table></table></html>").unwrap();
+    assert!(
+        load(&p, &Settings::default(), Limit::FULL)
+            .unwrap_err()
+            .contains("web page")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_xls_preview_stops_early() {
+    let b = bytes("longsst.xls");
+    let l = exodus_import::load_workbook_bytes(
+        &b,
+        &Settings::default(),
+        Limit {
+            rows: 20,
+            ..Limit::PREVIEW
+        },
+    )
+    .unwrap();
+    assert!(l.tables[0].1.truncated);
+    assert_eq!(l.tables[0].1.rows, 20);
 }

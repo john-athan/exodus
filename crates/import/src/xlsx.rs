@@ -72,7 +72,7 @@ fn cell_ref(r: &str) -> Option<(usize, Option<usize>)> {
 
 /// Whether a number format shows a date or a time (built in, or a code with date or time
 /// letters outside quotes, brackets and escapes).
-fn date_format(id: u32, code: Option<&str>) -> bool {
+pub(crate) fn date_format(id: u32, code: Option<&str>) -> bool {
     if matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58) {
         return true;
     }

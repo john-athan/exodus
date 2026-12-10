@@ -13,7 +13,7 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 | Item | Key | Does |
 |---|---|---|
 | Open..., Open Recent | Cmd-O | Open panel for .opj and .opju; the system's recent list |
-| Import... | Cmd-I | Open panel for data files (.csv .tsv .txt .dat .tab .xlsx .xlsm), then the import sheet |
+| Import... | Cmd-I | Open panel for data files (.csv .tsv .txt .dat .tab .xlsx .xlsm .xls), then the import sheet |
 | Save | Cmd-S | Writes the sheet changes into the file, or explains why nothing was written ([saving.md](saving.md), "In the app") |
 | Save As... | Shift-Cmd-S | Save panel for the file's own extension; the window then shows the new file, its layout and graphs files copied beside it |
 | Close Tab | Cmd-W | Closes the open tab; with none, the window (the title says so) |
@@ -111,8 +111,19 @@ goes into a new workbook, a new sheet of the focused book, or appended columns o
 sheet; several files make a workbook each or a sheet each in one workbook, with the same settings,
 and the problems of each file are listed in the warnings panel (`W`). The whole file is read in a
 stream (4 MiB longest line, 32 million cells, 256 MiB of text); a cut file says so. An `.xlsx` is
-read by our own zip and XML readers; formulas show their cached value, and the sheet says so.
+read by our own zip and XML readers, an `.xls` (Excel 97 to 2003, and Excel 5/95) by our own
+compound file and BIFF readers; formulas show their cached value, and the sheet says so.
 Return imports, Esc cancels. Scripts: `import`, `importset`, `importgo` (`i5-import`).
+
+Re-import (`reimport.rs`): what an import makes remembers its file, the file's size and modification
+time and every import setting, in the project's `.exodus-layout` file (`layout-file.md`; in memory for
+an unsaved project). The window compares size and modification time when Exodus becomes the
+active app again and after events, at most every 0.5 s (no thread, no watcher, no clock); when a file changed, a quiet bar over the book
+reads "name changed on disk" with Re-import and Dismiss, and a missing file says so. Nothing is read
+again by itself. Re-import runs the import code with the remembered settings and writes the new
+data into the columns the import made, as one Undo step; graphs and fits follow. The book, tab and
+sheet tab menus have Re-import from and Show Source (the inspector names the file). Not on the web.
+Scripts: `sourcecheck`, `source:reimport`, `source:dismiss` (`i6-reimport`).
 
 Saving: the file writer edits the windows a file holds and cannot create one yet, so a new
 workbook, a new sheet and a date column imported here are session-only: Save lists each with its

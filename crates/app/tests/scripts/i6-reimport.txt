@@ -1,0 +1,60 @@
+# file: synth:20x3
+# I6: Re-import. A book imported from a CSV remembers the file and its settings. When the file
+# changes on disk a quiet bar offers a refresh; nothing is read again by itself. Re-import puts
+# the new data into the same columns (one more row here), keeping their names, and is one undo step.
+size 1100 760
+mkfile $DIR/runs.csv utf8 Time;Signal\ns;V\n0,5;1,25\n1,0;2,50\n1,5;3,75\n
+import $DIR/runs.csv
+expect import guess: encoding UTF-8 delimiter Semicolon decimal Comma headers 2
+importgo
+expect Imported runs.csv as Book1
+click tree:Book1
+expect source: $DIR/runs.csv
+# Nothing changed: no bar.
+sourcecheck
+expectnot source bar:
+# The file is rewritten with other values and a fourth row.
+mkfile $DIR/runs.csv utf8 Time;Signal\ns;V\n0,5;9,25\n1,0;8,50\n1,5;7,75\n2,0;6,00\n
+sourcecheck
+expect source bar: runs.csv changed on disk (re-import true)
+expectnot Re-imported
+shot i6-reimport-bar
+# The old values are still there: nothing re-imported silently.
+cell 0 1
+expect Number(1.25e0
+# Show Source names the file in the inspector.
+rclick tree:Book1
+choose Show Source
+expect Source: $DIR/runs.csv
+click source:reimport
+expect Re-imported runs.csv (4 rows)
+expectnot source bar:
+cell 0 1
+expect Number(9.25e0
+cell 3 1
+expect Number(6e0
+menu Undo
+expect Undid Re-import runs.csv
+cell 0 1
+expect Number(1.25e0
+# Undone, the file differs from what the sheet holds again: the bar is back.
+sourcecheck
+expect source bar: runs.csv changed on disk
+# Dismissed, it stays away until the file changes once more.
+click source:dismiss
+expectnot source bar:
+sourcecheck
+expectnot source bar:
+menu Redo
+cell 3 1
+expect Number(6e0
+# A right click menu item reads it again at any time (the data is the same now).
+rclick tree:Book1
+expect Re-import from runs.csv
+choose Re-import from runs.csv
+expect same data
+# A missing file says so.
+disk remove $DIR/runs.csv
+sourcecheck
+expect source bar: runs.csv is missing (re-import false)
+shot i6-reimport-missing

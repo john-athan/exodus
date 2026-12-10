@@ -432,7 +432,10 @@ impl Viewer {
                 }
                 Some(Redraw::Yes)
             }
-            Event::Resize(_) | Event::AppearanceChanged(_) | Event::ReduceMotionChanged(_) => None,
+            Event::Resize(_)
+            | Event::AppearanceChanged(_)
+            | Event::ReduceMotionChanged(_)
+            | Event::Activated => None,
             _ => Some(Redraw::No),
         }
     }

@@ -114,6 +114,9 @@ impl Viewer {
                 v.warnings_panel(p, center);
             }
         });
+        self.overlay(&mut p, Overlay::Source, Look::Fade, |v, p| {
+            v.draw_source_bars(p);
+        });
         self.tree(&mut p, ch.tree);
         self.paint_search(&mut p, &ch);
         p.vline(
@@ -2003,6 +2006,25 @@ impl Viewer {
                             plural(s.columns.len(), "column", "columns")
                         ),
                     );
+                }
+                let sources = self.source_paths(t, None);
+                if !sources.is_empty() {
+                    *y += 8.0;
+                    p.hline(x, x + w, *y, th.line);
+                    *y += 14.0;
+                    p.text(x, *y, "SOURCE", 11.0, true, th.muted, HAlign::Left);
+                    *y += 18.0;
+                    for (path, status) in &sources {
+                        kv_wrap(p, x, y, w, 64.0, "File", path);
+                        let state = match status {
+                            crate::reimport::Status::Fresh => "",
+                            crate::reimport::Status::Changed(_) => "changed on disk",
+                            crate::reimport::Status::Missing => "missing",
+                        };
+                        if !state.is_empty() {
+                            kv_wrap(p, x, y, w, 64.0, "State", state);
+                        }
+                    }
                 }
                 if let Some(s) = b.sheets.get(shown).or(b.sheets.first()) {
                     *y += 8.0;

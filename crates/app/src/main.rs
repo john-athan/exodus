@@ -67,6 +67,7 @@ mod plotstyle;
 mod plotstyleview;
 #[cfg(not(target_arch = "wasm32"))]
 mod preview;
+mod reimport;
 mod rows;
 mod save;
 mod saveview;

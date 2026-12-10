@@ -1,6 +1,7 @@
 //! The companion file that keeps a project's pane layout, one arrangement per folder:
 //! `<file name>.exodus-layout` next to the project. Plain text, versioned; the format is
-//! described in `docs/layout-file.md`. Version 4 is written; versions 3 and 4 are read.
+//! described in `docs/layout-file.md`. Version 4 is written, or version 5 when the project has
+//! imported sheets that remember their file (`Source`); versions 3 to 5 are read.
 //! Versions 1 and 2 were written while a folder's automatic arrangement merged overlapping
 //! windows into tabs, and saved every folder visited; they are recognised and ignored, so those
 //! folders get today's arrangement. Pure: printing and parsing only, no file system.
@@ -9,13 +10,19 @@
 //! keeps the file meaning the same after the project gained or lost a window (a version 3 file
 //! has names only). A window the project no longer has is left out when the layout is applied.
 
+use crate::importview::Dest;
 use crate::split::{Dir, Node, Pane, PaneId, Workspace};
+use exodus_import::{ColType, Decimal, Delimiter, Encoding, HeaderRole, Settings};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 pub const MAGIC: &str = "exodus-layout";
 /// The first word files had before the app was renamed from ordinate; still read.
 pub const LEGACY_MAGIC: &str = "ordinate-layout";
 pub const VERSION: u32 = 4;
+/// The version of a file that holds `source` blocks: a file without any is still written as
+/// version 4, so an older Exodus keeps reading it.
+pub const SOURCES_VERSION: u32 = 5;
 /// The oldest version still read: version 3 is version 4 without window ids and `max-group`.
 const OLDEST_READ: u32 = 3;
 
@@ -68,7 +75,30 @@ pub struct FolderLayout {
 /// A folder by the names of the folders leading to it from the root; empty is the root.
 pub type FolderPath = Vec<String>;
 
+/// What an imported sheet remembers of its file, so a changed file can be read again: where it
+/// is, how it looked when it was read and every setting the import sheet had.
 #[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// The book the data went into.
+    pub window: Named,
+    /// The sheet of that book.
+    pub sheet: String,
+    /// A new book, a new sheet of a book, or columns appended to a sheet.
+    pub dest: Dest,
+    pub path: PathBuf,
+    /// The file's size in bytes and modification time (nanoseconds since 1970) when it was read.
+    pub size: u64,
+    pub mtime: u128,
+    /// Which table of the file this is (the sheet of a workbook; 0 for a text file) and its
+    /// name there.
+    pub table: usize,
+    pub table_name: String,
+    /// The sheet's columns this import made, in the order of the file's columns.
+    pub columns: Vec<String>,
+    pub settings: Settings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Saved {
     /// The folder shown; `None`: the folder the project opens in.
     pub active: Option<FolderPath>,
@@ -76,6 +106,8 @@ pub struct Saved {
     pub linked_x: Vec<Named>,
     /// The arrangements of the folders the user rearranged; any number, none included.
     pub folders: Vec<(FolderPath, FolderLayout)>,
+    /// Imported sheets and the files they came from; any number.
+    pub sources: Vec<Source>,
 }
 
 /// Why a layout file is not used.
@@ -232,14 +264,105 @@ fn print_node(n: &SavedNode, depth: usize, out: &mut String) {
     }
 }
 
-/// The file text, in the current version.
+fn dest_word(d: Dest) -> &'static str {
+    match d {
+        Dest::NewBook => "book",
+        Dest::NewSheet => "sheet",
+        Dest::Append => "columns",
+    }
+}
+
+fn parse_dest(s: &str, line: usize) -> Result<Dest, String> {
+    Ok(match s.trim() {
+        "book" => Dest::NewBook,
+        "sheet" => Dest::NewSheet,
+        "columns" => Dest::Append,
+        other => {
+            return Err(format!(
+                "line {line}: kind {other:?} is not book, sheet or columns"
+            ));
+        }
+    })
+}
+
+fn role_word(r: HeaderRole) -> &'static str {
+    match r {
+        HeaderRole::LongName => "longname",
+        HeaderRole::Units => "units",
+        HeaderRole::Comments => "comments",
+        HeaderRole::Skip => "skip",
+    }
+}
+
+fn type_word(t: ColType) -> &'static str {
+    match t {
+        ColType::Numeric => "numeric",
+        ColType::Text => "text",
+        ColType::Date => "date",
+    }
+}
+
+fn print_source(s: &Source, out: &mut String) {
+    out.push_str(&format!("source {}\n", named_text(&s.window)));
+    out.push_str(&format!("  sheet {}\n", escape(&s.sheet)));
+    out.push_str(&format!("  kind {}\n", dest_word(s.dest)));
+    out.push_str(&format!("  path {}\n", escape(&s.path.to_string_lossy())));
+    out.push_str(&format!("  stamp {} {}\n", s.size, s.mtime));
+    out.push_str(&format!("  table {} {}\n", s.table, escape(&s.table_name)));
+    for c in &s.columns {
+        out.push_str(&format!("  col {}\n", escape(c)));
+    }
+    let set = &s.settings;
+    if let Some(e) = set.encoding {
+        out.push_str(&format!("  encoding {}\n", e.label()));
+    }
+    if let Some(d) = set.delimiter {
+        out.push_str(&format!("  delimiter {}\n", d.label()));
+    }
+    if let Some(d) = set.decimal {
+        let w = if d == Decimal::Comma {
+            "Comma"
+        } else {
+            "Point"
+        };
+        out.push_str(&format!("  decimal {w}\n"));
+    }
+    if let Some(n) = set.header_lines {
+        out.push_str(&format!("  headers {n}\n"));
+    }
+    if let Some(r) = &set.roles {
+        let words: Vec<&str> = r.iter().map(|&r| role_word(r)).collect();
+        out.push_str(&format!("  roles {}\n", words.join(" ")));
+    }
+    if let Some(c) = set.skip_comments {
+        out.push_str(&format!(
+            "  skip-comments {}\n",
+            if c { "yes" } else { "no" }
+        ));
+    }
+    for (i, t) in set.types.iter().enumerate() {
+        if let Some(t) = t {
+            out.push_str(&format!("  type {i} {}\n", type_word(*t)));
+        }
+    }
+}
+
+/// The file text: version 4, or version 5 where the project has `source` blocks.
 pub fn print(s: &Saved) -> String {
-    let mut out = format!("{MAGIC} {VERSION}\n");
+    let version = if s.sources.is_empty() {
+        VERSION
+    } else {
+        SOURCES_VERSION
+    };
+    let mut out = format!("{MAGIC} {version}\n");
     if let Some(a) = &s.active {
         out.push_str(&format!("active {}\n", path_text(a)));
     }
     for l in &s.linked_x {
         out.push_str(&format!("link-x {}\n", named_text(l)));
+    }
+    for src in &s.sources {
+        print_source(src, &mut out);
     }
     for (path, f) in &s.folders {
         out.push_str(&format!("folder {}\n", path_text(path)));
@@ -379,7 +502,133 @@ fn parse_head(ls: &mut Lines<'_>) -> Result<Head, String> {
     Ok((focus, maximized, group, row_min))
 }
 
-/// `active` and `link-x` lines, then one `folder` block per rearranged folder.
+const MAX_SOURCES: usize = 100_000;
+const MAX_SOURCE_COLUMNS: usize = 1_000_000;
+
+fn parse_whole<T: std::str::FromStr>(s: &str, line: usize, what: &str) -> Result<T, String> {
+    s.trim()
+        .parse::<T>()
+        .map_err(|_| format!("line {line}: {what} {s:?} is not a whole number"))
+}
+
+/// A `source` block: its first line is already taken (`head`, the window), the lines after it
+/// are `sheet`, `kind`, `path`, `stamp` (all four required), `table`, `col`, and the settings.
+fn parse_source(ls: &mut Lines<'_>, n: usize, head: &str) -> Result<Source, String> {
+    let window = parse_named(head, n, ls.ver)?;
+    let (mut sheet, mut dest, mut path, mut stamp) = (None, None, None, None);
+    let (mut table, mut table_name) = (0usize, String::new());
+    let mut columns: Vec<String> = Vec::new();
+    let mut set = Settings::default();
+    while let Some((n, l)) = ls.peek() {
+        let (w, rest) = word(l);
+        match w {
+            "sheet" => sheet = Some(unescape(rest, n)?),
+            "kind" => dest = Some(parse_dest(rest, n)?),
+            "path" => path = Some(PathBuf::from(unescape(rest, n)?)),
+            "stamp" => {
+                let (a, b) = word(rest.trim());
+                stamp = Some((
+                    parse_whole::<u64>(a, n, "size")?,
+                    parse_whole::<u128>(b, n, "modification time")?,
+                ));
+            }
+            "table" => {
+                let (a, b) = word(rest);
+                table = parse_whole::<usize>(a, n, "table")?;
+                table_name = unescape(b, n)?;
+            }
+            "col" => {
+                if columns.len() >= MAX_SOURCE_COLUMNS {
+                    return Err(format!("line {n}: more than {MAX_SOURCE_COLUMNS} columns"));
+                }
+                columns.push(unescape(rest, n)?);
+            }
+            "encoding" => {
+                set.encoding = Some(
+                    Encoding::ALL
+                        .into_iter()
+                        .find(|e| e.label() == rest.trim())
+                        .ok_or_else(|| format!("line {n}: unknown encoding {rest:?}"))?,
+                );
+            }
+            "delimiter" => {
+                set.delimiter = Some(
+                    Delimiter::ALL
+                        .into_iter()
+                        .find(|d| d.label() == rest.trim())
+                        .ok_or_else(|| format!("line {n}: unknown delimiter {rest:?}"))?,
+                );
+            }
+            "decimal" => {
+                set.decimal = Some(match rest.trim() {
+                    "Point" => Decimal::Point,
+                    "Comma" => Decimal::Comma,
+                    other => return Err(format!("line {n}: unknown decimal {other:?}")),
+                });
+            }
+            "headers" => set.header_lines = Some(parse_whole::<usize>(rest, n, "headers")?),
+            "roles" => {
+                set.roles = Some(
+                    rest.split_whitespace()
+                        .map(|r| match r {
+                            "longname" => Ok(HeaderRole::LongName),
+                            "units" => Ok(HeaderRole::Units),
+                            "comments" => Ok(HeaderRole::Comments),
+                            "skip" => Ok(HeaderRole::Skip),
+                            other => Err(format!("line {n}: unknown header role {other:?}")),
+                        })
+                        .collect::<Result<_, _>>()?,
+                );
+            }
+            "skip-comments" => {
+                set.skip_comments = Some(match rest.trim() {
+                    "yes" => true,
+                    "no" => false,
+                    other => {
+                        return Err(format!(
+                            "line {n}: skip-comments {other:?} is not yes or no"
+                        ));
+                    }
+                });
+            }
+            "type" => {
+                let (i, t) = word(rest.trim());
+                let i = parse_whole::<usize>(i, n, "column index")?;
+                if i >= MAX_SOURCE_COLUMNS {
+                    return Err(format!("line {n}: column index {i} is too large"));
+                }
+                let t = match t.trim() {
+                    "numeric" => ColType::Numeric,
+                    "text" => ColType::Text,
+                    "date" => ColType::Date,
+                    other => return Err(format!("line {n}: unknown column type {other:?}")),
+                };
+                if set.types.len() <= i {
+                    set.types.resize(i + 1, None);
+                }
+                set.types[i] = Some(t);
+            }
+            _ => break,
+        }
+        ls.next();
+    }
+    let missing = |what: &str| format!("line {n}: a source has no {what}");
+    let (size, mtime) = stamp.ok_or_else(|| missing("stamp"))?;
+    Ok(Source {
+        window,
+        sheet: sheet.ok_or_else(|| missing("sheet"))?,
+        dest: dest.ok_or_else(|| missing("kind"))?,
+        path: path.ok_or_else(|| missing("path"))?,
+        size,
+        mtime,
+        table,
+        table_name,
+        columns,
+        settings: set,
+    })
+}
+
+/// `active` and `link-x` lines, `source` blocks, then one `folder` block per rearranged folder.
 fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
     let (mut active, mut linked_x) = (None, Vec::new());
     while let Some((n, l)) = ls.peek() {
@@ -390,6 +639,20 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
             _ => break,
         }
         ls.next();
+    }
+    let mut sources = Vec::new();
+    while ls.ver >= SOURCES_VERSION
+        && let Some((n, l)) = ls.peek()
+    {
+        let (w, rest) = word(l);
+        if w != "source" {
+            break;
+        }
+        ls.next();
+        if sources.len() >= MAX_SOURCES {
+            return Err(format!("line {n}: more than {MAX_SOURCES} sources"));
+        }
+        sources.push(parse_source(ls, n, rest)?);
     }
     let mut folders: Vec<(FolderPath, FolderLayout)> = Vec::new();
     while let Some((n, l)) = ls.next() {
@@ -425,6 +688,7 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
         active,
         linked_x,
         folders,
+        sources,
     })
 }
 
@@ -449,14 +713,14 @@ pub fn parse(text: &str) -> Result<Saved, Unusable> {
         return Err(format!("not a layout file (first line {head:?})").into());
     }
     let saved = match ver.trim().parse::<u32>() {
-        Ok(v @ OLDEST_READ..=VERSION) => {
+        Ok(v @ OLDEST_READ..=SOURCES_VERSION) => {
             ls.ver = v;
             parse_body(&mut ls)?
         }
         Ok(v @ 1..OLDEST_READ) => return Err(Unusable::Older(v)),
         _ => {
             return Err(Unusable::Broken(format!(
-                "unknown layout version {:?} (this Exodus reads {VERSION})",
+                "unknown layout version {:?} (this Exodus reads {SOURCES_VERSION})",
                 ver.trim()
             )));
         }
@@ -536,6 +800,7 @@ pub fn save(
             .filter(|(_, ws)| ws.rearranged)
             .map(|(p, ws)| (p.clone(), save_folder(ws, name_of)))
             .collect(),
+        sources: Vec::new(),
     }
 }
 
@@ -673,6 +938,7 @@ mod tests {
                     },
                 ),
             ],
+            sources: Vec::new(),
         }
     }
 
@@ -719,7 +985,7 @@ mod tests {
         );
         // A newer or unknown version is broken, not older.
         for v in [
-            "exodus-layout 5\n",
+            "exodus-layout 6\n",
             "exodus-layout 0\n",
             "exodus-layout x\n",
         ] {
@@ -733,6 +999,7 @@ mod tests {
             active: Some(path(&["Raw"])),
             linked_x: vec![Named::new(4, "Graph1")],
             folders: Vec::new(),
+            sources: Vec::new(),
         };
         let text = print(&s);
         assert_eq!(text, "exodus-layout 4\nactive /Raw\nlink-x 4 Graph1\n");
@@ -889,6 +1156,7 @@ mod tests {
         let s = Saved {
             active: None,
             linked_x: Vec::new(),
+            sources: Vec::new(),
             folders: vec![(
                 path(&["Folder1"]),
                 FolderLayout {
@@ -924,6 +1192,81 @@ mod tests {
         // In version 4 the id is required, and max-group is not a version 3 line.
         assert!(parse("exodus-layout 4\nfolder /\n  pane 0\n    tab Book1\n").is_err());
         assert!(parse("exodus-layout 3\nfolder /\n  max-group 0\n  pane 0\n").is_err());
+    }
+
+    fn source(sheet: &str, dest: Dest) -> Source {
+        Source {
+            window: Named::new(7, "Book1"),
+            sheet: sheet.to_string(),
+            dest,
+            path: PathBuf::from("/data/run 1\\x/messung.csv"),
+            size: 1234,
+            mtime: 1_700_000_000_123_456_789,
+            table: 1,
+            table_name: "Run 2".into(),
+            columns: vec!["A".into(), "B".into(), "my col".into()],
+            settings: Settings {
+                encoding: Some(Encoding::Latin1),
+                delimiter: Some(Delimiter::Semicolon),
+                decimal: Some(Decimal::Comma),
+                header_lines: Some(2),
+                roles: Some(vec![HeaderRole::LongName, HeaderRole::Skip]),
+                skip_comments: Some(false),
+                types: vec![None, Some(ColType::Text), None, Some(ColType::Date)],
+            },
+        }
+    }
+
+    #[test]
+    fn what_a_sheet_remembers_of_its_file_survives_print_and_parse() {
+        let mut s = sample();
+        s.sources = vec![
+            source("messung", Dest::NewBook),
+            source("two\nlines", Dest::Append),
+            Source {
+                settings: Settings::default(),
+                columns: Vec::new(),
+                table_name: String::new(),
+                table: 0,
+                ..source("x", Dest::NewSheet)
+            },
+        ];
+        let text = print(&s);
+        assert!(text.starts_with("exodus-layout 5\n"), "{text}");
+        assert_eq!(parse(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn a_layout_without_sources_is_still_written_as_version_4() {
+        assert!(print(&sample()).starts_with("exodus-layout 4\n"));
+        assert!(
+            parse("exodus-layout 3\nlink-x Graph1\n")
+                .unwrap()
+                .sources
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_broken_source_names_its_line() {
+        let ok = print(&Saved {
+            sources: vec![source("a", Dest::NewBook)],
+            ..Saved::default()
+        });
+        assert!(parse(&ok).is_ok());
+        for (from, to) in [
+            ("kind book", "kind shelf"),
+            ("stamp 1234 ", "stamp x "),
+            ("encoding Latin-1", "encoding Klingon"),
+            ("roles longname skip", "roles longname wrong"),
+            ("type 1 text", "type 1 purple"),
+            ("  path ", "  gone "),
+        ] {
+            let bad = ok.replace(from, to);
+            assert!(parse(&bad).is_err(), "{to}");
+        }
+        // Version 4 has no source block.
+        assert!(parse(&ok.replace("exodus-layout 5", "exodus-layout 4")).is_err());
     }
 
     #[test]

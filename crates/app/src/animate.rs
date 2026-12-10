@@ -43,6 +43,8 @@ pub enum Overlay {
     Warnings,
     Results,
     Flash,
+    /// The bar over a book whose source file changed.
+    Source,
     /// The old inspector content fading out over the new one after a tab switch.
     Inspector,
 }
@@ -74,6 +76,7 @@ impl Overlay {
             Overlay::Menu => (MENU_IN, MENU_OUT),
             Overlay::Warnings | Overlay::Results => (PANEL_IN, PANEL_OUT),
             Overlay::Flash => (FLASH_IN, FLASH_OUT),
+            Overlay::Source => (PANEL_IN, PANEL_OUT),
             Overlay::Inspector => (TAB_FADE, TAB_FADE),
         }
     }

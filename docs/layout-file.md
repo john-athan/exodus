@@ -2,7 +2,9 @@
 
 Exodus keeps the arrangement of a project's window in a small text file next to the project:
 for each folder the user rearranged, its panes, their tabs, which pane has the focus and which
-is maximized; which folder is shown; which graphs have their X axes linked. Folders are
+is maximized; which folder is shown; which graphs have their X axes linked; and, for each
+imported book, sheet or run of appended columns, the file it came from and how it was read
+(see "Imported sheets remember their file"). Folders are
 workspaces, see `folders.md`. The project file itself is never written for this.
 
 ## Name and place
@@ -16,7 +18,7 @@ The window reads it when the project opens and writes it whenever what it record
 closing a project without changing anything never writes it. It is written to
 `<name>.exodus-layout.tmp` and renamed, so a crash never leaves half a file.
 
-## Format, version 4
+## Format, version 4 (version 5 adds `source` blocks)
 
 UTF-8 text, one statement per line. Leading spaces are ignored (they only show the nesting),
 as are empty lines and lines starting with `#`.
@@ -56,7 +58,7 @@ folder /Runs
 
 | Line | Meaning |
 |---|---|
-| `exodus-layout <version>` | First line, always. This document describes version `4`. |
+| `exodus-layout <version>` | First line, always. This document describes versions `4` and `5`. |
 | `active <folder>` | The folder shown. Optional; absent means the folder the project opens in. |
 | `link-x <id> <name>` | A graph whose X axis is linked with the others named this way. Any number. |
 | `folder <folder>` | Starts one folder's arrangement; any number (none too), each folder at most once. |
@@ -89,6 +91,53 @@ A window is found by its id when the window of that id still has that name, else
 a pane showing the second `Book1` came back showing the first (QA round three); and before
 `max-group` a graph split off a maximized pane was hidden after reopening.
 
+## Imported sheets remember their file
+
+A book, sheet or run of columns made by File > Import remembers where it came from, so Exodus
+can offer to read the file again when it changes (`docs/parity.md`, "Import that watches
+instead of Data Connectors"). This is one `source` block per imported sheet, between the
+`link-x` lines and the first `folder`. A file that has any is written as **version 5**; one
+without stays version 4, so an older Exodus keeps reading it. Version 5 is version 4 plus
+`source` blocks.
+
+```
+exodus-layout 5
+source 7 Book1
+  sheet messung
+  kind book
+  path /data/run 1/messung.csv
+  stamp 1234 1700000000123456789
+  table 0 messung
+  col A
+  col B
+  encoding Latin-1
+  delimiter Semicolon
+  decimal Comma
+  headers 2
+  roles longname units
+  skip-comments no
+  type 1 text
+folder /
+  ...
+```
+
+| Line | Meaning |
+|---|---|
+| `source <id> <name>` | Starts a block: the book the data went into, as a `tab` line names a window. Any number. |
+| `sheet <name>` | The sheet of that book. Required. |
+| `kind book\|sheet\|columns` | A new book, a new sheet of an existing book, or columns appended to a sheet. Required. |
+| `path <path>` | The file, as the person chose it. Required. |
+| `stamp <size> <mtime>` | The file's size in bytes and modification time in nanoseconds since 1970 when it was read. Required. |
+| `table <n> <name>` | Which table of the file this is: the sheet of a workbook by number and name; `0` and the file's name for a text file. Optional. |
+| `col <name>` | A column of the sheet that this import made, in the order of the file's columns; any number. A re-import writes the file's columns into these by name. |
+| `encoding`, `delimiter`, `decimal`, `headers`, `roles`, `skip-comments`, `type <n> <type>` | The import settings, each only when the person (or a script) set it; one left out was guessed anew for each reading. `encoding` is `UTF-8`, `UTF-16 LE`, `UTF-16 BE` or `Latin-1`; `delimiter` `Comma`, `Tab`, `Semicolon` or `Whitespace`; `decimal` `Point` or `Comma`; `roles` a list of `longname`, `units`, `comments`, `skip`, one per header line; `skip-comments` `yes` or `no`; `type` sets column `n` (from 0) to `numeric`, `text` or `date`. |
+
+Strings are written as window names are (`\\`, `\n`, `\r` escaped). A source whose window the
+project no longer has is left out when the layout is read. The remembered stamp is the file as
+last read into the sheet: after the file changes, it stays until Re-import (or Undo of it)
+changes it, so the offer is there again after a restart. An unsaved new project keeps its
+sources in memory only. Nothing of this is written into the Origin file.
+
 ## Older versions
 
 Version 3 is read as version 4 without ids and `max-group`: windows by name.
@@ -112,5 +161,6 @@ empty so the split looks as saved. A folder the project no longer has is left ou
 arrangement. The status bar names the missing windows and folders.
 
 The code is `crates/app/src/layoutfile.rs` (format, with round-trip tests),
+`crates/app/src/reimport.rs` (the sources, the check and the refresh),
 `crates/app/src/interact.rs` (reading and writing) and `crates/app/src/folderview.rs` (the
 folders).

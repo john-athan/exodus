@@ -1429,6 +1429,14 @@ pub fn reduce_motion() -> bool {
     }
 }
 
+/// The application came to the front again: every window hears it.
+extern "C" fn did_become_active(_this: Id, _sel: Sel, _note: Id) {
+    let views: Vec<Id> = WINDOWS.with(|w| w.borrow().iter().map(|x| x.view).collect());
+    for v in views {
+        dispatch(v, Event::Activated);
+    }
+}
+
 /// The accessibility display options changed: every window hears the Reduce Motion setting.
 extern "C" fn display_options_changed(_this: Id, _sel: Sel, _note: Id) {
     let on = reduce_motion();
@@ -2835,6 +2843,13 @@ fn make_delegate_class() -> Class {
         add_method!(cls, "exodusImport:", "v@:@", import_action, EvFn);
         add_method!(cls, "exodusOpenRecent:", "v@:@", open_recent, EvFn);
         add_method!(cls, "menuNeedsUpdate:", "v@:@", menu_needs_update, EvFn);
+        add_method!(
+            cls,
+            "applicationDidBecomeActive:",
+            "v@:@",
+            did_become_active,
+            EvFn
+        );
         add_method!(
             cls,
             "exodusDisplayOptionsChanged:",

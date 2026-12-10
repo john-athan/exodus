@@ -848,7 +848,15 @@ impl Viewer {
                 (Some(Kind::Graph), Some(g)) if !several => g.linked,
                 _ => None,
             };
-            let parts = layout::pane_parts(rect, show_tabs, linked.is_some());
+            let mut parts = layout::pane_parts(rect, show_tabs, linked.is_some());
+            // A book whose source file changed gives its top to the bar.
+            let bar_h = if kind == Some(Kind::Workbook) {
+                self.source_bar_height(tab).min(parts.body.height)
+            } else {
+                0.0
+            };
+            parts.body.y += bar_h;
+            parts.body.height -= bar_h;
             // A tab dragged out of this strip leaves it: the others close up behind it.
             let lifted = match self.drag {
                 Drag::Moving {
@@ -1984,6 +1992,10 @@ impl Viewer {
                 mods,
                 clicks,
             } => {
+                if self.context_menu.is_none() && !self.show_warnings && self.source_bar_press(pos)
+                {
+                    return Redraw::Yes;
+                }
                 self.flash = None;
                 self.sheet_warning = None;
                 let before = self.sel.clone();
@@ -2148,15 +2160,14 @@ impl App for Viewer {
     }
 
     fn animating(&self) -> bool {
+        // Source files are looked at on events and when the application is activated, never
+        // by a clock: an idle window does not wake.
         self.motion.animating()
     }
 
     fn advance(&mut self, now: f64) -> Redraw {
-        if self.motion.tick(now) {
-            Redraw::Yes
-        } else {
-            Redraw::No
-        }
+        let moved = self.motion.tick(now);
+        if moved { Redraw::Yes } else { Redraw::No }
     }
 
     fn text_field(&mut self) -> Option<Rect> {
