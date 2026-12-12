@@ -223,7 +223,7 @@ struct Ctx<'a> {
 fn sheet(xml: &str, name: &str, cx: &Ctx<'_>) -> Result<XSheet, String> {
     let mut r = Reader::new(xml);
     let mut cols: Vec<Vec<XCell>> = Vec::new();
-    let (mut cells, mut max_row) = (0usize, 0usize);
+    let mut max_row = 0usize;
     let (mut formulas, mut errors, mut merged) = (0usize, 0usize, 0usize);
     let (mut truncated, mut too_wide) = (false, false);
     let mut row_cursor = 0usize;
@@ -335,17 +335,18 @@ fn sheet(xml: &str, name: &str, cx: &Ctx<'_>) -> Result<XSheet, String> {
                     too_wide = true;
                     continue;
                 }
+                // Every column is padded to the last row at the end, so the product of both,
+                // not the cells present, is what the sheet costs: a few cells far apart in a
+                // small file must not ask for columns times rows.
+                if cols.len().max(col + 1).saturating_mul(max_row.max(row + 1)) > crate::MAX_CELLS {
+                    truncated = true;
+                    continue;
+                }
                 if cols.len() <= col {
                     cols.resize_with(col + 1, Vec::new);
                 }
-                let grow = (row + 1).saturating_sub(cols[col].len());
-                if cells + grow > crate::MAX_CELLS {
-                    truncated = true;
-                    break;
-                }
-                if grow > 0 {
+                if cols[col].len() <= row {
                     cols[col].resize(row + 1, XCell::Empty);
-                    cells += grow;
                 }
                 cols[col][row] = value;
                 max_row = max_row.max(row + 1);
@@ -610,6 +611,33 @@ mod tests {
         let wb = read(&b, 10).unwrap();
         assert_eq!(wb.sheets[0].rows, 10);
         assert!(wb.sheets[0].truncated);
+    }
+
+    #[test]
+    fn cells_far_apart_do_not_pad_every_column_to_the_last_row() {
+        // 1500 columns in row 1 and one cell a million rows down would pad to 1.5 billion cells.
+        let mut row1 = String::new();
+        for c in 0..1500 {
+            row1.push_str(&format!(r#"<c r="{}1"><v>1</v></c>"#, col_name(c)));
+        }
+        let far = r#"<c r="A1000000"><v>1</v></c>"#;
+        let rows = format!(r#"<row r="1">{row1}</row><row r="1000000">{far}</row>"#);
+        let b = build(&[("S", &rows)], &[]);
+        let wb = read(&b, 2_000_000).unwrap();
+        let s = &wb.sheets[0];
+        assert!(s.truncated);
+        assert!(s.cols.len() * s.rows <= crate::MAX_CELLS);
+    }
+
+    fn col_name(mut n: usize) -> String {
+        let mut s = String::new();
+        loop {
+            s.insert(0, (b'A' + (n % 26) as u8) as char);
+            if n < 26 {
+                return s;
+            }
+            n = n / 26 - 1;
+        }
     }
 
     #[test]
