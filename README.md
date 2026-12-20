@@ -55,6 +55,7 @@ tools/bundle.sh --no-install # build target/bundle/Exodus.app without installing
 tools/bundle.sh              # build Exodus.app and install it to ~/Applications
 tools/validate.sh            # every check
 tools/validate.sh --corpus   # also require the corpus of real Origin files
+tools/build-windows.sh native # build and check both x64 executables on Windows
 tools/build-windows.sh gui   # Windows app for Explorer, cross-built with mingw-w64
 tools/build-windows.sh       # Windows console build for scripts
 tools/build-web.sh           # the hosted web version in web/dist

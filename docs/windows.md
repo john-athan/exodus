@@ -9,7 +9,15 @@ layer, so `crates/app` has one code path; it picks the platform crate in `src/pl
 
 ## Build
 
-For a release opened from Explorer, build the graphical package on Windows with
+For both release executables, use Git Bash with the x64 MSVC toolchain on Windows.
+
+    tools/build-windows.sh native
+
+This builds `target/package-windows/Exodus.exe` for Explorer and `exodus-cli.exe` for
+scripts, then checks a worksheet edit and readback with the packaged CLI. The Windows
+CI job attaches the two executables to successful pushes to main as `windows-x64`.
+
+To build only the graphical package on Windows, use
 
     cargo build --release -p exodus-app --features windows-gui
 
