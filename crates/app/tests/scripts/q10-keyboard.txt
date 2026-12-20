@@ -24,5 +24,5 @@ expect pane 0 (focus)
 expectnot pane 2
 click tree:Book2
 key esc
-expect pane 0 (focus) at 241,40 898x834
+expect pane 0 (focus) at 254,76 890x824
 expectnot pane 1

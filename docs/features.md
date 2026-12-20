@@ -47,16 +47,19 @@ The 15 missing or partial items worth most, in order.
 |---|---|---|
 | Open `.opj` | done | `crates/opj`; 124 of 124 real files byte-identical round trip ([saving.md](saving.md)) |
 | Open `.opju` | done | `crates/opj/src/opju_project.rs`; [format/opju.md](format/opju.md) |
-| **Save into `.opj` / `.opju`** | partial | worksheet changes (cells, rows, columns, labels, designation) and the axes of the file's own graphs (range, scale, major step, minor ticks, title); fit, note and matrix changes and new or deleted graph objects are not written ([saving.md](saving.md) "In the app", "Graphs") |
-| **Save graph edits into the file** | partial | the app saves axis range, scale, step, minor ticks and title of the file's graphs (`save.rs` `graph_steps`, test `axis_edits_of_the_files_graphs_are_saved`); the app also saves plot colour, line width and style, symbol shape, size and colour and a plot hidden (`save.rs` `plot_steps`); the writer saves a text's and a legend's text, which the app cannot edit yet. Refused with a reason: ranges and scales of axes with breaks, a title where the file has no title object, texts the reader shows otherwise than stored, adding or deleting objects ([saving.md](saving.md) "Graphs") |
-| Save As (same format) | done | `saveview.rs`; extension kept, companion files copied ([saving.md](saving.md)) |
+| Open screen, Guide, Try Example | done | Open or drop a local project, or open a private copy of Urbach on Graph15. See the [workspace tour](interface.md), `welcome.rs` and `ui1-linked-source`. |
+| **Save into `.opj` / `.opju`** | partial | Save compares and verifies worksheet, supported workbook and graph edits. Unsupported changes are named before writing. See [saving.md](saving.md). |
+| **Save graph edits into the file** | partial | Axis and style fields, plots, labels and legends depend on the file. The inspector explains disabled choices. See `x1-plot-style`, `x2-axis-format`, `y1-text-and-legend` and `z1-plot-edit-opju`. |
+| Save As (same format) | done | `saveview.rs` preserves the extension and moves the desktop companions. |
+| Review and Save a Copy | done | Toolbar Save shows destination, changed state and limits. A full copy switches the document. The original remains intact. See `ui2-figure-style`, `ui5-new-graph-copy` and web checks. |
+| Acknowledge browser writes | done | `web/exodus.js` and `saveview.rs` match completed writes to their revision. Cancellation, rejected writes and rejected close keep edits pending. A changed download asks for confirmation. See [web.md](web.md). |
 | Save as the other format (`.opj` to `.opju` and back) | missing | refused by design today: no conversion |
-| Save a copy without refused changes | done | `saveview.rs`, script `q9-copy-without-count` |
+| Save a copy without refused changes | done | Save Partial Copy keeps every change in the original window. See `q9-copy-without-count` and `ui6-fit-and-copy`. |
 | Refusal sheet that lists what cannot be written and why | done | [saving.md](saving.md) table "Refused" |
-| Backup before first overwrite | done | `<file>.exodus-backup`, script `q12-backup-note` |
-| File changed on disk behind the window: refuse to overwrite | done | [saving.md](saving.md) rule table |
-| Ask before closing with unsaved changes | done | [mac-app.md](mac-app.md) "Documents" |
-| Edited dot and "Edited" in the title | done | `App::edited`, [mac-app.md](mac-app.md) |
+| Backup before first desktop overwrite | done | `<file>.exodus-backup`, script `q12-backup-note`. The web app cannot create a sibling backup. |
+| Detect external changes before a desktop overwrite | done | [Saving rules](saving.md#in-the-app). A browser handle lacks this desktop check. |
+| Ask before closing with unsaved changes | done | Includes newly imported sheets and workbooks, session work and outstanding writes. See `n1-new-workbook-saved`, `ui5-new-graph-copy` and browser tests. |
+| Edited indicator | done | The sidebar distinguishes pending edits, session changes and a save in progress. Desktop and web titles follow `App::edited`. |
 | Double-click and drag on the title strip like a title bar | partial | does what System Settings says (zoom, minimize, none) and drags the window ([mac-app.md](mac-app.md) "Title strip"); the offscreen script proves the requests (`t1-title-double-click`), not a real window: check by hand |
 | Open Recent | done | the system's list ([mac-app.md](mac-app.md)) |
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
@@ -72,24 +75,25 @@ The 15 missing or partial items worth most, in order.
 | Project properties / description | missing | `Project::description` is read, not shown |
 | Print, Page Setup, Print Preview | missing | no print path |
 | Windows build | partial | `platform-win`: Direct2D, DirectWrite, Win32 menus and dialogs; built and linted from a Mac, never yet run on Windows hardware; gaps in [windows.md](windows.md) |
-| Web build | partial | `platform-web`: the same app as WebAssembly in a page (exodus.kaleve.dev, not yet deployed), Canvas 2D drawing, drop or pick an `.opj` / `.opju`, nothing sent anywhere; installable and offline (service worker), registers for `.opj` / `.opju` in Chromium (not Safari or Firefox); saves into the opened file where the browser has the File System Access API, else downloads; no PDF or TIFF export, no Import, no Open Recent; gaps in [web.md](web.md) |
+| Single-file offline app | done | After building the site, `bun tools/web-single.mjs` creates [a local HTML file](web.md#open-a-single-html-file-offline) with the full web editor and example. The browser check starts it offline. |
+| Web build | partial | The shared workspace runs in WebAssembly and Canvas 2D with offline launch. File handles allow direct saves where supported. Other browsers download a copy. See [web.md](web.md) for export, import and session limits. |
 | Linux build | missing | `platform-*` per OS planned (ARCHITECTURE.md) |
 
 ## Import and export
 
 | Feature | Status | Note |
 |---|---|---|
-| Import CSV / ASCII / TSV file into a book | partial | File > Import (Cmd-I) and drop: live preview sheet, detected delimiter, decimal, header lines, column types, encoding, each overridable; new book, new sheet or append; many files; script `i5-import`. Saving a new book or sheet into an Origin file is refused with its reason (no writer for new windows); appended columns save |
+| Import CSV / ASCII / TSV into a workbook | partial | File > Import or drop on desktop. Preview encodings, columns, roles, decimal and header rows across several files. New workbooks and sheets and appended columns can be saved where the file supports them. Imported date formats cannot be preserved. See `i5-import`, `ui4-paged-import` and `n1-new-workbook-saved`. |
 | Paste tab-separated values into a sheet | done | [worksheet.md](worksheet.md) "Copy and paste"; script `p4-paste-copy` |
 | Import Excel (`.xlsx`) | partial | own zip and SpreadsheetML reader, no dependencies: shared and inline strings, dates by number format, 1900 and 1904 epochs, several sheets; formulas give their cached value and the sheet says so; encrypted and ZIP64 files are refused with a reason |
 | Import Excel 97 to 2003 (`.xls`) | partial | own compound file (OLE2) and BIFF8 reader in `crates/import` (`cfb.rs`, `xls.rs`), no dependencies; same result as `.xlsx`, so the import sheet works unchanged: visible worksheets, shared strings (also split over CONTINUE records), cell strings, numbers, RK, booleans, dates by number format (1900 and 1904 epochs), formulas give their cached value and the sheet says so, merged ranges counted; Excel 5 and 95 (BIFF5) read with text taken as Latin-1; found by content (compound file magic), not only by extension; hidden, chart and macro sheets are left out and said; encrypted or password-protected files, BIFF 2 to 4 and web pages named `.xls` are refused with a reason; errors are read as empty cells and counted; no rich text, number formats beyond the date test, or macros |
 | Excel workbook windows inside a project | missing | not handled by the reader: such a window is not shown as a workbook |
 | Origin column data filters stored in files | missing | not decoded; a filtered column shows all its rows |
-| Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | missing | |
+| Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | partial | Delimited text in `.dat` files works. Binary instrument formats need separate readers. |
 | Import images into a matrix | missing | Origin File > Import > Image |
 | Re-import / data connectors | partial | an imported book, sheet or run of appended columns remembers its file, size, modification time and import settings in the layout file; the window looks at them when Exodus becomes the active app again and after events (never on a clock, so an idle window stays asleep) and, when one changed, shows a bar "<file> changed on disk" with Re-import and Dismiss; also Re-import from and Show Source in the book, tab and sheet tab menus; the same import code writes the new data into the columns the import made (names, designations, formats kept; new columns appended, missing ones left empty with a note, masks past the new rows dropped), one Undo step; a missing file says so; no web (no paths), no folders or Data Connector dialog; script `i6-reimport` |
 | Export a book or sheet as CSV / ASCII | missing | Copy gives TSV, no file |
-| **Export a graph as PNG from the window** | done | File > Export Graph (Cmd-E), PNG at a journal width and 300, 600 or 1200 dpi (`exportview.rs`, `figexport.rs`); the live save panel is not driven by a script |
+| **Export a graph as PNG from the window** | done | Toolbar Export or Cmd-E shows the page preview, print size, pixel dimensions, smallest text and drawing warnings. PNG defaults to 114 mm at 600 dpi. See `e1-export-graph`, `ui2-figure-style` and the light and dark browser exports. |
 | **Export a graph as SVG from the window** | done | same sheet; width and height in mm, text stays text (`crates/plot/src/svg.rs`) |
 | **Export a graph as PDF / EPS** | partial | PDF and TIFF through CoreGraphics and ImageIO, fonts embedded; no EPS (skip) |
 | Export at a chosen size, DPI, transparent background | partial | journal widths 85, 114, 174 mm or custom, with pixel size and smallest text in pt; the page is always white, no transparent background; TIFF is uncompressed |
@@ -117,7 +121,7 @@ The 15 missing or partial items worth most, in order.
 | Duplicate a window | missing | Origin Window > Duplicate |
 | Paste data onto a graph as a new plot | missing | |
 | Paste an image into a graph | missing | |
-| Find in project | partial | Cmd-F or the magnifier: folder, window, sheet and column names, units, comments, cells as shown, notes, graph titles, legends, texts, plot names; live filtered tree, counts, results list; matrix values and report-link cells are not searched; the index stops at 64 MB of cell text ([mac-app.md](mac-app.md) "Search"; `s1-project-search`) |
+| Find in project | partial | Cmd-F or Search covers folder, window, sheet and column names, units, comments, cells as shown, notes, graph titles, legends, texts, plot names; live filtered tree, counts, results list; matrix values and report-link cells are not searched; the index stops at 64 MB of cell text ([mac-app.md](mac-app.md) "Search"; `s1-project-search`) |
 | Find in sheet, Replace | missing | |
 | Replace in sheet | missing | |
 | Go to row | missing | |
@@ -134,44 +138,45 @@ The 15 missing or partial items worth most, in order.
 | Close tab (Cmd-W), close window | done | `menus.rs` |
 | Folders as workspaces | done | [folders.md](folders.md) |
 | First arrangement from Origin's window placement | done | `folders.rs` `arrange` |
-| Overview of all views in a folder ("23 views" in the title) | missing | the title counts views; nothing shows or navigates them except the tree |
-| Show / hide inspector (Cmd-Opt-I) | done | `menus.rs` |
-| Resize the project tree (sidebar width) | missing | not adjustable: `TREE_W.min(width * 0.3)`, 240 pt at most (`layout.rs`) |
-| Hide the project tree | missing | |
+| Overview of open views in a folder | done | Scroll through real panes, focus one and return to the same folder and selection. Automatic grids reflow when the window changes size. Manual splits keep their proportions. See `ui3-workspace-sizes` and [folders.md](folders.md). |
+| Show or hide inspector | done | Toolbar, I or Cmd-Opt-I. On narrow screens the inspector opens over the page. Detailed editors scroll independently. |
+| Resize the project tree by hand | missing | The responsive sidebar switches to a drawer when space runs out. |
+| Hide the project tree | done | Project button. F hides and restores both panels in a focused workspace. |
 | Resize the inspector | missing | |
 | Full screen | partial | the system's green button only |
-| Light and dark appearance | done | `theme.rs` |
+| Light and dark appearance | done | System setting, D or the appearance control. `theme.rs` changes the workspace around the original page. |
+| Increased contrast and reduced transparency | done | Platform preferences feed `DisplayOptions` on Mac, Windows and supporting browsers. `theme.rs` tests contrast. The script commands `contrast` and `opaque` exercise both modes. |
 | Reduce Motion respected | done | [motion.md](motion.md) |
 | Sheets, context menus, warnings, search results, status message and inspector tabs fade instead of snapping | done | 100 to 180 ms, Reduce Motion gives a dissolve without slide ([mac-app.md](mac-app.md) "Motion"); script `m2-motion-overlays`; open: Origin preview toggle, tree folder rows, native tooltips |
 | Zoom a graph page: Fit Page, Zoom In / Out, pinch, Cmd-scroll | done | `menus.rs`, `interact.rs` |
-| Zoom percentage shown | done | title bar (109 %) |
+| Zoom percentage shown | done | The floating zoom control shows Fit or the current percentage. Choose it or press 0 to refit. |
 | Type a zoom percentage | missing | the percentage is a label only |
 | Zoom to 100 % (actual size) | missing | |
 | Graph page fitted to its pane by default (contain, 8 pt margin, centred, follows resizes); no inner scroll or pan at the fit | done | `Placement::fit`, `view.rs` `placement`; scripts `f1-fit-pane-and-folder-switch`, `f2-fit-touches-pane` (`fitcheck` measures page against pane in grids, a single pane and after resizes; an installed build older than aff66e3 draws margin 28 and keeps zooms) |
 | Pan a page | done | only after zooming in past the fit; at the fit scroll moves the folder grid (or nothing when it fits); zooming back to the fit or Cmd-0 centres it |
-| Status bar notes | partial | notes stay until the next action; a stale layout note ("Layout: Fit report 2 no longer in the project, left out") cannot be dismissed or explained |
-| Dismiss a status note | missing | no close button, no click |
-| Warnings panel (`w`) | done | `view.rs` `warning_entries`; every warning is the window name, the message and a muted offset; a name that is a window is a link: a click shows it through the tree's path (`open_row`, folder switch); script `u6-warning-click` |
-| Warnings: jump to the window they name | missing | text only |
+| Status and error messages | done | `toolbar.rs` draws a dismissible message over the workspace and retains persistent notes. |
+| Dismiss a status note | done | Close control in the message, `Tool::Dismiss`. |
+| Project Report | done | Open the sidebar report or press W for grouped issues. Open a drawing report from a figure warning or Compare. See `projectreport.rs` and `ui2-figure-style`. |
+| Warnings that link to a window | done | `u6-warning-click` tests opening the correct folder and window. Ambiguous names have no arbitrary target. |
 | Warnings: copy or filter | missing | |
 | Window menu lists the open files | done | system Window menu |
-| Keyboard shortcut list / help | missing | Help has only the system search |
-| Status bar hints for the shortcuts | done | "Cmd-\\ split · Cmd-Opt-arrows ..." |
+| Keyboard shortcut list and help | done | Open Guide on launch, in the sidebar or with **?**. See [keyboard reference](interface.md#move-around-a-project). |
+| Keyboard and accessibility support | partial | F6 and Tab focus workspace controls. The Mac window and browser expose textual selection summaries. Individual drawn controls lack a full accessibility tree. See `navigation.rs`, `accessibility.rs` and web checks. |
 | Scroll the grid of panes: over graphs shown whole, chrome and sheets at their end, by its bar, Option-Page Up/Down; focus kept in view | done | `gridscroll.rs`, [folders.md](folders.md) "Scrolling a folder of many windows"; script `g1-folder-grid-scrolls` |
 
 ## Tooltips and discoverability
 
 | Feature | Status | Note |
 |---|---|---|
-| **Hover tooltips on controls** | partial | the platform layer has native tooltips (`App::tooltip`, an `NSToolTipOwner` rect over the view, `ffi.rs`); the Link X icon and the tree dot use them (`view.rs` `tooltip_at`, scripts `u3-link-x-and-tree-dot-tips`); fit numbers, statistics and the companion-graph ring keep their drawn ones (`fitview.rs` `draw_fit_tooltip`, `sheetview.rs` `draw_stat_tooltip`, `plotstrip.rs` `marker_tooltip`); L / N chips, scale segments and fit chips have none yet |
+| **Hover tooltips on controls** | partial | `Viewer::tooltip_at` covers toolbar actions, plot and source controls, many disabled choices and project rows. Some advanced editors still use short labels. |
 | **"Link X" in a graph pane header** | done | the link icon alone, accent tint when on, tooltip names what it does and its state (`draw.rs` badge, `view.rs` `tooltip_at`, `layoutfile.rs` `link-x`); script `u3-link-x-and-tree-dot-tips` |
 | Designation chips X, Y, Z, xEr, yEr, L, N | partial | work; "L" (Label) and "N" (Disregard) are not explained |
-| Blue dot on tree rows | done | means "open in another view"; its tooltip says so, and a name ends in an ellipsis before it (`draw.rs` `tree`, `layout.rs` `TREE_DOT_ZONE`); script `u3-link-x-and-tree-dot-tips` |
+| Sidebar markers | done | A blue dot in Overview marks a window open in another view. Amber takes precedence when a graph has a drawing issue. A ring marks a companion graph. See `sidebar.rs` and `u3-link-x-and-tree-dot-tips`. |
 | Scale segment (Linear, Log10, Ln) | partial | rarer scales (Probability, Reciprocal, Log2) appear only when the axis already has one |
 | Fit chips (Exp 1, Exp 2, Sigmoid, Power) | partial | the formula of each model is not shown on hover |
 | Weights segment ("1/σ²: no yEr column") | done | says why it is disabled |
-| Long tree names truncated with "..." | missing | no tooltip with the full name, and the tree cannot be widened |
-| Truncated tab titles | missing | no tooltip |
+| Truncated project names | done | `sidebar.rs` builds the full name and folder path for the native and web tooltip. |
+| Truncated pane tab titles | done | `Viewer::tooltip_at` exposes the full window name on hover. |
 | Truncated cell text | partial | statistics have every digit on hover; grid cells do not |
 | Inspector hints ("Click a value to change it ...") | done | `draw.rs` `inspect_axis` |
 | Menu items explain why they are disabled | missing | e.g. Plot is grey with no reason |
@@ -180,8 +185,8 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Tree of folders and windows, kind marks B / G / M / N | done | `rows.rs`, `draw.rs` |
-| Folders collapsed when a project opens (ancestors of the shown folder open) | done | `Viewer::collapse_folders`; neither Origin's files nor the layout file store what was open ([format/opju.md](format/opju.md) "Folder header"); script `t2-folders-collapsed-on-open` |
+| Tree of folders and windows | done | Graph thumbnails, type icons, names, descriptions and warning markers. A bounded cache draws small pages even for older projects without saved previews. Large unsupported rows can fall back to a graph icon. See `sidebar.rs`. |
+| Project tree on open | done | The active branch opens to the selected window. Other folders stay collapsed until requested. See `t2-folders-collapsed-on-open`. |
 | Window long name beside its short name | done | tree row label |
 | Windows of one name told apart (`Book1 #2`) | done | script `v1-names-alike` |
 | Fold folders | done | disclosure triangle |
@@ -194,18 +199,18 @@ The 15 missing or partial items worth most, in order.
 | Move windows between folders (drag) | missing | |
 | Reorder windows | missing | |
 | Duplicate a window | missing | |
-| Search / filter the tree | missing | |
+| Search and filter the tree | done | Search with Cmd-F or Ctrl-F. The filter lists graphs, books and matrices, notes and reports, and graphs with warnings. See `searchview.rs`, `studio.rs` and `s1-project-search`. |
 | Sort the tree (name, kind, date) | missing | |
 | Show hidden windows / hide a window | partial | hidden windows are listed in the tree only; no hide or show command |
 | Window properties (created, modified, size, comments) | missing | |
 | Right-click menu in the tree | done | Open, Open in New Tab, Open in Split Right / Below, Show in Folder, Export Graph, Copy Graph; folders: Open, Expand / Collapse All Below (`ctxmenu.rs`, script `c1-tree-menus`). Rename, Duplicate, Delete, New Workbook Here and New Graph Here are left out until the file writer can create and remove windows |
-| Keyboard navigation of the tree | partial | Up / Down step through windows (`view.rs` `step`); no Left / Right fold, no type-to-find |
+| Keyboard navigation of the tree | done | Focus the project list with F6 or Tab. Arrows move through visible entries. Return opens a window. See `navigation.rs`. |
 
 ## Worksheet (Worksheet and Column menus)
 
 | Feature | Status | Note |
 |---|---|---|
-| Show books, every sheet, sheet tabs | done | `sheettabs.rs`; scripts `q4-sheet-tabs`, `u1-sheet-tabs-and-headers`: the grid body ends on a whole row above the tabs; when the tabs do not fit, the shown one keeps its name and the others share the rest, with an ellipsis |
+| Every worksheet tab | done | `sheettabs.rs` pages a long strip and offers a sheet list. Switching sheets resets the viewport. See `ui1-linked-source`, `q4-sheet-tabs` and `u1-sheet-tabs-and-headers`. |
 | Type into cells, number rules, missing value | done | [worksheet.md](worksheet.md) "Typing into a cell" |
 | Text in a numeric column needs a second Return | done | [worksheet.md](worksheet.md) |
 | Dates: show, type, paste, copy | done | `dates.rs`; scripts `a4-date-cells`, `a5-date-display` |
@@ -247,7 +252,7 @@ The 15 missing or partial items worth most, in order.
 | Matrix: edit cells, set values, dimensions, XY mapping | missing | |
 | Matrix: convert to worksheet and back | missing | |
 | Matrix with values not decoded | partial | left empty with a warning (`17879999__TiO2 DHQ 457nm_final.opj`) |
-| Fit curve books from a fit | done | `fitting.rs`; not written into the file |
+| Fit curve books from a fit | done | `fitting.rs` produces Curve and Residuals. Saving depends on the destination folder and workbook support. See `ui6-fit-and-copy`. |
 
 ## Plotting (Plot menu)
 
@@ -294,10 +299,10 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Multi-layer graphs | read-only | layers read and drawn; layer inspector lists them |
-| Select a plot (click curve or legend) | done | `view.rs` `select_plot` |
+| Select a plot | done | Curve, legend or inspector list with miniature traces, layer and column identity. `trace.rs` links points by actual sample placement. |
 | **Plot style: colour** | done | inspector Style tab: Origin's 12 default colours, the colours the graph uses, a hex field; line and symbol colour apart for line + symbol plots; one undo step, saved through `set_plot_color` (`plotstyleview.rs`, `plotstyle.rs`; script `x1-plot-style`) |
 | Line connection types: straight, spline, B-spline, Bezier, steps, segments | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
-| **Plot style: line width, dash, no line** | done | stepper and typed width, solid, dash, dot, dash dot and "No line" for line, line + symbol and area plots; saved (`set_plot_connect`) |
+| **Plot style, line width and connection** | done | A width drag previews the change and records one undo step on release. Interrupted drags restore the starting width. The advanced style editor has typed width, dash and symbol controls. See `ui2-figure-style`, `x1-plot-style` and `z1-plot-edit-opju`. |
 | **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, Filled and Hollow (saved through `set_plot_hollow`; the inside and edge go back to automatic); edge width not editable |
 | Plot style: several plots at once, match | done | Shift-click plots (page or inspector rows), one choice reaches all; "Match others" copies style fields from the selected plot; what the file cannot hold is named, not dropped |
 | Plot: delete (Delete key) | done | the plot leaves the window; Save deletes its curve (`delete_plot`, legend lines and numbers follow) or hides it; refused with error bars, colour scale, a layer's only plot |
@@ -319,7 +324,8 @@ The 15 missing or partial items worth most, in order.
 | **Link X ranges across graphs** | done | `layoutfile.rs` `link-x`; undo as one step |
 | Selected plot highlight | done | `draw.rs` wash along the line |
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
-| Data reader / screen reader (read a point's values) | partial | selected points show in the inspector; no crosshair readout or hover value |
+| Read a plotted measurement | done | Hover a sampled point to see its trace, row and source values. Click it for Source. See `probe.rs` and the placement tests in `figure.rs`. |
+| **Source beside a figure** | done | `sourcedock.rs` keeps the X and Y roles visible with their source row. The inspector separates stored values and display offsets. Move through rows, open the workbook to edit and return. Ambiguous references have a reason. See `ui1-linked-source` and `trace.rs`. |
 | Point labels | read-only | [format/opju.md](format/opju.md) "Point labels"; script `q15-point-labels-follow-cells` |
 | Mask points from a graph | partial | the masked points of a file are drawn red, symbols only, and left out of lines; no tool to mask or unmask a point; no "hide masked points" setting found in the files |
 | Remove bad points from a graph | missing | |
@@ -460,7 +466,7 @@ The 15 missing or partial items worth most, in order.
 | Implicit fit, surface fit (XYZ) | missing | |
 | Fit compare (models, datasets), AIC / F-test | missing | |
 | Recalculate fit when data change | partial | marked stale; refit by hand |
-| **Fit results saved into the project** | partial | the fit curve book is saved as a new workbook; the report sheet, the parameters table and the curve plot in a graph are not |
+| **Fit results saved into the project** | partial | Save checks the curve workbook separately. If the project lacks the destination folder it can refuse that book. Plotted fits and reports last for the session. See `ui6-fit-and-copy`. |
 | Fits stored in the `.opju` read back (Origin's fit reports) | partial | the report tree values are read for link cells (above); no fit object is rebuilt from them |
 | Fitting function builder / organizer | missing | the Custom chip takes one formula |
 
@@ -519,7 +525,7 @@ The 15 missing or partial items worth most, in order.
 |---|---|---|
 | Thumbnails of every window | done | `opju_thumbs.rs`; one PNG per window, 200 px at most (the largest in the corpus is 200 x 200; the table at `PrvwOPJU` points at the same PNGs, `.opj` stores none) |
 | Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D, pie, ternary, layout page, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
-| Show Origin's thumbnail beside our drawing | done | inspector "Origin comparison": toggle Exodus or Origin preview, for every graph with a thumbnail |
+| Compare with Origin’s saved preview | done | Side-by-side or adjustable divider. `compare.rs` distinguishes the exported drawing from the saved preview, lists omissions and links to the report. Export repeats the warning. See `ui2-figure-style`, `o1-origin-preview` and browser touch checks. |
 | Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
 | Per-text font families | partial | only by `\f:Name(...)` |
 | Origin's dark-mode thumbnails | missing | stored colours used |

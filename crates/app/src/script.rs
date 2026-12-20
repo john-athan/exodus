@@ -1,11 +1,12 @@
 //! Scripted interaction for checking by eye and for regression tests:
-//! `exodus --script <file.opj|synth:RxC> <script.txt> <outdir>`.
+//! `exodus --script <file.opj|example:|synth:RxC> <script.txt> <outdir>`.
 //!
 //! An offscreen window replays a small text script through the same event handler the real
 //! window uses and renders PNGs at `shot` lines. Nothing here touches the screen, the
 //! pasteboard or another application. Every line is timed into `<outdir>/log.txt`; a handler
 //! or frame over 16 ms is marked `SLOW`.
 //!
+//! Use `example:` to open the bundled project with its real save and source workflow.
 //! The file may be `synth:ROWSxCOLS` for a generated sheet of that size. `$DIR` in a line is the
 //! output folder.
 //!
@@ -16,15 +17,16 @@
 //! |---|---|
 //! | `size W H` | resizes the window |
 //! | `theme dark\|light` | the system appearance |
+//! | `contrast on\|off`, `opaque on\|off` | increase contrast or reduce transparency |
 //! | `motion on\|off` | animations (off: targets at once); with on, `wait MS` moves the clock |
 //! | `overlay NAME mid\|slide\|noslide\|rest` | NAME is export, import, save, strip, menu, warnings, results, flash, source or inspector: logs its fade (`overlay export amount=0.43 dy=-6.8 scale=1.000`) and fails unless it is on its way (`mid`: amount strictly between 0 and 1), on its way and sliding (`slide`) or not sliding (`noslide`, Reduce Motion), or at rest |
 //! | `animating yes\|no` | fails unless the window asks for frames (yes) or is idle and would be drawn from its targets (no) |
 //! | `click T [mods]`, `dclick T`, `rclick T`, `hover T` | a click, double click, right click, move |
-//! | `down T [mods]`, `move T`, `up T` | the parts of a drag |
+//! | `down T [mods]`, `move T`, `up T`, `cancelpointer` | press, drag, release or interrupt a gesture |
 //! | `drag T T [mods]`, `dragheld T T [mods]` | a drag in eight steps, released or still held |
 //! | `scroll DX DY T [mods] [lines] [begin\|fingers\|momentum]` | a trackpad (or wheel with `lines`) scroll; the phase starts a gesture, continues it, or glides after it (none: a pause of 300 ms on the script clock, `wait MS`, ends a gesture) |
 //! | `pinch D T` | a magnify gesture |
-//! | `key NAME [mods]` | a key: a letter, digit, return, tab, esc, up, down, left, right, delete, backspace, fdelete, home, end, pageup, pagedown, backslash, equal, minus |
+//! | `key NAME [mods]` | a key: a letter, digit, return, tab, esc, up, down, left, right, delete, backspace, fdelete, home, end, pageup, pagedown, backslash, equal, minus, f6 |
 //! | `type TEXT`, `text TEXT` | key presses per character, or text committed by an input method |
 //! | `ctxmenu` | logs the open context menu: its items with shortcuts, `(off)` for those that cannot be chosen, `(on)` for checked ones, `>` for submenus |
 //! | `choose PATH` | chooses an item of the open context menu by title (`Plot As > Scatter` for a submenu's); fails when it is missing or off; a menu bar action it asks for (Copy, Paste, Export Graph) runs at once |
@@ -44,6 +46,8 @@
 //! | `mkfile PATH ENC TEXT`, `mkxlsx PATH` | writes a data file for an import: ENC is utf8, utf8bom, utf16, utf16be or latin1 (`\t`, `\n` escapes in TEXT); `mkxlsx` a small two-sheet workbook with a units row, dates and formula cells |
 //! | `import PATH...`, `importset KEY VALUE`, `importgo`, `importcancel` | the import sheet: files chosen or dropped, a click on a setting (encoding utf8\|utf16le\|utf16be\|latin1, delimiter comma\|tab\|semicolon\|whitespace, decimal point\|comma, comments, headers plus\|minus, role N, type COLUMNLETTER, dest book\|sheet\|append, multi book\|sheet, file N, sheet N), Import, Cancel; `state` lists the guesses as `import ...` lines and what Save would refuse as `save refuses: ...` |
 //! | `sourcecheck` | looks at every file an imported sheet remembers now; the bar over a book whose file changed (`source bar:` in `state`) is what it shows, and `source:reimport` and `source:dismiss` are the bar's buttons as targets |
+//! | `catalog` | logs the saved window stack, descriptions, plot sources and fidelity |
+//! | `describe` | logs the current focus or selection description used by the desktop and browser |
 //! | `shot NAME` | renders `<outdir>/NAME.png` |
 //! | `fitcheck` | fails unless every unzoomed graph pane, as drawn now (animated rectangles) and at its target, shows its page whole, centred, with the page touching the pane's drawing area on its width or height 8 pt inside (within 1 pt); logs each page against its pane |
 //! | `shown R C` | logs the text the grid draws in that cell, with `(muted)` for a report link the file holds no value for and `(masked)` for a cell in a masked row |
@@ -214,6 +218,8 @@ fn key_code(name: &str) -> Option<(u16, String)> {
         "esc" => Some((53, "\u{1b}")),
         "backspace" | "delete" => Some((51, "\u{7f}")),
         "fdelete" => Some((117, "")),
+        "f6" => Some((97, "")),
+        "?" => Some((44, "?")),
         "home" => Some((115, "")),
         "end" => Some((119, "")),
         "pageup" => Some((116, "")),
@@ -413,7 +419,7 @@ impl Run {
     }
 
     fn card(&self) -> Option<crate::layout::FitCard> {
-        let ins = self.v.chrome().inspector?;
+        let ins = self.v.detail_inspector()?;
         self.v.fit_card_rects(ins).map(|(_, c)| c)
     }
 
@@ -438,9 +444,91 @@ impl Run {
             // The window's own title strip, left of centre: the file name and the zoom pill
             // sit elsewhere.
             "search" => self.v.search_target(arg),
+            "trace" | "panel" => {
+                self.v.paint();
+                let ins = self.v.chrome().inspector?;
+                if kind == "panel" && arg.eq_ignore_ascii_case("back") {
+                    return self.v.panel_back(self.v.detail_contents(ins)).map(mid);
+                }
+                let panel = self.v.plot_panel(ins)?;
+                let cmd = if kind == "trace" {
+                    let (l, k) = arg.split_once(',')?;
+                    crate::inspector::Control::Trace(crate::trace::Key {
+                        layer: l.parse().ok()?,
+                        plot: k.parse().ok()?,
+                    })
+                } else {
+                    panel
+                        .buttons
+                        .iter()
+                        .map(|(c, _)| *c)
+                        .find(|c| format!("{c:?}").eq_ignore_ascii_case(arg))?
+                };
+                panel.button(cmd).map(mid)
+            }
+            "sample" => {
+                let pv = self.focused()?;
+                let row = pv.tab?;
+                let parts: Vec<_> = arg
+                    .split(',')
+                    .map(str::parse::<usize>)
+                    .collect::<Result<_, _>>()
+                    .ok()?;
+                let [l, k, n] = parts[..] else { return None };
+                let pt = self
+                    .v
+                    .graphs
+                    .get(&row)?
+                    .geom
+                    .points
+                    .iter()
+                    .find(|q| q.layer == l && q.plot == k && q.row == n)?;
+                Some(
+                    self.v
+                        .placement(pv.id, row, pv.parts.body)?
+                        .to_screen(pt.at),
+                )
+            }
+            "dock" => {
+                let a = self.v.dock_area()?;
+                let d = self.v.dock(a)?;
+                Some(match arg {
+                    "book" => mid(d.book),
+                    "close" => mid(d.close),
+                    _ => {
+                        let p = Point {
+                            x: a.x + 67.,
+                            y: d.row_y(arg.parse().ok()?) + 13.,
+                        };
+                        if !crate::layout::contains(d.body, p) {
+                            return None;
+                        }
+                        p
+                    }
+                })
+            }
+            "tool" => {
+                let ch = self.v.chrome();
+                let mut tools = self.v.toolbar(&ch).tools;
+                tools.extend(self.v.sidebar_tools(&ch));
+                tools.extend(self.v.compare_tools(&ch));
+                if let Some(b) = self.v.toast_box() {
+                    tools.push((crate::studio::Tool::Dismiss, b));
+                }
+                tools
+                    .into_iter()
+                    .find(|(t, _)| {
+                        let name = match t {
+                            crate::studio::Tool::Page(p) => format!("{p:?}"),
+                            _ => format!("{t:?}"),
+                        };
+                        name.eq_ignore_ascii_case(arg)
+                    })
+                    .map(|(_, r)| crate::studio::mid(r))
+            }
             "title" => Some(Point {
-                x: self.v.chrome().title.width * 0.3,
-                y: self.v.chrome().title.height / 2.0,
+                x: self.v.chrome().title.x + self.v.chrome().title.width * 0.3,
+                y: 4.0,
             }),
             "tree" | "treerow" | "treedot" | "treetri" => {
                 let row = if kind == "treerow" || kind == "treedot" {
@@ -456,12 +544,14 @@ impl Run {
                             .or_else(|| set.iter().find(|&&i| self.v.rows[i].text.starts_with(arg)))
                     })?
                 };
-                if kind != "treetri" {
-                    self.unfold_to(row);
+                if self.v.chrome().sidebar.is_none() {
+                    self.v.show_project();
                 }
-                let vis = self.v.visible_rows();
-                let k = vis.iter().position(|&i| i == row)?;
-                let r = crate::layout::tree_row(self.v.chrome().tree, k, self.v.tree_scroll);
+                if kind != "treetri" {
+                    self.v.expand_parents(row);
+                }
+                self.v.reveal_project_row(row);
+                let r = self.v.navigator(self.v.chrome().tree).get(row)?;
                 if kind == "treedot" {
                     // Where the dot of a window open in another view sits.
                     return Some(Point {
@@ -521,20 +611,27 @@ impl Run {
                 })
             }
             "sheettab" => {
-                let k: usize = arg.parse().ok()?;
                 let pv = self.focused()?;
                 let (key, sheet, g) = pv.grid?;
-                let bar = g.sheet_bar?;
-                let (_, r) = self
-                    .v
-                    .sheet_tabs(key.book, sheet, bar)
-                    .into_iter()
-                    .find(|(i, _)| *i == k)?;
-                Some(mid(r))
+                let strip = self.v.sheet_tabs(key.book, sheet, g.sheet_bar?);
+                let b = match arg {
+                    "prev" => strip.pager?[0],
+                    "list" => strip.pager?[1],
+                    "next" => strip.pager?[2],
+                    _ => {
+                        let k: usize = arg.parse().ok()?;
+                        let (_, r) = strip.tabs.into_iter().find(|(i, _)| *i == k)?;
+                        if !crate::layout::contains(strip.clip, mid(r)) {
+                            return None;
+                        }
+                        r
+                    }
+                };
+                Some(mid(b))
             }
             "inssheet" => {
                 let k: usize = arg.parse().ok()?;
-                let ins = self.v.chrome().inspector?;
+                let ins = self.v.detail_inspector()?;
                 let (_, r) = self
                     .v
                     .inspector_sheet_rows(ins)
@@ -650,6 +747,9 @@ impl Run {
                     a if a.starts_with('d') => Chip::Dpi(a[1..].parse().ok()?),
                     a => Chip::Format(crate::figexport::FigFormat::parse(a)?),
                 };
+                if matches!(want, Chip::Preset(_) | Chip::Custom) {
+                    self.v.export.menu = true
+                }
                 let g = self.v.export_geom()?;
                 g.chips
                     .iter()
@@ -665,12 +765,12 @@ impl Run {
                     "minor" => Field::MinorTicks,
                     _ => Field::Title,
                 };
-                let ins = self.v.chrome().inspector?;
+                let ins = self.v.detail_inspector()?;
                 let id = self.v.selected_axis()?;
                 Some(mid(self.v.axis_panel_rects(ins, id).field(f)))
             }
             "colfield" | "desig" | "setvalues" => {
-                let ins = self.v.chrome().inspector?;
+                let ins = self.v.detail_inspector()?;
                 let panel = crate::sheetview::column_panel(ins);
                 match kind {
                     "colfield" => {
@@ -693,7 +793,7 @@ impl Run {
                 }
             }
             "form" => {
-                let ins = self.v.chrome().inspector?;
+                let ins = self.v.detail_inspector()?;
                 let f = self.v.form_rects(ins)?;
                 Some(mid(match arg {
                     "formula" => f.formula,
@@ -708,8 +808,9 @@ impl Run {
                 self.card().and_then(|c| c.chips.get(k).copied()).map(mid)
             }
             "style" => {
+                self.v.studio.traces.advanced = true;
                 let ctl = crate::plotstyleview::Ctl::named(arg)?;
-                let ins = self.v.chrome().inspector?;
+                let ins = self.v.detail_inspector()?;
                 let pn = self.v.style_panel(ins)?;
                 self.v
                     .style_controls(&pn)
@@ -719,10 +820,12 @@ impl Run {
             }
             "axfmt" => {
                 let ctl = crate::axisformat::Ctl::named(arg)?;
-                let ins = self.v.chrome().inspector?;
+                let ins = self.v.detail_inspector()?;
                 self.v.fmt_box(ins, ctl).map(mid)
             }
             "plotrow" | "axisrow" | "hiddenrow" => {
+                self.v.studio.traces.details = true;
+                self.v.paint();
                 // The graph inspector's row of plot P in layer L, or of axis x or y.
                 use crate::plotstyleview::InsHit;
                 let (a, b) = arg.split_once(',')?;
@@ -745,6 +848,8 @@ impl Run {
                     .map(|(b, _)| mid(*b))
             }
             "origintoggle" => {
+                self.v.studio.traces.details = true;
+                self.v.paint();
                 // Either half of the Origin comparison toggle: `exodus` or `origin`.
                 let b = self.v.origin.toggle.get()?;
                 Some(Point {
@@ -861,27 +966,7 @@ impl Run {
                 // A button of the first bar over a book: `source:reimport` or `source:dismiss`.
                 self.v.source_bar_button(arg == "reimport")
             }
-            "warning" => {
-                // Entry K of the open warnings panel.
-                let k: usize = arg.parse().ok()?;
-                let area = self.v.chrome().center;
-                let mut y = area.y + 28.0 - self.v.warn_scroll + 32.0;
-                for (i, e) in self
-                    .v
-                    .warning_entries((area.width - 48.0).max(60.0))
-                    .iter()
-                    .enumerate()
-                {
-                    if i == k {
-                        return Some(Point {
-                            x: area.x + 40.0,
-                            y,
-                        });
-                    }
-                    y += e.height();
-                }
-                None
-            }
+            "warning" => self.v.report_target(arg.parse().ok()?),
             "badge" => {
                 let p: usize = arg.parse().ok()?;
                 let views = self.v.pane_views();
@@ -954,7 +1039,7 @@ impl Run {
             },
         );
         if let Some(bar) = g.sheet_bar {
-            let tabs = self.v.sheet_tabs(key.book, sheet, bar);
+            let tabs = self.v.sheet_tabs(key.book, sheet, bar).tabs;
             let inside = tabs
                 .iter()
                 .filter(|(_, r)| r.x >= bar.x && r.x + r.width <= bar.x + bar.width)
@@ -1025,26 +1110,6 @@ impl Run {
         Ok(())
     }
 
-    /// Unfolds the folders that hide tree row `row`.
-    fn unfold_to(&mut self, row: usize) {
-        let Some(r) = self.v.rows.get(row) else {
-            return;
-        };
-        // A window's path ends in its own index, a folder's in itself: either way the folders
-        // above it are the path without its last step.
-        let path = r.path[..r.path.len().saturating_sub(1)].to_vec();
-        let hiding: Vec<usize> = (0..self.v.rows.len())
-            .filter(|&i| {
-                self.v.rows[i].kind == crate::rows::Kind::Folder
-                    && self.v.rows[i].path.len() <= path.len()
-                    && path.starts_with(&self.v.rows[i].path)
-            })
-            .collect();
-        for i in hiding {
-            self.v.collapsed.remove(&i);
-        }
-    }
-
     /// Logs each folder of the tree as `folder PATH: open|collapsed[, shown]`, with `visible`
     /// when its row is in the tree now; the root is `/`.
     fn folders(&mut self) {
@@ -1084,9 +1149,34 @@ impl Run {
     }
 
     pub(crate) fn state_text(&mut self) -> String {
+        // An edit may have invalidated the graph and its worksheet references.
+        let views = self.v.pane_views();
         let sel = format!("{:?}", self.v.sel);
         let sel: String = sel.chars().take(300).collect();
         let mut s = format!("  sel: {sel}\n");
+        let _ = writeln!(
+            s,
+            "  workspace: {:?}, focus {:?}, drawer {:?}",
+            self.v.page_mode(),
+            self.v.studio.keyboard,
+            self.v.chrome().drawer
+        );
+        if self.v.single()
+            && let Some(i) = self.v.focused_graph()
+            && let Some(t) = self.v.active_trace(i)
+        {
+            let at = self
+                .v
+                .studio
+                .traces
+                .sample
+                .map_or_else(|| "none".into(), |r| (r + 1).to_string());
+            let _ = writeln!(
+                s,
+                "  active trace: {} (layer {}, plot {}), row {at}",
+                t.label, t.key.layer, t.key.plot
+            );
+        }
         // The selected book by name and id: scripts expect `book: Book1 id 2`.
         if let crate::selection::Selection::Rows { book, .. }
         | crate::selection::Selection::Cells { book, .. } = &self.v.sel
@@ -1118,7 +1208,7 @@ impl Run {
             let _ = writeln!(s, "  save sheet: {} [{}]", text.join(" "), b.join(","));
         }
         if let Some(g) = self.v.export_geom() {
-            let text: Vec<&str> = g.lines.iter().map(|l| l.0.as_str()).collect();
+            let text = &g.lines;
             let _ = writeln!(s, "  export sheet: {}", text.join(" | "));
         }
         if self.v.import_open() {
@@ -1211,12 +1301,12 @@ impl Run {
                 self.v.ws.scroll.clamp(0.0, max)
             );
         }
-        let views = self.v.pane_views();
         for (k, p) in views.iter().enumerate() {
-            let tabs: Vec<String> = p
+            // A lone tab uses the window title, with the same disambiguator.
+            let tabs: Vec<String> = self.v.ws.panes[&p.id]
                 .tabs
                 .iter()
-                .map(|(r, _)| crate::view::tab_label(&self.v.project, &self.v.rows[*r]))
+                .map(|r| crate::view::tab_label(&self.v.project, &self.v.rows[*r]))
                 .collect();
             let _ = writeln!(
                 s,
@@ -1444,6 +1534,16 @@ impl Run {
                     return Err(format!("animating: it is {}", !want));
                 }
             }
+            choice @ ("contrast" | "opaque") => {
+                let mut options = self.v.studio.display;
+                let on = rest.first().is_some_and(|s| s == "on");
+                if choice == "contrast" {
+                    options.contrast = on
+                } else {
+                    options.opaque = on
+                }
+                self.handle(Event::DisplayOptionsChanged(options));
+            }
             "reduce" => {
                 let on = rest.first().is_some_and(|s| s == "on");
                 self.handle(Event::ReduceMotionChanged(on));
@@ -1527,6 +1627,7 @@ impl Run {
                     clicks: 1,
                 });
             }
+            "cancelpointer" => self.handle(Event::PointerCancelled),
             "move" => {
                 let (p, n) = self.target(rest)?;
                 let m = mods_of(&rest[n..]);
@@ -1760,20 +1861,16 @@ impl Run {
                 );
             }
             "warnings" => {
-                // Each warning's subject, the tree row it opens, and its offset.
-                let area = self.v.chrome().center;
-                for (i, e) in self
-                    .v
-                    .warning_entries((area.width - 48.0).max(60.0))
-                    .iter()
-                    .enumerate()
-                {
+                // The exact messages in file order, independent of display groups.
+                for (i, e) in self.v.studio.report.entries.iter().enumerate() {
                     let _ = writeln!(
                         self.log,
                         "  warning {i}: {} -> {} | {} | offset {}",
                         e.subject,
-                        e.target.map_or("none".to_string(), |t| format!("row {t}")),
-                        e.body.join(" "),
+                        e.target
+                            .and_then(|id| self.v.row_of(id))
+                            .map_or("none".to_string(), |t| format!("row {t}")),
+                        e.message,
                         e.offset.as_deref().unwrap_or("-"),
                     );
                 }
@@ -2112,6 +2209,10 @@ impl Run {
                 self.shot(&name)?;
             }
             "state" => self.state(),
+            "describe" => {
+                self.v.pane_views();
+                self.note(&format!("  selection: {}", self.v.describe_workspace()));
+            }
             "folders" => self.folders(),
             "searchinfo" => {
                 let t = self.v.search_info();
@@ -2161,6 +2262,49 @@ impl Run {
                     .map(|(n, k)| format!("{n} x{k}"))
                     .collect();
                 self.note(&format!("  DUPES {}", d.join(", ")));
+            }
+            "catalog" => {
+                let mut s = String::new();
+                for (i, r) in self.v.rows.iter().enumerate().filter(|(_, r)| r.is_window) {
+                    let name = self.v.row_labels(i);
+                    let place = self.v.placement_of(i).map(|p| (p.state, p.z));
+                    let _ = writeln!(s, "  {i} {} · {} {place:?} {:?}", name.0, name.1, r.kind);
+                    if let Some(a) = self.v.graph_issue(i) {
+                        let _ = writeln!(s, "    {:?}: {}", a.level, a.explanation());
+                    }
+                    if let Some(exodus_model::Window::Graph(g)) = self.v.window(i) {
+                        for (layer, l) in g.layers.iter().enumerate() {
+                            for (plot, p) in l.plots.iter().enumerate() {
+                                let y = &p.y;
+                                let col =
+                                    self.v.ref_row(y).and_then(|b| self.v.window(b)).and_then(
+                                        |b| match b {
+                                            exodus_model::Window::Workbook(b) => b
+                                                .sheets
+                                                .iter()
+                                                .find(|sh| sh.name == y.sheet)?
+                                                .columns
+                                                .iter()
+                                                .find(|c| c.name == y.column),
+                                            _ => None,
+                                        },
+                                    );
+                                let _ = writeln!(
+                                    s,
+                                    "    L{layer} P{plot} {} · {} / {} · {} vs {} · offset {} · {:?}",
+                                    p.name,
+                                    y.book,
+                                    y.sheet,
+                                    y.column,
+                                    p.x.as_ref().map_or("index", |x| x.column.as_str()),
+                                    p.y_offset,
+                                    col.map(|c| (&c.long_name, &c.comments, &c.units))
+                                );
+                            }
+                        }
+                    }
+                }
+                self.log.push_str(&s);
             }
             "tree" => {
                 let mut s = String::new();
@@ -2869,6 +3013,10 @@ fn run_script(file: &str, script: &str, dir: &Path) -> Result<usize, String> {
             let p = synth(spec).ok_or("synth:ROWSxCOLS")?;
             Viewer::from_project(p, "synth.opj")
         }
+        None if file == "example:" => Viewer::example(
+            "Urbach.opju",
+            include_bytes!("../../../web/example.opju").to_vec(),
+        )?,
         None => Viewer::load(file)?,
     };
     let open_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -2977,7 +3125,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// The project a regression script names on its first line: `# file: synth:RxC` or
+    /// The project a regression script names on its first line: `# file: example:`, `# file: synth:RxC` or
     /// `# file: corpus:NAME` (read only, from `EXODUS_CORPUS` or `~/Downloads/opju-corpus`).
     /// `None` when it is a corpus file that is not there.
     fn source(script: &str) -> Option<String> {
@@ -2986,7 +3134,7 @@ mod tests {
             .strip_prefix("# file:")
             .map(str::trim)
             .expect("a regression script starts with `# file: ...`");
-        if spec.starts_with("synth:") {
+        if spec == "example:" || spec.starts_with("synth:") {
             return Some(spec.to_string());
         }
         let name = spec.strip_prefix("corpus:").expect("synth: or corpus:");

@@ -80,14 +80,14 @@ fn mid(r: exodus_scene::Rect) -> Point {
 
 /// The inspector box of field `f` of the selected axis.
 fn field_point(v: &Viewer, f: crate::edit::Field) -> Option<Point> {
-    let ins = v.chrome().inspector?;
+    let ins = v.detail_inspector()?;
     let id = v.selected_axis()?;
     Some(mid(v.axis_panel_rects(ins, id).field(f)))
 }
 
 /// The segmented control cell of `scale` for the selected axis.
 fn scale_point(v: &Viewer, scale: exodus_model::Scale) -> Option<Point> {
-    let ins = v.chrome().inspector?;
+    let ins = v.detail_inspector()?;
     let id = v.selected_axis()?;
     let axis = v.axis_of(id)?.clone();
     let opts = Viewer::scale_options(&axis);
@@ -185,10 +185,10 @@ fn band(v: &mut Viewer) -> Option<(Point, Point)> {
     ))
 }
 
-fn tree_point(v: &Viewer, row: usize) -> Option<Point> {
-    let vis = v.visible_rows();
-    let k = vis.iter().position(|&i| i == row)?;
-    let r = crate::layout::tree_row(v.chrome().tree, k, v.tree_scroll);
+fn tree_point(v: &mut Viewer, row: usize) -> Option<Point> {
+    v.expand_parents(row);
+    v.reveal_project_row(row);
+    let r = v.navigator(v.chrome().tree).get(row)?;
     Some(Point {
         x: r.x + 40.0,
         y: r.y + r.height / 2.0,
@@ -220,6 +220,40 @@ fn fresh(file: &str, dark: bool) -> Result<Viewer, String> {
 
 fn run_all(file: &str, dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    if std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "welcome") {
+        use crate::platform::{App, Appearance};
+        let mut home = crate::welcome::Home::new();
+        for (name, width, height, dark) in [
+            ("open", 1440., 900., false),
+            ("night", 1440., 900., true),
+            ("portrait", 390., 844., false),
+            ("small", 800., 500., false),
+            ("short", 640., 320., false),
+            ("compact", 320., 568., true),
+        ] {
+            home.event(Event::AppearanceChanged(if dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            }));
+            let png = render_frame_png(&home.frame(Size { width, height }), 2.0)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(dir.join(format!("{name}.png")), png).map_err(|e| e.to_string())?;
+            let toggle = Event::KeyDown {
+                key: 44,
+                text: "?".into(),
+                mods: Modifiers::default(),
+                repeat: false,
+            };
+            home.event(toggle.clone());
+            let png = render_frame_png(&home.frame(Size { width, height }), 2.)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(dir.join(format!("{name}-guide.png")), png)
+                .map_err(|e| e.to_string())?;
+            home.event(toggle);
+        }
+        return Ok(());
+    }
     // EXODUS_UI_ONLY=fit renders only the fit states.
     let only_fit = std::env::var("EXODUS_UI_ONLY").is_ok_and(|v| v == "fit");
     // EXODUS_UI_ONLY=folders renders only the folder states.
@@ -303,6 +337,7 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
         // 1. The single view as it opens, with the bottom axis clicked.
         let mut v = fresh(file, dark)?;
         save(&mut v, dir, &format!("1-open-{tone}"))?;
+        v.focus_page();
         if let Some(p) = axis_point(&mut v, AxisKind::X) {
             click(&mut v, p);
         }
@@ -310,6 +345,7 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
 
         // 2. Points taken with a rubber band; the linked rows light up.
         let mut v = fresh(file, dark)?;
+        v.focus_page();
         if let Some((a, b)) = band(&mut v) {
             drag(&mut v, a, b);
             save(&mut v, dir, &format!("3-band-{tone}"))?;
@@ -319,6 +355,7 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
 
         // 3. The tiled workspace: Cmd-\ splits, tree items dragged to pane edges.
         let mut v = fresh(file, dark)?;
+        v.focus_page();
         key(
             &mut v,
             KEY_I,
@@ -348,7 +385,7 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
         );
         // Show another graph in the new right pane.
         if let Some(&g2) = graphs.get(1)
-            && let Some(p) = tree_point(&v, g2)
+            && let Some(p) = tree_point(&mut v, g2)
         {
             click(&mut v, p);
         }
@@ -368,13 +405,13 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
             .find_map(|g| g.linked.map(|l| l.0))
             .or(books.first().copied());
         if let Some(b) = book
-            && let Some(p) = tree_point(&v, b)
+            && let Some(p) = tree_point(&mut v, b)
         {
             drag(&mut v, p, left_bottom);
             up(&mut v, left_bottom);
         }
         if let Some(&g3) = graphs.get(2).or(graphs.first())
-            && let Some(p) = tree_point(&v, g3)
+            && let Some(p) = tree_point(&mut v, g3)
         {
             drag(&mut v, p, right_bottom);
             up(&mut v, right_bottom);
@@ -423,7 +460,7 @@ fn run_all(file: &str, dir: &Path) -> Result<(), String> {
         // 4. A workbook on its own, inspector on.
         if let Some(&b) = books.first() {
             let mut v = fresh(file, dark)?;
-            if let Some(p) = tree_point(&v, b) {
+            if let Some(p) = tree_point(&mut v, b) {
                 click(&mut v, p);
             }
             save(&mut v, dir, &format!("9-book-{tone}"))?;
@@ -499,8 +536,9 @@ fn linked_states(
     };
     let mut v = fresh(file, dark)?;
     v.ws.open(g1);
+    v.focus_page();
     key(&mut v, KEY_BACKSLASH, cmd());
-    if let Some(p) = tree_point(&v, g2) {
+    if let Some(p) = tree_point(&mut v, g2) {
         click(&mut v, p);
     }
     // Link both through their badges.
@@ -613,14 +651,19 @@ fn layout_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
 
 /// A point on the tree row of folder `f` away from its disclosure triangle (the heading for
 /// the root).
-fn folder_point(v: &Viewer, f: &[usize]) -> Option<Point> {
+fn folder_point(v: &mut Viewer, f: &[usize]) -> Option<Point> {
     let tree = v.chrome().tree;
     if f.is_empty() {
-        return Some(mid(crate::layout::tree_header(tree, v.tree_scroll)));
+        return v
+            .sidebar_tools(&v.chrome())
+            .into_iter()
+            .find(|(t, _)| *t == crate::studio::Tool::Root)
+            .map(|(_, b)| mid(b));
     }
     let row = v.folder_row(f)?;
-    let k = v.visible_rows().iter().position(|&i| i == row)?;
-    let r = crate::layout::tree_row(tree, k, v.tree_scroll);
+    v.expand_parents(row);
+    v.reveal_project_row(row);
+    let r = v.navigator(tree).get(row)?;
     Some(Point {
         x: r.x + r.width - 30.0,
         y: r.y + r.height / 2.0,
@@ -656,10 +699,11 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     // The opening folder as Origin left it (`folders::arrange`).
     save(&mut v, dir, &format!("49-folder-placed-{tone}"))?;
     // The opening folder rearranged: split, a second window beside, the left figure zoomed.
+    v.focus_page();
     key(&mut v, KEY_BACKSLASH, cmd());
     let shown = v.ws.focused().current();
     if let Some(&w) = windows_of(&v, &start).iter().find(|&&r| Some(r) != shown)
-        && let Some(p) = tree_point(&v, w)
+        && let Some(p) = tree_point(&mut v, w)
     {
         click(&mut v, p);
     }
@@ -679,13 +723,13 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     save(&mut v, dir, &format!("50-folder-arranged-{tone}"))?;
     let before = (v.ws.clone(), v.zooms.clone());
     // Another folder: its own arrangement, the first one's windows gone from view.
-    if let Some(p) = folder_point(&v, &other) {
+    if let Some(p) = folder_point(&mut v, &other) {
         click(&mut v, p);
     }
     eprintln!("switched to folder {:?}: {}", other, v.folder == other);
     save(&mut v, dir, &format!("51-folder-switched-{tone}"))?;
     // Back: exactly as left.
-    if let Some(p) = folder_point(&v, &start) {
+    if let Some(p) = folder_point(&mut v, &start) {
         click(&mut v, p);
     }
     eprintln!(
@@ -696,7 +740,7 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     save(&mut v, dir, &format!("52-folder-back-{tone}"))?;
     // A window of the other folder, Cmd-clicked: a tab here, the folder stays.
     if let Some(&w) = windows_of(&v, &other).first()
-        && let Some(p) = tree_point(&v, w)
+        && let Some(p) = tree_point(&mut v, w)
     {
         down(&mut v, p, cmd(), 1);
         up(&mut v, p);
@@ -708,9 +752,8 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     save(&mut v, dir, &format!("53-folder-foreign-tab-{tone}"))?;
     // The triangle still only folds.
     if let Some(row) = v.folder_row(&other)
-        && let Some(k) = v.visible_rows().iter().position(|&i| i == row)
+        && let Some(r) = v.navigator(v.chrome().tree).get(row)
     {
-        let r = crate::layout::tree_row(v.chrome().tree, k, v.tree_scroll);
         let g = crate::layout::tree_glyph(r, v.rows[row].depth.saturating_sub(1));
         click(&mut v, mid(g));
         eprintln!(
@@ -727,10 +770,13 @@ fn folder_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), S
     v.persist_layout();
     let mut back = fresh(file, dark)?;
     back.read_layout(&path);
-    eprintln!(
-        "reopened from the layout file: same workspace {}",
-        back.folder == start && back.ws == v.ws
-    );
+    // Pane IDs are local to each session. The layout assigns them afresh
+    // in tree order. Check every split, window ID, active tab and focus.
+    let same = back.folder == start && back.layout_text() == v.layout_text();
+    eprintln!("reopened from the layout file: same workspace {same}");
+    if !same {
+        return Err("reopened folder layout differs from the saved arrangement".into());
+    }
     save(&mut back, dir, &format!("54-folder-reopened-{tone}"))?;
     Ok(())
 }
@@ -947,7 +993,7 @@ fn point_of_first_plot(v: &mut Viewer) -> Option<Point> {
 }
 
 fn card(v: &Viewer) -> Option<crate::layout::FitCard> {
-    let ins = v.chrome().inspector?;
+    let ins = v.detail_inspector()?;
     v.fit_card_rects(ins).map(|(_, c)| c)
 }
 
@@ -1932,7 +1978,7 @@ fn motion_states(file: &str, dir: &Path, dark: bool, tone: &str, at: &[f64]) -> 
                     })
             });
         if let Some(f) = other
-            && let Some(p) = folder_point(&v, &f)
+            && let Some(p) = folder_point(&mut v, &f)
         {
             click(&mut v, p);
             moment(&mut v, ms);
@@ -2080,7 +2126,7 @@ fn newgraph_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(),
     save(&mut v, dir, &format!("ng6-created-{tone}"))?;
     let made = v.ws.focused().current();
     if let Some(row) = made
-        && let Some(p) = tree_point(&v, row)
+        && let Some(p) = tree_point(&mut v, row)
     {
         hover(&mut v, p);
     }
@@ -2119,7 +2165,7 @@ fn newgraph_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(),
         .find(|&r| w.rows[r].kind == crate::rows::Kind::Graph);
     if let Some(row) = last_graph {
         w.ws.open(row);
-        if let Some(p) = tree_point(&w, row) {
+        if let Some(p) = tree_point(&mut w, row) {
             hover(&mut w, p);
         }
     }

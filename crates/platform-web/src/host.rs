@@ -26,7 +26,7 @@ pub const TEXT: u32 = 4;
 /// The document has changes its file does not hold.
 pub const EDITED: u32 = 8;
 
-type Opener = Box<dyn FnMut(&Path) -> Result<Box<dyn App>, String>>;
+type Opener = Box<dyn FnMut(exodus_shell::Open<'_>) -> Result<Box<dyn App>, String>>;
 
 struct State {
     app: Box<dyn App>,
@@ -34,9 +34,11 @@ struct State {
     dpr: f64,
     dark: bool,
     reduce_motion: bool,
+    display: exodus_shell::DisplayOptions,
     dirty: bool,
     layers: Layers,
     title: String,
+    described: String,
     edited: bool,
     /// Drawing failed with this, said once.
     drawn_error: Option<String>,
@@ -81,11 +83,11 @@ fn cursor_code(c: Cursor) -> u32 {
 }
 
 /// Starts the application: `open` makes one from a file the page hands over (the file's
-/// name is the path, its bytes [`take_file`]), and from the empty name the application with
+/// name is the path, its bytes [`take_file`]), and from Open::Welcome the application with
 /// no file. Returns at once: the page drives the rest.
 pub fn start(
     first: Box<dyn App>,
-    open: impl FnMut(&Path) -> Result<Box<dyn App>, String> + 'static,
+    open: impl FnMut(exodus_shell::Open<'_>) -> Result<Box<dyn App>, String> + 'static,
 ) {
     exodus_model::host::set_clock(ffi::media_time);
     exodus_model::host::set_wall_clock(ffi::wall_time);
@@ -99,9 +101,11 @@ pub fn start(
             dpr: 1.0,
             dark: false,
             reduce_motion: false,
+            display: exodus_shell::DisplayOptions::default(),
             dirty: true,
             layers: Layers::default(),
             title: String::new(),
+            described: String::new(),
             edited: false,
             drawn_error: None,
         });
@@ -117,7 +121,7 @@ fn flags() -> u32 {
         if s.app.text_field().is_some() {
             f |= TEXT;
         }
-        if s.edited {
+        if s.edited || s.app.needs_asking() {
             f |= EDITED;
         }
         f | cursor_code(s.app.cursor()) << 8
@@ -158,16 +162,13 @@ fn request(r: Request) {
     match r {
         // The page is the window: closing it shows the empty one again.
         Request::Close => home(),
+        Request::OpenPanel => ffi::open_picker(),
+        Request::OpenExample => ffi::open_example(),
         Request::KeepOpen | Request::Moved(_) | Request::TitleDoubleClick | Request::WindowDrag => {
         }
-        // A save panel is the browser's download: it takes the name proposed, and the
-        // browser may ask where to put it.
-        Request::SavePanel {
-            name, extension, ..
-        } => {
-            if matches!(extension.as_str(), "opj" | "opju") {
-                ffi::choose_save_target();
-            }
+        // Build and verify the bytes before opening a picker. The actual destination
+        // and outcome arrive later through delivery(), even for an in-place save.
+        Request::SavePanel { name, .. } => {
             let redraw = with(|s| s.app.save_panel_done(Some(PathBuf::from(name)), &[]));
             mark(redraw);
         }
@@ -208,7 +209,7 @@ fn run_action(action: Action) {
 
 /// Shows the application with no file.
 fn home() {
-    let made = take_opener(|open| open(Path::new("")));
+    let made = take_opener(|open| open(exodus_shell::Open::Welcome));
     match made {
         Some(Ok(app)) => install(app),
         Some(Err(e)) => ffi::error(&e),
@@ -240,6 +241,7 @@ fn install(app: Box<dyn App>) {
             Appearance::Light
         }));
         s.app.event(Event::ReduceMotionChanged(reduce));
+        s.app.event(Event::DisplayOptionsChanged(s.display));
     });
     // Whatever the old window kept is not this one's.
     use crate::draw::Sink as _;
@@ -263,21 +265,27 @@ pub fn resize(width: f64, height: f64, dpr: f64) -> u32 {
     dispatch(Event::Resize(Size { width, height }))
 }
 
-pub fn scheme(dark: bool, reduce_motion: bool) -> u32 {
+pub fn scheme(dark: bool, reduce_motion: bool, display: exodus_shell::DisplayOptions) -> u32 {
     with(|s| {
         s.dark = dark;
         s.reduce_motion = reduce_motion;
+        s.display = display;
     });
     dispatch(Event::AppearanceChanged(if dark {
         Appearance::Dark
     } else {
         Appearance::Light
     }));
+    dispatch(Event::DisplayOptionsChanged(display));
     dispatch(Event::ReduceMotionChanged(reduce_motion))
 }
 
 pub fn pointer(kind: u32, x: f64, y: f64, button: u32, mods: u32, clicks: u32) -> u32 {
     let pos = Point { x, y };
+    if kind == 4 {
+        let takes = with(|s| s.app.drag_on_touch(pos)).unwrap_or(false);
+        return flags() | if takes { HANDLED } else { 0 };
+    }
     let button = match button {
         0 => MouseButton::Left,
         1 => MouseButton::Right,
@@ -293,6 +301,7 @@ pub fn pointer(kind: u32, x: f64, y: f64, button: u32, mods: u32, clicks: u32) -
         },
         1 => Event::MouseUp { pos, button, mods },
         3 => Event::MouseDrag { pos, button, mods },
+        5 => Event::PointerCancelled,
         _ => Event::MouseMove { pos, mods },
     })
 }
@@ -379,9 +388,15 @@ pub fn paste(text: String) -> u32 {
 }
 
 /// A file the person chose or dropped.
-pub fn open(name: &str, bytes: Vec<u8>) -> u32 {
+pub fn open(name: &str, bytes: Vec<u8>, example: bool) -> u32 {
     FILE.with(|f| *f.borrow_mut() = Some(bytes));
-    let made = take_opener(|open| open(Path::new(name)));
+    let made = take_opener(|open| {
+        open(if example {
+            exodus_shell::Open::Example
+        } else {
+            exodus_shell::Open::File(Path::new(name))
+        })
+    });
     FILE.with(|f| *f.borrow_mut() = None);
     match made {
         Some(Ok(app)) => install(app),
@@ -389,6 +404,11 @@ pub fn open(name: &str, bytes: Vec<u8>) -> u32 {
         None => {}
     }
     flags()
+}
+
+pub fn delivery(operation: u32, result: exodus_shell::Delivery) -> u32 {
+    mark(with(|s| s.app.project_delivered(operation, result)));
+    settle()
 }
 
 pub fn frame(now: f64) -> u32 {
@@ -409,8 +429,12 @@ pub fn frame(now: f64) -> u32 {
 fn draw_now() {
     let result = with(|s| {
         s.dirty = false;
-        let frame: Frame = s.app.frame(s.size);
-        let layers = s.app.layers();
+        let (frame, layers) = s.app.window_frame(s.size, s.dpr, &|k| s.layers.contains(k));
+        let description = s.app.accessibility_value();
+        if description != s.described {
+            ffi::describe(&description);
+            s.described = description;
+        }
         let size = s.size;
         let (w, h) = ((size.width * s.dpr).round(), (size.height * s.dpr).round());
         ffi::begin_target(0, w as u32, h as u32, s.dpr, s.dpr);
@@ -423,6 +447,9 @@ fn draw_now() {
             &mut ffi::Canvas,
         );
         ffi::end_target();
+        if r.is_err() {
+            s.layers = Layers::default();
+        }
         r
     });
     if let Some(Err(e)) = result {

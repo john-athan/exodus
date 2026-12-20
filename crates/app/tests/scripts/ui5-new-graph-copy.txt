@@ -1,0 +1,28 @@
+# file: example:
+# New graphs in the native sample get a companion on Save a Copy.
+# Until then the window must offer to save on close. Undo removes the risk.
+motion off
+size 1440 900
+click tree:Book2
+click head:1
+menu Plot
+key 1
+key return
+expect made here: ["Graph16"]
+expect edited true asks true
+close
+expect close: asks
+expect companion file
+key esc
+key z cmd
+expect edited false asks false
+key z cmd shift
+expect edited true asks true
+close
+key return
+panel $DIR/Copy.opju
+expect Moved(
+expect edited false asks false
+reopen
+tree
+expect Graph16

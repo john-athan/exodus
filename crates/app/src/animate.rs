@@ -23,6 +23,17 @@ pub const HOLD: f64 = 0.4;
 /// A frame at 120 Hz has 8.3 ms; past this the glide would drop frames, so the range jumps.
 pub const GLIDE_BUDGET_MS: f64 = 6.0;
 
+pub const PANEL_CURVE: Curve = Curve::EaseOut { duration: 0.190 };
+pub const ROW_CURVE: Curve = Curve::EaseOut { duration: 0.185 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slide {
+    Sidebar,
+    Source,
+    Plot,
+    View,
+}
+
 pub const PANE_CURVE: Curve = Curve::Spring { settle: NORMAL };
 pub const TAB_CURVE: Curve = Curve::Spring { settle: FAST };
 pub const AXIS_CURVE: Curve = Curve::EaseOut { duration: SLOW };
@@ -150,6 +161,7 @@ pub struct Motion {
     pub leaving_panel: HashMap<PaneId, bool>,
     /// The inspector's width as shown.
     pub inspector: Timeline<(), f64>,
+    pub slides: Timeline<Slide, f64>,
     /// Tab offsets within their strip, by pane and tree row.
     pub tabs: Timeline<(PaneId, usize), f64>,
     /// Each tab's offset as last drawn, so a change can start from it.
@@ -181,6 +193,7 @@ impl Motion {
         self.panes.set_reduce_motion(on);
         self.leaving.set_reduce_motion(on);
         self.inspector.set_reduce_motion(on);
+        self.slides.set_reduce_motion(on);
         self.tabs.set_reduce_motion(on);
         self.axes.set_reduce_motion(on);
         self.folder.set_reduce_motion(on);
@@ -196,6 +209,7 @@ impl Motion {
             && !(self.panes.is_idle()
                 && self.leaving.is_idle()
                 && self.inspector.is_idle()
+                && self.slides.is_idle()
                 && self.tabs.is_idle()
                 && self.axes.is_idle()
                 && self.folder.is_idle()
@@ -212,6 +226,7 @@ impl Motion {
         self.panes.tick(now);
         self.leaving.tick(now);
         self.inspector.tick(now);
+        self.slides.tick(now);
         self.tabs.tick(now);
         self.axes.tick(now);
         self.folder.tick(now);
@@ -239,6 +254,7 @@ impl Motion {
         self.panes.keys().count()
             + self.leaving.keys().count()
             + self.inspector.keys().count()
+            + self.slides.keys().count()
             + self.tabs.keys().count()
             + self.axes.keys().count()
             + self.folder.keys().count()
@@ -252,6 +268,7 @@ impl Motion {
         self.panes.moving()
             || self.leaving.moving()
             || self.inspector.moving()
+            || self.slides.moving()
             || self.tabs.moving()
             || self.axes.moving()
             || self.folder.moving()
@@ -267,6 +284,7 @@ impl Motion {
         self.leaving.finish_all();
         self.leaving_panel.clear();
         self.inspector.finish_all();
+        self.slides.finish_all();
     }
 
     /// The panes go from where they were shown to where the workspace now lays them out.
@@ -291,6 +309,19 @@ impl Motion {
             self.finish_panes();
             return;
         }
+        // Keep a moving panel edge and the workspace sharing that edge together.
+        let bounds = |panes: &[(PaneId, Rect)]| {
+            panes
+                .iter()
+                .fold((f64::INFINITY, 0.0_f64), |(l, r), (_, p)| {
+                    (l.min(p.x), r.max(p.x + p.width))
+                })
+        };
+        let curve = if before.len() == after.len() && bounds(before) != bounds(after) {
+            PANEL_CURVE
+        } else {
+            PANE_CURVE
+        };
         let shown_before: Vec<(PaneId, Rect)> = before
             .iter()
             .map(|&(id, r)| (id, self.panes.shown_or(&id, r)))
@@ -298,7 +329,7 @@ impl Motion {
         for &(id, target) in after {
             self.leaving.finish(&id);
             match shown_before.iter().find(|(b, _)| *b == id) {
-                Some(&(_, shown)) => self.panes.go(id, shown, target, now, PANE_CURVE),
+                Some(&(_, shown)) => self.panes.go(id, shown, target, now, curve),
                 None => {
                     let from = container(&shown_before, target).and_then(|o| collapse(target, o));
                     if let Some(from) = from {
@@ -329,7 +360,7 @@ impl Motion {
             return;
         }
         let shown = self.inspector.shown_or(&(), before);
-        self.inspector.go((), shown, target, now, PANE_CURVE);
+        self.inspector.go((), shown, target, now, PANEL_CURVE);
     }
 
     /// The inspector's width to draw: its target at rest.

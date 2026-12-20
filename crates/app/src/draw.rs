@@ -16,7 +16,7 @@ use crate::split::{Edge, PaneId};
 use crate::table::{self, number};
 use crate::view::{Drag, DragSrc, GridKey, Hover, PaneView, Viewer, tab_label};
 use exodus_model::{Designation, PlotKind, Window};
-use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextRun};
+use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene};
 use std::collections::BTreeSet;
 
 const PAD: f64 = 16.0;
@@ -32,16 +32,6 @@ fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
 
 pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
-}
-
-fn kind_glyph(k: Kind) -> &'static str {
-    match k {
-        Kind::Workbook => "B",
-        Kind::Matrix => "M",
-        Kind::Graph => "G",
-        Kind::Note => "N",
-        Kind::Folder => "",
-    }
 }
 
 pub(crate) fn plot_kind(k: PlotKind) -> &'static str {
@@ -71,10 +61,6 @@ fn tag(d: Designation) -> &'static str {
     }
 }
 
-/// Where the title strip's text may start: right of the window buttons AppKit draws (three of
-/// 12 pt, 20 pt apart from x = 14) and a gap; on Windows the buttons are in the caption above.
-const TITLE_BUTTONS: f64 = crate::platform::TITLE_INSET + crate::platform::MENU_BUTTON;
-
 /// A number as a person reads it in a field: the table's fixed format.
 fn num(v: f64) -> String {
     number(v)
@@ -99,7 +85,14 @@ impl Viewer {
         // While the inspector slides, the work area as drawn follows it.
         let center = self.drawn_center();
         // The centre's ground is the divider colour; panes cover all of it but the dividers.
-        p.fill(center, th.line);
+        p.fill(
+            center,
+            if self.overview() || self.single() {
+                th.win
+            } else {
+                th.line
+            },
+        );
         // The panes stay under the warnings panel while it fades in or out.
         if !self.show_warnings || self.motion.overlay_amount(Overlay::Warnings).is_some() {
             // A scrolled workspace's panes reach past the work area: cut at its edges.
@@ -115,29 +108,33 @@ impl Viewer {
             }
         });
         self.overlay(&mut p, Overlay::Source, Look::Fade, |v, p| {
-            v.draw_source_bars(p);
+            if !v.show_warnings {
+                v.draw_source_bars(p);
+            }
         });
-        self.tree(&mut p, ch.tree);
-        self.paint_search(&mut p, &ch);
-        p.vline(
-            ch.search.x + ch.search.width,
-            ch.search.y,
-            ch.center.y + ch.center.height,
-            th.line,
-        );
+        self.title_strip(&mut p, &ch);
+        self.notice(&mut p);
         if let Some(ins) = self.drawn_inspector() {
-            p.vline(ins.x - 1.0, ins.y, ins.y + ins.height, th.line);
+            if self.size.width < layout::INSPECTOR_BREAK {
+                let fraction = ((w - ins.x) / ins.width.max(1.)).clamp(0., 1.);
+                p.fill(
+                    center,
+                    with_alpha(crate::theme::hex(0x0d1528), 0.29 * fraction),
+                );
+            }
             p.clip(Rect {
-                width: w - ins.x,
+                width: (w - ins.x).max(0.),
                 ..ins
             });
+            p.fill(ins, th.win);
             let begin = p.items.len();
             self.inspector_panel(&mut p, ins);
             self.inspector_crossfade(&mut p, begin);
+            p.vline(ins.x, ins.y + 6., ins.y + ins.height - 14., th.line);
             p.unclip();
         }
-        self.title_strip(&mut p, ch.title);
-        self.status_bar(&mut p, ch.status);
+        self.sidebar(&mut p, &self.drawn_sidebar(ch));
+        self.draw_keyboard(&mut p);
         self.draw_fit_tooltip(&mut p);
         self.draw_stat_tooltip(&mut p);
         let menu = match &self.context_menu {
@@ -149,18 +146,13 @@ impl Viewer {
             None => Look::Fade,
         };
         self.overlay(&mut p, Overlay::Menu, menu, |v, p| v.draw_context_menu(p));
-        let strip = match self.strip_rects() {
-            Some(rs) => Look::Pop {
-                about: Point {
-                    x: rs.panel.x + rs.panel.width / 2.0,
-                    y: rs.panel.y + rs.panel.height / 2.0,
-                },
-                from: 0.98,
-                backdrop: true,
-            },
-            None => Look::Fade,
-        };
-        self.overlay(&mut p, Overlay::Strip, strip, |v, p| v.draw_plot_strip(p));
+        if self.newgraph.strip.is_none() {
+            self.marker_tooltip(&mut p);
+        }
+        self.freeze_workspace(&mut p);
+        self.overlay(&mut p, Overlay::Strip, Look::Sheet, |v, p| {
+            v.draw_plot_strip(p)
+        });
         self.overlay(&mut p, Overlay::Save, Look::Sheet, |v, p| {
             v.draw_save_sheet(p);
         });
@@ -177,8 +169,10 @@ impl Viewer {
             let label = self.drag_label(src);
             self.ghost(&mut p, at.x + 14.0, at.y + 10.0, &label, false);
         }
+        self.guide(&mut p);
         self.reveal = false;
         self.motion.drawn = true;
+        self.studio.pages.shown = p.pages;
         Frame {
             scene: Scene {
                 width: w,
@@ -240,406 +234,6 @@ impl Viewer {
             .unwrap_or_default()
     }
 
-    // -- title strip and status bar --------------------------------------------------------
-
-    fn title_strip(&mut self, p: &mut Painter<'_>, a: Rect) {
-        let th = p.th;
-        p.fill(a, th.side);
-        p.hline(a.x, a.x + a.width, a.y + a.height - 1.0, th.line);
-        let cy = a.y + (a.height - 1.0) / 2.0;
-        if self.preview && cfg!(target_os = "macos") {
-            // On screen AppKit draws these; the offscreen render shows where they sit.
-            for (i, c) in [0xFF5F57u32, 0xFEBC2E, 0x28C840].iter().enumerate() {
-                let col = Color {
-                    r: (c >> 16) as u8,
-                    g: (c >> 8) as u8,
-                    b: *c as u8,
-                    a: 255,
-                };
-                p.circle(
-                    Point {
-                        x: 20.0 + i as f64 * 20.0,
-                        y: cy,
-                    },
-                    6.0,
-                    Some(col),
-                    None,
-                );
-            }
-            // AppKit marks an edited document with a dot in the close button.
-            if self.edited() {
-                let dot = Color {
-                    r: 0x8C,
-                    g: 0x1A,
-                    b: 0x10,
-                    a: 255,
-                };
-                p.circle(Point { x: 20.0, y: cy }, 2.5, Some(dot), None);
-            }
-        }
-        if cfg!(target_arch = "wasm32") {
-            // No menu bar on the web: one small button opens the application's own menu.
-            let b = crate::web::menu_button(a);
-            p.round(b, 6.0, Some(th.field), Some(th.line));
-            for k in 0..3 {
-                let y = b.y + 7.0 + f64::from(k) * 5.0;
-                p.hline(b.x + 7.0, b.x + b.width - 7.0, y, th.text);
-            }
-        }
-        // The views on screen: a maximized pane hides the others.
-        let n = self.ws.shown().len();
-        // The folder on show, unless it is the root (the project itself).
-        let folder = self
-            .folder_names(&self.folder)
-            .and_then(|v| v.last().cloned())
-            .map(|f| format!("  \u{b7}  {f}"))
-            .unwrap_or_default();
-        let sub = if n > 1 {
-            format!("{folder}  \u{b7}  {} views", n)
-        } else {
-            self.ws
-                .focused()
-                .current()
-                .map(|t| {
-                    format!(
-                        "{folder}  \u{b7}  {}",
-                        tab_label(&self.project, &self.rows[t])
-                    )
-                })
-                .unwrap_or(folder)
-        };
-        // Unsaved sheet changes: "Edited" after the name, as AppKit titles an edited document.
-        let mut title = vec![sans(&self.file, 13.0, true, th.text)];
-        if self.edited() {
-            title.push(sans("  Edited", 13.0, false, th.muted));
-        }
-        title.push(sans(&sub, 13.0, false, th.muted));
-        // Zoom of the focused figure, as the page is shown now.
-        let zoom = self.focused_zoom();
-        self.zoom_pill = None;
-        // The title keeps clear of the window buttons on the left and the zoom pill on the
-        // right: centred on the window while it fits, else in the room between, shortened
-        // from its end (the view, then "Edited", then the file name with an ellipsis).
-        let pill_w = zoom.map_or(0.0, |z| {
-            p.text_width(&format!("{:.0} %", z * 100.0), 12.0, false) + 20.0 + 12.0
-        });
-        let left = a.x + TITLE_BUTTONS;
-        let right = a.x + a.width - 14.0 - pill_w;
-        let room = (right - left).max(0.0);
-        let width = |p: &Painter<'_>, t: &[TextRun]| t.iter().map(|r| p.width(r)).sum::<f64>();
-        while title.len() > 1 && width(p, &title) > room {
-            title.pop();
-        }
-        if width(p, &title) > room {
-            let first = title.remove(0);
-            title = vec![p.fit_run(first, room)];
-        }
-        let w = width(p, &title);
-        let x = (a.x + a.width / 2.0 - w / 2.0).clamp(left, (right - w).max(left));
-        if room > 0.0 {
-            p.runs(x, cy, title, HAlign::Left);
-        }
-        if let Some(z) = zoom {
-            let s = format!("{:.0} %", z * 100.0);
-            let tw = p.text_width(&s, 12.0, false);
-            let pill = r(a.x + a.width - 14.0 - tw - 20.0, cy - 11.0, tw + 20.0, 22.0);
-            self.zoom_pill = Some(pill);
-            p.round(pill, 6.0, Some(th.field), Some(th.line));
-            p.text(
-                pill.x + pill.width / 2.0,
-                cy,
-                &s,
-                12.0,
-                false,
-                th.text,
-                HAlign::Center,
-            );
-        }
-    }
-
-    fn focused_zoom(&mut self) -> Option<f64> {
-        let views = self.pane_views();
-        let v = views.iter().find(|v| v.focused)?;
-        let t = v.tab?;
-        self.placement(v.id, t, v.parts.body).map(|pl| pl.scale)
-    }
-
-    fn status_bar(&self, p: &mut Painter<'_>, a: Rect) {
-        let th = p.th;
-        p.fill(a, th.side);
-        p.hline(a.x, a.x + a.width, a.y, th.line);
-        let cy = a.y + a.height / 2.0 + 0.5;
-        let (g, b, n) = rows::counts(&self.rows);
-        let mut lead: Vec<(String, Color)> = Vec::new();
-        if let Some(n) = &self.status_note {
-            lead.push((n.clone(), th.warn));
-        }
-        if let Some((f, a)) = self.flash_shown() {
-            lead.push((f.to_string(), with_alpha(th.text, a)));
-        }
-        if let Some(w) = &self.lost_note {
-            lead.push((w.clone(), th.warn));
-        }
-        if let Some(w) = &self.sheet_warning {
-            lead.push((w.clone(), th.warn));
-        }
-        let mut parts = vec![
-            format!("Read in {:.0} ms", self.read_ms.max(1.0)),
-            [
-                plural(g, "graph", "graphs"),
-                plural(b, "book", "books"),
-                plural(n, "note", "notes"),
-            ]
-            .join(" \u{b7} "),
-        ];
-        if self.ws.panes.len() > 1 {
-            parts.push(
-                concat!(
-                    crate::platform::keys!("\\"),
-                    " split \u{b7} ",
-                    crate::platform::keys!(opt "arrows"),
-                    " move between views \u{b7} double-click a tab to maximize"
-                )
-                .to_string(),
-            );
-        } else {
-            parts.push(
-                concat!(
-                    crate::platform::keys!("\\"),
-                    " split \u{b7} drag a tab or item to a pane edge"
-                )
-                .to_string(),
-            );
-        }
-        let mut x = a.x + 14.0;
-        let warn_n = self.warning_lines().len();
-        let warn = if warn_n == 0 {
-            "No warnings".to_string()
-        } else {
-            plural(warn_n, "warning", "warnings")
-        };
-        let ww = p.text_width(&warn, 11.0, warn_n > 0);
-        let limit = a.x + a.width - 14.0 - ww - 24.0;
-        let all = lead
-            .into_iter()
-            .chain(parts.into_iter().map(|s| (s, th.muted)));
-        for (s, col) in all {
-            let run = p.fit_run(sans(&s, 11.0, false, col), limit - x);
-            let w = p.width(&run);
-            p.runs(x, cy, vec![run], HAlign::Left);
-            x += w + 16.0;
-            if x > limit {
-                break;
-            }
-        }
-        let col = if warn_n == 0 { th.muted } else { th.warn };
-        let wx = a.x + a.width - 14.0;
-        if warn_n > 0 {
-            p.circle(
-                Point {
-                    x: wx - ww - 9.0,
-                    y: cy,
-                },
-                3.0,
-                Some(col),
-                None,
-            );
-        }
-        p.text(wx, cy, &warn, 11.0, warn_n > 0, col, HAlign::Right);
-    }
-
-    // -- project tree ------------------------------------------------------------------------
-
-    fn tree(&mut self, p: &mut Painter<'_>, a: Rect) {
-        let th = p.th;
-        p.fill(a, th.side);
-        let vis = self.visible_rows();
-        let max = (layout::tree_content_h(vis.len()) - a.height).max(0.0);
-        self.tree_scroll = self.tree_scroll.clamp(0.0, max);
-        p.clip(a);
-        // The PROJECT heading stands for the root folder, marked like a folder when shown.
-        let root_on = self.folder.is_empty();
-        if root_on {
-            folder_mark(p, layout::tree_header(a, self.tree_scroll));
-        }
-        p.text(
-            a.x + layout::TREE_PAD + 8.0,
-            a.y + 22.0 - self.tree_scroll,
-            "PROJECT",
-            11.0,
-            true,
-            if root_on { th.accent } else { th.muted },
-            HAlign::Left,
-        );
-        let current = self.ws.focused().current();
-        let open: BTreeSet<usize> = self
-            .ws
-            .panes
-            .values()
-            .flat_map(|p| p.tabs.iter().copied())
-            .collect();
-        let first = ((self.tree_scroll - layout::TREE_TOP) / layout::TREE_PITCH)
-            .floor()
-            .max(0.0) as usize;
-        for (k, &i) in vis.iter().enumerate().skip(first) {
-            let rr = layout::tree_row(a, k, self.tree_scroll);
-            if rr.y > a.y + a.height {
-                break;
-            }
-            let row = &self.rows[i];
-            let active = current == Some(i);
-            let hovered = self.hover_amount(Hover::Tree(i));
-            // The folder on show: a tint, a bar at its edge, its name in the accent.
-            let shown = row.kind == Kind::Folder && row.path == self.folder;
-            if active {
-                p.round(rr, 6.0, Some(th.accent), None);
-            } else if shown {
-                folder_mark(p, rr);
-            } else if self.menu_subject() == Some(i) {
-                p.round(rr, 6.0, Some(with_alpha(th.text, 0.12)), None);
-            } else if hovered > 0.0 {
-                p.round(rr, 6.0, Some(with_alpha(th.text, 0.06 * hovered)), None);
-            }
-            let cy = rr.y + rr.height / 2.0;
-            let fg = if active {
-                th.on_accent
-            } else if shown {
-                th.accent
-            } else {
-                th.text
-            };
-            let glyph_fg = if active {
-                th.on_accent
-            } else if shown {
-                th.accent
-            } else {
-                th.muted
-            };
-            let glyph = layout::tree_glyph(rr, row.depth.saturating_sub(1));
-            if row.kind == Kind::Folder {
-                let c = Point {
-                    x: glyph.x + 9.0,
-                    y: cy,
-                };
-                let tri = if self.collapsed.contains(&i) && !self.search_filtering() {
-                    vec![
-                        Point {
-                            x: c.x - 2.0,
-                            y: c.y - 4.0,
-                        },
-                        Point {
-                            x: c.x + 3.0,
-                            y: c.y,
-                        },
-                        Point {
-                            x: c.x - 2.0,
-                            y: c.y + 4.0,
-                        },
-                    ]
-                } else {
-                    vec![
-                        Point {
-                            x: c.x - 4.0,
-                            y: c.y - 2.0,
-                        },
-                        Point {
-                            x: c.x + 4.0,
-                            y: c.y - 2.0,
-                        },
-                        Point {
-                            x: c.x,
-                            y: c.y + 3.0,
-                        },
-                    ]
-                };
-                p.path(
-                    vec![
-                        exodus_scene::PathCommand::MoveTo(tri[0]),
-                        exodus_scene::PathCommand::LineTo(tri[1]),
-                        exodus_scene::PathCommand::LineTo(tri[2]),
-                        exodus_scene::PathCommand::Close,
-                    ],
-                    Some(glyph_fg),
-                    None,
-                );
-            } else {
-                if row.kind == Kind::Graph {
-                    let bg = if active {
-                        with_alpha(th.on_accent, 0.2)
-                    } else {
-                        th.soft
-                    };
-                    p.round(glyph, 4.0, Some(bg), None);
-                }
-                p.runs(
-                    glyph.x + 9.0,
-                    cy,
-                    vec![paint::run(
-                        kind_glyph(row.kind),
-                        exodus_scene::FontFamily::Mono,
-                        10.0,
-                        true,
-                        glyph_fg,
-                    )],
-                    HAlign::Center,
-                );
-            }
-            let tx = glyph.x + 26.0;
-            // The dot (open in another view) and the ring (not in the file yet) own the right
-            // edge: a name ends in an ellipsis before them.
-            let dot = !active && row.is_window && open.contains(&i);
-            let reserve = if self.made_here(i) {
-                layout::TREE_DOT_ZONE + layout::TREE_RING_ZONE
-            } else if dot {
-                layout::TREE_DOT_ZONE
-            } else {
-                8.0
-            };
-            let reserve = reserve + self.search_badge(p, rr, i, active, reserve);
-            let max_w = rr.x + rr.width - reserve - tx;
-            // Name strong, long name muted after it, as in the mockup's "Book1  Decay".
-            let (name, label) = match rows::window(&self.project, row) {
-                Some(Window::Workbook(b)) => (b.name.clone(), b.label.clone()),
-                Some(Window::Matrix(m)) => (m.name.clone(), m.label.clone()),
-                Some(Window::Graph(g)) => (g.name.clone(), g.label.clone()),
-                Some(Window::Note(n)) => (n.name.clone(), String::new()),
-                None => (row.text.clone(), String::new()),
-            };
-            // Windows sharing a name are told apart here as on their tabs: `Book1 #2`.
-            let numbered = match rows::window(&self.project, row) {
-                Some(w) => crate::view::shown_name(&self.project, w.id(), &name),
-                None => name.clone(),
-            };
-            let name_run = p.fit_run(sans(&numbered, 13.0, active || shown, fg), max_w);
-            let nw = p.width(&name_run);
-            let mut runs = vec![name_run];
-            if !label.trim().is_empty() && label.trim() != name.trim() && nw + 24.0 < max_w {
-                let lc = if active {
-                    with_alpha(th.on_accent, 0.8)
-                } else {
-                    th.muted
-                };
-                runs.push(p.fit_run(sans(&format!("  {label}"), 13.0, false, lc), max_w - nw));
-            }
-            p.runs(tx, cy, runs, HAlign::Left);
-            // A graph made here that the Origin file does not hold yet (`plotstrip.rs`).
-            self.tree_marker(p, rr, i, active);
-            // A window open in a view other than the focused one gets a small mark.
-            if !active && row.is_window && open.contains(&i) {
-                p.circle(
-                    Point {
-                        x: rr.x + rr.width - 10.0,
-                        y: cy,
-                    },
-                    2.5,
-                    Some(th.accent),
-                    None,
-                );
-            }
-        }
-        p.unclip();
-    }
-
     /// Where a grid of panes taller than the work area is scrolled: an overlay bar at its
     /// right edge, its thumb as long as the share on show, to drag or click beside
     /// (`gridscroll.rs`). Nothing when it fits.
@@ -673,38 +267,148 @@ impl Viewer {
             Some(Kind::Graph) | None => th.backdrop,
             _ => th.panel,
         };
+        let card = self.overview();
+        let ground = if self.single() && kind == Some(Kind::Graph) {
+            th.win
+        } else {
+            ground
+        };
+        if card {
+            p.lift(v.rect, 16., false);
+        }
         p.fill(v.rect, ground);
         p.clip(v.rect);
         if let Some(bar) = v.parts.bar {
-            self.tab_bar(p, v, bar, ground, several);
+            if card && v.tabs.len() == 1 {
+                self.overview_bar(p, v, bar);
+            } else {
+                self.tab_bar(p, v, bar, ground, several);
+            }
         }
         match (kind, v.tab) {
-            (Some(Kind::Graph), Some(t)) => self.figure(p, v, t),
+            (Some(Kind::Graph), Some(t)) => {
+                if self.single() {
+                    self.draw_issue(p, v.rect, t)
+                }
+                if self.page_mode() == crate::studio::Page::Compare {
+                    self.draw_comparison(p, v, t)
+                } else {
+                    self.figure(p, v, t)
+                }
+            }
             (Some(Kind::Note), Some(t)) if self.report_of(t).is_some() => self.draw_report(p, v, t),
             (Some(Kind::Note), Some(t)) => self.note(p, v.id, v.parts.body, t),
             (Some(_), Some(_)) => {}
-            _ => {
-                let b = v.parts.body;
-                p.text(
-                    b.x + b.width / 2.0,
-                    b.y + b.height / 2.0,
-                    &self.empty_pane_note(),
-                    13.0,
-                    false,
-                    th.muted,
-                    HAlign::Center,
-                );
-            }
+            _ => self.draw_empty(p, v.parts.body),
+        }
+        if let Some(area) = v.parts.sheet {
+            self.draw_dock(p, area)
         }
         if let Some((key, sheet, g)) = v.grid {
-            if let Some(s) = v.parts.sheet
-                && key.linked
-            {
-                p.hline(s.x, s.x + s.width, s.y, th.line);
-            }
             self.grid(p, key, sheet, g);
         }
         p.unclip();
+        if card {
+            let radius = 16.0f64.min(v.rect.height / 2.).min(v.rect.width / 2.);
+            // Cover only the four corners outside the card. The rectangular
+            // content clip stays shared with the host's document layers.
+            for left in [true, false] {
+                for top in [true, false] {
+                    let x = if left {
+                        v.rect.x
+                    } else {
+                        v.rect.x + v.rect.width
+                    };
+                    let y = if top {
+                        v.rect.y
+                    } else {
+                        v.rect.y + v.rect.height
+                    };
+                    let dx = if left { radius } else { -radius };
+                    let dy = if top { radius } else { -radius };
+                    p.path(
+                        vec![
+                            PathCommand::MoveTo(Point { x, y }),
+                            PathCommand::LineTo(Point { x: x + dx, y }),
+                            PathCommand::CubicTo(
+                                Point {
+                                    x: x + dx * 0.4477,
+                                    y,
+                                },
+                                Point {
+                                    x,
+                                    y: y + dy * 0.4477,
+                                },
+                                Point { x, y: y + dy },
+                            ),
+                            PathCommand::Close,
+                        ],
+                        Some(th.win),
+                        None,
+                    );
+                }
+            }
+            p.path(
+                paint::round_path(v.rect, radius),
+                None,
+                Some(stroke(
+                    if v.focused { th.focus } else { th.line },
+                    if v.focused { 2. } else { 1. },
+                )),
+            );
+        }
+    }
+
+    fn overview_bar(&self, p: &mut Painter<'_>, v: &PaneView, bar: Rect) {
+        use crate::symbols::Symbol;
+        let t = p.th;
+        p.fill(bar, t.top);
+        p.hline(bar.x, bar.x + bar.width, bar.y + bar.height - 1., t.line);
+        let Some(row) = v.tab else { return };
+        let (name, mut sub) = self.row_labels(row);
+        let kind = self.rows[row].kind;
+        if let Some((_, sheet, _)) = v.grid {
+            sub = crate::sheettabs::sheet_names(self.window(row))
+                .get(sheet)
+                .map_or(sub, |s| s.to_string());
+        }
+        let icon = match kind {
+            Kind::Graph => Symbol::Graph,
+            Kind::Note => Symbol::Report,
+            _ => Symbol::Book,
+        };
+        let y = bar.y + bar.height / 2.;
+        p.symbol(icon, bar.x + 23., y, 19., t.link);
+        let left = bar.x + 40.;
+        let issue = self.graph_issue(row).is_some();
+        let right = bar.x + bar.width
+            - 42.
+            - if issue { 24. } else { 0. }
+            - if v.badge.is_some() { 28. } else { 0. };
+        let name = p.fit_run(sans(&name, 13.5, true, t.text), right - left);
+        let x = left + p.width(&name) + 8.;
+        p.runs(left, y, vec![name], HAlign::Left);
+        if x + 30. < right {
+            p.runs(
+                x,
+                y,
+                vec![p.fit_run(sans(&sub, 12., false, t.muted), right - x)],
+                HAlign::Left,
+            );
+        }
+        if let Some(b) = v.badge {
+            let c = crate::studio::mid(b);
+            let ink = if self.linked_x.contains(&row) {
+                t.link
+            } else {
+                with_alpha(t.muted, 0.65)
+            };
+            link_icon(p, c, ink)
+        }
+        if let Some((_, b)) = self.overview_warning(v) {
+            p.symbol(Symbol::Warning, crate::studio::mid(b).x, y, 16., t.notice)
+        }
+        p.symbol(Symbol::Focus, bar.x + bar.width - 21., y, 17., t.muted);
     }
 
     fn tab_bar(&self, p: &mut Painter<'_>, v: &PaneView, bar: Rect, ground: Color, several: bool) {
@@ -861,10 +565,16 @@ impl Viewer {
             Some((s, g)) => (s, g),
             None => (scene, &gv.geom),
         };
+        let width_preview = matches!(self.drag,Drag::LineWidth{row,..} if row==t);
+        let scene = if width_preview {
+            self.studio.line_preview.as_ref().unwrap_or(scene)
+        } else {
+            scene
+        };
         let appear = self.motion.select_amount();
         p.clip(body);
         let page = r(pl.x, pl.y, gv.width * pl.scale, gv.height * pl.scale);
-        p.shadow(page);
+        p.lift(page, 4., !self.overview());
         p.fill(page, th.page);
         p.clip(page);
         // A selected plot: a wash along its line, or small rings on its points. Drawn under
@@ -875,6 +585,7 @@ impl Viewer {
             plot,
         } = self.sel
             && g == t
+            && !self.plot_panel_active(t)
         {
             match geom
                 .curves
@@ -905,7 +616,8 @@ impl Viewer {
             }
         }
         // A graph of many points is placed once and reused while nothing moved.
-        let heavy = glide.is_none()
+        let heavy = !width_preview
+            && glide.is_none()
             && (scene.items.len() > HEAVY_ITEMS
                 || scene.items.iter().any(|i| match i {
                     exodus_scene::Item::Path { commands, .. } => commands.len() > HEAVY_COMMANDS,
@@ -932,6 +644,9 @@ impl Viewer {
         } else {
             self.placed.remove(&(v.id, t));
             p.document(&scene.items, pl.scale, pl.x, pl.y);
+        }
+        if glide.is_none() && !width_preview {
+            p.keep_page(gv.serial, page);
         }
         p.unclip();
         p.path(
@@ -984,19 +699,21 @@ impl Viewer {
                 );
             }
         }
-        // Selected points: rings.
-        p.path(
-            selected_rings(
-                &self.sel,
-                graph,
-                geom,
-                glide.is_none().then_some(gv.serial),
-                pl,
-                body,
-            ),
-            None,
-            Some(stroke(with_alpha(th.accent, appear), 1.5)),
-        );
+        // The source dock tracks one plot even when other plots share the same row.
+        if !self.single() || !self.marker_matches(t) {
+            p.path(
+                selected_rings(
+                    &self.sel,
+                    graph,
+                    geom,
+                    glide.is_none().then_some(gv.serial),
+                    pl,
+                    body,
+                ),
+                None,
+                Some(stroke(with_alpha(th.accent, appear), 1.5)),
+            );
+        }
         self.draw_marks(p, t, graph, geom, &pl);
         // Hover: a faint hint of what a click would take, fading in and out.
         let mut hints: Vec<(Hit, f64)> = self
@@ -1056,6 +773,9 @@ impl Viewer {
                 }
                 Hit::Nothing => {}
             }
+        }
+        if glide.is_none() {
+            self.draw_probe(p, v, t, pl)
         }
         // The zoom rectangle: an outline with corner ticks, no wash, so the data under it
         // stays readable.
@@ -1265,30 +985,53 @@ impl Viewer {
         };
 
         if let Some(cap) = g.caption {
-            let cy = cap.y + cap.height / 2.0;
-            let mut x = cap.x + 14.0;
+            use crate::{
+                inspector::{count, short},
+                symbols::Symbol,
+            };
+            let cy = cap.y + cap.height / 2.;
+            let right = cap.x + cap.width - 14.;
             let book = crate::view::shown_name(&self.project, t.book_id, &t.book);
-            p.text(x, cy, &book, 13.0, true, th.text, HAlign::Left);
-            x += p.text_width(&book, 13.0, true) + 14.0;
-            let sub = format!("{} \u{b7} {}", t.sheet, plural(t.rows, "row", "rows"));
-            p.text(x, cy, &sub, 13.0, false, th.muted, HAlign::Left);
-            if n_picked > 0 {
-                let s = if key.linked {
-                    format!("{} selected in the graph", plural(n_picked, "row", "rows"))
-                } else {
-                    format!("{} selected", plural(n_picked, "row", "rows"))
-                };
-                p.text(
-                    cap.x + cap.width - 14.0,
-                    cy,
-                    &s,
-                    13.0,
-                    false,
-                    th.muted,
-                    HAlign::Right,
-                );
-            }
-            p.hline(cap.x, cap.x + cap.width, cap.y + cap.height - 1.0, th.line);
+            let name = if self.single() && !key.linked {
+                t.sheet.clone()
+            } else {
+                format!("{book}  ›  {}", t.sheet)
+            };
+            let sub = if n_picked != 0 {
+                format!("{} selected", count(n_picked))
+            } else if cap.width < 450. {
+                format!("{} rows", count(t.rows))
+            } else {
+                format!(
+                    "{} rows  ·  {} columns",
+                    count(t.rows),
+                    count(t.heads.len())
+                )
+            };
+            let sw = p
+                .text_width(&sub, 12., false)
+                .min((cap.width - 135.).max(0.));
+            p.fill(cap, th.win);
+            p.symbol(Symbol::Book, cap.x + 21., cy, 16., th.ok_fg);
+            short(
+                p,
+                r(cap.x + 36., cap.y, cap.width - sw - 64., cap.height),
+                &name,
+                13.,
+                true,
+                th.text,
+                HAlign::Left,
+            );
+            short(
+                p,
+                r(right - sw, cap.y, sw, cap.height),
+                &sub,
+                12.,
+                false,
+                th.muted,
+                HAlign::Right,
+            );
+            p.hline(cap.x, cap.x + cap.width, cap.y + cap.height - 1., th.line);
         }
         let x0 = g.body.x;
         let col_x = |c: usize| x0 + g.num_w + c as f64 * g.col_w - sx;
@@ -1301,6 +1044,31 @@ impl Viewer {
         let marked = |row: usize| picked_rows.is_some_and(|r| r.contains(&row));
         // A selection made with the pointer appears rather than snaps.
         let appear = self.motion.select_amount();
+        let guide = with_alpha(th.line, if th.dark { 0.65 } else { 0.56 });
+        // Paint the wash under the contents. A selection must never obscure a
+        // value, the colour of a masked cell, or a recomputation mark.
+        if let Some(b) = &block
+            && b.cells() > 1
+        {
+            let from = b.rows.start.max(first);
+            let to = b.rows.end.min(last);
+            if to > from {
+                let left = col_x(b.cols.start.max(first_col));
+                let right = col_x(b.cols.end.min(last_col));
+                p.fill(
+                    r(
+                        left,
+                        g.body.y + from as f64 * layout::GRID_ROW - sy,
+                        right - left,
+                        (to - from) as f64 * layout::GRID_ROW,
+                    ),
+                    with_alpha(th.soft, appear),
+                );
+            }
+        }
+        for c in first_col..last_col {
+            p.vline(col_x(c), g.body.y, g.body.y + g.body.height, guide);
+        }
         for row in first..last {
             let y = g.body.y + row as f64 * layout::GRID_ROW - sy;
             let rr = r(x0, y, g.body.width, layout::GRID_ROW);
@@ -1310,6 +1078,12 @@ impl Viewer {
             } else if hovered > 0.0 {
                 p.fill(rr, with_alpha(th.text, 0.04 * hovered));
             }
+            p.hline(
+                x0,
+                x0 + g.body.width,
+                y + layout::GRID_ROW - 1.,
+                with_alpha(th.line, 0.35),
+            );
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
                 let (s, text, computed, muted) = self.shown_cell(key.book, win, sheet, c, row);
@@ -1336,7 +1110,14 @@ impl Viewer {
                 } else {
                     let ink = if masked { th.masked } else { th.text };
                     let run = p.fit_run(mono(&s, 12.0, ink), g.col_w - 24.0);
-                    p.runs(cx + g.col_w - 12.0, cy, vec![run], HAlign::Right);
+                    let edge = cx + g.col_w - 12.;
+                    // A clipped sign or exponent can look like a different
+                    // measurement. Only draw complete numeric runs.
+                    if edge <= x0 + g.body.width
+                        && (cx >= x0 + g.num_w || edge - p.width(&run) >= x0 + g.num_w)
+                    {
+                        p.runs(edge, cy, vec![run], HAlign::Right);
+                    }
                 }
             }
         }
@@ -1356,7 +1137,7 @@ impl Viewer {
                 with_alpha(th.accent, 0.22 * o),
             );
         }
-        // The selected block: a wash, an outline, and the cell typed into ringed.
+        // Outline the block and give the active cell a stronger ring.
         if let (Some(b), Some(sel)) = (&block, cells)
             && !b.rows.is_empty()
             && !b.cols.is_empty()
@@ -1367,10 +1148,6 @@ impl Viewer {
             let top_c = top.max(g.body.y - 4.0);
             let bot_c = bottom.min(g.body.y + g.body.height + 4.0);
             if bot_c > top_c {
-                let band = r(left, top_c, right - left, bot_c - top_c);
-                if b.cells() > 1 {
-                    p.fill(band, with_alpha(th.soft, appear));
-                }
                 p.path(
                     paint::rect_path(inset(r(left, top, right - left, bottom - top), 0.5)),
                     None,
@@ -1387,6 +1164,7 @@ impl Viewer {
             }
         }
         // Row numbers stay put when the grid scrolls sideways.
+        p.fill(r(x0, g.body.y, g.num_w, g.body.height), th.win);
         for row in first..last {
             let y = g.body.y + row as f64 * layout::GRID_ROW - sy;
             let cy = y + layout::GRID_ROW / 2.0;
@@ -1396,9 +1174,9 @@ impl Viewer {
             p.fill(
                 r(x0, y, g.num_w, layout::GRID_ROW),
                 if marked(row) || in_block {
-                    blend(th.panel, th.soft)
+                    th.selected
                 } else {
-                    th.panel
+                    th.win
                 },
             );
             if row >= t.rows {
@@ -1417,35 +1195,38 @@ impl Viewer {
                 vec![mono(
                     &(row + 1).to_string(),
                     12.0,
-                    if in_block { th.accent } else { th.muted },
+                    if in_block || marked(row) {
+                        th.selected_text
+                    } else {
+                        th.muted
+                    },
                 )],
                 HAlign::Right,
             );
         }
+        p.vline(
+            x0 + g.num_w - 1.,
+            g.body.y,
+            g.body.y + g.body.height,
+            th.line,
+        );
         p.unclip();
 
-        // Header.
+        // Header. Leave the top left corner pinned over the row numbers.
         let hd = g.head;
-        p.fill(hd, th.panel);
+        p.fill(hd, th.inset);
         p.clip(hd);
         let cy = hd.y + hd.height / 2.0;
         for c in first_col..last_col {
             let Some(h) = t.heads.get(c) else { continue };
             let picked = block.as_ref().is_some_and(|b| b.cols.contains(&c));
             if picked {
-                let shape_cols = cells.is_some_and(|s| s.shape == crate::gridsel::Shape::Columns);
-                p.fill(
-                    r(col_x(c), hd.y, g.col_w, hd.height),
-                    if shape_cols {
-                        th.soft
-                    } else {
-                        with_alpha(th.text, 0.04)
-                    },
-                );
+                p.fill(r(col_x(c), hd.y, g.col_w, hd.height), th.selected);
             }
+            p.vline(col_x(c), hd.y + 4., hd.y + hd.height - 4., th.line);
             let s = crate::table::head_label(h);
-            let col = if picked { th.text } else { th.muted };
-            let run = p.fit_run(sans(&s, 12.0, false, col), g.col_w - 24.0);
+            let col = if picked { th.selected_text } else { th.text };
+            let run = p.fit_run(sans(&s, 12.0, picked, col), g.col_w - 24.0);
             // The header sits over its cells: text left, numbers right.
             if self.column_is_text(key.book, win, sheet, c, t.rows) {
                 p.runs(col_x(c) + 12.0, cy, vec![run], HAlign::Left);
@@ -1453,24 +1234,36 @@ impl Viewer {
                 p.runs(col_x(c) + g.col_w - 12.0, cy, vec![run], HAlign::Right);
             }
         }
+        p.fill(r(hd.x, hd.y, g.num_w, hd.height), th.inset);
+        p.vline(hd.x + g.num_w - 1., hd.y, hd.y + hd.height, th.line);
         p.unclip();
         p.hline(hd.x, hd.x + hd.width, hd.y + hd.height - 1.0, th.line);
-        // More columns to the right: a fade at the edge and a thin bar under the header say so.
-        if sx < mx - 0.5 {
-            let edge = g.body.x + g.body.width;
-            for i in 0..6 {
-                let w = 4.0 * (6 - i) as f64;
-                let a = 0.035 * (i + 1) as f64;
-                let top = g.head.y;
-                let h = g.body.y + g.body.height - top;
-                p.fill(r(edge - w, top, 4.0, h), with_alpha(th.text, a));
+        // Use light edge fades on either side of the scrolling columns.
+        for (x, direction, more) in [
+            (g.body.x + g.num_w, 1., sx > 0.5),
+            (g.body.x + g.body.width, -1., sx < mx - 0.5),
+        ] {
+            if !more {
+                continue;
             }
-            let track = g.body.width - g.num_w;
-            let thumb = (track * track / (track + mx)).max(24.0);
+            for i in 0..6 {
+                let n = f64::from(i);
+                let left = x + direction * n * 2. - if direction < 0. { 2. } else { 0. };
+                p.fill(
+                    r(left, g.head.y, 2., g.body.y + g.body.height - g.head.y),
+                    with_alpha(Color::BLACK, (6. - n) * if th.dark { 0.03 } else { 0.012 }),
+                );
+            }
+        }
+        let track = g.body.width - g.num_w;
+        if mx > 0. && track > 24. {
+            let thumb = (track * track / (track + mx)).max(24.);
             let tx = g.body.x + g.num_w + (track - thumb) * (sx / mx);
-            p.fill(
-                r(tx, g.head.y + g.head.height - 4.0, thumb, 3.0),
-                with_alpha(th.text, 0.35),
+            p.round(
+                r(tx, hd.y + hd.height - 3., thumb, 2.5),
+                1.25,
+                Some(with_alpha(th.muted, 0.42)),
+                None,
             );
         }
         self.draw_sheet_bar(p, key.book, sheet, &g);
@@ -1545,8 +1338,84 @@ impl Viewer {
 
     fn inspector_panel(&mut self, p: &mut Painter<'_>, a: Rect) {
         self.style.hits.borrow_mut().clear();
-        p.fill(a, p.th.side);
         p.clip(a);
+        if let Some(panel) = self.plot_panel(a) {
+            self.studio.details = Default::default();
+            self.draw_plot_panel(p, a, &panel);
+        } else {
+            let start = p.items.len();
+            let b = self.detail_contents(a);
+            self.draw_details(p, b);
+            if self.record_panel_height(a, b, p.panel_height(start, b.y)) {
+                p.items.truncate(start);
+                self.style.hits.borrow_mut().clear();
+                self.stat_hits.clear();
+                self.draw_details(p, self.detail_contents(a));
+            }
+            let d = &self.studio.details;
+            crate::inspector::scroll_thumb(p, a, d.offset, d.height - a.height);
+        }
+        p.unclip();
+    }
+
+    fn inspect_project(&self, p: &mut Painter<'_>, x: f64, mut y: f64, w: f64) {
+        use crate::inspector::{property, short};
+        use crate::studio::rect;
+        let t = p.th;
+        heading_wrapped(p, x, &mut y, w, "Project", &self.file);
+        y += 12.;
+        let total = |kind| self.rows.iter().filter(|r| r.kind == kind).count();
+        let rows = [
+            ("Folders", total(Kind::Folder).saturating_sub(1)),
+            ("Graphs", total(Kind::Graph)),
+            ("Workbooks", total(Kind::Workbook)),
+            ("Matrices", total(Kind::Matrix)),
+            ("Notes and reports", total(Kind::Note)),
+        ];
+        p.hline(x, x + w, y, t.line);
+        y += 15.;
+        short(
+            p,
+            rect(x, y, w, 26.),
+            "Contents",
+            15.,
+            true,
+            t.text,
+            HAlign::Left,
+        );
+        y += 34.;
+        for (name, n) in rows {
+            property(p, rect(x, y, w, 28.), name, &crate::inspector::count(n));
+            y += 28.;
+        }
+        y += 14.;
+        p.hline(x, x + w, y, t.line);
+        y += 14.;
+        if let Some(doc) = &self.save.doc {
+            let bytes = doc.bytes.len();
+            let size = if bytes < 1024 {
+                format!("{bytes} B")
+            } else if bytes < 1024 * 1024 {
+                format!("{:.1} KiB", bytes as f64 / 1024.)
+            } else {
+                format!("{:.1} MiB", bytes as f64 / (1024. * 1024.))
+            };
+            property(p, rect(x, y, w, 28.), "File size", &size);
+            y += 28.;
+        }
+        property(
+            p,
+            rect(x, y, w, 28.),
+            "Project Report",
+            &crate::inspector::count(self.warning_count()),
+        );
+    }
+
+    fn draw_details(&mut self, p: &mut Painter<'_>, a: Rect) {
+        if self.page_mode() == crate::studio::Page::Compare {
+            self.draw_review_info(p, a);
+            return;
+        }
         let mut y = a.y + PAD;
         let x = a.x + PAD;
         let w = a.width - 2.0 * PAD;
@@ -1569,7 +1438,7 @@ impl Viewer {
             Selection::Plot { .. } => self.draw_plot_style(p, a),
             Selection::None => match self.ws.focused().current() {
                 Some(t) => self.inspect_window(p, x, &mut y, w, t),
-                None => heading(p, x, &mut y, "PROJECT", &self.file),
+                None => self.inspect_project(p, x, y, w),
             },
         }
         if card {
@@ -1578,7 +1447,18 @@ impl Viewer {
             }
             self.draw_fit_card(p, a);
         }
-        p.unclip();
+        if let Some(b) = self.panel_back(a) {
+            crate::inspector::capsule(p, b, false);
+            p.text(
+                b.x + 35.,
+                b.y + 14.,
+                "‹  Plots",
+                12.,
+                true,
+                p.th.link,
+                HAlign::Center,
+            );
+        }
     }
 
     /// The axis inspector: every value can be typed into; a refusal is written under the row
@@ -1608,7 +1488,7 @@ impl Viewer {
         };
         let data = exodus_plot::ProjectData::from_project(&self.project);
         let resolved = crate::figure::resolve_title(g, id.layer, &axis.title, &data);
-        heading(p, x, &mut y, "AXIS", &title);
+        heading(p, x, &mut y, "Axis", &title);
         let panel = self.axis_panel_rects(ins, id);
         let refusal = self.refusal.clone().filter(|r| r.axis == id);
         let refused = |s: Slot| refusal.as_ref().is_some_and(|r| r.slot == s);
@@ -1672,24 +1552,18 @@ impl Viewer {
         } else {
             th.line
         };
-        p.round(seg, 6.0, Some(th.field), Some(border));
+        p.round(
+            seg,
+            9.,
+            Some(th.inset),
+            (border == th.warn).then_some(border),
+        );
         let sw = seg.width / opts.len() as f64;
         for (i, s) in opts.iter().enumerate() {
             let cell = r(seg.x + i as f64 * sw, seg.y, sw, seg.height);
             let on = *s == axis.scale;
-            if on {
-                let shape = if i == 0 {
-                    left_round(cell, 6.0)
-                } else if i + 1 == opts.len() {
-                    right_round(cell, 6.0)
-                } else {
-                    paint::rect_path(cell)
-                };
-                p.path(shape, Some(th.accent), None);
-            } else if i > 0 && opts[i - 1] != axis.scale {
-                p.vline(cell.x, cell.y + 1.0, cell.y + cell.height - 1.0, th.line);
-            }
-            let fg = if on { th.on_accent } else { th.text };
+            crate::inspector::segment(p, crate::paint::inset(cell, 2.), on, false);
+            let fg = if on { th.text } else { th.muted };
             p.text(
                 cell.x + sw / 2.0,
                 seg.y + seg.height / 2.0,
@@ -1767,7 +1641,7 @@ impl Viewer {
             .map_or(String::new(), |w| {
                 crate::view::shown_name(&self.project, book, w.name())
             });
-        heading(p, x, y, "POINTS", &format!("{name} \u{b7} {sheet}"));
+        heading(p, x, y, "Points", &format!("{name} \u{b7} {sheet}"));
         p.text(
             x,
             *y + 2.0,
@@ -1855,7 +1729,7 @@ impl Viewer {
         let th = p.th;
         match self.window(t) {
             Some(Window::Graph(g)) => {
-                heading_wrapped(p, x, y, w, "GRAPH", &rows::display_name(&g.name, &g.label));
+                heading_wrapped(p, x, y, w, "Graph", &rows::display_name(&g.name, &g.label));
                 if let Some(why) = self.not_decoded(g) {
                     kv(p, x, y, w, "Not decoded", &why);
                 } else {
@@ -1865,7 +1739,7 @@ impl Viewer {
                         y,
                         w,
                         "Page",
-                        &format!("{} x {} pt", num(g.width), num(g.height)),
+                        &format!("{} × {} pt", num(g.width), num(g.height)),
                     );
                     kv(p, x, y, w, "Layers", &g.layers.len().to_string());
                 }
@@ -1877,7 +1751,7 @@ impl Viewer {
                     p.text(
                         x,
                         *y,
-                        &format!("LAYER {}", li + 1),
+                        &format!("Layer {}", li + 1),
                         11.0,
                         true,
                         th.muted,
@@ -1942,9 +1816,6 @@ impl Viewer {
                             &format!("and {} more plots", l.plots.len() - 8),
                         );
                     }
-                    if *y > self.size.height {
-                        break;
-                    }
                 }
                 *y += 10.0;
                 p.text(
@@ -1963,7 +1834,7 @@ impl Viewer {
                     x,
                     y,
                     w,
-                    "WORKBOOK",
+                    "Workbook",
                     &rows::display_name(&b.name, &b.label),
                 );
                 // Of several sheets, the one shown is marked; a click on another shows it.
@@ -2012,7 +1883,7 @@ impl Viewer {
                     *y += 8.0;
                     p.hline(x, x + w, *y, th.line);
                     *y += 14.0;
-                    p.text(x, *y, "SOURCE", 11.0, true, th.muted, HAlign::Left);
+                    p.text(x, *y, "Source", 11.0, true, th.muted, HAlign::Left);
                     *y += 18.0;
                     for (path, status) in &sources {
                         kv_wrap(p, x, y, w, 64.0, "File", path);
@@ -2031,9 +1902,9 @@ impl Viewer {
                     p.hline(x, x + w, *y, th.line);
                     *y += 14.0;
                     let head = if b.sheets.len() > 1 {
-                        format!("COLUMNS OF {}", s.name.to_uppercase())
+                        format!("Columns of {}", s.name)
                     } else {
-                        "COLUMNS".to_string()
+                        "Columns".to_string()
                     };
                     p.text(x, *y, &head, 11.0, true, th.muted, HAlign::Left);
                     *y += 18.0;
@@ -2055,7 +1926,7 @@ impl Viewer {
                 }
             }
             Some(Window::Matrix(m)) => {
-                heading(p, x, y, "MATRIX", &m.name);
+                heading(p, x, y, "Matrix", &m.name);
                 let shown = self.sheet_for(t);
                 for (k, s) in m.sheets.iter().enumerate() {
                     if m.sheets.len() > 1 && k == shown {
@@ -2070,7 +1941,7 @@ impl Viewer {
                 }
             }
             Some(Window::Note(n)) => {
-                heading(p, x, y, "NOTE", &n.name);
+                heading(p, x, y, "Note", &n.name);
                 kv(
                     p,
                     x,
@@ -2080,147 +1951,8 @@ impl Viewer {
                     &plural(n.text.chars().count(), "character", "characters"),
                 );
             }
-            None => heading(p, x, y, "PROJECT", &self.file),
+            None => heading(p, x, y, "Project", &self.file),
         }
-    }
-
-    // -- warnings ----------------------------------------------------------------------------
-
-    fn warnings_panel(&mut self, p: &mut Painter<'_>, a: Rect) {
-        let th = p.th;
-        p.fill(a, th.panel);
-        let room = (a.width - 48.0).max(60.0);
-        let entries = self.warning_entries(room);
-        let content = entries
-            .iter()
-            .map(crate::view::WarnEntry::height)
-            .sum::<f64>()
-            + 64.0;
-        self.warn_scroll = self.warn_scroll.clamp(0.0, (content - a.height).max(0.0));
-        p.clip(a);
-        let y0 = a.y + 28.0 - self.warn_scroll;
-        let head = if entries.is_empty() {
-            "No warnings".to_string()
-        } else {
-            plural(entries.len(), "warning", "warnings")
-        };
-        p.text(a.x + 24.0, y0, &head, 15.0, true, th.text, HAlign::Left);
-        p.text(
-            a.x + a.width - 24.0,
-            y0,
-            "W or Esc closes",
-            11.0,
-            false,
-            th.muted,
-            HAlign::Right,
-        );
-        let mut y = y0 + 32.0;
-        let pitch = crate::view::WARN_LINE;
-        for e in &entries {
-            if y > a.y + a.height {
-                break;
-            }
-            let mut ly = y;
-            if !e.subject.is_empty() {
-                // A name that is a window is a link: accent, and a click shows it.
-                let ink = if e.target.is_some() {
-                    th.accent
-                } else {
-                    th.text
-                };
-                p.runs(
-                    a.x + 24.0,
-                    ly,
-                    vec![mono(&e.subject, 11.0, ink)],
-                    HAlign::Left,
-                );
-                if e.target.is_some() {
-                    let w = p.width(&mono(&e.subject, 11.0, ink));
-                    p.hline(a.x + 24.0, a.x + 24.0 + w, ly + 7.0, with_alpha(ink, 0.6));
-                }
-                ly += pitch;
-            }
-            for l in &e.body {
-                p.runs(a.x + 24.0, ly, vec![mono(l, 11.0, th.text)], HAlign::Left);
-                ly += pitch;
-            }
-            if let Some(o) = &e.offset {
-                p.runs(
-                    a.x + 24.0,
-                    ly,
-                    vec![mono(&format!("offset {o}"), 10.0, th.muted)],
-                    HAlign::Left,
-                );
-            }
-            y += e.height();
-        }
-        p.unclip();
-    }
-}
-
-/// The mark of the folder on show: a faint accent tint and a short accent bar at the left.
-fn folder_mark(p: &mut Painter<'_>, row: Rect) {
-    let th = p.th;
-    p.round(row, 6.0, Some(with_alpha(th.accent, 0.12)), None);
-    p.round(
-        r(row.x + 1.0, row.y + 6.0, 3.0, row.height - 12.0),
-        1.5,
-        Some(th.accent),
-        None,
-    );
-}
-
-fn blend(base: Color, over: Color) -> Color {
-    let a = f64::from(over.a) / 255.0;
-    let mix = |b: u8, o: u8| (f64::from(b) * (1.0 - a) + f64::from(o) * a).round() as u8;
-    Color {
-        r: mix(base.r, over.r),
-        g: mix(base.g, over.g),
-        b: mix(base.b, over.b),
-        a: base.a,
-    }
-}
-
-/// A cell of a two-cell control: rounded on its outer side.
-pub fn half_round(c: Rect, k: f64, left: bool) -> Vec<exodus_scene::PathCommand> {
-    corner_path(c, k, left)
-}
-
-fn left_round(c: Rect, k: f64) -> Vec<exodus_scene::PathCommand> {
-    corner_path(c, k, true)
-}
-
-fn right_round(c: Rect, k: f64) -> Vec<exodus_scene::PathCommand> {
-    corner_path(c, k, false)
-}
-
-/// A rectangle rounded on its left or right side only, for the ends of a segmented control.
-fn corner_path(c: Rect, k: f64, left: bool) -> Vec<exodus_scene::PathCommand> {
-    use exodus_scene::PathCommand::{Close, CubicTo, LineTo, MoveTo};
-    let q = k * 0.552_284_749_8;
-    let (x0, y0, x1, y1) = (c.x, c.y, c.x + c.width, c.y + c.height);
-    let p = |x: f64, y: f64| Point { x, y };
-    if left {
-        vec![
-            MoveTo(p(x0 + k, y0)),
-            LineTo(p(x1, y0)),
-            LineTo(p(x1, y1)),
-            LineTo(p(x0 + k, y1)),
-            CubicTo(p(x0 + k - q, y1), p(x0, y1 - k + q), p(x0, y1 - k)),
-            LineTo(p(x0, y0 + k)),
-            CubicTo(p(x0, y0 + k - q), p(x0 + k - q, y0), p(x0 + k, y0)),
-            Close,
-        ]
-    } else {
-        vec![
-            MoveTo(p(x0, y0)),
-            LineTo(p(x1 - k, y0)),
-            CubicTo(p(x1 - k + q, y0), p(x1, y0 + k - q), p(x1, y0 + k)),
-            LineTo(p(x1, y1 - k)),
-            CubicTo(p(x1, y1 - k + q), p(x1 - k + q, y1), p(x1 - k, y1)),
-            LineTo(p(x0, y1)),
-            Close,
-        ]
     }
 }
 
@@ -2357,10 +2089,10 @@ fn polyline(pts: impl Iterator<Item = Point>) -> Vec<PathCommand> {
         .collect()
 }
 
-/// Small capitals caption and a title under it.
+/// Section caption and a title under it.
 pub(crate) fn heading(p: &mut Painter<'_>, x: f64, y: &mut f64, caption: &str, title: &str) {
     let th = p.th;
-    p.text(x, *y + 6.0, caption, 11.0, true, th.muted, HAlign::Left);
+    p.text(x, *y + 6.0, caption, 12.0, true, th.muted, HAlign::Left);
     let run = p.fit_run(sans(title, 15.0, true, th.text), 268.0);
     p.runs(x, *y + 25.0, vec![run], HAlign::Left);
     *y += 48.0;
@@ -2369,7 +2101,7 @@ pub(crate) fn heading(p: &mut Painter<'_>, x: f64, y: &mut f64, caption: &str, t
 /// Caption and a title that wraps to the inspector's width instead of ending in an ellipsis.
 fn heading_wrapped(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, caption: &str, title: &str) {
     let th = p.th;
-    p.text(x, *y + 6.0, caption, 11.0, true, th.muted, HAlign::Left);
+    p.text(x, *y + 6.0, caption, 12.0, true, th.muted, HAlign::Left);
     let lines = paint::wrap_width(title, w, &|t| p.text_width(t, 15.0, true));
     for (i, l) in lines.iter().enumerate() {
         p.text(

@@ -18,7 +18,7 @@ use crate::table;
 use crate::theme::{Mode, Theme};
 use exodus_model::Axis;
 use exodus_model::{Project, Window};
-use exodus_plot::{DataSource, ProjectData, layout_with_warnings};
+use exodus_plot::{DataSource, ProjectData};
 use exodus_scene::{Point, Rect, Scene, TextMetrics};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -75,6 +75,17 @@ pub enum DragSrc {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Drag {
     None,
+    Wipe {
+        page: Rect,
+        start: f64,
+    },
+    LineWidth {
+        row: usize,
+        key: crate::trace::Key,
+        rail: Rect,
+        max: f64,
+        value: f64,
+    },
     /// Pressed on a tab or tree item; becomes a move past a few points. A tree item that is
     /// released without moving opens (`cmd`: as a new tab).
     Pending {
@@ -140,6 +151,10 @@ pub enum Hover {
     #[default]
     None,
     Tree(usize),
+    Warning(crate::projectreport::Item),
+    Tool(crate::studio::Tool),
+    PlotControl(crate::inspector::Control),
+    Dock(crate::sourcedock::Target),
     Tab(PaneId, usize),
     Figure(PaneId, Hit),
     Row(PaneId, bool, usize),
@@ -152,6 +167,7 @@ pub enum Hover {
     /// An item of the context menu, and of its open submenu.
     Menu(usize),
     MenuSub(usize),
+    MenuBack,
 }
 
 /// Which grid of a pane: its body (a workbook tab) or the sheet linked under a graph.
@@ -181,6 +197,7 @@ pub struct PaneView {
 }
 
 pub struct Viewer {
+    pub studio: crate::studio::Studio,
     pub file: String,
     pub project: Project,
     pub rows: Vec<Row>,
@@ -212,7 +229,6 @@ pub struct Viewer {
     pub scroll: HashMap<GridKey, (f64, f64)>,
     pub inspector: bool,
     pub show_warnings: bool,
-    pub warn_scroll: f64,
     pub graphs: HashMap<usize, GraphView>,
     pub hover: Hover,
     pub drag: Drag,
@@ -243,7 +259,6 @@ pub struct Viewer {
     pub flash: Option<String>,
     pub cursor: Cursor,
     /// The zoom pill as drawn in the last frame.
-    pub zoom_pill: Option<Rect>,
     /// Offscreen render: draw stand-ins for the window buttons AppKit draws on screen.
     pub preview: bool,
     /// Every fit of the project.
@@ -457,6 +472,10 @@ impl Viewer {
         project.link_refs();
         let rows = rows::flatten(&project);
         let mut v = Viewer {
+            studio: crate::studio::Studio {
+                reveal: true,
+                ..Default::default()
+            },
             placements,
             hidden0: Vec::new(),
             file,
@@ -478,12 +497,11 @@ impl Viewer {
                 height: 900.0,
             },
             system_dark: false,
-            mode: Mode::from_setting(std::env::var("EXODUS_APPEARANCE").ok().as_deref()),
+            mode: Mode::initial(),
             tree_scroll: 0.0,
             scroll: HashMap::new(),
             inspector: true,
             show_warnings: false,
-            warn_scroll: 0.0,
             graphs: HashMap::new(),
             hover: Hover::None,
             drag: Drag::None,
@@ -502,7 +520,6 @@ impl Viewer {
             status_note: None,
             flash: None,
             cursor: Cursor::Arrow,
-            zoom_pill: None,
             preview: false,
             fits: crate::fitting::FitBook::default(),
             fit_draft: crate::fitview::Draft::default(),
@@ -549,7 +566,11 @@ impl Viewer {
         // The work area shows one folder: the one the project opens in, arranged.
         v.folder = v.opening_folder();
         v.ws = v.arrange_folder(&v.folder);
+        // Overview opens with the inspector tucked away. Refit once using the
+        // width of that arrangement, which is only known after the first pass.
+        v.refit_folder();
         v.collapse_folders();
+        v.pin_opening_windows();
         v
     }
 
@@ -582,6 +603,14 @@ impl Viewer {
         Ok(v)
     }
 
+    /// A sample never owns the coincidentally named file in a working directory.
+    pub fn example(name: &str, bytes: Vec<u8>) -> Result<Self, String> {
+        let mut v = Self::from_bytes(name, bytes)?;
+        v.save.example = true;
+        v.focus_page();
+        Ok(v)
+    }
+
     /// What opening a project besides reading it needs: the values Origin computed, the date
     /// columns and the report sheets (each read from the bytes again, side by side), and the
     /// document the window saves into.
@@ -605,19 +634,32 @@ impl Viewer {
     }
 
     pub fn theme(&self) -> Theme {
-        Theme::new(self.mode.dark(self.system_dark))
+        Theme::new(self.mode.dark(self.system_dark), self.studio.display)
     }
 
     pub fn chrome(&self) -> Chrome {
-        let c = layout::chrome(self.size.width, self.size.height, self.inspector);
-        self.search_chrome(c)
+        self.chrome_at(self.size)
     }
 
     pub fn visible_rows(&self) -> Vec<usize> {
-        match self.search_keep() {
+        let mut rows = match self.search_keep() {
             Some(keep) => rows::visible_where(&self.rows, keep),
             None => rows::visible(&self.rows, &self.collapsed),
+        };
+        // Rank only siblings. The file's tree, IDs and saved tab order stay
+        // untouched, even for two folders that reuse a window's short name.
+        if !self.studio.first.is_empty() {
+            for windows in rows.split_mut(|&i| !self.rows[i].is_window) {
+                windows.sort_by_key(|&i| {
+                    self.studio
+                        .first
+                        .get(&self.window_id(i))
+                        .copied()
+                        .unwrap_or(usize::MAX)
+                });
+            }
         }
+        self.filter_rows(rows)
     }
 
     pub fn window(&self, row: usize) -> Option<&Window> {
@@ -670,8 +712,7 @@ impl Viewer {
         }
         let data = ProjectData::from_project(&self.project);
         let t0 = exodus_model::host::Instant::now();
-        let mut geom = figure::geometry(g, &data);
-        let geometry_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let (laid, mut geom) = figure::layout(g, &data, &self.metrics);
         // A fitted curve is a line to click, not points to select.
         let curves = self.fit_curve_books();
         geom.points.retain(|q| {
@@ -685,10 +726,8 @@ impl Viewer {
             let w = self.window(book)?;
             Some((book, table::sheet_index(w, &p.y.sheet)))
         });
-        let t0 = exodus_model::host::Instant::now();
-        let laid = layout_with_warnings(g, &data, &self.metrics);
         // What one frame of an axis glide of this graph costs: a layout and its geometry.
-        let cost = t0.elapsed().as_secs_f64() * 1000.0 + geometry_ms;
+        let cost = t0.elapsed().as_secs_f64() * 1000.0;
         let view = match laid {
             Ok(mut l) => {
                 geom.legend = figure::legend_entries(
@@ -832,23 +871,46 @@ impl Viewer {
         }
         // A scrolled workspace: panes wholly out of view are neither drawn nor laid out.
         panes.retain(|(_, r)| r.y < center.y + center.height && r.y + r.height > center.y);
-        let several = self.ws.panes.len() > 1;
+        let several = !self.single();
         for (id, _) in &panes {
             if let Some(t) = self.ws.panes[id].current() {
                 self.ensure_graph(t);
             }
         }
+        if !several && let Some(row) = self.focused_graph() {
+            self.refresh_traces(row)
+        }
         let mut out = Vec::new();
         for (id, rect) in panes {
+            let rect = if self.overview() {
+                crate::paint::inset(rect, if rect.width < 275. { 5. } else { 9. })
+            } else {
+                rect
+            };
             let pane = &self.ws.panes[&id];
             let tab = pane.current();
-            let show_tabs = several || pane.tabs.len() > 1;
+            let show_tabs =
+                several || pane.tabs.len() > 1 || (self.ws.maximized.is_some() && !self.ws.cards);
             let kind = tab.map(|t| self.rows[t].kind);
-            let linked = match (kind, tab.and_then(|t| self.graphs.get(&t))) {
-                (Some(Kind::Graph), Some(g)) if !several => g.linked,
-                _ => None,
-            };
-            let mut parts = layout::pane_parts(rect, show_tabs, linked.is_some());
+            let dock = !several
+                && kind == Some(Kind::Graph)
+                && self.page_mode() == crate::studio::Page::Source;
+            let mut parts = layout::pane_parts(rect, show_tabs, dock);
+            if self.overview()
+                && let Some(bar) = &mut parts.bar
+            {
+                let extra = 10.0f64.min(parts.body.height);
+                bar.height += extra;
+                parts.body.y += extra;
+                parts.body.height -= extra;
+            }
+            if !several && kind == Some(Kind::Graph) {
+                if animated {
+                    parts = self.drawn_figure_parts(rect, show_tabs, dock);
+                } else {
+                    self.frame_figure(rect, &mut parts);
+                }
+            }
             // A book whose source file changed gives its top to the bar.
             let bar_h = if kind == Some(Kind::Workbook) {
                 self.source_bar_height(tab).min(parts.body.height)
@@ -889,8 +951,8 @@ impl Viewer {
                 }
                 None => Vec::new(),
             };
-            let grid = match (kind, linked, parts.sheet) {
-                (Some(Kind::Workbook | Kind::Matrix), _, _) => {
+            let grid = match kind {
+                Some(Kind::Workbook | Kind::Matrix) => {
                     let book = tab.expect("kind implies a tab");
                     let sheet = self.sheet_for(book);
                     self.grid_for(book, sheet, parts.body, !show_tabs, true)
@@ -906,25 +968,6 @@ impl Viewer {
                             )
                         })
                 }
-                (Some(Kind::Graph), Some((book, sheet)), Some(area)) => {
-                    // Below the hairline that separates it from the figure.
-                    let area = Rect {
-                        y: area.y + 1.0,
-                        height: (area.height - 1.0).max(0.0),
-                        ..area
-                    };
-                    self.grid_for(book, sheet, area, true, false).map(|g| {
-                        (
-                            GridKey {
-                                pane: id,
-                                book,
-                                linked: true,
-                            },
-                            sheet,
-                            g,
-                        )
-                    })
-                }
                 _ => None,
             };
             let badge = match (kind, parts.bar) {
@@ -935,7 +978,17 @@ impl Viewer {
                         .last()
                         .map_or(bar.x, |(_, r): &(usize, Rect)| r.x + r.width);
                     let r = Rect {
-                        x: bar.x + bar.width - w - 6.0,
+                        x: bar.x + bar.width
+                            - w
+                            - if self.overview() {
+                                if self.graph_issue(tab.expect("graph tab")).is_some() {
+                                    63.
+                                } else {
+                                    35.
+                                }
+                            } else {
+                                6.0
+                            },
                         width: w,
                         height: bar.height - 1.0,
                         ..bar
@@ -1047,11 +1100,28 @@ impl Viewer {
     /// read the selection, so one left on a window no longer shown would act out of sight.
     pub(crate) fn drop_selection_off_screen(&mut self) {
         let off_screen = match &self.sel {
-            Selection::Axis { graph, .. } | Selection::Plot { graph, .. } => {
-                !self.ws.on_screen(*graph)
-            }
+            Selection::Axis { graph, .. }
+            | Selection::Plot { graph, .. }
+            | Selection::Object { graph, .. } => !self.ws.on_screen(*graph),
             Selection::Cells { book_row, .. } => !self.ws.on_screen(*book_row),
-            _ => false,
+            Selection::Rows { book, sheet, .. } => !self
+                .ws
+                .shown()
+                .into_iter()
+                .filter_map(|id| self.ws.panes[&id].current())
+                .any(|i| match self.window(i) {
+                    Some(Window::Graph(g)) => g.layers.iter().flat_map(|l| &l.plots).any(|p| {
+                        p.y.sheet == *sheet
+                            && (p.y.book_id == *book
+                                || p.y.book_id.is_none()
+                                    && self
+                                        .source_column(&p.y)
+                                        .is_some_and(|c| self.window_id(c.book) == *book))
+                    }),
+                    Some(w) => w.id() == *book,
+                    None => false,
+                }),
+            Selection::None => false,
         };
         if off_screen {
             self.sel = Selection::None;
@@ -1107,56 +1177,15 @@ impl Viewer {
         };
         if let Some(n) = next {
             self.open_row(n, false);
-            // Keep it on screen in the tree.
-            if let Some(k) = self.visible_rows().iter().position(|&i| i == n) {
-                let tree = self.chrome().tree;
-                let r = layout::tree_row(tree, k, 0.0);
-                let top = r.y - tree.y - layout::TREE_TOP;
-                let view_h = tree.height - layout::TREE_TOP;
-                if top < self.tree_scroll {
-                    self.tree_scroll = top;
-                } else if top + layout::TREE_PITCH > self.tree_scroll + view_h {
-                    self.tree_scroll = top + layout::TREE_PITCH - view_h;
-                }
-            }
+            self.reveal_project_row(n);
         }
-    }
-
-    pub fn warning_lines(&self) -> Vec<String> {
-        let mut v = self.reader_warnings.clone();
-        let mut shown: Vec<usize> = self.ws.panes.values().filter_map(|p| p.current()).collect();
-        shown.sort_unstable();
-        shown.dedup();
-        for t in shown {
-            if let Some(g) = self.graphs.get(&t) {
-                v.extend(g.warnings.iter().cloned());
-                if let Some(e) = &g.error {
-                    v.push(format!("{}: cannot lay out: {e}", self.rows[t].text));
-                }
-            }
-        }
-        v
     }
 
     /// A press on our own title strip (the file name, outside the zoom pill) stands in for the
     /// title bar AppKit would otherwise see: a double click asks the platform for what System
     /// Settings says, any other press for a window drag.
     fn press_title(&mut self, pos: Point, clicks: u32) -> bool {
-        if cfg!(target_arch = "wasm32")
-            && self.context_menu.is_none()
-            && layout::contains(crate::web::menu_button(self.chrome().title), pos)
-        {
-            let b = crate::web::menu_button(self.chrome().title);
-            self.open_web_menu(Point {
-                x: b.x,
-                y: b.y + b.height + 3.0,
-            });
-            return true;
-        }
-        if self.context_menu.is_some()
-            || !layout::contains(self.chrome().title, pos)
-            || self.zoom_pill.is_some_and(|z| layout::contains(z, pos))
-        {
+        if self.context_menu.is_some() || !layout::contains(self.chrome().title, pos) {
             return false;
         }
         self.save.requests.push(if clicks == 2 {
@@ -1168,10 +1197,19 @@ impl Viewer {
     }
 
     fn press(&mut self, pos: Point, mods: Modifiers, clicks: u32) {
-        if self.press_title(pos, clicks) {
+        self.studio.keyboard = None;
+        let sample = self.studio.pressed_sample.take();
+        // A compact menu may cover the search field. Only its foreground
+        // controls can receive the press, including a press to dismiss.
+        if self.context_menu.is_some() {
+            self.press_menu(pos);
             return;
         }
-        if self.strip_press(pos) {
+        if self.studio.traces.palette && self.palette_target(pos).is_none() {
+            self.studio.traces.palette = false;
+            return;
+        }
+        if self.shield_press(pos) {
             return;
         }
         if self.search_press(pos, clicks) {
@@ -1181,10 +1219,6 @@ impl Viewer {
         // The axis panel as the person saw it when the button went down: applying an open
         // field below can take its refusal note away and move every field under it up.
         let seen = self.refusal.clone();
-        if self.context_menu.is_some() {
-            self.press_menu(pos);
-            return;
-        }
         if mods.ctrl && !mods.cmd && self.open_context_menu(pos) {
             return;
         }
@@ -1235,7 +1269,7 @@ impl Viewer {
                 Some(_) => self
                     .figure_field()
                     .is_some_and(|r| layout::contains(r, pos)),
-                None => match (ch.inspector, self.editing.as_ref()) {
+                None => match (self.detail_inspector(), self.editing.as_ref()) {
                     (Some(ins), Some(e)) => {
                         layout::contains(self.axis_panel_rects(ins, e.axis).field(e.field), pos)
                     }
@@ -1250,10 +1284,24 @@ impl Viewer {
                 self.editing = None;
             }
         }
-        if let Some(z) = self.zoom_pill
-            && layout::contains(z, pos)
+        if clicks == 2
+            && !mods.cmd
+            && let Some(hit) = sample
+            && self.double_sample(hit, pos, mods.shift)
         {
-            self.fit_focused();
+            return;
+        }
+        if let Some((tool, r)) = self.tool_at(pos) {
+            self.activate_tool(tool, r);
+            return;
+        }
+        if self.review_press(pos, clicks) {
+            return;
+        }
+        if self.press_dock(pos, clicks) {
+            return;
+        }
+        if self.press_title(pos, clicks) {
             return;
         }
         if !self.show_warnings && self.press_grid_bar(ch.center, pos) {
@@ -1262,6 +1310,10 @@ impl Viewer {
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
+            if self.press_panel(ins, pos, mods.shift) {
+                return;
+            }
+            let ins = self.detail_contents(ins);
             if !self.press_origin_toggle(pos)
                 && !self.press_plot_style(ins, pos)
                 && !self.press_object_panel(pos)
@@ -1281,20 +1333,14 @@ impl Viewer {
             return;
         }
         if layout::contains(ch.status, pos) {
-            self.show_warnings = !self.show_warnings;
-            self.warn_scroll = 0.0;
+            self.toggle_report();
             return;
         }
         if layout::contains(ch.tree, pos) {
-            // The PROJECT heading stands for the root folder.
-            if layout::contains(layout::tree_header(ch.tree, self.tree_scroll), pos) {
-                self.switch_folder(Vec::new());
-                return;
-            }
-            let vis = self.visible_rows();
-            if let Some(k) = layout::tree_hit(ch.tree, pos, self.tree_scroll, vis.len()) {
-                let row = vis[k];
-                let rr = layout::tree_row(ch.tree, k, self.tree_scroll);
+            let nav = self.navigator(ch.tree);
+            if let Some(row) = nav.hit(pos)
+                && let Some(rr) = nav.get(row)
+            {
                 let depth = self.rows[row].depth.saturating_sub(1);
                 if self.rows[row].kind == Kind::Folder {
                     // The disclosure triangle folds; the rest of the row shows the folder.
@@ -1303,7 +1349,10 @@ impl Viewer {
                             self.collapsed.insert(row);
                         }
                     } else {
+                        self.collapsed.remove(&row);
                         self.switch_folder(self.rows[row].path.clone());
+                        self.show_warnings = false;
+                        self.studio.drawer = None;
                     }
                 } else {
                     self.drag = Drag::Pending {
@@ -1331,6 +1380,21 @@ impl Viewer {
             return;
         };
         self.ws.focus = v.id;
+        if let Some((_, b)) = self.overview_warning(&v)
+            && layout::contains(b, pos)
+        {
+            self.open_project_report(v.tab);
+            return;
+        }
+        if self.overview()
+            && v.tabs.len() == 1
+            && v.parts.bar.is_some_and(|b| {
+                layout::contains(b, pos) && (pos.x > b.x + b.width - 34. || clicks >= 2)
+            })
+        {
+            self.focus_page();
+            return;
+        }
         if let (Some(b), Some(t)) = (v.badge, v.tab)
             && layout::contains(b, pos)
         {
@@ -1420,16 +1484,38 @@ impl Viewer {
                 let pt = self.graphs[&tab].geom.points[i];
                 self.click_plot(tab, pt.layer, pt.plot, mods.shift);
             }
+            Hit::Plot(layer, plot) if self.single() && !add => {
+                let key = crate::trace::Key { layer, plot };
+                self.pick_trace(
+                    tab,
+                    key,
+                    None,
+                    self.page_mode() == crate::studio::Page::Source,
+                );
+                self.reveal_trace(key);
+            }
             Hit::Plot(layer, plot) => self.click_plot(tab, layer, plot, mods.shift),
             Hit::Point(i) => {
                 let g = &self.graphs[&tab];
                 let pt = g.geom.points[i];
+                if clicks == 1 && !mods.cmd {
+                    self.studio.pressed_sample = Some(crate::probe::SampleClick {
+                        at: pos,
+                        window: self.window_id(tab),
+                        mode: self.page_mode(),
+                        key: crate::trace::Key::from(&pt),
+                        serial: g.serial,
+                    });
+                }
                 if add {
                     if let Some(Window::Graph(graph)) = self.window(tab) {
                         let y = &graph.layers[pt.layer].plots[pt.plot].y;
                         let (b, s) = (y.book_id, y.sheet.clone());
                         self.sel.click_row(b, &s, pt.row, Click::Toggle, None);
                     }
+                } else if self.single() {
+                    self.probe_at(tab, pt);
+                    return;
                 } else if let Some(Window::Graph(graph)) = self.window(tab) {
                     let mut sel = self.sel.clone();
                     sel.select_points(graph, &g.geom, &[i], false);
@@ -1485,6 +1571,8 @@ impl Viewer {
 
     fn drag_to(&mut self, pos: Point) {
         match self.drag.clone() {
+            Drag::Wipe { .. } => self.adjust_divider(pos),
+            Drag::LineWidth { .. } => self.preview_width(pos),
             Drag::Pending { src, from, .. } => {
                 if (pos.x - from.x).hypot(pos.y - from.y) > 5.0 {
                     self.drag = Drag::Moving { src, at: pos };
@@ -1548,8 +1636,17 @@ impl Viewer {
     }
 
     fn release(&mut self, pos: Point) {
+        if matches!(self.drag, Drag::Wipe { .. }) {
+            self.adjust_divider(pos)
+        }
+        if matches!(self.drag, Drag::LineWidth { .. }) {
+            self.preview_width(pos)
+        }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
+            Drag::LineWidth {
+                row, key, value, ..
+            } => self.finish_width(row, key, value),
             Drag::Handle { .. } => self.finish_handle(),
             Drag::Columns {
                 key, sheet, cols, ..
@@ -1563,8 +1660,7 @@ impl Viewer {
                 cmd,
                 ..
             } => {
-                self.open_row(row, cmd);
-                self.search_opened(row);
+                self.open_from_project(row, cmd);
             }
             Drag::Moving { src, .. } => {
                 let Some((pane, edge, _)) = self.drop_target(src, pos) else {
@@ -1631,12 +1727,34 @@ impl Viewer {
             self.menu_follow(h);
             return h;
         }
-        if self.context_menu.is_some() {
+        if self.context_menu.is_some() || ch.shielded(pos) {
+            return Hover::None;
+        }
+        if self.studio.traces.palette {
+            return self
+                .palette_target(pos)
+                .map_or(Hover::None, Hover::PlotControl);
+        }
+        if let Some((tool, _)) = self.tool_at(pos) {
+            return Hover::Tool(tool);
+        }
+        if self.show_warnings && layout::contains(ch.center, pos) {
+            return self
+                .report_hit(ch.center, pos)
+                .map_or(Hover::None, Hover::Warning);
+        }
+        if self.page_mode() == crate::studio::Page::Compare && !layout::contains(ch.tree, pos) {
             return Hover::None;
         }
         if let Some(ins) = ch.inspector
             && layout::contains(ins, pos)
         {
+            if let Some((cmd, _)) = self.panel_target(ins, pos) {
+                return Hover::PlotControl(cmd);
+            }
+            if self.plot_panel(ins).is_some() {
+                return Hover::None;
+            }
             if let Some(&(r, v)) = self
                 .stat_hits
                 .iter()
@@ -1644,7 +1762,9 @@ impl Viewer {
             {
                 return Hover::Stat(r, v);
             }
-            return self.fit_hover(ins, pos).unwrap_or(Hover::None);
+            return self
+                .fit_hover(self.detail_contents(ins), pos)
+                .unwrap_or(Hover::None);
         }
         if let Some(&(r, h)) = self
             .report_hits
@@ -1654,12 +1774,16 @@ impl Viewer {
             return Hover::Fit(h, r);
         }
         if layout::contains(ch.tree, pos) {
-            let vis = self.visible_rows();
-            return layout::tree_hit(ch.tree, pos, self.tree_scroll, vis.len())
-                .map_or(Hover::None, |k| Hover::Tree(vis[k]));
+            return self
+                .navigator(ch.tree)
+                .hit(pos)
+                .map_or(Hover::None, Hover::Tree);
         }
         if !layout::contains(ch.center, pos) || self.show_warnings {
             return Hover::None;
+        }
+        if let Some(d) = self.dock_at(pos) {
+            return d.hit(pos).map_or(Hover::None, Hover::Dock);
         }
         let views = self.pane_views();
         let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, pos)) else {
@@ -1736,7 +1860,9 @@ impl Viewer {
         let center = self.chrome().center;
         match target {
             Target::Tree => self.tree_scroll -= dy,
-            Target::Warnings => self.warn_scroll -= dy,
+            Target::Warnings => self.studio.report.scroll -= dy,
+            Target::Inspector => self.panel_scroll(dy),
+            Target::Dock => self.scroll_dock(dx, dy),
             Target::Nothing => {}
             Target::Grid => {
                 self.ws.scroll_by(center, -dy);
@@ -1778,14 +1904,28 @@ impl Viewer {
     /// pane keeps its own scrolling.
     fn scroll_target(&mut self, pos: Point, dx: f64, dy: f64, mods: Modifiers) -> Target {
         let ch = self.chrome();
+        if let Some(ins) = ch.inspector
+            && layout::contains(ins, pos)
+        {
+            return Target::Inspector;
+        }
         if layout::contains(ch.tree, pos) {
             return Target::Tree;
+        }
+        if ch.drawer.is_some() {
+            return Target::Nothing;
         }
         if self.show_warnings && layout::contains(ch.center, pos) {
             return Target::Warnings;
         }
         if !layout::contains(ch.center, pos) {
             return Target::Nothing;
+        }
+        if self.page_mode() == crate::studio::Page::Compare {
+            return Target::Nothing;
+        }
+        if self.dock_at(pos).is_some() {
+            return Target::Dock;
         }
         if mods.alt {
             return Target::Grid;
@@ -1864,12 +2004,37 @@ impl Viewer {
         true
     }
 
+    /// End pointer tracking without committing a live change, for both
+    /// Escape and interruptions such as a second finger arriving.
+    pub(crate) fn cancel_drag(&mut self) {
+        match self.drag {
+            Drag::Wipe { start, .. } => self.studio.compare.split = start,
+            Drag::Object { .. } => self.cancel_object_drag(),
+            Drag::Handle { .. } => self.revert_live(),
+            _ => {}
+        }
+        self.drag = Drag::None;
+        self.studio.line_preview = None;
+        self.studio.pressed_sample = None;
+        self.hover = Hover::None;
+        self.cursor = Cursor::Arrow;
+    }
+
     fn key(&mut self, text: &str, key: u16, mods: Modifiers) -> Redraw {
         self.sheet_warning = None;
+        if key == KEY_ESC && self.drag != Drag::None {
+            self.cancel_drag();
+            return Redraw::Yes;
+        }
+        if matches!(self.drag, Drag::LineWidth { .. } | Drag::Wipe { .. }) {
+            return Redraw::Yes;
+        }
         if self.context_menu.is_some() && self.menu_key(key, mods) {
             return Redraw::Yes;
         }
-        if self.search_key(text, key, mods)
+        if self.navigation_key(text, key, mods)
+            || self.search_key(text, key, mods)
+            || (!mods.cmd && !mods.ctrl && self.report_key(text, key, mods.shift))
             || self.strip_key(text, key, mods)
             || self.style_key(text, key, mods)
             || self.fmt_key(text, key, mods)
@@ -1892,7 +2057,7 @@ impl Viewer {
         if key == KEY_TAB && mods.ctrl {
             return self.cycle_pane(mods.shift);
         }
-        if self.sheet_key(text, key, mods) {
+        if self.sheet_key(text, key, mods) || self.workspace_key(text, key, mods) {
             return Redraw::Yes;
         }
         let center = self.chrome().center;
@@ -1915,7 +2080,7 @@ impl Viewer {
                 };
                 self.ws.focus_towards(center, edge);
             }
-            KEY_I if mods.cmd && mods.alt => self.inspector = !self.inspector,
+            KEY_I if mods.cmd && mods.alt => self.toggle_inspector(),
             KEY_W if mods.cmd => self.close_focused_tab(),
             KEY_UP if !mods.cmd => {
                 self.show_warnings = false;
@@ -1927,16 +2092,13 @@ impl Viewer {
             }
             KEY_TAB => return self.cycle_pane(mods.shift),
             KEY_ESC => {
-                if matches!(self.drag, Drag::Handle { .. }) {
-                    self.revert_live();
-                    self.drag = Drag::None;
-                } else if self.refusal.is_some() || self.fit_refusal.is_some() {
+                if self.refusal.is_some() || self.fit_refusal.is_some() {
                     self.refusal = None;
                     self.fit_refusal = None;
-                } else if self.drag != Drag::None {
-                    self.drag = Drag::None;
                 } else if self.show_warnings {
                     self.show_warnings = false;
+                } else if self.studio.traces.details && self.sel == Selection::None {
+                    self.studio.traces.details = false;
                 } else if self.sel != Selection::None {
                     self.sel = Selection::None;
                 } else {
@@ -1946,8 +2108,7 @@ impl Viewer {
                 }
             }
             _ if text == "w" && !mods.cmd => {
-                self.show_warnings = !self.show_warnings;
-                self.warn_scroll = 0.0;
+                self.toggle_report();
             }
             _ => return Redraw::No,
         }
@@ -1957,11 +2118,22 @@ impl Viewer {
     /// Handles one event at its target; `handle` (in `animview.rs`) wraps it with the
     /// transitions it starts. The window and the offscreen previews both come through there.
     pub fn handle_event(&mut self, event: Event) -> Redraw {
+        if matches!(event, Event::PointerCancelled) {
+            self.cancel_drag();
+            return Redraw::Yes;
+        }
         if let Event::Files(paths) = &event
             && !self.import_open()
+            && self.newgraph.strip.is_none()
+            && !self.studio.guide
+            && self.save.sheet.is_none()
+            && !self.export_open()
         {
             self.open_import(paths.clone());
             return Redraw::Yes;
+        }
+        if let Some(r) = self.strip_event(&event) {
+            return r;
         }
         if let Some(r) = self.import_sheet_event(&event) {
             return r;
@@ -1972,13 +2144,22 @@ impl Viewer {
         if let Some(r) = self.save_sheet_event(&event) {
             return r;
         }
+        if self.guide_event(&event) {
+            return Redraw::Yes;
+        }
         match event {
             Event::Resize(s) => {
                 let before = self.chrome().center;
                 self.size = s;
+                self.studio.drawer = self.chrome().drawer;
+                self.resize_focus();
+                self.studio.reveal = true;
                 let after = self.chrome().center;
                 if (before.width, before.height) != (after.width, after.height) {
                     self.refit_folder();
+                    if matches!(self.sel, Selection::Cells { .. }) {
+                        self.reveal_cursor();
+                    }
                 }
                 Redraw::Yes
             }
@@ -1992,9 +2173,19 @@ impl Viewer {
                 mods,
                 clicks,
             } => {
-                if self.context_menu.is_none() && !self.show_warnings && self.source_bar_press(pos)
+                if self.context_menu.is_none()
+                    && !self.studio.traces.palette
+                    && self.chrome().drawer.is_none()
                 {
-                    return Redraw::Yes;
+                    // Hit-test before expiring the message. Otherwise the
+                    // same press could edit a cell or select a point behind it.
+                    if let Some(area) = self.toast_box().filter(|&b| layout::contains(b, pos)) {
+                        self.activate_tool(crate::studio::Tool::Dismiss, area);
+                        return Redraw::Yes;
+                    }
+                    if !self.show_warnings && self.source_bar_press(pos) {
+                        return Redraw::Yes;
+                    }
                 }
                 self.flash = None;
                 self.sheet_warning = None;
@@ -2016,8 +2207,11 @@ impl Viewer {
                 ..
             } => {
                 self.sheet_warning = None;
-                if self.context_menu.is_some() {
-                    self.context_menu = None;
+                if self.context_menu.take().is_some()
+                    || std::mem::take(&mut self.studio.traces.palette)
+                    || self.shield_press(pos)
+                {
+                    return Redraw::Yes;
                 }
                 if self.cell_edit.is_some() {
                     self.commit_or_drop();
@@ -2047,7 +2241,12 @@ impl Viewer {
                 if self.sel != before {
                     self.follow_selection();
                 }
-                self.hover = self.hover_at(pos);
+                self.hover = match self.hover_at(pos) {
+                    // Closing a sheet or opening Source can put a different
+                    // point under a stationary pointer. Inspect on a move.
+                    Hover::Figure(_, Hit::Point(_)) => Hover::None,
+                    other => other,
+                };
                 self.cursor = self.cursor_at(pos);
                 self.persist_layout();
                 Redraw::Yes
@@ -2061,6 +2260,14 @@ impl Viewer {
                     self.hover = h;
                     Redraw::Yes
                 }
+            }
+            Event::Magnify { .. } | Event::Scroll { .. }
+                if self.context_menu.is_some() || self.studio.traces.palette =>
+            {
+                Redraw::No
+            }
+            Event::Magnify { .. } if self.chrome().drawer.is_some() || self.show_warnings => {
+                Redraw::No
             }
             Event::Magnify { pos, delta, .. } => {
                 if self.zoom_at(pos, 1.0 + delta) {
@@ -2118,9 +2325,57 @@ impl Viewer {
 }
 
 impl App for Viewer {
+    fn accessibility_value(&self) -> String {
+        self.describe_workspace().chars().take(900).collect()
+    }
+    fn drag_on_touch(&self, p: Point) -> bool {
+        if self.show_warnings
+            || self.studio.guide
+            || self.context_menu.is_some()
+            || self.studio.traces.palette
+            || self.newgraph.strip.is_some()
+            || self.export_open()
+            || self.import_open()
+            || self.save.sheet.is_some()
+        {
+            return false;
+        }
+        let ch = self.chrome();
+        if let Some(ins) = ch.inspector
+            && layout::contains(ins, p)
+        {
+            return matches!(
+                self.panel_target(ins, p),
+                Some((crate::inspector::Control::Width, _))
+            );
+        }
+        ch.drawer.is_none()
+            && self.studio.compare.slider
+            && self
+                .side_by_side(ch.center)
+                .is_some_and(|s| layout::contains(s.page, p) || layout::contains(s.divider, p))
+    }
+
     fn frame(&mut self, size: Size) -> Frame {
         self.size = size;
         self.paint()
+    }
+
+    fn window_frame(
+        &mut self,
+        size: Size,
+        density: f64,
+        available: &dyn Fn(u64) -> bool,
+    ) -> (Frame, Vec<exodus_shell::Layer>) {
+        let mut frame = self.frame(size);
+        let m = &self.motion;
+        let moving =
+            !m.off && (!m.panes.is_idle() || !m.slides.is_idle() || !m.inspector.is_idle());
+        let layers = self
+            .studio
+            .pages
+            .prepare(&mut frame, density, available, moving);
+        (frame, layers)
     }
 
     fn event(&mut self, event: Event) -> Redraw {
@@ -2190,16 +2445,14 @@ impl App for Viewer {
         std::mem::take(&mut self.save.requests)
     }
 
+    fn project_delivered(&mut self, operation: u32, result: exodus_shell::Delivery) -> Redraw {
+        self.delivery_done(operation, result)
+    }
+
     fn save_panel_done(&mut self, path: Option<PathBuf>, open: &[PathBuf]) -> Redraw {
         self.panel_done(path, open);
         Redraw::Yes
     }
-}
-
-/// Whether this process was started as a desktop application (from the Finder, the Dock or
-/// `open` inside a bundle; from Explorer or the Start menu on Windows), not from a shell.
-pub fn bundled() -> bool {
-    crate::platform::started_as_app()
 }
 
 /// Windows: makes `.opj` and `.opju` open with this program for the current user (or takes
@@ -2227,14 +2480,14 @@ pub const EXTENSIONS: [&str; 2] = ["opj", "opju"];
 /// the application quits). Files opened later (File > Open, Open Recent, the Finder, the Dock,
 /// a drop on a window) get windows of their own. From a shell, a file that cannot be read
 /// ends the process with its reason before any window opens; in the bundle with no file, the
-/// open panel asks for one. Returns the exit code.
+/// welcome window opens. Returns the exit code.
 pub fn open_files(files: &[&str]) -> i32 {
     let mut initial: Vec<(PathBuf, Box<dyn App>)> = Vec::new();
     for file in files {
         match Viewer::open_with_layout(file) {
             Ok(v) => initial.push((PathBuf::from(file), Box::new(v))),
             Err(e) => {
-                eprintln!("exodus: {e}");
+                crate::platform::startup_error(&e);
                 return 1;
             }
         }
@@ -2254,15 +2507,26 @@ pub fn open_files(files: &[&str]) -> i32 {
             .map(|e| e.to_string())
             .collect(),
         initial,
-        panel_if_empty: bundled(),
+        welcome_if_empty: true,
     };
-    let open = |p: &std::path::Path| {
-        Viewer::open_with_layout(&p.to_string_lossy()).map(|v| Box::new(v) as Box<dyn App>)
+    let open = |target: exodus_shell::Open<'_>| -> Result<Box<dyn App>, String> {
+        use exodus_shell::Open;
+        Ok(match target {
+            Open::File(p) => Box::new(Viewer::open_with_layout(&p.to_string_lossy())?),
+            Open::Welcome => Box::new(crate::welcome::Home::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Open::Example => Box::new(Viewer::example(
+                "Urbach.opju",
+                include_bytes!("../../../web/example.opju").to_vec(),
+            )?),
+            #[cfg(target_arch = "wasm32")]
+            Open::Example => return Err("The browser supplies the example.".into()),
+        })
     };
     match run_documents(docs, open) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("exodus: {e}");
+            crate::platform::startup_error(&e.to_string());
             1
         }
     }
@@ -2290,25 +2554,73 @@ pub fn warning_lines<'a>(
 }
 
 impl Viewer {
-    /// The hover text under `pos`: the Link X icon of a graph pane, or the dot of a tree row
-    /// whose window is open in another view.
+    pub fn overview_warning(&self, v: &PaneView) -> Option<(usize, Rect)> {
+        if !self.overview() || v.tabs.len() != 1 {
+            return None;
+        }
+        let row = v.tab?;
+        self.graph_issue(row)?;
+        let b = v.parts.bar?;
+        Some((
+            row,
+            crate::studio::rect(b.x + b.width - 64., b.y, 26., b.height),
+        ))
+    }
+
+    /// Offer hover text only for controls that can receive the next press.
     pub fn tooltip_at(&mut self, pos: Point) -> Option<String> {
+        if self.context_menu.is_some()
+            || self.drag != Drag::None
+            || self.studio.guide
+            || self.newgraph.strip.is_some()
+            || self.import_open()
+            || self.export_open()
+            || self.save.sheet.is_some()
+        {
+            return None;
+        }
         let chrome = self.chrome();
+        if chrome.shielded(pos) {
+            return None;
+        }
+        if self.studio.traces.palette {
+            return self.panel_description(self.palette_target(pos)?);
+        }
+        if let Some((tool, _)) = self.tool_at(pos) {
+            return Some(self.tool_tip(tool));
+        }
         if let Some(ins) = chrome.inspector
             && layout::contains(ins, pos)
         {
+            if self.page_mode() == crate::studio::Page::Compare {
+                return None;
+            }
+            if self.plot_panel(ins).is_some() || self.panel_target(ins, pos).is_some() {
+                return self.panel_tip(ins, pos);
+            }
+            let ins = self.detail_contents(ins);
             return self
                 .style_tooltip(ins, pos)
                 .or_else(|| self.fmt_tooltip(ins, pos));
+        }
+        if self.show_warnings && layout::contains(chrome.center, pos) {
+            return None;
+        }
+        if let Some(d) = self.dock_at(pos) {
+            return self.dock_tip(&d, pos);
         }
         if let Some(tip) = self.search_tooltip(pos) {
             return Some(tip);
         }
         if layout::contains(chrome.tree, pos) {
-            let vis = self.visible_rows();
-            let k = layout::tree_hit(chrome.tree, pos, self.tree_scroll, vis.len())?;
-            let i = vis[k];
-            let rr = layout::tree_row(chrome.tree, k, self.tree_scroll);
+            let nav = self.navigator(chrome.tree);
+            let i = nav.hit(pos)?;
+            let rr = nav.get(i)?;
+            if let Some(a) = self.graph_issue(i)
+                && pos.x >= rr.x + rr.width - 32.
+            {
+                return Some(a.explanation());
+            }
             let current = self.ws.focused().current();
             let in_other = current != Some(i)
                 && self.rows[i].is_window
@@ -2316,10 +2628,47 @@ impl Viewer {
             if in_other && pos.x >= rr.x + rr.width - layout::TREE_DOT_ZONE {
                 return Some(layout::TREE_DOT_TIP.to_string());
             }
-            return None;
+            if self.rows[i].is_window {
+                return (!self.made_here(i)).then(|| self.window_tip(i));
+            }
+            let glyph = layout::tree_glyph(rr, self.rows[i].depth.saturating_sub(1));
+            let x = crate::studio::mid(glyph).x;
+            let name = &self.rows[i].text;
+            let label = crate::paint::sans(name, 13., true, self.theme().text);
+            return (pos.x < rr.x + rr.width - 36.
+                && self.ui.width(&label) > rr.x + rr.width - x - 80.)
+                .then(|| name.clone());
         }
         let views = self.pane_views();
         let v = views.into_iter().find(|v| layout::contains(v.rect, pos))?;
+        if let Some((i, b)) = self.overview_warning(&v)
+            && layout::contains(b, pos)
+        {
+            return self.graph_issue(i).map(|a| a.explanation());
+        }
+        if v.badge.is_none_or(|b| !layout::contains(b, pos)) {
+            if self.overview()
+                && v.tabs.len() == 1
+                && let Some(bar) = v.parts.bar
+                && layout::contains(bar, pos)
+            {
+                let row = v.tab?;
+                return Some(if pos.x > bar.x + bar.width - 34. {
+                    format!("Focus on {}", self.row_labels(row).0)
+                } else {
+                    self.window_tip(row)
+                });
+            }
+            if let Some((row, _)) = v.tabs.iter().find(|(_, b)| layout::contains(*b, pos)) {
+                return Some(self.window_tip(*row));
+            }
+        }
+        if let Some((key, sheet, g)) = v.grid
+            && let Some(bar) = g.sheet_bar
+            && layout::contains(bar, pos)
+        {
+            return self.sheet_tab_tip(key.book, sheet, bar, pos);
+        }
         if let Some(tip) = self.origin_badge_tip(&v, pos) {
             return Some(tip);
         }
@@ -2337,35 +2686,8 @@ impl Viewer {
     }
 }
 
-/// One entry of the warnings panel: the window it names, what it says, and where in the file.
-pub struct WarnEntry {
-    /// The window name the line starts with (with a count when copies share it), or empty.
-    pub subject: String,
-    /// The tree row of that window, when the project has one by that name.
-    pub target: Option<usize>,
-    /// The message, wrapped to the panel.
-    pub body: Vec<String>,
-    /// The record's file offset, secondary detail (`0x1f2`).
-    pub offset: Option<String>,
-}
-
-impl WarnEntry {
-    /// Lines the entry draws: subject, message, offset.
-    pub fn lines(&self) -> usize {
-        usize::from(!self.subject.is_empty()) + self.body.len() + usize::from(self.offset.is_some())
-    }
-
-    /// Height of the entry with the gap after it.
-    pub fn height(&self) -> f64 {
-        (self.lines() + 1) as f64 * WARN_LINE
-    }
-}
-
-/// Line pitch of the warnings panel.
-pub const WARN_LINE: f64 = 17.0;
-
 /// Splits a warning line into its subject, message and offset text.
-fn split_warning(line: &str) -> (String, String, Option<String>) {
+pub fn split_warning(line: &str) -> (String, String, Option<String>) {
     let (rest, offset) = match line.rsplit_once(" (offset ") {
         Some((a, b)) if b.ends_with(')') => (a, Some(b.trim_end_matches(')').to_string())),
         _ => (line, None),
@@ -2375,53 +2697,6 @@ fn split_warning(line: &str) -> (String, String, Option<String>) {
             (subject.to_string(), msg.to_string(), offset)
         }
         _ => (String::new(), rest.to_string(), offset),
-    }
-}
-
-impl Viewer {
-    /// The warnings as the panel lists them, wrapped to `room` points of 11 pt mono.
-    pub fn warning_entries(&self, room: f64) -> Vec<WarnEntry> {
-        let th = self.theme();
-        let measure = |t: &str| self.ui.width(&crate::paint::mono(t, 11.0, th.text));
-        self.warning_lines()
-            .iter()
-            .map(|l| {
-                let (subject, msg, offset) = split_warning(l);
-                // "Graph1 (3 windows of this name)" names Graph1.
-                let name = subject.split(" (").next().unwrap_or("").trim();
-                let target = (!name.is_empty())
-                    .then(|| {
-                        (0..self.rows.len()).find(|&i| {
-                            self.rows[i].is_window
-                                && self.window(i).is_some_and(|w| w.name() == name)
-                        })
-                    })
-                    .flatten();
-                WarnEntry {
-                    subject,
-                    target,
-                    body: crate::paint::wrap_width(&msg, room, &measure),
-                    offset,
-                }
-            })
-            .collect()
-    }
-
-    /// A press on the warnings panel: an entry naming a window shows that window, through the
-    /// same path as a click on its tree row (another folder comes on screen with it).
-    fn press_warning(&mut self, area: Rect, pos: Point) {
-        let room = (area.width - 48.0).max(60.0);
-        let mut y = area.y + 28.0 - self.warn_scroll + 32.0 - WARN_LINE / 2.0;
-        for e in self.warning_entries(room) {
-            let h = e.height();
-            if pos.y >= y && pos.y < y + h - WARN_LINE / 2.0 {
-                if let Some(row) = e.target {
-                    self.open_row(row, false);
-                }
-                return;
-            }
-            y += h;
-        }
     }
 }
 

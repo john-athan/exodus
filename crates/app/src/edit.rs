@@ -148,7 +148,7 @@ struct Entry {
 /// command `id`, or no longer reachable by undo and redo (its redo dropped by a new command
 /// after sheet changes were undone past it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Saved {
+pub(crate) enum Saved {
     #[default]
     Start,
     After(u64),
@@ -171,6 +171,14 @@ impl History {
     /// written by Save and do not make the window edited.
     pub fn set_file_sheets(&mut self, sheets: BTreeSet<(exodus_model::WindowId, String)>) {
         self.file_sheets = Some(sheets);
+    }
+
+    /// A workbook or sheet just imported is itself a pending project change.
+    /// Later cell edits on it participate in the ordinary undo and save marks.
+    pub fn track_import(&mut self, book: exodus_model::WindowId, sheet: &str) {
+        if let Some(sheets) = &mut self.file_sheets {
+            sheets.insert((book, sheet.to_owned()));
+        }
     }
 
     /// Whether a command changes what Save writes: cells, rows, columns and their labels of a
@@ -251,7 +259,7 @@ impl History {
         self.redo.clear();
     }
 
-    fn top(&self) -> Saved {
+    pub(crate) fn top(&self) -> Saved {
         self.undo
             .last()
             .map_or(Saved::Start, |e| Saved::After(e.id))
@@ -289,7 +297,13 @@ impl History {
 
     /// The file now holds the sheets as they are: the state reached now is the saved one.
     pub fn mark_saved(&mut self) {
-        self.saved = self.top();
+        self.mark_saved_at(self.top());
+    }
+
+    /// The user may have edited, undone, or branched away while the host was writing.
+    /// dirty_with treats an unreachable mark exactly as a lost saved state.
+    pub(crate) fn mark_saved_at(&mut self, mark: Saved) {
+        self.saved = mark;
     }
 
     /// Undoes the last command and returns it.

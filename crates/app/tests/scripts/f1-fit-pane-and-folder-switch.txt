@@ -8,37 +8,41 @@ size 1440 900
 theme light
 shot f1-before-folder1
 # Scroll over a graph shown whole moves the grid, never the page inside the pane.
-scroll 0 -50 465 450 begin
-expect grid scroll 180 of 1733
+scroll 0 -50 1200 270 begin
+expect grid scroll 50 of 1611
 expectnot zoomed
 # Zoomed in, the page pans inside the pane.
-pinch 0.6 465 450
+pinch 0.6 1200 270
 expect pane 2 zoomed
 shot f1-zoomed-in
 # Zoomed back out to the fit: no offset kept.
-pinch -0.6 465 450
+pinch -0.6 1200 270
 expectnot zoomed
-pinch 0.6 465 450
+pinch 0.6 1200 270
 expect pane 2 zoomed
-click 465 450
+click 1200 270
 key 0 cmd
 expectnot zoomed
 shot f1-fit-again
 # A window of the root: the view leaves Folder1 and shows that window alone.
 click tree:Table7
-expect pane 0 (focus) at 241,40
+expect pane 0 (focus) at 254,76
 expectnot pane 1
 expectnot Graph13
 expectnot pane 2
 shot f1-root-window-alone
-# A window of Folder1 brings its folder back as it was left, focused on that window.
+# A window of Folder1 opens alone. Overview restores the folder with that window focused.
 click tree:Graph3
+expect pane 0 (focus) at 254,76 890x824: [Graph3]
+click tool:Overview
 expect Graph3
 expect pane 5
 expectnot pane 11
 state
 shot f1-folder1-back
-# Clicking a window already on screen only focuses it.
+# Clicking a window already on screen focuses the page. Overview remains reversible.
 click tree:Graph6
+expect pane 0 (focus) at 254,76 890x824: [Graph6]
+click tool:Overview
 expect Graph6
 expect pane 5

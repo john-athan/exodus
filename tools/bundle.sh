@@ -4,10 +4,9 @@
 #   tools/bundle.sh                build release, assemble target/bundle/Exodus.app, install
 #   tools/bundle.sh --no-install   only build and assemble
 #
-# The icon is drawn by Exodus itself (`exodus --icon`) and packed by iconutil. The app
-# declares .opj and .opju as documents it views. Role Viewer although Exodus saves sheet
-# edits (docs/saving.md): the close, quit and save panel paths with unsaved changes have not
-# been checked in a live window yet; Editor once they have.
+# The icon is prepared from the shared artwork by Exodus (`exodus --icon`) and packed by iconutil. The app
+# keeps the Viewer role for .opj and .opju. Before declaring Editor, complete the manual
+# system dialog checks in docs/testing.md, including final confirmation in NSSavePanel.
 # Installing goes through the fleet's tools/install-app.sh from oss-kit (signs with this
 # Mac's own certificate, so a rebuild stays the same app to macOS) into ~/Applications.
 # Without oss-kit the bundle is signed with tools/sign-app.sh if there is one, else ad hoc,
@@ -58,7 +57,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSHumanReadableCopyright</key><string>MIT licence</string>
+  <key>NSHumanReadableCopyright</key><string>GPL-3.0-or-later</string>
   <key>UTImportedTypeDeclarations</key>
   <array>
     <dict>

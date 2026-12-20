@@ -25,7 +25,7 @@ trap cleanup EXIT
 norm() { sed -E 's/ *\[[0-9.]+ ms\]//; s/ took [0-9.]+ ms//; s/: [0-9.]+ ms \(read [0-9.]+ ms\)//; s/ in [0-9.]+ ms//; s/ SLOW//' "$1"; }
 
 fail=0
-for s in $(grep -l '^# file: synth:' crates/app/tests/scripts/*.txt); do
+for s in $(grep -El '^# file: (synth|example):' crates/app/tests/scripts/*.txt); do
   name=$(basename "$s" .txt)
   spec=$(sed -n 's/^# file: //p' "$s" | head -1)
   mkdir -p "$out/mac/$name" "$out/win/$name"

@@ -60,6 +60,9 @@ pub struct Layers {
 }
 
 impl Layers {
+    pub fn contains(&self, key: u64) -> bool {
+        self.kept.contains_key(&key)
+    }
     fn id(&mut self, key: u64) -> u32 {
         *self.ids.entry(key).or_insert_with(|| {
             self.next += 1;
@@ -150,6 +153,7 @@ fn walk(
     // Bitmaps this frame does not name are let go.
     book.kept
         .retain(|k, _| layers.iter().any(|l| l.key() == *k));
+    book.ids.retain(|k, _| book.kept.contains_key(k));
     let ids: Vec<u32> = book
         .kept
         .keys()
@@ -324,14 +328,31 @@ fn path_ops(commands: &[PathCommand], out: &mut Vec<f64>) -> Result<(), Error> {
     Ok(())
 }
 
-/// A cheap name for a picture's pixels: where they are and a sample of them.
-fn image_key(rgba: &Arc<Vec<u8>>, w: u32, h: u32) -> u64 {
-    let mut k = Arc::as_ptr(rgba) as usize as u64 ^ (u64::from(w) << 40) ^ (u64::from(h) << 20);
-    let step = (rgba.len() / 64).max(1);
-    for b in rgba.iter().step_by(step) {
-        k = k.wrapping_mul(0x100_0000_01b3) ^ u64::from(*b);
+/// Stable identity for immutable pictures passed to JavaScript. Pointer
+/// reuse and a change to just one pixel must invalidate a cached thumbnail.
+#[derive(Default)]
+struct PictureIds {
+    next: u64,
+    live: Vec<(std::sync::Weak<Vec<u8>>, u64)>,
+}
+
+fn image_key(rgba: &Arc<Vec<u8>>) -> u64 {
+    thread_local! {
+        static PICTURES: std::cell::RefCell<PictureIds> = std::cell::RefCell::default();
     }
-    k ^ rgba.len() as u64
+    PICTURES.with_borrow_mut(|ids| {
+        let pixels = Arc::downgrade(rgba);
+        if let Some((_, key)) = ids.live.iter().find(|(p, _)| p.ptr_eq(&pixels)) {
+            return *key;
+        }
+        ids.live.retain(|(p, _)| p.strong_count() > 0);
+        if ids.live.len() >= 64 {
+            ids.live.remove(0);
+        }
+        ids.next += 1;
+        ids.live.push((pixels, ids.next));
+        ids.next
+    })
 }
 
 fn item(
@@ -385,13 +406,7 @@ fn item(
             }
             // A picture whose pixels do not match its size is not drawn (the layout warned).
             if rgba.len() == 4 * *width as usize * *height as usize && *width > 0 && *height > 0 {
-                sink.image(
-                    image_key(rgba, *width, *height),
-                    *rect,
-                    *width,
-                    *height,
-                    rgba,
-                );
+                sink.image(image_key(rgba), *rect, *width, *height, rgba);
             }
         }
     }
@@ -668,6 +683,15 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn picture_identity_is_stable_until_the_pixels_change() {
+        let mut pixels = Arc::new(vec![255; 32 * 32 * 4]);
+        let key = image_key(&pixels);
+        assert_eq!(key, image_key(&Arc::clone(&pixels)));
+        Arc::make_mut(&mut pixels)[127] = 126;
+        assert_ne!(key, image_key(&pixels));
     }
 
     #[test]

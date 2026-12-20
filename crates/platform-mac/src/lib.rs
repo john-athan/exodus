@@ -16,7 +16,7 @@ mod render;
 mod text;
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub use app::{
     Action, App, Appearance, Cursor, Event, Fonts, Frame, Layer, Mapping, MenuState, Modifiers,
@@ -93,6 +93,9 @@ impl Adapter {
 }
 
 impl ffi::Host for Adapter {
+    fn accessibility_value(&self) -> String {
+        self.app.accessibility_value()
+    }
     fn title(&self) -> String {
         self.app.title()
     }
@@ -100,13 +103,15 @@ impl ffi::Host for Adapter {
         self.app.initial_size()
     }
     fn draw(&mut self, ctx: &ffi::Context<'_>, size: Size) {
-        let frame = self.app.frame(size);
-        let layers = self.app.layers();
+        let (frame, layers) = self
+            .app
+            .window_frame(size, ctx.device_scale(), &|k| self.layers.contains(k));
         // AppKit's context is y up and in points; flip once so the scene's y runs down.
         ctx.save();
         ctx.translate(0.0, size.height);
         ctx.scale(1.0, -1.0);
         if let Err(e) = draw::draw_frame_layers(&frame, &layers, &mut self.layers, ctx, size) {
+            self.layers = LayerCache::new();
             eprintln!("exodus: cannot draw scene: {e}");
         }
         ctx.restore();
@@ -165,7 +170,7 @@ pub fn run(app: impl App + 'static) -> Result<(), Error> {
         name: app.title(),
         extensions: Vec::new(),
         import_extensions: Vec::new(),
-        panel_if_empty: false,
+        welcome_if_empty: false,
     };
     ffi::run(
         launch,
@@ -185,8 +190,8 @@ pub struct Documents {
     pub import_extensions: Vec<String>,
     /// Documents already opened, each with its file, one window each.
     pub initial: Vec<(PathBuf, Box<dyn App>)>,
-    /// Shows the open panel when the launch opened no window (a start from the Finder).
-    pub panel_if_empty: bool,
+    /// Shows the welcome window when the launch opened no window (a start from the Finder).
+    pub welcome_if_empty: bool,
 }
 
 /// Runs a document application: one window per open file. `open` makes the application of a
@@ -195,16 +200,16 @@ pub struct Documents {
 /// brings its window forward. Runs on the main thread until the application quits.
 pub fn run_documents(
     docs: Documents,
-    mut open: impl FnMut(&Path) -> Result<Box<dyn App>, String> + 'static,
+    mut open: impl FnMut(exodus_shell::Open<'_>) -> Result<Box<dyn App>, String> + 'static,
 ) -> Result<(), Error> {
     let launch = ffi::Launch {
         name: docs.name,
         extensions: docs.extensions,
         import_extensions: docs.import_extensions,
-        panel_if_empty: docs.panel_if_empty,
+        welcome_if_empty: docs.welcome_if_empty,
     };
     let opener: ffi::Opener =
-        Box::new(move |p: &Path| open(p).map(|a| Box::new(Adapter::new(a)) as Box<dyn ffi::Host>));
+        Box::new(move |p| open(p).map(|a| Box::new(Adapter::new(a)) as Box<dyn ffi::Host>));
     let initial = docs
         .initial
         .into_iter()

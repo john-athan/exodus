@@ -39,6 +39,8 @@ pub enum Target {
     /// A note's text or a fit report.
     Note(PaneId),
     Tree,
+    Inspector,
+    Dock,
     Warnings,
     /// A glide whose gesture moved nothing, or a scroll outside every area.
     Nothing,

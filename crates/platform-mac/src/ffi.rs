@@ -93,6 +93,9 @@ unsafe extern "C" {
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     static NSPasteboardURLReadingFileURLsOnlyKey: Id;
+    static NSAccessibilityGroupRole: Id;
+    static NSAccessibilityValueChangedNotification: Id;
+    fn NSAccessibilityPostNotification(element: Id, notification: Id);
     static NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification: Id;
 }
 
@@ -976,6 +979,7 @@ impl Font {
 
 /// What a window needs from the application; implemented in `lib.rs` on top of `App`.
 pub trait Host {
+    fn accessibility_value(&self) -> String;
     fn title(&self) -> String;
     fn initial_size(&self) -> Size;
     fn draw(&mut self, ctx: &Context<'_>, size: Size);
@@ -1006,7 +1010,7 @@ pub trait Host {
 }
 
 /// Makes the window for a document, or says why it cannot.
-pub type Opener = Box<dyn FnMut(&Path) -> Result<Box<dyn Host>, String>>;
+pub type Opener = Box<dyn FnMut(exodus_shell::Open<'_>) -> Result<Box<dyn Host>, String>>;
 
 /// How the application starts.
 pub struct Launch {
@@ -1017,8 +1021,8 @@ pub struct Launch {
     pub extensions: Vec<String>,
     /// Data file extensions the importer takes (File > Import..., and drops on a window).
     pub import_extensions: Vec<String>,
-    /// Shows the open panel when the launch opened no window (a start from the Finder).
-    pub panel_if_empty: bool,
+    /// Shows the welcome window when the launch opened no window (a start from the Finder).
+    pub welcome_if_empty: bool,
 }
 
 #[repr(C)]
@@ -1039,10 +1043,12 @@ struct Marked {
 }
 
 struct Win {
+    welcome: bool,
     window: Id,
     view: Id,
     path: Option<PathBuf>,
     host: Box<dyn Host>,
+    accessibility: String,
     marked: Option<Marked>,
     clock: Clock,
     /// What the close button's dot shows now.
@@ -1134,6 +1140,8 @@ fn after_input(view: Id) {
                     perform_later(shared_app(), "terminate:\0");
                 }
             }
+            Request::OpenPanel => run_open_panel(),
+            Request::OpenExample => open_builtin(false),
             Request::KeepOpen => QUITTING.with(|q| q.set(false)),
             Request::SavePanel {
                 directory,
@@ -1184,8 +1192,11 @@ fn after_input(view: Id) {
                     w.host.title()
                 });
                 if let Some(t) = title.and_then(|t| cf_string(&t).ok()) {
-                    // SAFETY: `window` is live; setTitle: copies the string.
-                    unsafe { msg!((), window, "setTitle:", *const c_void => t.ptr()) };
+                    // SAFETY: the live window and content view copy the NSString.
+                    unsafe {
+                        msg!((), window, "setTitle:", *const c_void => t.ptr());
+                        msg!((), view, "setAccessibilityLabel:", *const c_void => t.ptr());
+                    }
                 }
                 note_recent(&path);
             }
@@ -1437,12 +1448,26 @@ extern "C" fn did_become_active(_this: Id, _sel: Sel, _note: Id) {
     }
 }
 
-/// The accessibility display options changed: every window hears the Reduce Motion setting.
+fn display_options() -> exodus_shell::DisplayOptions {
+    // SAFETY: Both BOOL properties belong to the shared NSWorkspace on
+    // all supported systems (NSAccessibility.h, macOS 10.10 and later).
+    unsafe {
+        let ws = msg!(Id, class("NSWorkspace\0"), "sharedWorkspace");
+        exodus_shell::DisplayOptions {
+            contrast: msg!(bool, ws, "accessibilityDisplayShouldIncreaseContrast"),
+            opaque: msg!(bool, ws, "accessibilityDisplayShouldReduceTransparency"),
+        }
+    }
+}
+
+/// A change to Accessibility > Display reaches every window.
 extern "C" fn display_options_changed(_this: Id, _sel: Sel, _note: Id) {
     let on = reduce_motion();
+    let options = display_options();
     let views: Vec<Id> = WINDOWS.with(|w| w.borrow().iter().map(|x| x.view).collect());
     for v in views {
         dispatch(v, Event::ReduceMotionChanged(on));
+        dispatch(v, Event::DisplayOptionsChanged(options));
     }
 }
 
@@ -1882,7 +1907,25 @@ extern "C" fn draw_rect(this: Id, _sel: Sel, _dirty: CGRect) {
     if cg.is_null() {
         return;
     }
-    with_win(this, |w| w.host.draw(&Context::borrowed(cg), size));
+    let value = with_win(this, |w| {
+        w.host.draw(&Context::borrowed(cg), size);
+        let value = w.host.accessibility_value();
+        if value == w.accessibility {
+            return None;
+        }
+        let text = cf_string(&value).ok()?;
+        w.accessibility = value;
+        Some(text)
+    })
+    .flatten();
+    if let Some(text) = value {
+        // SAFETY: this live NSView retains its NSString value. Notify
+        // outside the window borrow so an immediate AX query can re-enter.
+        unsafe {
+            msg!((), this, "setAccessibilityValue:", *const c_void => text.ptr());
+            NSAccessibilityPostNotification(this, NSAccessibilityValueChangedNotification);
+        }
+    }
     sync_clock(this);
 }
 
@@ -2393,6 +2436,24 @@ fn note_recent(path: &Path) {
     }
 }
 
+/// Built-in windows have no on-disk identity. Neither enters Open Recent.
+fn open_builtin(welcome: bool) {
+    use exodus_shell::Open;
+    let target = if welcome {
+        Open::Welcome
+    } else {
+        Open::Example
+    };
+    let made = OPENER.with(|o| o.borrow_mut().as_mut().map(|f| f(target)));
+    match made {
+        Some(Ok(host)) => {
+            let _ = open_window(host, None, welcome);
+        }
+        Some(Err(e)) => alert("Exodus", &e),
+        None => {}
+    }
+}
+
 /// Opens `path` in a window of its own, or brings its window forward when it is open already.
 pub fn open_path(path: &Path) {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -2407,11 +2468,15 @@ pub fn open_path(path: &Path) {
         unsafe { msg!((), window, "makeKeyAndOrderFront:", Id => ptr::null_mut()) };
         return;
     }
-    let made = OPENER.with(|o| o.borrow_mut().as_mut().map(|f| f(&path)));
+    let made = OPENER.with(|o| {
+        o.borrow_mut()
+            .as_mut()
+            .map(|f| f(exodus_shell::Open::File(&path)))
+    });
     match made {
         None => {}
         Some(Ok(host)) => {
-            if open_window(host, Some(path.clone())).is_ok() {
+            if open_window(host, Some(path.clone()), false).is_ok() {
                 note_recent(&path);
             }
         }
@@ -2433,9 +2498,9 @@ extern "C" fn open_urls(_this: Id, _sel: Sel, _app: Id, urls: Id) {
 
 extern "C" fn did_finish_launching(_this: Id, _sel: Sel, _note: Id) {
     let empty = WINDOWS.with(|w| w.borrow().is_empty());
-    let panel = LAUNCH.with(|l| l.borrow().as_ref().is_some_and(|l| l.panel_if_empty));
-    if empty && panel {
-        run_open_panel();
+    let welcome = LAUNCH.with(|l| l.borrow().as_ref().is_some_and(|l| l.welcome_if_empty));
+    if empty && welcome {
+        open_builtin(true);
     }
 }
 
@@ -2914,7 +2979,7 @@ pub fn quit_after(secs: f64) {
 }
 
 /// Opens a window for `host`, showing the document at `path` if there is one.
-fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> {
+fn open_window(host: Box<dyn Host>, path: Option<PathBuf>, welcome: bool) -> Result<Id, Error> {
     let size = host.initial_size();
     let title_cf = cf_string(&host.title())?;
     let file_type = cf_string("public.file-url")?;
@@ -2950,6 +3015,11 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> 
         // NSWindowTitleHidden: the title stays for the Window menu and Mission Control.
         msg!((), window, "setTitleVisibility:", isize => 1);
         msg!((), window, "setContentView:", Id => view);
+        // The entire custom view is a keyboard-operated group. The AX value
+        // changes with the actual control, selection or dialog.
+        msg!((), view, "setAccessibilityElement:", bool => true);
+        msg!((), view, "setAccessibilityRole:", Id => NSAccessibilityGroupRole);
+        msg!((), view, "setAccessibilityLabel:", *const c_void => title_cf.ptr());
         // One tooltip rect over the whole view; the application answers per point.
         let all = CGRect {
             origin: CGPoint { x: 0.0, y: 0.0 },
@@ -2987,10 +3057,12 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> 
     };
     WINDOWS.with(|w| {
         w.borrow_mut().push(Win {
+            welcome,
             window,
             view,
             path,
             host,
+            accessibility: String::new(),
             marked: None,
             clock: Clock::None,
             edited: false,
@@ -2998,9 +3070,19 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Id, Error> 
     });
     dispatch(view, Event::AppearanceChanged(appearance_of(view)));
     dispatch(view, Event::ReduceMotionChanged(reduce_motion()));
+    dispatch(view, Event::DisplayOptionsChanged(display_options()));
     dispatch(view, Event::Resize(view_size(view)));
     // SAFETY: `window` is live; a nil sender is allowed.
     unsafe { msg!((), window, "makeKeyAndOrderFront:", Id => ptr::null_mut()) };
+    // Retire the welcome window only once a document opens successfully.
+    if !welcome {
+        WINDOWS.with(|w| {
+            if let Some(home) = w.borrow_mut().iter_mut().find(|win| win.welcome) {
+                home.welcome = false;
+                perform_later(home.window, "close\0");
+            }
+        });
+    }
     Ok(window)
 }
 
@@ -3025,7 +3107,7 @@ pub fn run(
         DELEGATE.with(|d| d.set(delegate));
         build_menus(app, &launch.name, delegate)?;
         msg!((), app, "setDelegate:", Id => delegate);
-        // Reduce Motion is announced on the workspace's own notification centre.
+        // Accessibility display changes are announced on the workspace's own notification centre.
         let ws = msg!(Id, class("NSWorkspace\0"), "sharedWorkspace");
         let center = msg!(Id, ws, "notificationCenter");
         msg!(
@@ -3046,7 +3128,7 @@ pub fn run(
         if let Some(p) = &path {
             note_recent(p);
         }
-        open_window(host, path)?;
+        open_window(host, path, false)?;
     }
     // SAFETY: as above; `run` returns only when the application stops.
     unsafe {

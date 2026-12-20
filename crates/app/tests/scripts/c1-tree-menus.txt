@@ -5,7 +5,10 @@
 # window; the items do, through the same code as a click, Cmd-click and a drop.
 size 2000 900
 open corpus:10715905__Fig2b.opju
-# The project opens with Folder1 collapsed (only its ancestors are open): collapsing is off.
+# The active folder opens expanded. Collapse it with its disclosure first.
+folders
+expect "folder /Folder1: open"
+click treetri:Folder1
 rclick tree:Folder1
 ctxmenu
 expect "ctxmenu: Open | Expand All Below | Collapse All Below (off)"

@@ -1,0 +1,59 @@
+# file: example:
+# A whole width drag is one undo step. Escape or cancellation leaves the
+# plot alone. Save for the example always asks for a copy.
+motion off
+size 1440 900
+click trace:0,4
+dragheld panel:width 1273 551
+key esc
+up 1273 551
+plotstyle
+expect "P4 AC Line: colour #3D4989 width 3.75"
+expect "undo: None"
+dragheld panel:width 1273 551
+cancelpointer
+up 1273 551
+plotstyle
+expect "P4 AC Line: colour #3D4989 width 3.75"
+expect "undo: None"
+drag panel:width 1273 551
+expect "undo: Some(Line width of AC)"
+key z cmd
+plotstyle
+expect "P4 AC Line: colour #3D4989 width 3.75"
+expect "undo: None"
+tooltip tool:Save
+expect "tooltip: Save project"
+click panel:Connect
+tooltip tool:Save
+expect "tooltip: (none)"
+key esc
+click panel:Color
+tooltip tool:Save
+expect "tooltip: (none)"
+tooltip panel:Edit(Swatch(1))
+expect "tooltip: #F14040"
+click panel:Edit(Swatch(1))
+plotstyle
+expect "P4 AC Line: colour #F14040"
+click tool:Save
+expect "save sheet: Save Project"
+expect "The example stays unchanged"
+expect "Cancel,SaveCopy"
+key esc
+key z cmd
+expect "undo: None"
+click tool:Export
+expect "export sheet: Export Graph | Graph15"
+expect "2693 x 2154"
+expect "Smallest text 12.1 pt"
+key esc
+click tree:Graph3
+click tool:Compare
+expect "workspace: Compare"
+click tool:Slider
+click tool:GraphReport
+key esc
+expect "workspace: Compare"
+click tool:BackToFigure
+expect "workspace: Figure"

@@ -4,32 +4,65 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="Open Origin .opj and .opju projects in the browser. The file never leaves your computer.">
+<meta name="description" content="Open and edit Origin .opj and .opju projects for free. Files stay on your device.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Exodus · Open and edit Origin projects">
+<meta property="og:description" content="Follow a plotted point to its worksheet, edit the data and export a figure. Files stay on your device.">
+<meta property="og:url" content="https://exodus.kaleve.dev/">
+<meta property="og:image" content="https://exodus.kaleve.dev/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="The Exodus workspace links a selected spectrum to its worksheet values.">
+<meta name="twitter:card" content="summary_large_image">
 <title>Exodus</title>
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#f5f5f3" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#18191b" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#18191c" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="exodus.css">
 <script type="module" src="exodus.js"></script>
 </head>
 <body>
-<canvas id="screen" aria-label="Exodus, a viewer for Origin projects" role="application"></canvas>
-<textarea id="sink" aria-label="Text input" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="none" rows="1"></textarea>
+<canvas id="screen" aria-label="Exodus, an editor for Origin projects" role="application"></canvas>
+<div id="selection" role="status" aria-live="polite" aria-atomic="true"></div>
+<textarea id="sink" aria-label="Exodus keyboard input" aria-describedby="selection" aria-keyshortcuts="F6" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="none" rows="1"></textarea>
 <input id="picker" type="file" accept=".opj,.opju" hidden>
 <div id="tip" role="tooltip" hidden></div>
 <div id="note" role="alert" hidden></div>
-<aside id="example">
-  Nothing to open? <button id="try" type="button">Open the example project</button>
-  or <a href="example.opju" download>download it</a>.
-  <button id="install" type="button" hidden>Install Exodus</button>
-  <a href="https://github.com/john-athan/exodus" rel="noopener noreferrer">Source, and the Mac and Windows apps</a>.
-  <span class="credit">Installed, Exodus works offline: the worker only loads Exodus&rsquo;s own files from exodus.kaleve.dev, and the page itself cannot send anything.</span>
-  <span class="credit">Data: &ldquo;When Cubic Is Not Isotropic: Phonon-Exciton Decoupling in CuInSnS4 Single Crystals&rdquo;,
-  <a href="https://zenodo.org/records/19114867" rel="noopener noreferrer">Zenodo record 19114867</a>,
-  licensed CC BY 4.0.</span>
-</aside>
+<main id="example" aria-labelledby="name">
+  <div class="art" aria-hidden="true"></div>
+  <header>
+    <button id="install" type="button" hidden>Install Exodus</button>
+    <button id="guide" type="button" title="Getting started (?)" aria-haspopup="dialog"><svg viewBox="0 0 24 24" class="help" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M9.6 9.1c.3-2.9 5-2.9 5 0 0 2.4-2.6 2.4-2.6 4.5m0 3h.01"/></svg>Guide</button>
+    <button id="appearance" type="button" aria-label="Switch appearance" title="Switch appearance (D)"><svg viewBox="0 0 24 24" class="sun" aria-hidden="true"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><svg viewBox="0 0 24 24" class="moon" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg></button>
+  </header>
+  <section class="intro">
+    <img alt="" width="120" height="120" src="icon-512.png" draggable="false">
+    <h1 id="name">Exodus</h1>
+    <p>Open and edit Origin projects.</p>
+    <div class="actions">
+      <button id="open" class="primary" type="button" disabled><svg viewBox="0 0 24 24" class="folder" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2.5 3H20a1.5 1.5 0 0 1 1.5 1.5V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10H21"/></svg>Open Project…</button>
+      <button id="try" type="button" disabled>Try Example <svg viewBox="0 0 24 24" class="arrow" aria-hidden="true"><path d="M4 12h16l-6-6m6 6-6 6"/></svg></button>
+    </div>
+    <div class="device"><svg viewBox="0 0 24 24" class="verify" aria-hidden="true"><path d="M12 2 4.5 5v6.2C4.5 16 8.3 20.1 12 22c3.7-1.9 7.5-6 7.5-10.8V5L12 2Zm-3.1 10.1 2 2 4.5-4.6"/></svg>Files stay on this device.</div>
+  </section>
+  <footer>
+    <span>Origin projects · .opj &amp; .opju</span>
+    <a href="https://github.com/john-athan/exodus/releases/latest" rel="noopener noreferrer">Get the Mac or Windows app <svg viewBox="0 0 24 24" class="open" aria-hidden="true"><path d="M14 4h6v6M20 4l-9.5 9.5M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></svg></a>
+  </footer>
+  <dialog id="guide-panel" aria-labelledby="about">
+    <h2 id="about">Getting started</h2>
+    <div class="guide-copy" tabindex="0" role="region" aria-label="Using Exodus">
+      <p>Open a .opj or .opju file, or drop it anywhere on this window. Your project stays in this browser.</p>
+      <p>Choose a graph in the sidebar. Use <strong>Source</strong> to find its worksheet or <strong>Compare</strong> to check the preview stored by Origin. Press <kbd>?</kbd> for shortcuts.</p>
+      <p>Once Exodus finishes caching, you can open local projects and try the example offline.</p>
+      <p><a id="download-example" href="example.opju" download="Urbach.opju">Download the example</a> · <a href="https://github.com/john-athan/exodus" rel="noopener noreferrer">Source code</a></p>
+      <p class="credit">Urbach.opju by Mirjana Dimitrievska and Lara Kim Linke (2026) from “When Cubic Is Not Isotropic: Phonon-Exciton Decoupling in CuInSnS4 Single Crystals”. <a href="https://zenodo.org/records/19114867" rel="noopener noreferrer">Zenodo record 19114867</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noopener noreferrer">CC BY 4.0</a></p>
+    </div>
+    <button id="done" class="primary" type="button" autofocus>Done</button>
+  </dialog>
+</main>
 <noscript><p class="plain">Exodus needs JavaScript to run. It opens Origin .opj and .opju projects in your browser; the file never leaves your computer.</p></noscript>
 </body>
 </html>

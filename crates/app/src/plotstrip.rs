@@ -12,15 +12,15 @@ use crate::graphstore::{self, Stored, Unusable};
 use crate::interact::ProjectAxes;
 use crate::layout;
 use crate::newgraph::{self, GraphChange, KINDS, Plan, XRole};
-use crate::paint::{self, Painter, inset, sans, stroke, with_alpha};
-use crate::platform::Modifiers;
+use crate::paint::{self, Painter, inset, sans, stroke};
+use crate::platform::{Cursor, Event, Modifiers, MouseButton, Redraw};
 use crate::rows::{self, Kind, Row};
 use crate::selection::Selection;
 use crate::split::{Edge, Workspace};
 use crate::view::{Drag, Hover, Viewer};
 use exodus_model::{Folder, Graph, PlotKind, Window};
 use exodus_plot::{ProjectData, layout_with_warnings};
-use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene};
+use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextMetrics};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -31,6 +31,9 @@ const PARK: usize = usize::MAX / 2;
 
 /// The plot strip while it is open.
 pub struct Strip {
+    focus: Option<StripTarget>,
+    hover: Option<StripTarget>,
+    read: crate::sheets::Reading,
     pub book_row: usize,
     pub book: String,
     pub book_id: exodus_model::WindowId,
@@ -66,7 +69,35 @@ pub struct NewGraphs {
     pub last_kind: Option<PlotKind>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripTarget {
+    Kind(usize),
+    Cancel,
+    Create,
+}
+impl StripRects {
+    fn hit(&self, p: Point) -> Option<StripTarget> {
+        if layout::contains(self.create, p) {
+            Some(StripTarget::Create)
+        } else if layout::contains(self.cancel, p) {
+            Some(StripTarget::Cancel)
+        } else if layout::contains(self.clip, p) {
+            self.chips
+                .iter()
+                .position(|b| layout::contains(*b, p))
+                .map(StripTarget::Kind)
+        } else {
+            None
+        }
+    }
+}
 pub(crate) struct StripRects {
+    clip: Rect,
+    max: f64,
+    offset: f64,
+    notes_y: f64,
+    lines: Vec<String>,
+    storage: Vec<String>,
     pub(crate) panel: Rect,
     pub(crate) chips: Vec<Rect>,
     pub(crate) preview: Rect,
@@ -241,6 +272,9 @@ impl Viewer {
         self.strip_shown = None;
         let kind = self.newgraph.last_kind.unwrap_or(PlotKind::Line);
         self.newgraph.strip = Some(Strip {
+            focus: None,
+            hover: None,
+            read: Default::default(),
             book_row,
             book,
             book_id,
@@ -351,14 +385,38 @@ impl Viewer {
             }
             return false;
         }
+        use StripTarget::*;
+        let s = self.newgraph.strip.as_mut().expect("open strip");
+        let kind = Kind(KINDS.iter().position(|&k| k == s.kind).unwrap_or(0));
         match key {
-            crate::textedit::KEY_ESC => {
-                self.newgraph.strip = None;
-                self.flash = Some("Plot cancelled".into());
+            crate::textedit::KEY_TAB => {
+                let next = match (mods.shift, s.focus) {
+                    (false, None) | (true, Some(Cancel)) | (false, Some(Create)) => kind,
+                    (true, Some(Create)) | (false, Some(Kind(_))) => Cancel,
+                    _ => Create,
+                };
+                if matches!(next, Kind(_)) {
+                    s.read.offset = 0.;
+                }
+                s.focus = Some(next);
             }
-            crate::textedit::KEY_RETURN | crate::textedit::KEY_ENTER => self.create_graph(),
-            crate::textedit::KEY_LEFT => self.step_kind(-1),
-            crate::textedit::KEY_RIGHT => self.step_kind(1),
+            crate::textedit::KEY_ESC => self.cancel_strip(),
+            crate::textedit::KEY_RETURN | crate::textedit::KEY_ENTER | 49 => {
+                if s.focus == Some(Cancel) {
+                    self.cancel_strip()
+                } else {
+                    self.create_graph()
+                }
+            }
+            crate::textedit::KEY_LEFT | crate::textedit::KEY_RIGHT => {
+                s.focus = None;
+                s.read.offset = 0.;
+                self.step_kind(if key == crate::textedit::KEY_LEFT {
+                    -1
+                } else {
+                    1
+                })
+            }
             _ if !mods.cmd => {
                 if let Some(k) = text
                     .parse::<usize>()
@@ -376,32 +434,84 @@ impl Viewer {
 
     pub(crate) fn strip_rects(&self) -> Option<StripRects> {
         let s = self.newgraph.strip.as_ref()?;
-        let c = self.chrome().center;
-        let w = (c.width - 48.0).clamp(240.0, 760.0);
-        let h = (c.height - 48.0).clamp(260.0, 620.0);
+        let w = (self.size.width - 24.).clamp(242., 848.);
+        let h = (self.size.height - 24.).clamp(200., 718.);
         let panel = r(
-            c.x + ((c.width - w) / 2.0).max(0.0),
-            c.y + ((c.height - h) / 2.0).max(0.0),
+            (self.size.width - w) / 2.,
+            (self.size.height - h) / 2.,
             w,
             h,
         );
-        let notes = self.strip_notes(s).len().min(3) as f64;
-        let chip_y = panel.y + 52.0 + notes * 16.0;
-        let cw = (w - 32.0 - 5.0 * 6.0) / 6.0;
-        let chips = (0..KINDS.len())
-            .map(|i| r(panel.x + 16.0 + i as f64 * (cw + 6.0), chip_y, cw, 50.0))
+        let narrow = w < 675.;
+        let pad = if narrow { 16. } else { 24. };
+        let left = panel.x + pad;
+        let width = w - 2. * pad;
+        let clip = r(panel.x + 4., panel.y + 64., w - 8., h - 129.);
+        let per = if narrow { 3 } else { 6 };
+        let cw = (width - 6. * (per - 1) as f64) / per as f64;
+        let ch = if h < 460. { 38. } else { 56. };
+        let columns = KINDS.len().div_ceil(per);
+        let mut y = clip.y + 12.;
+        let mut chips: Vec<_> = (0..KINDS.len())
+            .map(|i| {
+                r(
+                    left + (i % per) as f64 * (cw + 6.),
+                    y + (i / per) as f64 * (ch + 6.),
+                    cw,
+                    ch,
+                )
+            })
             .collect();
-        let foot = panel.y + h - 46.0;
-        let create = r(panel.x + w - 16.0 - 150.0, foot, 150.0, 30.0);
-        let cancel = r(create.x - 10.0 - 90.0, foot, 90.0, 30.0);
-        let top = chip_y + 50.0 + 12.0;
-        let preview = r(panel.x + 16.0, top, w - 32.0, (foot - 12.0 - top).max(40.0));
+        y += columns as f64 * (ch + 6.) + 7.;
+        let notes = self.strip_notes(s);
+        let mut lines = Vec::new();
+        for n in notes.iter().take(24) {
+            lines.extend(paint::wrap_width(n, width, &|txt| {
+                self.ui.width(&sans(txt, 12., false, Color::BLACK))
+            }));
+        }
+        if notes.len() > 24 {
+            lines.push(format!("{} more messages", notes.len() - 24));
+        }
+        let notes_y = y;
+        if !lines.is_empty() {
+            y += lines.len() as f64 * 17. + 8.;
+        }
+        let info = if self.save.example && !crate::platform::WEB {
+            "Save a copy of the example to keep new graphs in a companion file beside it."
+        } else if self.newgraph.frozen.is_some() || self.newgraph.path.is_none() {
+            "The new graph stays in this session. Export it to keep a figure."
+        } else {
+            "Exodus keeps new graphs in a companion file beside the project."
+        };
+        let storage = paint::wrap_width(info, width, &|txt| {
+            self.ui.width(&sans(txt, 12., false, Color::BLACK))
+        });
+        let info_h = storage.len() as f64 * 17. + 15.;
+        let min = if h < 510. { 102. } else { 170. };
+        let ph = (clip.y + clip.height - y - info_h).max(min);
+        let max = (y + ph + info_h - clip.y - clip.height).max(0.);
+        let offset = s.read.offset.clamp(0., max);
+        for b in &mut chips {
+            b.y -= offset;
+        }
+        let preview = r(left, y - offset, width, ph);
+        let by = panel.y + panel.height - 51.;
+        let bw = (width - 89.).min(156.);
+        let create = r(left + width - bw, by, bw, 36.);
+        let cancel = r(create.x - 88., by, 78., 36.);
         Some(StripRects {
             panel,
             chips,
             preview,
             create,
             cancel,
+            clip,
+            max,
+            offset,
+            storage,
+            lines,
+            notes_y: notes_y - offset,
         })
     }
 
@@ -411,21 +521,85 @@ impl Viewer {
         v
     }
 
-    /// A press while the strip is open: a type, Create or Cancel; elsewhere the strip closes.
-    /// Returns whether the strip took the press.
-    pub fn strip_press(&mut self, pos: Point) -> bool {
-        let Some(rs) = self.strip_rects() else {
-            return false;
+    pub fn describe_strip(&self) -> String {
+        let Some(s) = self.newgraph.strip.as_ref() else {
+            return String::new();
         };
-        if let Some(i) = rs.chips.iter().position(|c| layout::contains(*c, pos)) {
-            self.pick_kind(KINDS[i]);
-        } else if layout::contains(rs.create, pos) {
-            self.create_graph();
-        } else if layout::contains(rs.cancel, pos) || !layout::contains(rs.panel, pos) {
-            self.newgraph.strip = None;
-            self.flash = Some("Plot cancelled".into());
+        match s.focus {
+            Some(StripTarget::Cancel) => "Cancel new graph".into(),
+            Some(StripTarget::Create) => format!("Create {}", s.graph.name),
+            _ => format!(
+                "New graph. {}. {}. {}. {}. Use left and right to change the plot type.",
+                s.book,
+                s.sheet_name,
+                s.summary,
+                newgraph::kind_title(s.kind)
+            ),
         }
-        true
+    }
+
+    /// Keep a preview over the same, unmodified selection until it closes.
+    pub fn strip_event(&mut self, event: &Event) -> Option<Redraw> {
+        self.newgraph.strip.as_ref()?;
+        match event {
+            Event::MouseDown {
+                pos,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let g = self.strip_rects()?;
+                match g.hit(*pos) {
+                    Some(StripTarget::Kind(i)) => self.pick_kind(KINDS[i]),
+                    Some(StripTarget::Create) => self.create_graph(),
+                    a if a == Some(StripTarget::Cancel) || !layout::contains(g.panel, *pos) => {
+                        self.cancel_strip()
+                    }
+                    _ => {}
+                }
+            }
+            Event::MouseMove { pos, .. } => {
+                let hit = self.strip_rects()?.hit(*pos);
+                self.cursor = if hit.is_some() {
+                    Cursor::PointingHand
+                } else {
+                    Cursor::Arrow
+                };
+                let strip = self.newgraph.strip.as_mut()?;
+                if hit == strip.hover {
+                    return Some(Redraw::No);
+                }
+                strip.hover = hit
+            }
+            Event::Scroll { .. }
+            | Event::KeyDown {
+                key: 115 | 116 | 119 | 121 | 125 | 126,
+                ..
+            } => {
+                let g = self.strip_rects()?;
+                let s = self.newgraph.strip.as_mut()?;
+                s.read.max = g.max;
+                s.read.offset = g.offset;
+                s.read.scroll(event);
+                s.hover = None
+            }
+            Event::KeyDown {
+                text, key, mods, ..
+            } => {
+                self.strip_key(text, *key, *mods);
+                self.persist_layout()
+            }
+            Event::Resize(_)
+            | Event::AppearanceChanged(_)
+            | Event::ReduceMotionChanged(_)
+            | Event::Activated => return None,
+            _ => return Some(Redraw::No),
+        }
+        Some(Redraw::Yes)
+    }
+
+    fn cancel_strip(&mut self) {
+        self.newgraph.strip = None;
+        self.flash = Some("Plot cancelled".into());
     }
 
     // -- making the graph -------------------------------------------------------------------
@@ -476,7 +650,9 @@ impl Viewer {
         self.history.run(&mut store, cmd);
         self.newgraph.last_kind = Some(s.kind);
         self.graph_changed(&change, true);
-        let kept = if self.newgraph.path.is_some() && self.newgraph.frozen.is_none() {
+        let kept = if self.example_graphs_need_copy() {
+            "save a copy to keep this graph"
+        } else if self.newgraph.path.is_some() && self.newgraph.frozen.is_none() {
             "kept beside the project, not in the Origin file yet"
         } else {
             "not saved: kept for this session"
@@ -571,6 +747,15 @@ impl Viewer {
     /// Gives every tree row the window keeps its new number (`map`; `None`: the row is gone).
     pub(crate) fn renumber_rows(&mut self, map: &dyn Fn(usize) -> Option<usize>) {
         self.newgraph.strip = None;
+        // A trace resolves both source columns to tree rows. A new window
+        // earlier in the tree can move those rows without changing the
+        // layout of the graph itself. Resolve again on the next frame.
+        self.studio.traces.serial = 0;
+        self.studio.traces.items.clear();
+        self.studio.traces.palette = false;
+        self.studio.line_preview = None;
+        self.studio.keyboard = None;
+        self.studio.pressed_sample = None;
         remap_ws(&mut self.ws, map);
         remap_keys(&mut self.zooms, &|(p, r)| Some((p, map(r)?)));
         remap_keys(&mut self.scroll, &|k| {
@@ -811,7 +996,7 @@ impl Viewer {
             return;
         }
         let th = p.th;
-        let c = if active { th.on_accent } else { th.accent };
+        let c = if active { th.selected_text } else { th.link };
         p.circle(
             pt(
                 row_rect.x + row_rect.width - 24.0,
@@ -823,24 +1008,23 @@ impl Viewer {
         );
     }
 
-    fn marker_tooltip(&self, p: &mut Painter<'_>) {
+    pub fn marker_tooltip(&self, p: &mut Painter<'_>) {
         let Hover::Tree(row) = self.hover else {
             return;
         };
         if !self.made_here(row) {
             return;
         }
-        let vis = self.visible_rows();
-        let Some(k) = vis.iter().position(|&i| i == row) else {
+        let Some(rr) = self.navigator(self.chrome().tree).get(row) else {
             return;
         };
-        let rr = layout::tree_row(self.chrome().tree, k, self.tree_scroll);
         let th = p.th;
         let where_ = match (&self.newgraph.path, &self.newgraph.frozen) {
             (Some(path), None) => format!(
                 "kept in {} beside it",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ),
+            _ if self.example_graphs_need_copy() => "save a copy to keep this graph".to_string(),
             _ => "kept for this session only".to_string(),
         };
         let lines = [
@@ -873,160 +1057,190 @@ impl Viewer {
         }
     }
 
-    /// The plot strip over everything, and the tooltip of a tree marker.
+    /// Plotting is a preview until Create. Only the graph scene goes onto paper.
     pub fn draw_plot_strip(&self, p: &mut Painter<'_>) {
-        self.marker_tooltip(p);
+        use crate::inspector::{scroll_thumb, short};
+        use crate::studio::{mid, rect};
         let (Some(s), Some(rs)) = (self.newgraph.strip.as_ref(), self.strip_rects()) else {
             return;
         };
         let th = p.th;
-        // The work area dims behind the strip.
-        let c = self.chrome().center;
-        p.fill(
-            c,
-            with_alpha(Color::BLACK, if th.text.r > 128 { 0.35 } else { 0.18 }),
-        );
-        let panel = rs.panel;
-        p.shadow(panel);
-        p.round(panel, 10.0, Some(th.side), Some(th.line));
-        let tx = panel.x + 16.0;
-        let head = format!(
-            "{} \u{b7} {}",
-            crate::view::shown_name(&self.project, s.book_id, &s.book),
-            s.sheet_name
-        );
+        self.modal(p, rs.panel, 23.);
+        let tx = rs.preview.x;
+        let width = rs.preview.width;
+        let title = if width < 380. { "Plot" } else { "New Graph" };
+        let label = p.text_width(title, 20., true) + 18.;
         p.text(
             tx,
-            panel.y + 22.0,
-            "Plot",
-            15.0,
+            rs.panel.y + 34.,
+            title,
+            20.,
             true,
             th.text,
             HAlign::Left,
         );
-        let hw = p.text_width("Plot", 15.0, true);
-        let rest = p.fit_run(
-            sans(
-                &format!("  {head} \u{b7} {}", s.summary),
-                13.0,
-                false,
-                th.muted,
-            ),
-            panel.width - 32.0 - hw,
-        );
-        p.runs(tx + hw, panel.y + 22.0, vec![rest], HAlign::Left);
-        let notes = self.strip_notes(s);
-        for (i, n) in notes.iter().take(3).enumerate() {
-            let run = p.fit_run(sans(n, 11.0, false, th.muted), panel.width - 32.0);
-            p.runs(
-                tx,
-                panel.y + 44.0 + i as f64 * 16.0,
-                vec![run],
-                HAlign::Left,
-            );
-        }
-        for (chip, k) in rs.chips.iter().zip(KINDS) {
-            let on = k == s.kind;
-            let (bg, fg) = if on {
-                (th.accent, th.on_accent)
-            } else {
-                (th.field, th.text)
-            };
-            p.round(*chip, 6.0, Some(bg), if on { None } else { Some(th.line) });
-            let g = r(chip.x + chip.width / 2.0 - 14.0, chip.y + 8.0, 28.0, 16.0);
-            kind_glyph(p, k, g, fg);
-            let label = if k == PlotKind::Bar {
-                format!("11 {}", newgraph::kind_title(k))
-            } else {
-                newgraph::kind_title(k).to_string()
-            };
-            let run = p.fit_run(sans(&label, 12.0, on, fg), chip.width - 8.0);
-            p.runs(
-                chip.x + chip.width / 2.0,
-                chip.y + 38.0,
-                vec![run],
-                HAlign::Center,
-            );
-        }
-        // The preview: the page as it will be, scaled to fit.
-        let pv = rs.preview;
-        p.fill(pv, th.backdrop);
-        match &s.scene {
-            Ok(scene) => {
-                let (gw, gh) = (s.graph.width, s.graph.height);
-                let k = ((pv.width - 24.0) / gw)
-                    .min((pv.height - 24.0) / gh)
-                    .max(0.01);
-                let page = r(
-                    pv.x + (pv.width - gw * k) / 2.0,
-                    pv.y + (pv.height - gh * k) / 2.0,
-                    gw * k,
-                    gh * k,
-                );
-                p.shadow(page);
-                p.fill(page, th.page);
-                p.clip(page);
-                p.document(&scene.items, k, page.x, page.y);
-                p.unclip();
-                p.path(
-                    paint::rect_path(inset(page, -0.5)),
-                    None,
-                    Some(stroke(th.page_edge, 1.0)),
-                );
-            }
-            Err(e) => {
-                let cols = ((pv.width - 32.0) / 6.5).max(8.0) as usize;
-                for (i, l) in paint::wrap(&format!("Cannot lay out: {e}"), cols)
-                    .iter()
-                    .enumerate()
-                {
-                    p.text(
-                        pv.x + 16.0,
-                        pv.y + 20.0 + i as f64 * 16.0,
-                        l,
-                        12.0,
-                        false,
-                        th.warn,
-                        HAlign::Left,
-                    );
-                }
-            }
-        }
-        p.text(
-            tx,
-            rs.create.y + 15.0,
-            "Return creates \u{b7} Esc cancels \u{b7} 1 to 6 or arrows pick a type",
-            11.0,
+        let book = crate::view::shown_name(&self.project, s.book_id, &s.book);
+        short(
+            p,
+            rect(tx + label, rs.panel.y + 4., width - label, 60.),
+            &format!("{book}  ›  {}  ·  {}", s.sheet_name, s.summary),
+            13.,
             false,
             th.muted,
             HAlign::Left,
         );
-        p.round(rs.cancel, 6.0, Some(th.field), Some(th.line));
-        p.text(
-            rs.cancel.x + rs.cancel.width / 2.0,
-            rs.cancel.y + 15.0,
-            "Cancel",
-            13.0,
-            false,
-            th.text,
-            HAlign::Center,
-        );
-        let ok = s.scene.is_ok();
-        p.round(
-            rs.create,
-            6.0,
-            Some(if ok { th.accent } else { th.line }),
-            None,
-        );
-        p.text(
-            rs.create.x + rs.create.width / 2.0,
-            rs.create.y + 15.0,
-            &format!("Create {}", s.graph.name),
-            13.0,
-            true,
-            if ok { th.on_accent } else { th.muted },
-            HAlign::Center,
-        );
+        for y in [rs.clip.y, rs.clip.y + rs.clip.height] {
+            p.hline(tx, tx + width, y, th.line);
+        }
+        let ring = |p: &mut Painter<'_>, b: Rect, radius: f64| {
+            p.path(
+                paint::round_path(inset(b, -2.), radius + 2.),
+                None,
+                Some(stroke(th.focus, 2.)),
+            )
+        };
+        p.clip(rs.clip);
+        for (i, (b, k)) in rs.chips.iter().zip(KINDS).enumerate() {
+            let on = k == s.kind;
+            let target = Some(StripTarget::Kind(i));
+            let fg = if on { th.link } else { th.text };
+            if s.focus == target {
+                ring(p, *b, 10.);
+            }
+            p.round(
+                *b,
+                10.,
+                Some(if on {
+                    th.selected
+                } else if s.hover == target {
+                    th.inset
+                } else {
+                    th.field
+                }),
+                Some(if on { th.link } else { th.line }),
+            );
+            let icon = b.height >= 50.;
+            if icon {
+                let g = rect(mid(*b).x - 14., b.y + 9., 28., 16.);
+                kind_glyph(p, k, g, fg);
+            }
+            let label = if k == PlotKind::LineSymbol && b.width < 98. {
+                "Line + dot"
+            } else {
+                newgraph::kind_title(k)
+            };
+            short(
+                p,
+                rect(
+                    b.x + 3.,
+                    b.y + if icon { 23. } else { 0. },
+                    b.width - 6.,
+                    b.height - if icon { 23. } else { 0. },
+                ),
+                label,
+                if b.width < 85. { 11. } else { 12. },
+                on,
+                fg,
+                HAlign::Center,
+            );
+        }
+        for (i, line) in rs.lines.iter().enumerate() {
+            p.text(
+                tx,
+                rs.notes_y + 8. + i as f64 * 17.,
+                line,
+                12.,
+                false,
+                th.warn,
+                HAlign::Left,
+            )
+        }
+        let pv = rs.preview;
+        p.round(pv, 14., Some(th.well), None);
+        match &s.scene {
+            Ok(scene) => {
+                let page = crate::compare::fit(scene.width, scene.height, inset(pv, 17.));
+                crate::compare::paper(p, scene, page)
+            }
+            Err(e) => {
+                p.clip(pv);
+                let lines = paint::wrap_width(
+                    &format!("The graph can’t be drawn. {e}"),
+                    pv.width - 32.,
+                    &|txt| p.text_width(txt, 13., false),
+                );
+                for (i, line) in lines.iter().enumerate() {
+                    p.text(
+                        tx + 16.,
+                        pv.y + 23. + i as f64 * 18.,
+                        line,
+                        13.,
+                        false,
+                        th.warn,
+                        HAlign::Left,
+                    )
+                }
+                p.unclip();
+            }
+        }
+        for (i, line) in rs.storage.iter().enumerate() {
+            p.text(
+                tx,
+                pv.y + pv.height + 16. + i as f64 * 17.,
+                line,
+                12.,
+                false,
+                th.muted,
+                HAlign::Left,
+            )
+        }
+        p.unclip();
+        scroll_thumb(p, rs.clip, rs.offset, rs.max);
+        if width > 515. {
+            short(
+                p,
+                rect(tx, rs.create.y, rs.cancel.x - tx - 8., 36.),
+                "Use ← or → to try another plot type.",
+                12.,
+                false,
+                th.muted,
+                HAlign::Left,
+            );
+        }
+        for target in [StripTarget::Cancel, StripTarget::Create] {
+            let create = target == StripTarget::Create;
+            let b = if create { rs.create } else { rs.cancel };
+            let hover = s.hover == Some(target);
+            if s.focus == Some(target) {
+                ring(p, b, 18.);
+            }
+            let color = if create && s.scene.is_ok() {
+                p.primary(b, hover);
+                th.on_accent
+            } else {
+                p.round(
+                    b,
+                    18.,
+                    Some(if hover { th.selected } else { th.inset }),
+                    None,
+                );
+                if create { th.muted } else { th.text }
+            };
+            let name = if create {
+                format!("Create {}", s.graph.name)
+            } else {
+                "Cancel".into()
+            };
+            short(
+                p,
+                rect(b.x + 8., b.y, b.width - 16., b.height),
+                &name,
+                13.,
+                true,
+                color,
+                HAlign::Center,
+            )
+        }
     }
 }
 
@@ -1068,38 +1282,14 @@ fn kind_glyph(p: &mut Painter<'_>, k: PlotKind, g: Rect, c: Color) {
             }
         }
         PlotKind::Bar => {
-            // An e-cigarette lying down: mouthpiece left, body, the lit end right, and a puff.
-            let mid = g.y + g.height * 0.62;
-            p.round(r(g.x, mid - 1.5, 5.0, 3.0), 1.5, Some(c), None);
-            p.round(r(g.x + 5.0, mid - 2.5, 19.0, 5.0), 2.5, None, Some(c));
-            p.fill(r(g.x + 18.0, mid - 1.0, 4.0, 2.0), c);
-            p.circle(
-                Point {
-                    x: g.x + 26.0,
-                    y: mid,
-                },
-                1.3,
-                Some(c),
-                None,
-            );
-            p.circle(
-                Point {
-                    x: g.x + 2.5,
-                    y: g.y + 4.0,
-                },
-                1.6,
-                None,
-                Some(stroke(c, 0.8)),
-            );
-            p.circle(
-                Point {
-                    x: g.x + 6.5,
-                    y: g.y + 2.2,
-                },
-                2.0,
-                None,
-                Some(stroke(c, 0.8)),
-            );
+            for (i, w) in [0.62, 0.96, 0.42].into_iter().enumerate() {
+                p.round(
+                    r(g.x + 1., g.y + 0.5 + i as f64 * 6., (g.width - 2.) * w, 3.8),
+                    0.7,
+                    Some(c),
+                    None,
+                );
+            }
         }
         PlotKind::Box => {
             for (i, (lo, q1, q3, hi)) in [(0.95, 0.7, 0.35, 0.1), (0.85, 0.55, 0.25, 0.0)]

@@ -13,17 +13,18 @@
 //!   changes; fits are not written into the file, and the close question says so when there
 //!   are some.
 
-use crate::paint::{Painter, sans, with_alpha};
-use crate::platform::{Event, MouseButton, Redraw, Request};
+use crate::inspector::{property, short};
+use crate::paint::{Painter, inset, sans, with_alpha};
+use crate::platform::{Event, MouseButton, Redraw, Request, WEB};
 use crate::save::{self, Refused};
+use crate::studio::{mid, rect};
+use crate::symbols::Symbol;
 use crate::textedit::{KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
 use exodus_model::{Project, Window};
 use exodus_scene::{Color, HAlign, Point, Rect, TextMetrics};
+use exodus_shell::{Delivery, ProjectTarget};
 use std::path::{Path, PathBuf};
-
-/// The page holds the file as bytes: nothing to read back or keep a backup of.
-const WEB: bool = cfg!(target_arch = "wasm32");
 
 const KEY_D: u16 = 2;
 const KEY_PERIOD: u16 = 47;
@@ -51,18 +52,36 @@ fn file_name(p: &Path) -> String {
 /// What a sheet over the window asks or explains.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SaveSheet {
+    /// The toolbar previews both destinations before any file is touched.
+    Review {
+        original: bool,
+        picker: bool,
+    },
     /// "Save changes to ...?" before the window closes.
     Close,
     /// Nothing was written: these changes cannot go into the file.
-    Refused { items: Vec<Refused> },
+    Refused {
+        items: Vec<Refused>,
+    },
     /// Nothing was written, for this reason (the disk, a file changed elsewhere).
-    Failed { title: String, message: String },
+    Failed {
+        title: String,
+        message: String,
+    },
+    DeliveryFailed {
+        message: String,
+        retry: ProjectTarget,
+    },
+    Downloaded {
+        name: String,
+    },
 }
 
 /// The buttons of the sheets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Save,
+    SaveCopy,
     DontSave,
     Cancel,
     Ok,
@@ -74,16 +93,23 @@ pub enum Button {
     KeepEditing,
     /// Drop that typed text, then close or ask about the other changes.
     DropTyped,
+    ConfirmCopy,
+    Download,
+    Retry,
 }
 
 impl Button {
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
+            Button::ConfirmCopy => "I Kept the Copy",
+            Button::Download => "Download a Copy",
+            Button::Retry => "Retry",
             Button::Save => "Save",
+            Button::SaveCopy => "Save a Copy…",
             Button::DontSave => "Don\u{2019}t Save",
             Button::Cancel => "Cancel",
             Button::Ok => "OK",
-            Button::CopyWithout => "Save a Copy Without Them\u{2026}",
+            Button::CopyWithout => "Save Partial Copy\u{2026}",
             Button::SaveAs => "Save As\u{2026}",
             Button::Discard => "Close",
             Button::KeepEditing => "Keep Editing",
@@ -95,17 +121,42 @@ impl Button {
 /// What the save panel that is open is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
+    SaveCopy,
     /// Save As: the window then shows the new file.
-    SaveAs { close_after: bool },
+    SaveAs {
+        close_after: bool,
+    },
     /// A copy without the refused changes; the window keeps its file.
     CopyWithout,
     /// Export Graph: a figure file, nothing to do with the document.
     Export,
 }
 
+/// Snapshot at hand-off. Keep the existing document, saved mark and file handle
+/// until the host confirms this exact operation, including closing its stream.
+#[derive(Debug)]
+struct Pending {
+    id: u32,
+    mark: crate::edit::Saved,
+    imports: usize,
+    bytes: Vec<u8>,
+    shown: Option<Project>,
+    close_after: bool,
+    without: bool,
+    destination: ProjectTarget,
+}
+
 /// The saving state of a window.
 #[derive(Debug, Default)]
 pub struct SaveState {
+    pub focus: Option<Button>,
+    pub over: Option<Button>,
+    pub scroll: f64,
+    /// A bundled sample needs a destination before the first write.
+    pub example: bool,
+    pending: Option<Pending>,
+    /// Prefix of imports included in the last written document.
+    written_imports: usize,
     /// `None` for a project made in memory (offscreen checks): nothing to save to.
     pub doc: Option<Document>,
     pub sheet: Option<SaveSheet>,
@@ -182,12 +233,16 @@ pub struct SheetGeom {
     /// The button Return presses.
     pub default: Button,
     pub hint: String,
+    pub clip: Rect,
+    pub max: f64,
+    pub scroll: f64,
+    pub facts: Vec<(&'static str, String)>,
+    pub close: Rect,
 }
 
-const WIDTH: f64 = 520.0;
+const WIDTH: f64 = 532.0;
 
-const SESSION: &str = "Fits, and workbooks or sheets imported here, are not written into the file: they last for this session only. Graphs made in Exodus stay in their companion file.";
-const LINE: f64 = 17.0;
+const LINE: f64 = 19.0;
 
 impl Viewer {
     /// Whether the files lack changes the window has: a cell, row, column or label step of a
@@ -198,27 +253,60 @@ impl Viewer {
             c.changes.iter().any(|a| !self.made_here(a.axis.graph))
                 || c.style.as_ref().is_some_and(|s| !self.made_here(s.graph))
         };
-        self.save.doc.is_some() && (self.history.dirty_with(&file_axes) || self.newgraph.failed)
+        self.save.doc.is_some()
+            && (self.history.dirty_with(&file_axes)
+                || self.import.created_since(self.save.written_imports)
+                || self.newgraph.failed
+                || self.example_graphs_need_copy())
     }
 
-    /// Changes that last only for this session: fits, cells of books made here (fit curves).
-    /// Save does not write them.
+    /// Saving a native example for the first time also gives its new graphs
+    /// a destination. A browser never gets a writable companion file.
+    pub(crate) fn example_graphs_need_copy(&self) -> bool {
+        !WEB && self.save.example && !self.newgraph.created.is_empty()
+    }
+
+    fn session_notes(&self) -> Vec<&'static str> {
+        let mut notes = Vec::new();
+        if self.history.has_unwritten_sheet_change()
+            || (!self.fits.records.is_empty() && self.history.any_done(|c| c.fit.is_some()))
+        {
+            notes.push("Fit reports and plotted fits last only for this session. Save checks whether the project can hold the curve workbook.");
+        }
+        if self.import.has_unsaved(&self.project) {
+            notes.push("Save cannot preserve the date format of imported columns. Resolve the affected columns before saving.");
+        }
+        if !self.newgraph.created.is_empty() && !self.example_graphs_need_copy() {
+            if self.newgraph.frozen.is_some() {
+                notes.push("The existing graphs file could not be read. New graphs last only for this session. Export them before closing.");
+            } else if self.newgraph.path.is_none() {
+                notes.push("New graphs last only for this session. Export them before closing.");
+            }
+        }
+        notes
+    }
+
     pub fn session_only(&self) -> bool {
-        self.history.has_unwritten_sheet_change()
-            || self.history.any_done(|c| c.fit.is_some())
-            || self.import.has_unsaved(&self.project)
+        !self.session_notes().is_empty()
     }
 
     /// Whether closing now would lose something, so the window asks first: unsaved sheet
     /// changes, a cell being typed into, or changes that last only for this session.
     pub fn needs_asking(&self) -> bool {
         self.save.doc.is_some()
-            && (self.edited() || self.cell_edit.is_some() || self.session_only())
+            && (self.saving() || self.edited() || self.cell_edit.is_some() || self.session_only())
     }
 
     /// The window wants to close: yes when nothing would be lost; otherwise the close
     /// question opens and the answer comes later as a request.
     pub fn request_close(&mut self) -> bool {
+        self.dismiss_preview();
+        if self.drag != crate::view::Drag::None {
+            self.cancel_drag();
+        }
+        if self.busy() {
+            return false;
+        }
         if self.save.close_ok {
             return true;
         }
@@ -286,9 +374,152 @@ impl Viewer {
             .map_or_else(|| self.file.clone(), Document::name)
     }
 
+    pub fn saving(&self) -> bool {
+        self.save.pending.is_some()
+    }
+
+    fn busy(&mut self) -> bool {
+        if self.saving() {
+            self.flash = Some("A project save is already in progress".into());
+            self.save.requests.push(Request::KeepOpen);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn delivery_done(&mut self, id: u32, result: Delivery) -> Redraw {
+        let Some(pending) = self.save.pending.as_ref() else {
+            return Redraw::No;
+        };
+        if pending.id != id || matches!(self.save.sheet, Some(SaveSheet::Downloaded { .. })) {
+            return Redraw::No;
+        }
+        match result {
+            Delivery::Written(name) => self.accept_write(name, false),
+            Delivery::Downloaded(name) if pending.without => {
+                self.save.pending = None;
+                self.flash = Some(format!(
+                    "Download started for {name} without the refused changes. The original is unchanged."
+                ));
+            }
+            Delivery::Downloaded(name) if !self.edited() && pending.mark == self.history.top() => {
+                self.save.pending = None;
+                self.flash = Some(format!(
+                    "Download started for {name}. The original is unchanged."
+                ));
+            }
+            Delivery::Downloaded(name) => {
+                self.flash = None;
+                self.dismiss_preview();
+                self.save.sheet = Some(SaveSheet::Downloaded { name });
+            }
+            Delivery::Cancelled => {
+                self.save.pending = None;
+                self.flash = Some("Save cancelled. Your changes are still here.".into());
+                self.save.requests.push(Request::KeepOpen);
+            }
+            Delivery::Failed(message) => {
+                let retry = pending.destination;
+                self.save.pending = None;
+                self.flash = None;
+                self.stop(SaveSheet::DeliveryFailed { message, retry });
+            }
+        }
+        Redraw::Yes
+    }
+
+    fn accept_write(&mut self, name: String, download: bool) {
+        let Some(pending) = self.save.pending.take() else {
+            return;
+        };
+        if pending.without {
+            return;
+        }
+        self.save.example = false;
+        self.save.written_imports = pending.imports;
+        let current =
+            self.history.top() == pending.mark && !self.import.created_since(pending.imports);
+        if let Some(doc) = self.save.doc.as_mut() {
+            doc.bytes = pending.bytes;
+            doc.path = PathBuf::from(&name);
+            self.file = name.clone();
+        }
+        self.save.new_numeric = None;
+        self.save.axis_pe = None;
+        self.save.axis_support.clear();
+        // Reinstall computed values only if they belong to the still-visible revision.
+        if current && let Some(shown) = pending.shown {
+            self.adopt_recomputed(&shown)
+        }
+        self.history.mark_saved_at(pending.mark);
+        let mut message = if download {
+            format!("Keeping your downloaded copy of {name}")
+        } else {
+            format!("Saved to {name}")
+        };
+        if !current {
+            message.push_str(". Newer edits are still unsaved.")
+        }
+        self.say_saved(&message);
+        self.finish(
+            pending.close_after
+                && current
+                && !self.edited()
+                && self.field().is_none()
+                && self.objs.edit.is_none(),
+        );
+    }
+
+    fn download_copy(&mut self) {
+        if self.busy() || !self.settle_cell_for_save() {
+            return;
+        }
+        let Some(path) = self.save.doc.as_ref().map(|d| d.path.clone()) else {
+            return;
+        };
+        if let Err(sheet) = self.write(&path, ProjectTarget::Download, false, false) {
+            self.stop(sheet)
+        }
+    }
+
+    pub fn review_save(&mut self) {
+        if self.busy() {
+            return;
+        }
+        if self.save.doc.is_none() {
+            self.flash = Some("This window has no project file.".into());
+            return;
+        }
+        if !self.settle_cell_for_save() {
+            return;
+        }
+        let (writable, picker) = crate::platform::project_access();
+        self.studio.drawer = None;
+        self.save.focus = None;
+        self.save.over = None;
+        self.save.scroll = 0.;
+        self.save.sheet = Some(SaveSheet::Review {
+            original: writable && !self.save.example,
+            picker,
+        });
+    }
+
+    fn save_copy(&mut self) {
+        if self.busy() || !self.settle_cell_for_save() {
+            return;
+        }
+        self.ask_panel(Purpose::SaveCopy, " copy");
+    }
+
     /// File > Save: writes the sheet changes into the file, or explains why nothing was
     /// written. With `close_after`, the window closes once it is saved.
     pub fn save_document(&mut self, close_after: bool) {
+        if self.save.example {
+            return self.save_as(close_after);
+        }
+        if self.busy() {
+            return;
+        }
         if !self.settle_cell_for_save() {
             self.save.requests.push(Request::KeepOpen);
             return;
@@ -299,8 +530,9 @@ impl Viewer {
             self.flash = Some("This window has no file to save to".into());
             return;
         };
-        match self.write(&path, true, false) {
-            Ok((0, _)) => {
+        match self.write(&path, ProjectTarget::Original, false, close_after) {
+            Ok(None) => {}
+            Ok(Some((0, _))) => {
                 self.history.mark_saved();
                 self.flash = Some(format!("{} has no changes to save", self.doc_name()));
                 self.finish(close_after);
@@ -315,7 +547,12 @@ impl Viewer {
     }
 
     fn finish(&mut self, close_after: bool) {
-        if close_after {
+        if close_after && self.newgraph.failed {
+            self.stop(SaveSheet::Failed {
+                title: "Graphs are still unsaved".into(),
+                message: "Exodus could not write the companion file. Use Save As to try another location or export your graphs before closing.".into()
+            });
+        } else if close_after {
             self.save.close_ok = true;
             self.save.requests.push(Request::Close);
         }
@@ -323,24 +560,32 @@ impl Viewer {
 
     /// A sheet that explains why nothing was written; a close or quit waiting on it stops.
     fn stop(&mut self, sheet: SaveSheet) {
+        self.dismiss_preview();
+        self.save.focus = None;
+        self.save.over = None;
+        self.save.scroll = 0.;
         self.save.sheet = Some(sheet);
         self.save.requests.push(Request::KeepOpen);
     }
 
+    /// A delayed write can fail after a new preview has opened. Give the
+    /// close question or write result the only active modal surface.
+    fn dismiss_preview(&mut self) {
+        self.studio.guide = false;
+        self.context_menu = None;
+        self.import.open = None;
+        self.export.row = None;
+        self.newgraph.strip = None;
+    }
+
     fn say_saved(&mut self, what: &str) {
-        let mut s = match save::take_delivery() {
-            Some(true) => format!("Saved to {}", self.doc_name()),
-            Some(false) => format!(
-                "Downloaded {}: this browser cannot write to the original file",
-                self.doc_name()
-            ),
-            None => what.to_string(),
-        };
+        let mut s = what.to_string();
         if let Some(b) = self.save.backup.take() {
             s.push_str(&format!("; the file as it was is kept as {b}"));
         }
-        if self.session_only() {
-            s.push_str("; fits stay in Exodus, not in the file");
+        for note in self.session_notes() {
+            s.push_str(". ");
+            s.push_str(note);
         }
         if self.newgraph.failed {
             s.push_str("; the graphs made here could not be written (see the status bar)");
@@ -350,6 +595,9 @@ impl Viewer {
 
     /// File > Save As: the save panel, in the file's folder, for the file's own extension.
     pub fn save_as(&mut self, close_after: bool) {
+        if self.busy() {
+            return;
+        }
         if !self.settle_cell_for_save() {
             self.save.requests.push(Request::KeepOpen);
             return;
@@ -363,7 +611,11 @@ impl Viewer {
             return;
         };
         self.save.requests.push(Request::SavePanel {
-            directory: doc.path.parent().map(Path::to_path_buf),
+            directory: doc
+                .path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf),
             name: save::proposed_name(&doc.path, suffix),
             extension: save::extension(&doc.path),
         });
@@ -385,7 +637,7 @@ impl Viewer {
         };
         let target = save::target_path(&chosen, &save::extension(&doc.path));
         // On the web every Save As hands the bytes over, even to the name the project has.
-        let own = !WEB && save::same_file(&target, &doc.path);
+        let own = !WEB && !self.save.example && save::same_file(&target, &doc.path);
         if !own && open.iter().any(|o| save::same_file(&target, o)) {
             return self.stop(SaveSheet::Failed {
                 title: "Nothing was saved".into(),
@@ -397,7 +649,15 @@ impl Viewer {
         }
         match purpose {
             Purpose::SaveAs { close_after } if own => self.save_document(close_after),
-            Purpose::SaveAs { close_after } => self.save_as_to(&target, close_after),
+            Purpose::SaveAs { close_after } => {
+                self.save_as_to(&target, close_after, ProjectTarget::SaveAs)
+            }
+            Purpose::SaveCopy if own => self.stop(SaveSheet::Failed {
+                title: "Choose another file".into(),
+                message: "A copy needs a different name or location. The original is unchanged."
+                    .into(),
+            }),
+            Purpose::SaveCopy => self.save_as_to(&target, false, ProjectTarget::Copy),
             Purpose::CopyWithout if own => self.stop(SaveSheet::Failed {
                 title: "The copy was not saved".into(),
                 message: format!(
@@ -410,12 +670,14 @@ impl Viewer {
         }
     }
 
-    fn save_as_to(&mut self, target: &Path, close_after: bool) {
+    fn save_as_to(&mut self, target: &Path, close_after: bool, destination: ProjectTarget) {
         let Some(from) = self.save.doc.as_ref().map(|d| d.path.clone()) else {
             return;
         };
-        if let Err(sheet) = self.write(target, false, false) {
-            return self.stop(sheet);
+        match self.write(target, destination, false, close_after) {
+            Err(sheet) => return self.stop(sheet),
+            Ok(None) => return,
+            Ok(Some(_)) => {}
         }
         let name = file_name(target);
         if let Some(doc) = self.save.doc.as_mut() {
@@ -425,6 +687,10 @@ impl Viewer {
         self.history.mark_saved();
         // The layout and the graphs made here move with the document: written fresh beside
         // it from what the window has, never copied from whatever lay there.
+        if std::mem::take(&mut self.save.example) {
+            self.layout_path = Some(crate::interact::layout_path_for(target));
+            self.newgraph.path = Some(crate::graphstore::path_for(target));
+        }
         let moved = self.move_companions(&from, target);
         self.save
             .requests
@@ -518,20 +784,24 @@ impl Viewer {
         let Some(from) = self.save.doc.as_ref().map(|d| d.path.clone()) else {
             return;
         };
-        match self.write(target, false, true) {
-            Ok((_, left)) => {
+        match self.write(target, ProjectTarget::Download, true, false) {
+            Ok(None) => {}
+            Ok(Some((_, left))) => {
                 let failed = self.companions_for_copy(&from, target);
                 // The count the sheet gave (changes that cannot be written); the sheets left
                 // out with them are named, not counted again.
                 let kept = std::mem::take(&mut self.save.left_out);
-                self.flash = Some(format!(
-                    "Saved {} without {} that cannot be written ({} as the file has {}); this window still shows {} with every change, unsaved",
+                let mut summary = format!(
+                    "Saved {} without {} that cannot be written",
                     file_name(target),
                     crate::draw::plural(left, "change", "changes"),
-                    kept.join("; "),
-                    if kept.len() == 1 { "it" } else { "them" },
-                    self.doc_name()
-                ));
+                );
+                if !kept.is_empty() {
+                    let what = if kept.len() == 1 { "it" } else { "them" };
+                    summary.push_str(&format!(" ({} as the file has {what})", kept.join(", ")));
+                }
+                summary.push_str(&format!(". Your edits remain open in {}.", self.doc_name()));
+                self.flash = Some(summary);
                 if !failed.is_empty() {
                     self.status_note = Some(format!(
                         "Layout or graphs not written: {}",
@@ -550,9 +820,11 @@ impl Viewer {
     fn write(
         &mut self,
         target: &Path,
-        own: bool,
+        destination: ProjectTarget,
         without: bool,
-    ) -> Result<(usize, usize), SaveSheet> {
+        close_after: bool,
+    ) -> Result<Option<(usize, usize)>, SaveSheet> {
+        let own = destination == ProjectTarget::Original;
         let doc = self.save.doc.as_ref().ok_or_else(|| SaveSheet::Failed {
             title: "Nothing was saved".into(),
             message: "This window has no file.".into(),
@@ -597,8 +869,8 @@ impl Viewer {
                 "Exodus cannot write into this file: {e}. The file is unchanged."
             ))
         })?;
-        // Imported workbooks, sheets and date columns: the writer cannot make them, so each is
-        // refused with its reason (`importview.rs`).
+        // Native workbook and sheet changes are already in the build. Name
+        // unsupported date formats separately so they cannot silently vanish.
         built.refused.extend(self.import.unsaved(&self.project));
         if !without && !built.refused.is_empty() {
             return Err(SaveSheet::Refused {
@@ -606,7 +878,23 @@ impl Viewer {
             });
         }
         if own && built.steps == 0 {
-            return Ok((0, 0));
+            return Ok(Some((0, 0)));
+        }
+        if let Some(id) =
+            crate::platform::write_project(&file_name(target), &built.bytes, destination)
+        {
+            self.save.pending = Some(Pending {
+                id,
+                mark: self.history.top(),
+                imports: self.import.made.len(),
+                bytes: built.bytes,
+                shown: built.shown,
+                close_after,
+                without,
+                destination,
+            });
+            self.flash = Some(format!("Saving {}…", file_name(target)));
+            return Ok(None);
         }
         // The bytes are verified by now: the file as it was is kept once, and only then is it
         // replaced. An existing backup stays as it is.
@@ -642,12 +930,19 @@ impl Viewer {
         self.save.left_out = built
             .left_out
             .iter()
-            .map(|(_, b, s)| format!("{b}, {s}"))
+            .map(|(_, b, s)| {
+                if s.is_empty() {
+                    b.clone()
+                } else {
+                    format!("{b}, {s}")
+                }
+            })
             .collect();
         let steps = built.steps;
         // The document's file (or, after Save As, its new one) now holds exactly these bytes;
         // a copy without some changes is not the document.
         if !without && let Some(doc) = self.save.doc.as_mut() {
+            self.save.written_imports = self.import.made.len();
             doc.bytes = built.bytes;
             self.save.new_numeric = None;
             self.save.axis_pe = None;
@@ -657,7 +952,7 @@ impl Viewer {
             }
         }
         self.save.backup = backup_note;
-        Ok((steps, left))
+        Ok(Some((steps, left)))
     }
 
     /// The cells the file stores as cell formulas or links, as Origin computes them from the
@@ -687,16 +982,131 @@ impl Viewer {
         let sheet = self.save.sheet.as_ref()?;
         let name = self.doc_name();
         let mut text: Vec<(String, bool, bool)> = Vec::new();
+        let mut facts = Vec::new();
+        let width = (self.size.width - 24.).clamp(0., WIDTH);
+        let room = (width - 48.).max(20.);
         // Wrapped by the width each line is drawn at (13 pt bold, 12 pt), measured.
         let ui = self.ui;
         let para = |s: &str, bold: bool, muted: bool, text: &mut Vec<(String, bool, bool)>| {
-            let size = if bold { 13.0 } else { 12.0 };
+            let size = if bold { 18.0 } else { 13.0 };
             let measure = |t: &str| ui.width(&sans(t, size, bold, Color::BLACK));
-            for l in crate::paint::wrap_width(s, WIDTH - 48.0, &measure) {
+            for l in crate::paint::wrap_width(
+                s,
+                if bold { (room - 47.).max(20.) } else { room },
+                &measure,
+            ) {
                 text.push((l, bold, muted));
             }
         };
         let (buttons, default, hint): (Vec<Button>, Button, &str) = match sheet {
+            SaveSheet::Review { original, picker } => {
+                para("Save Project", true, false, &mut text);
+                facts.push(("Project", name.clone()));
+                facts.push((
+                    "Destination",
+                    match (*original, *picker) {
+                        (true, _) => "Current file",
+                        (false, true) => "A new local copy",
+                        _ => "Downloads",
+                    }
+                    .to_owned(),
+                ));
+                facts.push((
+                    "Project changes",
+                    if self.edited() {
+                        "Unsaved edits"
+                    } else if self.session_only() {
+                        "Session changes"
+                    } else {
+                        "No edits"
+                    }
+                    .to_owned(),
+                ));
+                for note in self.session_notes() {
+                    para(note, false, false, &mut text);
+                }
+                if self.example_graphs_need_copy() {
+                    para(
+                        "Save a copy to keep new graphs in a companion file beside the project.",
+                        false,
+                        false,
+                        &mut text,
+                    );
+                } else if self.newgraph.failed {
+                    para(
+                        "The graphs file could not be updated. Save will try again.",
+                        false,
+                        false,
+                        &mut text,
+                    );
+                } else if !self.newgraph.created.is_empty()
+                    && self.newgraph.path.is_some()
+                    && self.newgraph.frozen.is_none()
+                {
+                    para(
+                        "Include the companion graphs file when sharing graphs created in Exodus.",
+                        false,
+                        false,
+                        &mut text,
+                    );
+                }
+                if *original {
+                    if WEB {
+                        para(
+                            "Save updates the current file once the browser confirms the write.",
+                            false,
+                            true,
+                            &mut text,
+                        )
+                    } else {
+                        para(
+                            "Save updates the current file. Exodus keeps a backup before the first overwrite.",
+                            false,
+                            true,
+                            &mut text,
+                        )
+                    }
+                    para(
+                        "Save a Copy leaves the original unchanged and opens the copy for editing.",
+                        false,
+                        true,
+                        &mut text,
+                    );
+                    (
+                        vec![Button::SaveCopy, Button::Cancel, Button::Save],
+                        Button::Save,
+                        "Return saves · Esc cancels",
+                    )
+                } else if *picker {
+                    para(
+                        if self.save.example {
+                            "The example stays unchanged. Choose where to save an editable copy."
+                        } else {
+                            "Choose where to save a new copy. Editing continues in the new file."
+                        },
+                        false,
+                        true,
+                        &mut text,
+                    );
+                    (
+                        vec![Button::Cancel, Button::SaveCopy],
+                        Button::SaveCopy,
+                        "Choose a destination to continue",
+                    )
+                } else {
+                    para(
+                        "The browser can download a copy. Check your downloads before closing this project.",
+                        false,
+                        true,
+                        &mut text,
+                    );
+                    (
+                        vec![Button::Cancel, Button::Download],
+                        Button::Download,
+                        "The original file stays unchanged",
+                    )
+                }
+            }
             // Typed text the cell has not taken comes first: closing would lose it, so the
             // question names it, and only a button that says so drops it (Return and Esc go
             // back to the field).
@@ -755,8 +1165,16 @@ impl Viewer {
                     true,
                     &mut text,
                 );
-                if self.session_only() {
-                    para(SESSION, false, true, &mut text);
+                for note in self.session_notes() {
+                    para(note, false, true, &mut text);
+                }
+                if self.example_graphs_need_copy() {
+                    para(
+                        "Saving a copy keeps new graphs in a companion file beside it.",
+                        false,
+                        true,
+                        &mut text,
+                    );
                 }
                 (
                     vec![Button::DontSave, Button::Cancel, Button::Save],
@@ -775,13 +1193,13 @@ impl Viewer {
                     false,
                     &mut text,
                 );
-                if self.session_only() {
-                    para(SESSION, false, true, &mut text);
+                for note in self.session_notes() {
+                    para(note, false, true, &mut text);
                 }
                 (
                     vec![Button::Cancel, Button::Discard],
-                    Button::Discard,
-                    "Return closes \u{b7} Esc cancels",
+                    Button::Cancel,
+                    "Return or Esc keeps the project open",
                 )
             }
             SaveSheet::Refused { items } => {
@@ -818,11 +1236,56 @@ impl Viewer {
                         &mut text,
                     );
                 }
+                para(
+                    "A partial copy leaves out changes to each affected sheet or graph and skips unsupported new workbooks. Your edits stay open here.",
+                    false,
+                    true,
+                    &mut text,
+                );
+                if self.import.has_unsaved(&self.project) {
+                    para(
+                        "Imported dates included in a partial copy appear as day numbers.",
+                        false,
+                        true,
+                        &mut text,
+                    );
+                }
                 (
                     vec![Button::CopyWithout, Button::Ok],
                     Button::Ok,
                     "Return or Esc closes",
                 )
+            }
+            SaveSheet::Downloaded { name } => {
+                para("Download started", true, false, &mut text);
+                para(
+                    &format!("Check that {name} is in your downloads. The original is unchanged."),
+                    false,
+                    false,
+                    &mut text,
+                );
+                para(
+                    "Confirm to work from the downloaded copy. Keep Editing leaves the original open with your changes unsaved.",
+                    false,
+                    true,
+                    &mut text,
+                );
+                (
+                    vec![Button::ConfirmCopy, Button::KeepEditing],
+                    Button::KeepEditing,
+                    "Confirm only after checking the download",
+                )
+            }
+            SaveSheet::DeliveryFailed { message, retry } => {
+                para("Couldn’t save the project", true, false, &mut text);
+                para(message, false, false, &mut text);
+                para("Your changes are still here.", false, true, &mut text);
+                let choices = if *retry == ProjectTarget::Download {
+                    vec![Button::Ok]
+                } else {
+                    vec![Button::Download, Button::Ok, Button::Retry]
+                };
+                (choices, Button::Ok, "Esc keeps editing")
             }
             SaveSheet::Failed { title, message } => {
                 para(title, true, false, &mut text);
@@ -834,146 +1297,265 @@ impl Viewer {
                 )
             }
         };
-        let c = self.chrome();
-        let top = c.title.y + c.title.height;
-        let h = 22.0 + text.len() as f64 * LINE + 24.0 + 28.0 + 30.0;
-        let panel = Rect {
-            x: (self.size.width - WIDTH) / 2.0,
-            y: top,
-            width: WIDTH,
-            height: h,
+        let measure =
+            |b: Button| (self.ui.width(&sans(b.title(), 13., true, Color::BLACK)) + 34.).max(82.);
+        let required = buttons.iter().copied().map(measure).sum::<f64>()
+            + 9. * buttons.len().saturating_sub(1) as f64;
+        let stack = required > room;
+        let bh = if width < 430. { 42. } else { 36. };
+        let bar = if stack {
+            (bh + 7.) * buttons.len() as f64 - 7.
+        } else {
+            bh
         };
-        let mut y = panel.y + 22.0;
-        let lines = text
-            .into_iter()
-            .map(|(s, b, m)| {
-                let l = (s, b, m, y);
-                y += LINE;
-                l
-            })
-            .collect();
-        // Buttons: the default at the right edge, Cancel left of it; Don't Save, Save a Copy
-        // and Save As at the left edge.
-        let by = panel.y + panel.height - 30.0 - 28.0;
-        let mut rects = Vec::new();
-        let mut right = panel.x + panel.width - 20.0;
-        let mut left = panel.x + 20.0;
-        let at_left = |b: &Button| {
-            matches!(
-                b,
-                Button::DontSave | Button::CopyWithout | Button::SaveAs | Button::DropTyped
-            )
+        let facts_h = if facts.is_empty() {
+            0.
+        } else {
+            facts.len() as f64 * 30. + 33.
         };
-        let width = |b: Button| {
-            (self.ui.width(&sans(b.title(), 13.0, false, Color::BLACK)) + 28.0).max(84.0)
-        };
-        for &b in buttons.iter().filter(|b| at_left(b)) {
-            let w = width(b);
-            rects.push((
-                b,
-                Rect {
-                    x: left,
-                    y: by,
-                    width: w,
-                    height: 28.0,
-                },
-            ));
-            left += w + 10.0;
+        let lines_h = text
+            .iter()
+            .map(|(_, bold, _)| if *bold { 24. } else { LINE })
+            .sum::<f64>();
+        let text_h = lines_h + facts_h + 14.;
+        let show_hint =
+            self.size.height > 360. && self.ui.width(&sans(hint, 11., false, Color::BLACK)) < room;
+        let bottom = if show_hint { 47. } else { 18. };
+        let h = (text_h + bar + bottom + 48.).min((self.size.height - 20.).max(0.));
+        let panel = rect(
+            (self.size.width - width) * 0.5,
+            (self.size.height - h) * 0.5,
+            width,
+            h,
+        );
+        let x = panel.x + 24.;
+        let by = panel.y + h - bottom - bar;
+        let clip = rect(x, panel.y + 19., room, by - 17. - (panel.y + 19.));
+        let max = (text_h + 4. - clip.height).max(0.);
+        let scroll = self.save.scroll.clamp(0., max);
+        let mut y = clip.y + 4. - scroll;
+        let mut first = true;
+        let mut lines = vec![];
+        for (s, b, m) in text {
+            if !b && first {
+                y += 12. + facts_h;
+                first = false
+            }
+            lines.push((s, b, m, y));
+            y += if b { 24. } else { LINE };
         }
-        for &b in buttons.iter().rev().filter(|b| !at_left(b)) {
-            let w = width(b);
-            right -= w;
-            rects.push((
-                b,
-                Rect {
-                    x: right,
-                    y: by,
-                    width: w,
-                    height: 28.0,
-                },
-            ));
-            right -= 10.0;
+        let mut rects = vec![];
+        if stack {
+            for (i, &b) in buttons.iter().enumerate() {
+                rects.push((b, rect(x, by + (bh + 7.) * i as f64, room, bh)))
+            }
+        } else {
+            let mut px = x + room - required;
+            for (i, &b) in buttons.iter().enumerate() {
+                let at_left = i == 0
+                    && matches!(
+                        b,
+                        Button::SaveCopy
+                            | Button::CopyWithout
+                            | Button::SaveAs
+                            | Button::DontSave
+                            | Button::DropTyped
+                            | Button::ConfirmCopy
+                            | Button::Download
+                    )
+                    && buttons.len() > 1;
+                let w = measure(b);
+                rects.push((b, rect(if at_left { x } else { px }, by, w, bh)));
+                px += w + 9.;
+            }
         }
         Some(SheetGeom {
             panel,
+            clip,
+            max,
+            scroll,
+            facts,
             lines,
             buttons: rects,
             default,
-            hint: hint.into(),
+            close: rect(panel.x + panel.width - 55., panel.y + 15., 40., 40.),
+            hint: if show_hint {
+                hint.into()
+            } else {
+                String::new()
+            },
         })
     }
 
     pub fn draw_save_sheet(&self, p: &mut Painter<'_>) {
-        let Some(g) = self.sheet_geom() else {
-            return;
-        };
+        let Some(g) = self.sheet_geom() else { return };
         let th = p.th;
-        // The window dims behind the sheet, as behind AppKit's.
-        p.fill(
-            Rect {
-                x: 0.0,
-                y: g.panel.y,
-                width: self.size.width,
-                height: (self.size.height - g.panel.y).max(0.0),
-            },
-            with_alpha(Color::BLACK, if th.text.r > 128 { 0.35 } else { 0.18 }),
-        );
-        p.shadow(g.panel);
-        p.round(g.panel, 10.0, Some(th.side), Some(th.line));
-        let x = g.panel.x + 24.0;
-        for (s, bold, muted, y) in &g.lines {
+        self.modal(p, g.panel, 23.);
+        let icon = match self.save.sheet {
+            Some(SaveSheet::Review { .. }) => Symbol::Save,
+            Some(SaveSheet::Downloaded { .. }) => Symbol::Done,
+            Some(SaveSheet::Close) => Symbol::Info,
+            _ => Symbol::Warning,
+        };
+        p.clip(g.clip);
+        let x = g.clip.x;
+        let w = g.clip.width;
+        for (i, (s, bold, muted, y)) in g.lines.iter().enumerate() {
             let col = if *muted { th.muted } else { th.text };
-            let size = if *bold { 13.0 } else { 12.0 };
-            p.text(x, y + LINE / 2.0, s, size, *bold, col, HAlign::Left);
-        }
-        for (b, r) in &g.buttons {
-            let on = *b == g.default;
-            let (bg, fg, edge) = if on {
-                (th.accent, th.on_accent, None)
-            } else {
-                (th.field, th.text, Some(th.line))
-            };
-            p.round(*r, 6.0, Some(bg), edge);
+            if i == 0 {
+                p.symbol(
+                    icon,
+                    x + 10.,
+                    y + 12.,
+                    20.,
+                    if icon == Symbol::Warning {
+                        th.warn
+                    } else {
+                        th.link
+                    },
+                );
+                if !g.facts.is_empty() {
+                    let top = y + 42.;
+                    let h = g.facts.len() as f64 * 30. + 14.;
+                    p.round(
+                        rect(x, top, w, h),
+                        13.,
+                        Some(th.well),
+                        Some(with_alpha(th.line, 0.64)),
+                    );
+                    for (n, (label, value)) in g.facts.iter().enumerate() {
+                        property(
+                            p,
+                            rect(x + 14., top + 7. + n as f64 * 30., w - 28., 30.),
+                            label,
+                            value,
+                        )
+                    }
+                }
+            }
             p.text(
-                r.x + r.width / 2.0,
-                r.y + r.height / 2.0,
-                b.title(),
-                13.0,
-                false,
-                fg,
-                HAlign::Center,
+                if *bold { x + 28. } else { x },
+                y + if *bold { 12. } else { LINE / 2. },
+                s,
+                if *bold { 18. } else { 13. },
+                *bold,
+                col,
+                HAlign::Left,
             );
         }
-        p.text(
-            g.panel.x + g.panel.width - 20.0,
-            g.panel.y + g.panel.height - 14.0,
-            &g.hint,
-            11.0,
-            false,
-            th.muted,
-            HAlign::Right,
-        );
+        p.unclip();
+        if g.max > 0. {
+            let h = (g.clip.height.powi(2) / (g.clip.height + g.max)).max(25.);
+            p.round(
+                rect(
+                    x + w + 10.,
+                    g.clip.y + (g.clip.height - h) * g.scroll / g.max,
+                    4.,
+                    h,
+                ),
+                2.,
+                Some(with_alpha(th.muted, 0.45)),
+                None,
+            )
+        }
+        if matches!(self.save.sheet, Some(SaveSheet::Review { .. })) {
+            crate::sheets::close(p, g.close, false)
+        }
+        for &(cmd, b) in &g.buttons {
+            let primary = cmd == g.default;
+            let hover = self.save.over == Some(cmd);
+            let ink = if primary {
+                p.primary(b, hover);
+                Color::WHITE
+            } else {
+                p.round(
+                    b,
+                    b.height * 0.5,
+                    Some(if hover { th.selected } else { th.inset }),
+                    None,
+                );
+                if matches!(cmd, Button::DontSave | Button::DropTyped | Button::Discard) {
+                    th.masked
+                } else {
+                    th.text
+                }
+            };
+            if self.save.focus == Some(cmd) {
+                p.round(inset(b, -3.), b.height * 0.5 + 3., None, Some(th.focus))
+            }
+            short(p, b, cmd.title(), 13., primary, ink, HAlign::Center)
+        }
+        if !g.hint.is_empty() {
+            p.text(
+                mid(g.panel).x,
+                g.panel.y + g.panel.height - 24.,
+                &g.hint,
+                11.,
+                false,
+                th.muted,
+                HAlign::Center,
+            )
+        }
     }
 
-    /// While a sheet is open it takes every key and click; the window behind waits.
+    fn save_hit(&self, g: &SheetGeom, p: Point) -> Option<Button> {
+        if matches!(self.save.sheet, Some(SaveSheet::Review { .. })) && inside(g.close, p) {
+            return Some(Button::Cancel);
+        }
+        g.buttons
+            .iter()
+            .find(|(_, r)| inside(*r, p))
+            .map(|(b, _)| *b)
+    }
+
+    /// The default is always explicit. Esc and the close button never
+    /// authorize a write, drop pending text, or confirm a download.
     pub fn save_sheet_event(&mut self, e: &Event) -> Option<Redraw> {
         self.save.sheet.as_ref()?;
         match e {
             Event::KeyDown { key, mods, .. } => {
+                let g = self.sheet_geom()?;
                 let close = matches!(self.save.sheet, Some(SaveSheet::Close));
-                // Cmd-D only where the sheet has Don't Save: never as a way to drop typed text.
-                let dont = self
-                    .sheet_geom()
-                    .is_some_and(|g| g.buttons.iter().any(|(b, _)| *b == Button::DontSave));
+                let dont = g.buttons.iter().any(|(b, _)| *b == Button::DontSave);
+                let current = g
+                    .buttons
+                    .iter()
+                    .position(|(b, _)| Some(*b) == self.save.focus);
                 let pressed = match *key {
-                    KEY_RETURN | KEY_ENTER => self.sheet_geom().map(|g| g.default),
+                    KEY_RETURN | KEY_ENTER | 49 => {
+                        Some(current.map_or(g.default, |i| g.buttons[i].0))
+                    }
                     KEY_ESC => Some(if close { Button::Cancel } else { Button::Ok }),
                     KEY_PERIOD if mods.cmd => Some(if close { Button::Cancel } else { Button::Ok }),
                     KEY_D if mods.cmd && close && dont => Some(Button::DontSave),
+                    48 | 123 | 124 => {
+                        let back = matches!(*key, 123) || (*key == 48 && mods.shift);
+                        let len = g.buttons.len();
+                        let index = current.map_or(if back { len - 1 } else { 0 }, |i| {
+                            if back {
+                                (i + len - 1) % len
+                            } else {
+                                (i + 1) % len
+                            }
+                        });
+                        self.save.focus = Some(g.buttons[index].0);
+                        None
+                    }
+                    125 | 126 | 116 | 121 => {
+                        let dy = if matches!(*key, 116 | 121) {
+                            g.clip.height
+                        } else {
+                            LINE
+                        };
+                        self.save.scroll = (g.scroll
+                            + if matches!(*key, 125 | 121) { dy } else { -dy })
+                        .clamp(0., g.max);
+                        None
+                    }
                     _ => None,
                 };
                 if let Some(b) = pressed {
-                    self.press_button(b);
+                    self.press_button(b)
                 }
                 Some(Redraw::Yes)
             }
@@ -982,12 +1564,23 @@ impl Viewer {
                 button: MouseButton::Left,
                 ..
             } => {
-                let hit = self
-                    .sheet_geom()
-                    .and_then(|g| g.buttons.into_iter().find(|(_, r)| inside(*r, *pos)))
-                    .map(|(b, _)| b);
-                if let Some(b) = hit {
-                    self.press_button(b);
+                if let Some(b) = self.sheet_geom().and_then(|g| self.save_hit(&g, *pos)) {
+                    self.press_button(b)
+                }
+                Some(Redraw::Yes)
+            }
+            Event::MouseMove { pos, .. } => {
+                self.save.over = self.sheet_geom().and_then(|g| self.save_hit(&g, *pos));
+                self.cursor = if self.save.over.is_some() {
+                    crate::platform::Cursor::PointingHand
+                } else {
+                    crate::platform::Cursor::Arrow
+                };
+                Some(Redraw::Yes)
+            }
+            Event::Scroll { dy, .. } => {
+                if let Some(g) = self.sheet_geom() {
+                    self.save.scroll = (g.scroll - dy).clamp(0., g.max)
                 }
                 Some(Redraw::Yes)
             }
@@ -1000,9 +1593,35 @@ impl Viewer {
     }
 
     pub fn press_button(&mut self, b: Button) {
+        self.save.focus = None;
+        self.save.over = None;
+        self.save.scroll = 0.;
         let sheet = self.save.sheet.take();
+        if matches!(sheet, Some(SaveSheet::Downloaded { .. })) && b != Button::ConfirmCopy {
+            self.save.pending = None;
+            self.flash = Some("The original is unchanged. Your changes are still here.".into());
+        }
         match b {
-            Button::Save => self.save_document(true),
+            Button::Retry => {
+                if let Some(SaveSheet::DeliveryFailed { retry, .. }) = sheet {
+                    if retry == ProjectTarget::Copy {
+                        self.save_copy()
+                    } else if retry == ProjectTarget::SaveAs {
+                        self.save_as(false)
+                    } else {
+                        self.save_document(false)
+                    }
+                }
+            }
+            Button::Download => self.download_copy(),
+            Button::ConfirmCopy => {
+                if let Some(SaveSheet::Downloaded { name }) = sheet {
+                    crate::platform::detach_download();
+                    self.accept_write(name, true)
+                }
+            }
+            Button::Save => self.save_document(matches!(sheet, Some(SaveSheet::Close))),
+            Button::SaveCopy => self.save_copy(),
             Button::DontSave | Button::Discard => {
                 self.save.close_ok = true;
                 self.save.requests.push(Request::Close);
@@ -1167,6 +1786,96 @@ mod tests {
     use crate::sheetedit::{self, Meta, Value};
     use exodus_model::{Project, Window};
     use std::collections::BTreeSet;
+
+    // The host can resolve its promise long after control has returned to
+    // the editor. Use real changed bytes and the same callback on every host.
+    fn awaiting_delivery() -> Viewer {
+        let bytes = include_bytes!("../../../web/example.opju").to_vec();
+        let mut v = Viewer::example("Original.opju", bytes.clone()).unwrap();
+        let row = v.focused_graph().unwrap();
+        v.ensure_graph(row);
+        v.refresh_traces(row);
+        let key = v.active_trace(row).unwrap().key;
+        v.pick_trace(row, key, None, false);
+        v.style_do(crate::plotstyleview::Ctl::WPlus);
+        assert!(v.edited());
+        let built = save::build(bytes, &v.project, &v.computed).unwrap();
+        assert!(built.refused.is_empty());
+        assert_ne!(built.bytes, v.save.doc.as_ref().unwrap().bytes);
+        v.save.pending = Some(Pending {
+            id: 10,
+            mark: v.history.top(),
+            imports: v.import.made.len(),
+            bytes: built.bytes,
+            shown: built.shown,
+            close_after: true,
+            without: false,
+            destination: ProjectTarget::Copy,
+        });
+        v
+    }
+
+    #[test]
+    fn only_a_matching_delivery_moves_the_document_and_saves_that_revision() {
+        let mut v = awaiting_delivery();
+        assert!(v.needs_asking());
+        assert!(!v.request_close());
+        let edited = v.save.pending.as_ref().unwrap().bytes.clone();
+        assert_eq!(
+            v.delivery_done(9, Delivery::Written("Stale.opju".into())),
+            Redraw::No
+        );
+        assert!(v.edited() && v.saving() && v.save.example);
+        assert_eq!(v.doc_name(), "Original.opju");
+        v.style_do(crate::plotstyleview::Ctl::WPlus);
+        assert_eq!(
+            v.delivery_done(10, Delivery::Written("New.opju".into())),
+            Redraw::Yes
+        );
+        assert_eq!(v.doc_name(), "New.opju");
+        assert_eq!(v.save.doc.as_ref().unwrap().bytes, edited);
+        assert!(!v.save.close_ok && v.edited() && !v.saving());
+        assert!(!v.save.example && v.needs_asking());
+        v.undo(false);
+        assert!(!v.edited());
+        v.undo(true);
+        assert!(v.edited());
+        assert_eq!(v.delivery_done(10, Delivery::Cancelled), Redraw::No);
+    }
+
+    #[test]
+    fn a_changed_download_needs_an_explicit_confirmation() {
+        let mut v = awaiting_delivery();
+        v.delivery_done(10, Delivery::Downloaded("Copy.opju".into()));
+        assert!(v.needs_asking() && v.saving() && v.edited());
+        assert_eq!(v.doc_name(), "Original.opju");
+        assert_eq!(v.sheet_geom().unwrap().default, Button::KeepEditing);
+        assert_eq!(
+            v.delivery_done(10, Delivery::Written("Stale.opju".into())),
+            Redraw::No
+        );
+        v.press_button(Button::KeepEditing);
+        assert!(!v.saving() && v.needs_asking() && !v.save.close_ok);
+        assert_eq!(v.doc_name(), "Original.opju");
+        let mut v = awaiting_delivery();
+        v.delivery_done(10, Delivery::Downloaded("Copy.opju".into()));
+        v.press_button(Button::ConfirmCopy);
+        assert!(!v.saving() && !v.needs_asking() && v.save.close_ok);
+        assert_eq!(v.doc_name(), "Copy.opju");
+    }
+
+    #[test]
+    fn undo_then_branch_while_saving_keeps_the_new_branch_dirty() {
+        let mut v = awaiting_delivery();
+        v.undo(false);
+        assert!(!v.edited() && v.needs_asking());
+        v.style_do(crate::plotstyleview::Ctl::WMinus);
+        assert!(v.edited());
+        v.delivery_done(10, Delivery::Written("New.opju".into()));
+        assert!(v.edited() && !v.save.close_ok);
+        v.undo(false);
+        assert!(v.edited());
+    }
 
     /// The corpus, read only; `None` skips (as the reader's corpus tests do).
     fn corpus() -> Option<Vec<PathBuf>> {

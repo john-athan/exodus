@@ -246,8 +246,8 @@ impl Viewer {
         p.text(
             x,
             *y + 6.0,
-            "ORIGIN COMPARISON",
-            11.0,
+            "Origin preview",
+            12.0,
             true,
             th.muted,
             HAlign::Left,
@@ -271,7 +271,7 @@ impl Viewer {
                 height: 26.0,
             };
             let on = self.origin.compare.contains(&id);
-            p.round(seg, 6.0, Some(th.field), Some(th.line));
+            p.round(seg, 9., Some(th.inset), None);
             let half = seg.width / 2.0;
             for (i, label) in ["Exodus", "Origin preview"].iter().enumerate() {
                 let cell = Rect {
@@ -280,16 +280,14 @@ impl Viewer {
                     ..seg
                 };
                 let chosen = (i == 1) == on;
-                if chosen {
-                    p.path(paint::round_path(cell, 6.0), Some(th.accent), None);
-                }
+                crate::inspector::segment(p, crate::paint::inset(cell, 2.), chosen, false);
                 p.text(
                     cell.x + half / 2.0,
                     cell.y + cell.height / 2.0,
                     label,
                     12.0,
-                    false,
-                    if chosen { th.on_accent } else { th.text },
+                    chosen,
+                    if chosen { th.text } else { th.muted },
                     HAlign::Center,
                 );
             }

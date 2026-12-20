@@ -141,7 +141,7 @@ const gfx = {
     ctx.restore();
   },
   draw_image(lo, hi, ptr, w, h, x, y, rw, rh) {
-    const key = hi * 4294967296 + (lo >>> 0) + ":" + w + "x" + h;
+    const key = hi + ":" + lo + ":" + w + "x" + h;
     let pic = pictures.get(key);
     if (!pic) {
       pic = document.createElement("canvas");
@@ -185,6 +185,8 @@ const gfx = {
     ctx.restore();
   },
   layers_retain(ptr, n) {
+    // Rendering a thumbnail or export has its own target and no window layers.
+    if (offscreen) return;
     const keep = new Set(new Uint32Array(mem(), ptr, n));
     for (const id of layers.keys()) if (!keep.has(id)) layers.delete(id);
   },
@@ -200,7 +202,7 @@ const gfx = {
 
 // -- files, clipboard, messages ------------------------------------------------------------------------
 let handle = null; // FileSystemFileHandle of the open document, where the browser gave one
-let saveAsNext = false;
+let opening = 0;
 let pickWanted = false;
 let lastError = "";
 let clipEvent = null;
@@ -239,60 +241,94 @@ async function writeInto(h, bytes) {
   }
 }
 
-async function saveInPlace(h, name, mime, bytes) {
-  try {
-    let p = await h.queryPermission({ mode: "readwrite" });
-    if (p !== "granted") p = await h.requestPermission({ mode: "readwrite" });
-    if (p !== "granted") throw new Error("permission to write was refused");
-    await writeInto(h, bytes);
-  } catch (e) {
-    download(name, mime, bytes);
-    say(`Could not write into ${h.name} (${e.message || e.name}). Downloaded ${name} instead.`);
+// A project write crosses a user picker, a permission decision and a stream close.
+// Keep the previous handle until the last of those succeeds. See ProjectTarget
+// and Delivery in exodus-shell. The operation ID is unique across document swaps.
+let nextOperation = 0;
+let saving = 0;
+let documentId = 0;
+
+async function deliverProject(name, bytes, target) {
+  const blob = "application/octet-stream";
+  const newFile = target === 1 || target === 3;
+  if (target === 2 || (newFile ? !window.showSaveFilePicker : !handle?.createWritable)) {
+    download(name, blob, bytes);
+    return { status: 2, message: name };
   }
+  let h = handle;
+  if (newFile) {
+    try {
+      h = await window.showSaveFilePicker({ suggestedName: name, types: projectType(name) });
+      if (target === 3 && handle) {
+        // A picker can return a fresh handle to the same entry. If the
+        // host lacks identity checks, don't overwrite a same-named file.
+        const same = h === handle || (h.isSameEntry
+          ? await h.isSameEntry(handle)
+          : h.name?.toLowerCase() === handle.name?.toLowerCase());
+        if (same) throw new Error("Choose a different file for the copy.");
+      }
+    } catch (e) {
+      if (e?.name === "AbortError") return { status: 3, message: "" };
+      throw e;
+    }
+  } else {
+    let permission = await h.queryPermission({ mode: "readwrite" });
+    if (permission !== "granted") permission = await h.requestPermission({ mode: "readwrite" });
+    if (permission !== "granted") throw new Error("Permission to write this file was denied.");
+  }
+  await writeInto(h, bytes);
+  return { status: 1, message: h.name || name, handle: h };
 }
 
 const imports = {
   ...gfx,
   now: () => performance.now() / 1000,
   wall: () => Date.now() / 1000,
-  // Returns 1 when the bytes go into a file (the one opened, or the one Save As picks),
-  // 0 when they are downloaded.
   download(np, nl, mp, ml, dp, dl) {
-    const name = str(np, nl);
-    const mime = str(mp, ml);
-    const bytes = new Uint8Array(mem(), dp, dl).slice();
-    if (saveAsNext && isProject(name)) {
-      saveAsNext = false;
-      if (!window.showSaveFilePicker) {
-        download(name, mime, bytes);
-        return 0;
-      }
-      window
-        .showSaveFilePicker({ suggestedName: name, types: projectType(name) })
-        .then(async (h) => {
-          await writeInto(h, bytes);
-          handle = h;
-        })
-        .catch((e) => {
-          if (e && e.name === "AbortError") return;
-          download(name, mime, bytes);
-          say(`Could not write the file (${e.message || e.name}). Downloaded ${name} instead.`);
-        });
-      return 1;
-    }
-    saveAsNext = false;
-    if (isProject(name) && handle && handle.createWritable) {
-      saveInPlace(handle, name, mime, bytes);
-      return 1;
-    }
-    download(name, mime, bytes);
-    return 0;
+    download(str(np, nl), str(mp, ml), new Uint8Array(mem(), dp, dl).slice());
   },
-  save_as_next() { saveAsNext = true; },
+  write_project(np, nl, dp, dl, target) {
+    const id = nextOperation = (nextOperation + 1) >>> 0 || 1;
+    const owner = documentId;
+    const name = str(np, nl);
+    const bytes = new Uint8Array(mem(), dp, dl).slice();
+    saving = id;
+    const done = ({ status, message, handle: picked }) => {
+      if (saving !== id || documentId !== owner) return;
+      if (picked) handle = picked;
+      saving = 0;
+      callText("exodus_delivery", message, id, status);
+    };
+    deliverProject(name, bytes, target).then(done, e => done({
+      status: 0, message: String(e?.message || e?.name || "Writing the project failed.").slice(0, 320)
+    }));
+    return id;
+  },
+  detach_file() { handle = null; },
+  set_appearance(dark) {
+    forcedDark = !!dark;
+    // Finish the event before re-entering the Wasm host.
+    queueMicrotask(scheme);
+  },
+  project_access() {
+    return (handle?.createWritable ? 1 : 0) | (window.showSaveFilePicker ? 2 : 0);
+  },
   pick_file() { pickWanted = true; },
+  pick_example() { queueMicrotask(openExample); },
   set_title(ptr, len, isEdited) {
     docTitle = str(ptr, len) || "Exodus";
+    if (docTitle === "Exodus") {
+      documentId++;
+      saving = 0;
+      handle = null;
+      document.body.classList.remove("open");
+      hideTip();
+      sink.tabIndex = -1;
+    }
     document.title = (isEdited ? "• " : "") + docTitle + (docTitle === "Exodus" ? "" : " · Exodus");
+  },
+  describe_focus(ptr, len) {
+    document.getElementById("selection").textContent = str(ptr, len);
   },
   show_error(ptr, len) { say(str(ptr, len)); },
   show_tooltip(ptr, len) {
@@ -300,8 +336,8 @@ const imports = {
     if (!t) { tipBox.hidden = true; return; }
     tipBox.textContent = t;
     tipBox.hidden = false;
-    tipBox.style.left = Math.min(lastX + 14, innerWidth - 360) + "px";
-    tipBox.style.top = Math.min(lastY + 18, innerHeight - 80) + "px";
+    tipBox.style.left = Math.max(6, Math.min(lastX + 14, innerWidth - tipBox.offsetWidth - 6)) + "px";
+    tipBox.style.top = Math.max(6, Math.min(lastY + 18, innerHeight - tipBox.offsetHeight - 6)) + "px";
   },
   clipboard_write(ptr, len) {
     const t = str(ptr, len);
@@ -394,11 +430,12 @@ function tick(t) {
 }
 
 addEventListener("beforeunload", (e) => {
-  if (edited) { e.preventDefault(); e.returnValue = ""; }
+  if (edited || saving) { e.preventDefault(); e.returnValue = ""; }
 });
 
 // -- opening ----------------------------------------------------------------------------------------------------
-async function openFile(file, h) {
+async function openFile(file, h, example = false) {
+  const attempt = ++opening;
   say("");
   let buf;
   try {
@@ -407,26 +444,61 @@ async function openFile(file, h) {
     say(`Could not read ${file.name}: ${e.message || e.name}`);
     return;
   }
+  if (attempt !== opening) return;
+  if (saving) {
+    say("A save is still in progress. Try opening the file again when it finishes.");
+    return;
+  }
+  if (edited && !window.confirm("Opening another file will discard unsaved changes in this window. Continue?")) return;
+  say("");
   const [np, nl, freeName] = text(file.name);
   const dp = wasm.exodus_alloc(buf.length);
   new Uint8Array(mem(), dp, buf.length).set(buf);
-  call("exodus_open", np, nl, dp, buf.length, () => { freeName(); wasm.exodus_free(dp, buf.length); });
-  if (!lastError) {
+  call("exodus_open", np, nl, dp, buf.length, example ? 1 : 0, () => { freeName(); wasm.exodus_free(dp, buf.length); });
+  if (!lastError && !dead) {
+    documentId++;
+    hideTip();
     handle = h || null;
+    document.getElementById("guide-panel").close();
     document.body.classList.add("open");
+    sink.tabIndex = 0;
+    sink.focus({ preventScroll: true });
   }
 }
 
-// The example travels like the module: as a script of the page's own origin, because the page
-// may not fetch. It is loaded only when asked for.
+// The example module shares the page's offline cache. Decode the project
+// only when requested, keeping the page's connect-src policy intact.
+async function exampleBytes() {
+  const { default: b64 } = await import("./example-data.js");
+  return Uint8Array.fromBase64
+    ? Uint8Array.fromBase64(b64)
+    : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+document.getElementById("download-example").addEventListener("click", async (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const link = event.currentTarget;
+  try {
+    download("Urbach.opju", "application/octet-stream", await exampleBytes());
+  } catch {
+    // The Guide keeps a direct file URL as an online fallback.
+    const direct = document.createElement("a");
+    direct.href = link.href;
+    direct.download = link.download;
+    direct.hidden = true;
+    link.after(direct);
+    direct.click();
+    direct.remove();
+  }
+});
+
 async function openExample() {
+  const before = opening;
   say("Opening the example project\u2026");
   try {
-    const { default: b64 } = await import("./example-data.js");
-    const bytes = Uint8Array.fromBase64
-      ? Uint8Array.fromBase64(b64)
-      : Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    await openFile(new File([bytes], "example.opju"), null);
+    const bytes = await exampleBytes();
+    if (opening === before) await openFile(new File([bytes], "example.opju"), null, true);
   } catch (e) {
     say("Could not open the example: " + (e && e.message || e));
   }
@@ -488,9 +560,14 @@ function point(e) {
   lastY = e.clientY;
 }
 
-function scheduleTip() {
+function hideTip() {
   clearTimeout(tipTimer);
   tipBox.hidden = true;
+}
+
+function scheduleTip() {
+  hideTip();
+  if (pressed !== null || touching) return;
   tipTimer = setTimeout(() => { if (wasm && !dead) wasm.exodus_tooltip(lastX, lastY); }, 550);
 }
 
@@ -503,6 +580,7 @@ function mouseDown(e, button) {
 }
 
 canvas.addEventListener("pointerdown", (e) => {
+  hideTip();
   point(e);
   e.preventDefault(); // the keyboard stays on the sink
   sink.focus({ preventScroll: true });
@@ -510,7 +588,16 @@ canvas.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "touch") {
     touching = true;
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false });
-    if (touches.size === 2) pinch = spread();
+    if (touches.size >= 2) {
+      // Neither finger of a pinch becomes a tap or commits a width edit.
+      for (const t of touches.values()) {
+        if (t.drag) call("exodus_pointer", 5, t.x, t.y, 0, 0, 0);
+        t.moved = true;
+        t.drag = false;
+        t.multi = true;
+      }
+      pinch = spread();
+    }
     return;
   }
   if (pressed !== null) return;
@@ -530,9 +617,16 @@ canvas.addEventListener("pointermove", (e) => {
       pinch = d;
       return;
     }
-    if (!t.moved && Math.hypot(e.clientX - t.sx, e.clientY - t.sy) < 8) return;
-    t.moved = true;
-    call("exodus_wheel", e.clientX, e.clientY, e.clientX - t.x, e.clientY - t.y, 1, 0);
+    if (t.multi) return;
+    if (!t.moved) {
+      const dx = e.clientX - t.sx, dy = e.clientY - t.sy;
+      if (Math.hypot(dx, dy) < 7) return;
+      t.moved = true;
+      t.drag = Math.abs(dx) > Math.abs(dy) && !!(call("exodus_pointer", 4, t.sx, t.sy, 0, 0, 0) & HANDLED);
+      if (t.drag) call("exodus_pointer", 0, t.sx, t.sy, 0, 0, 1);
+    }
+    if (t.drag) call("exodus_pointer", 3, e.clientX, e.clientY, 0, 0, 0);
+    else call("exodus_wheel", t.sx, t.sy, e.clientX - t.x, e.clientY - t.y, 1, 0);
     t.x = e.clientX; t.y = e.clientY;
     return;
   }
@@ -551,7 +645,9 @@ function release(e) {
     const t = touches.get(e.pointerId);
     touches.delete(e.pointerId);
     if (touches.size === 0) touching = false;
-    if (t && !t.moved && touches.size === 0 && e.type === "pointerup") {
+    if (t?.drag) {
+      call("exodus_pointer", e.type === "pointerup" ? 1 : 5, e.clientX, e.clientY, 0, 0, 0);
+    } else if (t && !t.moved && touches.size === 0 && e.type === "pointerup") {
       mouseDown(e, 0);
       call("exodus_pointer", 1, e.clientX, e.clientY, 0, 0, 0);
       pressed = null;
@@ -563,16 +659,19 @@ function release(e) {
   if (pressed === null) return;
   const b = pressed;
   pressed = null;
-  call("exodus_pointer", 1, e.clientX, e.clientY, b, mods(e), 0);
+  call("exodus_pointer", e.type === "pointerup" ? 1 : 5, e.clientX, e.clientY, b, mods(e), 0);
 }
 canvas.addEventListener("pointerup", release);
 canvas.addEventListener("pointercancel", release);
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-canvas.addEventListener("pointerleave", () => { clearTimeout(tipTimer); tipBox.hidden = true; });
+canvas.addEventListener("pointerleave", hideTip);
+addEventListener("blur", hideTip);
+addEventListener("resize", hideTip);
 
 canvas.addEventListener(
   "wheel",
   (e) => {
+    hideTip();
     e.preventDefault();
     point(e);
     if (e.ctrlKey) {
@@ -589,8 +688,8 @@ canvas.addEventListener(
 
 // -- keys -------------------------------------------------------------------------------------------------------
 // The Mac virtual key codes the application names, by the character a key types.
-const CHAR = { a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11, q: 12, w: 13, e: 14, r: 15, y: 16, t: 17, o: 31, u: 32, i: 34, p: 35, l: 37, j: 38, k: 40, n: 45, m: 46, 1: 18, 2: 19, 3: 20, 4: 21, 6: 22, 5: 23, 9: 25, 7: 26, 8: 28, 0: 29, "=": 24, "+": 24, "-": 27, "_": 27, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "/": 44, ".": 47, "`": 50, " ": 49 };
-const NAMED = { Enter: 36, Tab: 48, Backspace: 51, Escape: 53, Delete: 117, Insert: 114, Home: 115, End: 119, PageUp: 116, PageDown: 121, ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126 };
+const CHAR = { a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11, q: 12, w: 13, e: 14, r: 15, y: 16, t: 17, o: 31, u: 32, i: 34, p: 35, l: 37, j: 38, k: 40, n: 45, m: 46, 1: 18, 2: 19, 3: 20, 4: 21, 6: 22, 5: 23, 9: 25, 7: 26, 8: 28, 0: 29, "=": 24, "+": 24, "-": 27, "_": 27, "]": 30, "[": 33, "'": 39, ";": 41, "\\": 42, ",": 43, "?": 44, "/": 44, ".": 47, "`": 50, " ": 49 };
+const NAMED = { F6: 97, Enter: 36, Tab: 48, Backspace: 51, Escape: 53, Delete: 117, Insert: 114, Home: 115, End: 119, PageUp: 116, PageDown: 121, ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126 };
 
 function keyCode(e) {
   if (e.code === "NumpadEnter") return 76;
@@ -608,7 +707,20 @@ function plainChar(e) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.isComposing || e.key === "Process" || e.keyCode === 229 || /^F\d+$/.test(e.key)) return;
+  hideTip();
+  if (!document.body.classList.contains("open")) {
+    if (!booted || e.isComposing || document.getElementById("guide-panel").open) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      servePick();
+    } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === "?") document.getElementById("guide").click();
+      if (e.key.toLowerCase() === "d" && !e.repeat) document.getElementById("appearance").click();
+      if (e.key === "Enter" && e.target === document.body) servePick();
+    }
+    return;
+  }
+  if (e.isComposing || e.key === "Process" || e.keyCode === 229 || (e.key !== "F6" && /^F\d+$/.test(e.key))) return;
   if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
   const cmd = e.ctrlKey || e.metaKey;
   const printable = e.key.length === 1;
@@ -658,7 +770,7 @@ document.addEventListener("paste", (e) => {
 });
 
 // Keep the keyboard on the sink: a click anywhere else on the page lands there again.
-addEventListener("focus", () => sink.focus({ preventScroll: true }));
+addEventListener("focus", () => { if (document.body.classList.contains("open")) sink.focus({ preventScroll: true }); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(); });
 
 // -- boot -------------------------------------------------------------------------------------------------------
@@ -667,8 +779,18 @@ function resize() {
   schedule();
 }
 
+let forcedDark = null;
+const darkSystem = matchMedia("(prefers-color-scheme: dark)");
+const lessMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const moreContrast = matchMedia("(prefers-contrast: more), (forced-colors: active)");
+const lessTransparency = matchMedia("(prefers-reduced-transparency: reduce)");
 function scheme() {
-  call("exodus_scheme", matchMedia("(prefers-color-scheme: dark)").matches ? 1 : 0, matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0);
+  const dark = forcedDark ?? darkSystem.matches;
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const toggle = document.getElementById("appearance");
+  toggle.setAttribute("aria-label", dark ? "Switch to light appearance" : "Switch to dark appearance");
+  call("exodus_scheme", Number(dark), Number(lessMotion.matches),
+    Number(moreContrast.matches), Number(lessTransparency.matches));
 }
 
 // -- launch with a file (installed app registered for .opj / .opju) and install --------------------------------
@@ -719,10 +841,27 @@ async function boot() {
   scheme();
   resize();
   addEventListener("resize", resize);
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheme);
-  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", scheme);
+  for (const media of [darkSystem, lessMotion, moreContrast, lessTransparency]) {
+    media.addEventListener("change", scheme);
+  }
+  sink.tabIndex = -1;
   document.getElementById("try").addEventListener("click", openExample);
-  sink.focus({ preventScroll: true });
+  document.getElementById("open").addEventListener("click", servePick);
+  for (const id of ["open", "try"]) document.getElementById(id).disabled = false;
+  document.getElementById("appearance").addEventListener("click", () => {
+    forcedDark = !(forcedDark ?? darkSystem.matches);
+    scheme();
+  });
+  const guide = document.getElementById("guide-panel");
+  document.getElementById("guide").addEventListener("click", () => {
+    guide.showModal();
+    guide.querySelector(".guide-copy").scrollTop = 0;
+  });
+  document.getElementById("done").addEventListener("click", () => guide.close());
+  guide.addEventListener("click", e => {
+    const b = guide.getBoundingClientRect();
+    if (e.target === guide && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom)) guide.close();
+  });
   schedule();
   booted = true;
   openLaunched();

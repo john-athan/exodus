@@ -71,7 +71,7 @@ pub fn head_label(h: &[String; 3]) -> String {
     s
 }
 
-fn column_len(c: &Column) -> usize {
+pub(crate) fn column_len(c: &Column) -> usize {
     match &c.data {
         ColumnData::Numeric(v) => v.len(),
         ColumnData::Text(v) => v.len(),

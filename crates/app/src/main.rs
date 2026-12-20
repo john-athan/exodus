@@ -1,30 +1,36 @@
 //! `exodus`: opens an Origin `.opj` project and shows its graphs.
 //!
 //!   Exodus <file.opj> [more.opju ...]  a window for each file
-//!   Exodus                            (in exodus.app only) the open panel
+//!   Exodus                            open the welcome screen
 //!   exodus --svg <file.opj> <outdir>  every graph as SVG
 //!   exodus --png <file.opj> <outdir>  every graph as PNG at scale 2
 //!   exodus --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking),
 //!                                       and the menu bar as text
-//!   exodus --script <file.opj|synth:RxC> <script.txt> <outdir>
+//!   exodus --script <file.opj|example:|synth:RxC> <script.txt> <outdir>
 //!                                       events replayed from a script, PNGs at its shots
 //!   exodus --selftest-window <file.opj|synth:RxC> <outdir>
 //!                                       (Windows) checks the real window from inside: sends it
 //!                                       real messages, saves what it shows, exits 1 on a step
 //!                                       without its effect
 //!   exodus --icon <dir.iconset>       the application icon at every size, for iconutil
+//!   exodus --windows-icon <file.ico>   the application icon as a Windows resource
+//!   exodus --web-icons <dir>           icons for the web app
 //!   exodus --register-file-types      (Windows) opens .opj and .opju with this program, for the
 //!                                       current user; --unregister-file-types takes it back
 
 // The command-line checks (script, preview, export) are not in the web build, and what only
 // they use is dead there.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#![cfg_attr(all(windows, feature = "windows-gui"), windows_subsystem = "windows")]
 
+mod accessibility;
 mod animate;
 mod animview;
 mod axisformat;
 mod bandzoom;
+mod brand;
 mod coldrop;
+mod compare;
 mod ctxmenu;
 mod customfit;
 mod dates;
@@ -47,7 +53,9 @@ mod gridscroll;
 mod gridsel;
 #[cfg(not(target_arch = "wasm32"))]
 mod icon;
+mod importsheet;
 mod importview;
+mod inspector;
 mod interact;
 mod layout;
 mod layoutfile;
@@ -55,11 +63,13 @@ mod links;
 mod menus;
 #[allow(dead_code)]
 mod motion;
+mod navigation;
 mod newgraph;
 mod numfmt;
 mod objects;
 mod originview;
 mod overlay;
+mod pagecache;
 mod paint;
 mod platform;
 mod plotstrip;
@@ -67,6 +77,8 @@ mod plotstyle;
 mod plotstyleview;
 #[cfg(not(target_arch = "wasm32"))]
 mod preview;
+mod probe;
+mod projectreport;
 mod reimport;
 mod rows;
 mod save;
@@ -79,16 +91,25 @@ mod selection;
 #[cfg(windows)]
 mod selftest;
 mod sheetedit;
+mod sheets;
 mod sheettabs;
 mod sheetview;
+mod sidebar;
+mod sourcedock;
 mod split;
 mod stats;
+mod studio;
+mod symbols;
 mod table;
 mod textedit;
 mod theme;
+mod toolbar;
+mod trace;
+mod transitions;
 mod valuesview;
 mod view;
 mod web;
+mod welcome;
 
 fn main() {
     // On the web the page drives the application; there is no command line and no exit.
@@ -116,19 +137,21 @@ fn native_main() {
         ["--ui", file, dir] => preview::run(file, dir),
         ["--script", file, script, dir] => script::run(file, script, dir),
         ["--icon", dir] => icon::run(dir),
+        ["--windows-icon", path] => icon::windows(path),
+        ["--web-icons", dir] => icon::web(dir),
         #[cfg(windows)]
         ["--selftest-window", file, dir] => selftest::run(file, dir),
         #[cfg(windows)]
         ["--register-file-types"] => view::register_file_types(true),
         #[cfg(windows)]
         ["--unregister-file-types"] => view::register_file_types(false),
-        [] if view::bundled() => view::open_files(&[]),
+        [] => view::open_files(&[]),
         files if !files.is_empty() && files.iter().all(|f| !f.starts_with("--")) => {
             view::open_files(files)
         }
         _ => {
             eprintln!(
-                "usage: exodus <file.opj> [more.opj ...]\n       exodus --svg <file.opj> <outdir>\n       exodus --png <file.opj> <outdir>\n       exodus --ui <file.opj> <outdir>\n       exodus --script <file.opj|synth:RxC> <script.txt> <outdir>\n       exodus --selftest-window <file.opj|synth:RxC> <outdir>   (Windows)\n       exodus --icon <dir.iconset>\n       exodus --register-file-types | --unregister-file-types   (Windows, per user)"
+                "usage: exodus <file.opj> [more.opj ...]\n       exodus --svg <file.opj> <outdir>\n       exodus --png <file.opj> <outdir>\n       exodus --ui <file.opj> <outdir>\n       exodus --script <file.opj|example:|synth:RxC> <script.txt> <outdir>\n       exodus --selftest-window <file.opj|synth:RxC> <outdir>   (Windows)\n       exodus --icon <dir.iconset>\n       exodus --windows-icon <file.ico>\n       exodus --web-icons <dir>\n       exodus --register-file-types | --unregister-file-types   (Windows, per user)"
             );
             2
         }

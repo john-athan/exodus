@@ -128,6 +128,16 @@ Reading is bounded: at most 64 MiB, 10 000 graphs, 1000 layers per graph, 100 00
 labels or shapes per layer, 1000 axis breaks, 256 dash entries, 1 000 000 category names,
 folder paths 256 deep, strings of 1 MiB. Past a ceiling the file is refused, not cut.
 
+## Examples and browser sessions
+
+Creating a graph in the desktop example prompts for a copy on close. A successful save
+writes the companion beside the new file. Undoing the last new graph before saving removes
+the need for a companion. See `ui5-new-graph-copy` in [testing.md](testing.md).
+
+Browser tabs cannot write this companion. Creating a graph there guards the tab against
+accidental closure. Export a figure before closing. A desktop window with an unreadable
+companion also warns that new graphs in this session have no writable destination.
+
 ## Load, merge, write
 
 - On open, the file is read before the window layout, and each graph goes into its folder in
@@ -144,5 +154,4 @@ folder paths 256 deep, strings of 1 MiB. Past a ceiling the file is refused, not
 
 ## Not yet
 
-Dragging a column onto a graph, a template "like this graph", and writing these graphs into the
-`.opju` itself.
+A template for a similar graph and embedding a newly created graph in the Origin file itself.

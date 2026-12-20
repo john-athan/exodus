@@ -4,30 +4,21 @@
 //! click, and what happens after: the new workbook, sheet or columns. The reading is
 //! `exodus-import`; `docs/mac-app.md` ("Import") describes the sheet.
 //!
-//! Imported workbooks and sheets are not written into the Origin file: the writer edits the
-//! windows a file holds and cannot create one. Save says so, naming each, and closing asks
-//! first ([`ImportState::unsaved`]). Columns appended to a sheet the file holds are an ordinary
-//! undoable edit that Save writes.
+//! The responsive sheet and keyboard navigation live in `importsheet.rs`.
+//! Imported workbooks and sheets are added on save. Appended columns
+//! are one undoable edit. Date formatting has separate save limits.
 
-use crate::paint::{Painter, sans, with_alpha};
-use crate::platform::{Event, MouseButton, Redraw};
 use crate::reimport::{Ctx, Origin};
 use crate::rows::{self, Kind};
 use crate::save::Refused;
 use crate::sheetedit::{self, Op};
-use crate::textedit::{KEY_ENTER, KEY_ESC, KEY_RETURN};
 use crate::view::Viewer;
 use exodus_import::{
-    ColType, Decimal, Delimiter, Encoding, HeaderRole, Limit, Loaded, Settings, Shown, Table,
+    ColType, Decimal, Delimiter, Encoding, HeaderRole, Limit, Loaded, Settings, Table,
 };
 use exodus_model::{Cell, ColumnData, Folder, Project, Window, WindowId, Workbook, Worksheet};
-use exodus_scene::{Color, HAlign, Point, Rect, TextMetrics};
 use std::path::{Path, PathBuf};
 
-const LINE: f64 = 17.0;
-const CHIP_H: f64 = 24.0;
-const ROW_H: f64 = 18.0;
-const GUTTER: f64 = 92.0;
 /// The most files one import takes in one go.
 pub const MAX_FILES: usize = 500;
 
@@ -63,6 +54,7 @@ pub enum Chip {
     Multi(Multi),
     File(usize),
     Sheet(usize),
+    Columns(usize),
     Cancel,
     Import,
 }
@@ -75,8 +67,7 @@ pub struct ImportSheet {
     pub shown: usize,
     pub sheet: usize,
     pub loaded: Result<Loaded, String>,
-    /// First data row shown.
-    pub scroll: usize,
+    pub ui: crate::importsheet::SheetUi,
 }
 
 /// What an import made that the Origin file does not hold.
@@ -115,6 +106,16 @@ pub struct ImportState {
 const DATES_WHY: &str = "the file writer cannot store a column's date format yet: the dates would come back as plain day numbers";
 
 impl ImportState {
+    /// Creating a workbook or a sheet does not go on the cell undo stack.
+    /// Remember the last delivered prefix separately. A date column appended
+    /// to an existing sheet already participates in undo as a column edit.
+    pub fn created_since(&self, mark: usize) -> bool {
+        self.made
+            .iter()
+            .skip(mark)
+            .any(|m| matches!(m, Made::Book { .. } | Made::Sheet { .. }))
+    }
+
     /// Whether an import made something Save writes without what the import set on it (the
     /// date format of a column).
     pub fn has_unsaved(&self, p: &Project) -> bool {
@@ -151,78 +152,11 @@ impl ImportState {
     }
 }
 
-// -- layout ---------------------------------------------------------------------------------
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tone {
-    Text,
-    Muted,
-    Warn,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Look {
-    Plain,
-    /// The file's own guess, in force.
-    Guess,
-    /// Set by the person.
-    Set,
-    Off,
-}
-
-enum Paint {
-    Text {
-        x: f64,
-        y: f64,
-        s: String,
-        size: f64,
-        bold: bool,
-        tone: Tone,
-        align: HAlign,
-    },
-    Chip {
-        r: Rect,
-        s: String,
-        look: Look,
-        size: f64,
-    },
-    Line {
-        x0: f64,
-        x1: f64,
-        y: f64,
-    },
-}
-
-pub struct ImportGeom {
-    pub panel: Rect,
-    paints: Vec<Paint>,
-    pub hits: Vec<(Chip, Rect)>,
-    /// Data rows the table has room for.
-    pub rows_fit: usize,
-}
-
-fn inside(r: Rect, p: Point) -> bool {
-    p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
-}
-
 pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map_or_else(
         || p.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
-}
-
-fn shown_text(c: Shown<'_>) -> (String, bool) {
-    match c {
-        Shown::Empty => (String::new(), false),
-        Shown::Missing => ("--".into(), false),
-        Shown::Number(x) => (crate::numfmt::value(x), true),
-        Shown::Date(x) => (
-            exodus_import::value::format_day(x).unwrap_or_else(|| crate::numfmt::value(x)),
-            false,
-        ),
-        Shown::Text(s) => (s.chars().take(60).collect(), false),
-    }
 }
 
 impl Viewer {
@@ -265,13 +199,13 @@ impl Viewer {
             shown: 0,
             sheet: 0,
             loaded: Err(String::new()),
-            scroll: 0,
+            ui: Default::default(),
         };
         sheet.reload();
         self.import.open = Some(sheet);
     }
 
-    fn import_dest(&self) -> Dest {
+    pub(crate) fn import_dest(&self) -> Dest {
         let want = self.import.dest.unwrap_or(Dest::NewBook);
         if want != Dest::NewBook && self.import_target().is_none() {
             Dest::NewBook
@@ -280,711 +214,8 @@ impl Viewer {
         }
     }
 
-    fn import_multi(&self) -> Multi {
+    pub(crate) fn import_multi(&self) -> Multi {
         self.import.multi.unwrap_or(Multi::BookPerFile)
-    }
-
-    pub fn import_geom(&self) -> Option<ImportGeom> {
-        let sheet = self.import.open.as_ref()?;
-        let c = self.chrome();
-        let top = c.title.y + c.title.height;
-        let ui = self.ui;
-        let tw = |s: &str, size: f64, bold: bool| ui.width(&sans(s, size, bold, Color::BLACK));
-        let w = (self.size.width - 48.0).clamp(480.0, 1040.0);
-        let h = (self.size.height - top - 22.0).clamp(300.0, 680.0);
-        let x0 = ((self.size.width - w) / 2.0).max(0.0);
-        let panel = Rect {
-            x: x0,
-            y: top,
-            width: w,
-            height: h,
-        };
-        let mut paints = Vec::new();
-        let mut hits = Vec::new();
-        let left = x0 + 22.0;
-        let right = x0 + w - 22.0;
-        let mut y = top + 16.0;
-
-        // Title.
-        let many = sheet.files.len() > 1;
-        paints.push(Paint::Text {
-            x: left,
-            y: y + LINE / 2.0,
-            s: "Import".into(),
-            size: 13.0,
-            bold: true,
-            tone: Tone::Text,
-            align: HAlign::Left,
-        });
-        let name = file_name(&sheet.files[sheet.shown.min(sheet.files.len() - 1)]);
-        let sub = if many {
-            format!("{name}  and {} more", sheet.files.len() - 1)
-        } else {
-            name
-        };
-        paints.push(Paint::Text {
-            x: left + 64.0,
-            y: y + LINE / 2.0,
-            s: sub,
-            size: 12.0,
-            bold: false,
-            tone: Tone::Muted,
-            align: HAlign::Left,
-        });
-        y += LINE + 10.0;
-
-        let chip_row = |paints: &mut Vec<Paint>,
-                        hits: &mut Vec<(Chip, Rect)>,
-                        y: f64,
-                        cap: &str,
-                        items: Vec<(Chip, String, Look)>| {
-            paints.push(Paint::Text {
-                x: left,
-                y: y + CHIP_H / 2.0,
-                s: cap.into(),
-                size: 12.0,
-                bold: false,
-                tone: Tone::Muted,
-                align: HAlign::Left,
-            });
-            let mut x = left + 104.0;
-            for (chip, s, look) in items {
-                let wd = (tw(&s, 12.0, false) + 20.0).max(46.0);
-                if x + wd > right {
-                    break;
-                }
-                let r = Rect {
-                    x,
-                    y,
-                    width: wd,
-                    height: CHIP_H,
-                };
-                paints.push(Paint::Chip {
-                    r,
-                    s,
-                    look,
-                    size: 12.0,
-                });
-                hits.push((chip, r));
-                x += wd + 6.0;
-            }
-        };
-
-        let loaded = sheet.loaded.as_ref().ok();
-        let table: Option<&Table> = loaded.and_then(|l| {
-            l.tables
-                .get(sheet.sheet.min(l.tables.len().saturating_sub(1)))
-                .map(|t| &t.1)
-        });
-        let resolved = table.and_then(|t| t.resolved.as_ref());
-        let look = |on: bool, auto: bool| match (on, auto) {
-            (false, _) => Look::Plain,
-            (true, true) => Look::Guess,
-            (true, false) => Look::Set,
-        };
-        if let Some(r) = resolved {
-            chip_row(
-                &mut paints,
-                &mut hits,
-                y,
-                "Encoding",
-                Encoding::ALL
-                    .iter()
-                    .map(|&e| {
-                        (
-                            Chip::Enc(e),
-                            e.label().to_string(),
-                            look(r.encoding == e, r.encoding_auto),
-                        )
-                    })
-                    .collect(),
-            );
-            y += CHIP_H + 6.0;
-            chip_row(
-                &mut paints,
-                &mut hits,
-                y,
-                "Delimiter",
-                Delimiter::ALL
-                    .iter()
-                    .map(|&d| {
-                        (
-                            Chip::Delim(d),
-                            d.label().to_string(),
-                            look(r.delimiter == d, r.delimiter_auto),
-                        )
-                    })
-                    .collect(),
-            );
-            y += CHIP_H + 6.0;
-            let mut items: Vec<(Chip, String, Look)> = [
-                (Decimal::Point, "Point  1.5"),
-                (Decimal::Comma, "Comma  1,5"),
-            ]
-            .iter()
-            .map(|&(d, s)| {
-                (
-                    Chip::Dec(d),
-                    s.to_string(),
-                    look(r.decimal == d, r.decimal_auto),
-                )
-            })
-            .collect();
-            items.push((
-                Chip::Comments,
-                "Skip # lines".into(),
-                if r.skip_comments {
-                    Look::Set
-                } else {
-                    Look::Plain
-                },
-            ));
-            chip_row(&mut paints, &mut hits, y, "Decimal", items);
-            y += CHIP_H + 6.0;
-            let n = r.header_lines;
-            chip_row(
-                &mut paints,
-                &mut hits,
-                y,
-                "Header lines",
-                vec![
-                    (Chip::Headers(-1), "\u{2212}".into(), Look::Plain),
-                    (Chip::Headers(0), format!("{n}"), look(true, r.header_auto)),
-                    (Chip::Headers(1), "+".into(), Look::Plain),
-                ],
-            );
-            paints.push(Paint::Text {
-                x: left + 104.0 + 3.0 * 52.0 + 8.0,
-                y: y + CHIP_H / 2.0,
-                s: "click a line's role in the table to change it".into(),
-                size: 11.0,
-                bold: false,
-                tone: Tone::Muted,
-                align: HAlign::Left,
-            });
-            y += CHIP_H + 6.0;
-        } else if let Some(l) = loaded
-            && l.tables.len() > 1
-        {
-            chip_row(
-                &mut paints,
-                &mut hits,
-                y,
-                "Sheet shown",
-                l.tables
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (n, _))| {
-                        (
-                            Chip::Sheet(i),
-                            n.clone(),
-                            if i == sheet.sheet {
-                                Look::Guess
-                            } else {
-                                Look::Plain
-                            },
-                        )
-                    })
-                    .collect(),
-            );
-            y += CHIP_H + 6.0;
-        }
-        if many {
-            let mut items: Vec<(Chip, String, Look)> = sheet
-                .files
-                .iter()
-                .enumerate()
-                .take(6)
-                .map(|(i, p)| {
-                    (
-                        Chip::File(i),
-                        file_name(p),
-                        if i == sheet.shown {
-                            Look::Guess
-                        } else {
-                            Look::Plain
-                        },
-                    )
-                })
-                .collect();
-            if sheet.files.len() > 6 {
-                items.push((
-                    Chip::File(sheet.shown),
-                    format!("+{} more", sheet.files.len() - 6),
-                    Look::Off,
-                ));
-            }
-            chip_row(&mut paints, &mut hits, y, "Preview of", items);
-            y += CHIP_H + 6.0;
-        }
-        let dest = self.import_dest();
-        let can = self.import_target().is_some();
-        let dl = |d: Dest, on: bool| {
-            if d != Dest::NewBook && !can {
-                Look::Off
-            } else if on {
-                Look::Set
-            } else {
-                Look::Plain
-            }
-        };
-        chip_row(
-            &mut paints,
-            &mut hits,
-            y,
-            "Import into",
-            vec![
-                (
-                    Chip::Dest(Dest::NewBook),
-                    "New workbook".into(),
-                    dl(Dest::NewBook, dest == Dest::NewBook),
-                ),
-                (
-                    Chip::Dest(Dest::NewSheet),
-                    "New sheet of the focused book".into(),
-                    dl(Dest::NewSheet, dest == Dest::NewSheet),
-                ),
-                (
-                    Chip::Dest(Dest::Append),
-                    "Append to the focused sheet".into(),
-                    dl(Dest::Append, dest == Dest::Append),
-                ),
-            ],
-        );
-        y += CHIP_H + 6.0;
-        if many {
-            let m = self.import_multi();
-            chip_row(
-                &mut paints,
-                &mut hits,
-                y,
-                "Several files",
-                vec![
-                    (
-                        Chip::Multi(Multi::BookPerFile),
-                        "One workbook per file".into(),
-                        if m == Multi::BookPerFile {
-                            Look::Set
-                        } else {
-                            Look::Plain
-                        },
-                    ),
-                    (
-                        Chip::Multi(Multi::SheetPerFile),
-                        "One sheet per file in one workbook".into(),
-                        if m == Multi::SheetPerFile {
-                            Look::Set
-                        } else {
-                            Look::Plain
-                        },
-                    ),
-                ],
-            );
-            y += CHIP_H + 6.0;
-        }
-        y += 4.0;
-
-        // The buttons and the notes under the table.
-        let by = top + h - 16.0 - 28.0;
-        let notes_h = 3.0 * 15.0 + 6.0;
-        let table_bottom = by - notes_h - 6.0;
-
-        // The table.
-        paints.push(Paint::Line {
-            x0: left,
-            x1: right,
-            y,
-        });
-        y += 6.0;
-        let mut rows_fit = 0;
-        match (&sheet.loaded, table) {
-            (Err(e), _) => {
-                let mut yy = y + 10.0;
-                for l in crate::paint::wrap_width(
-                    &format!("This file cannot be imported: {e}"),
-                    right - left,
-                    &|t| tw(t, 12.0, false),
-                ) {
-                    paints.push(Paint::Text {
-                        x: left,
-                        y: yy,
-                        s: l,
-                        size: 12.0,
-                        bold: false,
-                        tone: Tone::Warn,
-                        align: HAlign::Left,
-                    });
-                    yy += 16.0;
-                }
-            }
-            (_, Some(t)) => {
-                let roles = t.roles();
-                // Column widths from what the preview shows.
-                let n_head = t.header.len();
-                let head_space = n_head as f64 * ROW_H;
-                let data_top = y + 20.0 + 22.0 + head_space + 4.0;
-                rows_fit = (((table_bottom - data_top) / ROW_H).floor().max(1.0)) as usize;
-                let shown_rows = rows_fit.min(t.rows.saturating_sub(sheet.scroll));
-                let mut x = left + GUTTER;
-                let mut cols_shown = 0;
-                for (ci, col) in t.columns.iter().enumerate() {
-                    let mut wd = tw(&exodus_import::column_name(ci), 12.0, true)
-                        .max(tw("Numeric", 11.0, false))
-                        + 6.0;
-                    for hl in &t.header {
-                        wd = wd.max(tw(hl.get(ci).map_or("", String::as_str), 12.0, false));
-                    }
-                    for r in sheet.scroll..sheet.scroll + shown_rows {
-                        wd = wd.max(tw(&shown_text(t.shown(r, ci)).0, 12.0, false));
-                    }
-                    let wd = (wd + 18.0).clamp(70.0, 190.0);
-                    if x + wd > right {
-                        break;
-                    }
-                    cols_shown += 1;
-                    let numeric_right = matches!(col.ty, ColType::Numeric);
-                    // Column name and type chip.
-                    paints.push(Paint::Text {
-                        x: x + wd / 2.0,
-                        y: y + 9.0,
-                        s: exodus_import::column_name(ci),
-                        size: 12.0,
-                        bold: true,
-                        tone: Tone::Text,
-                        align: HAlign::Center,
-                    });
-                    let cr = Rect {
-                        x: x + 3.0,
-                        y: y + 19.0,
-                        width: wd - 6.0,
-                        height: 20.0,
-                    };
-                    let label = if col.mixed {
-                        "Mixed".to_string()
-                    } else {
-                        col.ty.label().to_string()
-                    };
-                    paints.push(Paint::Chip {
-                        r: cr,
-                        s: label,
-                        look: if col.auto { Look::Guess } else { Look::Set },
-                        size: 11.0,
-                    });
-                    hits.push((Chip::Type(ci), cr));
-                    // Header lines, then the rows.
-                    let mut yy = y + 20.0 + 22.0;
-                    for hl in &t.header {
-                        paints.push(Paint::Text {
-                            x: x + 6.0,
-                            y: yy + ROW_H / 2.0,
-                            s: hl.get(ci).cloned().unwrap_or_default(),
-                            size: 12.0,
-                            bold: false,
-                            tone: Tone::Muted,
-                            align: HAlign::Left,
-                        });
-                        yy += ROW_H;
-                    }
-                    yy += 4.0;
-                    for r in sheet.scroll..sheet.scroll + shown_rows {
-                        let (s, num) = shown_text(t.shown(r, ci));
-                        let missing = s == "--";
-                        let (px, al) = if num || (numeric_right && missing) {
-                            (x + wd - 8.0, HAlign::Right)
-                        } else {
-                            (x + 6.0, HAlign::Left)
-                        };
-                        paints.push(Paint::Text {
-                            x: px,
-                            y: yy + ROW_H / 2.0,
-                            s,
-                            size: 12.0,
-                            bold: false,
-                            tone: if missing { Tone::Muted } else { Tone::Text },
-                            align: al,
-                        });
-                        yy += ROW_H;
-                    }
-                    x += wd;
-                }
-                // The gutter: the role of each header line, the row numbers.
-                let mut yy = y + 20.0 + 22.0;
-                for (i, role) in roles.iter().enumerate() {
-                    let rr = Rect {
-                        x: left,
-                        y: yy + 1.0,
-                        width: GUTTER - 8.0,
-                        height: ROW_H - 2.0,
-                    };
-                    let auto = t.resolved.as_ref().is_none_or(|r| r.header_auto);
-                    paints.push(Paint::Chip {
-                        r: rr,
-                        s: role.label().to_string(),
-                        look: if auto { Look::Guess } else { Look::Set },
-                        size: 10.0,
-                    });
-                    hits.push((Chip::Role(i), rr));
-                    yy += ROW_H;
-                }
-                paints.push(Paint::Line {
-                    x0: left,
-                    x1: x.min(right),
-                    y: yy + 2.0,
-                });
-                yy += 4.0;
-                for r in sheet.scroll..sheet.scroll + shown_rows {
-                    paints.push(Paint::Text {
-                        x: left + GUTTER - 14.0,
-                        y: yy + ROW_H / 2.0,
-                        s: format!("{}", r + 1),
-                        size: 11.0,
-                        bold: false,
-                        tone: Tone::Muted,
-                        align: HAlign::Right,
-                    });
-                    yy += ROW_H;
-                }
-                if cols_shown < t.columns.len() {
-                    paints.push(Paint::Text {
-                        x: right,
-                        y: y + 9.0,
-                        s: format!("+{} more columns", t.columns.len() - cols_shown),
-                        size: 11.0,
-                        bold: false,
-                        tone: Tone::Muted,
-                        align: HAlign::Right,
-                    });
-                }
-                let more = t.rows.saturating_sub(sheet.scroll + shown_rows);
-                let tail = if t.truncated {
-                    format!(
-                        "{} rows read for this preview; the whole file is imported",
-                        t.rows
-                    )
-                } else if more > 0 {
-                    format!("{more} more rows (scroll)")
-                } else {
-                    format!("{} rows", t.rows)
-                };
-                paints.push(Paint::Text {
-                    x: left + GUTTER,
-                    y: table_bottom + 2.0,
-                    s: tail,
-                    size: 11.0,
-                    bold: false,
-                    tone: Tone::Muted,
-                    align: HAlign::Left,
-                });
-            }
-            _ => {}
-        }
-
-        // Notes: what the file gave that the person should know.
-        let mut notes: Vec<String> = Vec::new();
-        if let Ok(l) = &sheet.loaded {
-            notes.extend(l.notes.iter().cloned());
-            if let Some((_, t)) = l.tables.get(sheet.sheet) {
-                notes.extend(
-                    t.problems
-                        .iter()
-                        .filter(|p| !p.starts_with("only the first"))
-                        .cloned(),
-                );
-            }
-        }
-        let mut ny = table_bottom + 14.0;
-        for (i, n) in notes.iter().enumerate() {
-            if i == 2 && notes.len() > 3 {
-                paints.push(Paint::Text {
-                    x: left,
-                    y: ny + 7.0,
-                    s: format!("and {} more notes", notes.len() - 2),
-                    size: 11.0,
-                    bold: false,
-                    tone: Tone::Muted,
-                    align: HAlign::Left,
-                });
-                break;
-            }
-            let s: String = crate::paint::wrap_width(n, right - left, &|t| tw(t, 11.0, false))
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            paints.push(Paint::Text {
-                x: left,
-                y: ny + 7.0,
-                s,
-                size: 11.0,
-                bold: false,
-                tone: Tone::Warn,
-                align: HAlign::Left,
-            });
-            ny += 15.0;
-        }
-
-        // Buttons.
-        let label = if many {
-            format!("Import {} files", sheet.files.len())
-        } else {
-            "Import".to_string()
-        };
-        let bw = |t: &str| (tw(t, 13.0, false) + 28.0).max(84.0);
-        let (iw, cw) = (bw(&label), bw("Cancel"));
-        let ir = Rect {
-            x: right - iw,
-            y: by,
-            width: iw,
-            height: 28.0,
-        };
-        let cr = Rect {
-            x: right - iw - 10.0 - cw,
-            y: by,
-            width: cw,
-            height: 28.0,
-        };
-        let ok = sheet.loaded.is_ok();
-        paints.push(Paint::Chip {
-            r: cr,
-            s: "Cancel".into(),
-            look: Look::Plain,
-            size: 13.0,
-        });
-        paints.push(Paint::Chip {
-            r: ir,
-            s: label,
-            look: if ok { Look::Set } else { Look::Off },
-            size: 13.0,
-        });
-        hits.push((Chip::Cancel, cr));
-        if ok {
-            hits.push((Chip::Import, ir));
-        }
-        paints.push(Paint::Text {
-            x: left,
-            y: by + 14.0,
-            s: "Outlined: guessed from the file. Filled: set by you. Return imports, Esc cancels."
-                .into(),
-            size: 11.0,
-            bold: false,
-            tone: Tone::Muted,
-            align: HAlign::Left,
-        });
-        Some(ImportGeom {
-            panel,
-            paints,
-            hits,
-            rows_fit,
-        })
-    }
-
-    pub fn draw_import_sheet(&self, p: &mut Painter<'_>) {
-        let Some(g) = self.import_geom() else {
-            return;
-        };
-        let th = p.th;
-        p.fill(
-            Rect {
-                x: 0.0,
-                y: g.panel.y,
-                width: self.size.width,
-                height: (self.size.height - g.panel.y).max(0.0),
-            },
-            with_alpha(Color::BLACK, if th.text.r > 128 { 0.35 } else { 0.18 }),
-        );
-        p.shadow(g.panel);
-        p.round(g.panel, 10.0, Some(th.side), Some(th.line));
-        for item in &g.paints {
-            match item {
-                Paint::Text {
-                    x,
-                    y,
-                    s,
-                    size,
-                    bold,
-                    tone,
-                    align,
-                } => {
-                    let c = match tone {
-                        Tone::Text => th.text,
-                        Tone::Muted => th.muted,
-                        Tone::Warn => th.warn,
-                    };
-                    p.text(*x, *y, s, *size, *bold, c, *align);
-                }
-                Paint::Chip { r, s, look, size } => {
-                    let (bg, fg, edge) = match look {
-                        Look::Plain => (th.field, th.text, Some(th.line)),
-                        Look::Guess => (th.field, th.text, Some(th.accent)),
-                        Look::Set => (th.accent, th.on_accent, None),
-                        Look::Off => (th.field, th.muted, Some(th.line)),
-                    };
-                    p.round(*r, 6.0, Some(bg), edge);
-                    let shown = p.fit_run(sans(s, *size, false, fg), r.width - 8.0);
-                    p.runs(
-                        r.x + r.width / 2.0,
-                        r.y + r.height / 2.0,
-                        vec![shown],
-                        HAlign::Center,
-                    );
-                }
-                Paint::Line { x0, x1, y } => p.hline(*x0, *x1, *y, th.line),
-            }
-        }
-    }
-
-    /// While the sheet is open it takes every key and click; the window behind waits.
-    pub fn import_sheet_event(&mut self, e: &Event) -> Option<Redraw> {
-        self.import.open.as_ref()?;
-        match e {
-            Event::KeyDown { key, mods, .. } => {
-                match *key {
-                    KEY_RETURN | KEY_ENTER => self.press_import(Chip::Import),
-                    KEY_ESC => self.press_import(Chip::Cancel),
-                    _ if mods.cmd => {}
-                    _ => {}
-                }
-                Some(Redraw::Yes)
-            }
-            Event::MouseDown {
-                pos,
-                button: MouseButton::Left,
-                ..
-            } => {
-                if let Some(g) = self.import_geom()
-                    && let Some((c, _)) = g.hits.iter().find(|(_, r)| inside(*r, *pos))
-                {
-                    self.press_import(*c);
-                }
-                Some(Redraw::Yes)
-            }
-            Event::Scroll { dy, precise, .. } => {
-                let rows = self.import_geom().map_or(10, |g| g.rows_fit);
-                if let Some(s) = self.import.open.as_mut() {
-                    let step = if *precise {
-                        (*dy / ROW_H).round()
-                    } else {
-                        *dy * 3.0
-                    };
-                    let total = match &s.loaded {
-                        Ok(l) => l.tables.get(s.sheet).map_or(0, |t| t.1.rows),
-                        Err(_) => 0,
-                    };
-                    let max = total.saturating_sub(rows);
-                    s.scroll = (s.scroll as f64 - step).clamp(0.0, max as f64) as usize;
-                }
-                Some(Redraw::Yes)
-            }
-            Event::Files(paths) => {
-                let paths = paths.clone();
-                self.open_import(paths);
-                Some(Redraw::Yes)
-            }
-            Event::Resize(_)
-            | Event::AppearanceChanged(_)
-            | Event::ReduceMotionChanged(_)
-            | Event::Activated => None,
-            _ => Some(Redraw::No),
-        }
     }
 
     /// One click on the sheet (also what a script's `importset` does).
@@ -1059,10 +290,15 @@ impl Viewer {
             Chip::File(i) => {
                 s.shown = i.min(s.files.len() - 1);
                 s.sheet = 0;
+                s.ui.col = 0;
+            }
+            Chip::Columns(i) => {
+                s.ui.col = i;
+                return;
             }
             Chip::Sheet(i) => {
                 s.sheet = i;
-                s.scroll = 0;
+                s.ui.col = 0;
                 return;
             }
             Chip::Cancel => {
@@ -1076,7 +312,6 @@ impl Viewer {
                 return;
             }
         }
-        s.scroll = 0;
         s.reload();
     }
 
@@ -1201,6 +436,9 @@ impl Viewer {
                 }
             }
             for b in books {
+                for ws in &b.sheets {
+                    self.history.track_import(b.id, &ws.name);
+                }
                 ids.push(b.id);
                 f.windows.push(Window::Workbook(b));
             }
@@ -1345,6 +583,7 @@ impl Viewer {
                 return "nothing".into();
             };
             for (ws, _) in &sheets {
+                self.history.track_import(id, &ws.name);
                 b.sheets.push(ws.clone());
             }
             let n = b.name.clone();

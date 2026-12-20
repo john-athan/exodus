@@ -1,28 +1,40 @@
 <div align="center">
 
-<img src="assets/icon.png" width="96" alt="Exodus: a peak curve with data points on two axes">
+<img src="assets/icon.png" width="96" alt="The blue glass peak of the Exodus icon">
 
 # Exodus
 
-**Open, edit and save Origin projects natively and for free: on the Mac, on Windows and in the browser.**
+**Open, edit and save Origin projects for free on Mac, Windows and the web.**
 
-[Try it in the browser](https://exodus.kaleve.dev): the file stays on your computer.
+[Open in the browser](https://exodus.kaleve.dev) · [Downloads](https://github.com/john-athan/exodus/releases/latest) · [Workspace tour](docs/interface.md)
 
-<img src="assets/window.png" alt="Exodus showing a folder of an Origin project: graphs, a worksheet and the inspector side by side" width="720">
+<img src="assets/window.png" alt="Graph15 in Exodus with the 120 K trace, its two source columns and row 770 selected" width="720">
 
 </div>
 
 Exodus reads and writes OriginLab's `.opj` and `.opju` project files. It is a native app for
 macOS and Windows, and the same app compiled to WebAssembly at
 [exodus.kaleve.dev](https://exodus.kaleve.dev), written in Rust with no dependencies beyond the
-standard library and the system's own frameworks. The web version sends nothing anywhere; in
-Chrome and Edge it saves back into the file you opened, elsewhere it downloads the saved copy. Every save is read back and compared before the original file is replaced; what
-Exodus cannot write correctly, it refuses with a reason instead of guessing.
+standard library and the system's own frameworks.
+
+Project data stays on your device. Each save is read back and checked before it is handed to
+the filesystem. If an edit cannot be written safely, Exodus explains why. Browsers with permission
+can save to the original file. Other browsers download a copy and ask you to check it.
+
+Choose **Try Example** and click a point on Graph15. **Source** shows the worksheet values and
+the offset used to draw the curve. **Compare** puts the drawing next to the saved Origin preview.
+Choose **Overview** to see the other windows in the folder.
+
+## Get Exodus
+
+- **Browser** — open [exodus.kaleve.dev](https://exodus.kaleve.dev) or download **Exodus.html** from the [latest release](https://github.com/john-athan/exodus/releases/latest) for a fully offline first launch.
+- **Mac** — the release includes an Apple silicon app for macOS 13 or later. It is ad hoc signed and has no Apple notarization. macOS may block a downloaded app. The web version needs no installation.
+- **Windows** — extract the x64 archive and open `Exodus.exe`. The console executable `exodus-cli.exe` supports scripts. The Windows builds are unsigned.
 
 ## What works
 
-- Folders with every window side by side: worksheets, matrices, notes and graphs drawn from
-  the file. Graphs Exodus cannot draw yet show Origin's own stored preview.
+- Browse graphs by thumbnail, search worksheets and notes, or arrange tabs and split panes.
+  Graphs that cannot be drawn can show a saved Origin preview when the file contains one.
 - Worksheets: cells, rows, columns, labels, Set Column Values, formulas and cell links, dates,
   masked points.
 - Graphs: plot styles and types, adding plots by dragging a column, axis ranges, scales,
@@ -39,11 +51,14 @@ How far Exodus is and where it deliberately differs: [`docs/parity.md`](docs/par
 ## Build
 
 ```sh
+tools/bundle.sh --no-install # build target/bundle/Exodus.app without installing it
 tools/bundle.sh              # build Exodus.app and install it to ~/Applications
 tools/validate.sh            # every check
 tools/validate.sh --corpus   # also require the corpus of real Origin files
-tools/build-windows.sh       # exodus.exe, cross-built with mingw-w64
-tools/build-web.sh           # the web version into web/dist
+tools/build-windows.sh gui   # Windows app for Explorer, cross-built with mingw-w64
+tools/build-windows.sh       # Windows console build for scripts
+tools/build-web.sh           # the hosted web version in web/dist
+bun tools/web-single.mjs    # optional, package web/dist into target/Exodus.html
 ```
 
 Windows and the web: [`docs/windows.md`](docs/windows.md), [`docs/web.md`](docs/web.md).
@@ -58,5 +73,7 @@ GPL-3.0-or-later, see [`LICENSE`](LICENSE).
 
 Origin and OriginPro are trademarks of OriginLab Corporation. Exodus is an independent project,
 not affiliated with or endorsed by OriginLab. It reads and writes their file format for
-interoperability; it contains no OriginLab code. The project in the screenshot is
-[record 19114867](https://zenodo.org/records/19114867) on Zenodo, CC BY 4.0.
+interoperability; it contains no OriginLab code. The bundled example and screenshots use
+[Urbach.opju](https://zenodo.org/records/19114867) by Mirjana Dimitrievska and Lara Kim Linke
+(2026), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The
+screenshots show Exodus renderings and selections. The example file is unchanged.

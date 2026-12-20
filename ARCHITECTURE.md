@@ -19,7 +19,22 @@ into papers, so every boundary below exists to make one kind of silent error imp
 | `platform-web` | The app as WebAssembly in a page: events in from `web/exodus.js`, a scene out to a Canvas 2D context, files, clipboard, PNG; imports and exports are hand-written, no wasm-bindgen | `scene`, `shell`, `model` (the clock) |
 | `app` | The application: windows, editing, undo | all of the above |
 
-The whole interface is drawn through `scene`, like the figures: no native widgets except the menu bar, file dialogs and text input. Look: functional and utilitarian, the figure first, chrome that recedes, the page white like paper in light and dark (decided 2026-12-05; mockup: https://claude.ai/artifact/6HnXB5FwJhbtDEFGPqhYDn).
+The [workspace](docs/interface.md) uses the same scene and system font paths on all three
+hosts. The desktop welcome view uses that path too. The web welcome view uses semantic HTML.
+Menus, text input and file dialogs use the host where available. The [second design
+study](docs/design/v2/README.md) records the design decisions and original visual targets.
+
+- `layout`, `toolbar`, `sidebar` and `inspector` give painting, keyboard focus, pointer
+  handling and the script runner the same control positions. `studio` keeps presentation
+  state separate from a folder's tabs, splits and zooms.
+- `plot::layout_with_samples` reports the layer, plot, worksheet row and placed point during
+  layout. `trace` resolves those identities to unambiguous columns. `probe` and `sourcedock`
+  display the original cells separately from the graph's display offsets.
+- `App::window_frame` can reuse a rendered graph at the screen's backing scale. `pagecache`
+  keys it by layout serial and placement. A regular `frame` remains complete. Exports always
+  start from the graph scene, without selection, interface colours or screen caches.
+- An asynchronous project write retains its operation ID and history position. Only a
+  matching receipt can mark that revision saved. See [browser delivery](docs/web.md).
 
 Each OS has its own `platform-*` crate (Linux later). The application reaches it through one
 module, `crates/app/src/platform.rs`, which picks the crate by `cfg(target_os)` and gives the

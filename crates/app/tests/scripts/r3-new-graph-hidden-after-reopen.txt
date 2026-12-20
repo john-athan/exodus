@@ -10,10 +10,10 @@ click treerow:7
 click head:4
 key p cmd
 key return
-expect pane 1 (focus) at 671,40 428x834: [Graph4]
+expect pane 1 (focus) at 680,76 432x824: [Graph4]
 shot before-reopen
 reopen
 shot after-reopen
 click treerow:6
-expect 428x834: [Graph4]
+expect 432x824: [Graph4]
 shot nested-after-reopen

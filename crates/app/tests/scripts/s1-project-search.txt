@@ -18,8 +18,10 @@ shot s1-search-folder-light
 key esc
 searchinfo
 expect search: open false
-# The magnifier button opens it too; a window's long name, with other case.
-click search:button
+# Clicking the field opens it too. Its trailing button filters windows.
+tooltip search:button
+expect "Filter project windows"
+click search:field
 type FITTING parameters
 searchinfo
 expect Window name and long name
@@ -49,8 +51,10 @@ key down
 key return
 searchinfo
 expect search cell: row 2 col 0 sheet Sheet1 visible
-# The tooltip of the button.
+# Search shortcut on the field. The button clears an open search.
 tooltip search:button
+expect "Close Search"
+tooltip search:field
 expect Search the project
 theme dark
 shot s4-search-cell-other-folder-dark

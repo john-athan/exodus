@@ -43,14 +43,14 @@ pub struct Member {
 /// a workspace that scrolls.
 pub const GRID_MAX: usize = 9;
 /// The least width of a pane in a scrolling workspace, in points. A graph's page is fitted into
-/// the pane less a margin of 28 on each side, so 420 leaves a page about 360 wide: an Origin
+/// the pane less a margin of 28 on each side, so 372 leaves a page about 338 wide: an Origin
 /// page of 6.5 inches shows at three quarters of its size, its 22-point tick labels at about
 /// 16 points and 10-point legend text at about 7. Narrower, the labels stop reading.
-pub const MIN_PANE_W: f64 = 420.0;
+pub const MIN_PANE_W: f64 = 372.0;
 /// The least height of a pane in a scrolling workspace, in points: the 32 of the tab bar, the
 /// margins, and a page of about 230 points, the height a 4:3 page of the width above takes
 /// when the pane is the wider way round, so both limits bind about equally.
-pub const MIN_PANE_H: f64 = 320.0;
+pub const MIN_PANE_H: f64 = 405.0;
 /// The body shape the grid aims for, width over height: square-ish panes waste the least of a
 /// landscape page fitted with margins, and make two windows sit side by side, four 2 x 2.
 const TARGET_ASPECT: f64 = 1.0;
@@ -115,6 +115,17 @@ fn reading_order<K: Copy>(items: &[(K, Bx)]) -> Vec<K> {
         .collect()
 }
 
+/// A narrow phone still needs a useful thumbnail and a readable title.
+fn minimum(n: usize, width: f64, height: f64) -> Option<(f64, f64)> {
+    if n > GRID_MAX {
+        Some((MIN_PANE_W, MIN_PANE_H))
+    } else if n > 1 && (width < 760. || height < 390.) {
+        Some((300., 298.))
+    } else {
+        None
+    }
+}
+
 /// How `n` panes sit in an area of `width` by `height` points: the number of panes in each
 /// row, top to bottom, every row full but the last. Up to [`GRID_MAX`] the rows fill the
 /// height; past it a row is at least [`MIN_PANE_H`] high and a pane at least [`MIN_PANE_W`]
@@ -125,7 +136,7 @@ pub fn grid_rows(n: usize, width: f64, height: f64) -> Vec<usize> {
     if n == 0 {
         return Vec::new();
     }
-    let tall = n > GRID_MAX;
+    let (min_w, min_h) = minimum(n, width, height).unwrap_or_default();
     let mut best: Option<(f64, usize)> = None;
     for c in 1..=n {
         let r = n.div_ceil(c);
@@ -135,13 +146,11 @@ pub fn grid_rows(n: usize, width: f64, height: f64) -> Vec<usize> {
             continue;
         }
         let pane_w = (width - (c - 1) as f64 * DIVIDER) / c as f64;
-        if tall && c > 1 && pane_w < MIN_PANE_W {
+        if c > 1 && pane_w < min_w {
             continue;
         }
         let mut pane_h = (height - (r - 1) as f64 * DIVIDER) / r as f64;
-        if tall {
-            pane_h = pane_h.max(MIN_PANE_H);
-        }
+        pane_h = pane_h.max(min_h);
         let body_h = (pane_h - TAB_H).max(1.0);
         let aspect = pane_w.max(1.0) / body_h;
         let score = (aspect / TARGET_ASPECT).ln().abs() + HOLE_COST * holes as f64;
@@ -168,6 +177,33 @@ fn equal(dir: Dir, ids: &[Node]) -> Node {
             a: Box::new(first.clone()),
             b: Box::new(equal(dir, rest)),
         },
+    }
+}
+
+fn grid_tree(ids: &[PaneId], width: f64, height: f64) -> Node {
+    let mut rows = vec![];
+    let mut k = 0;
+    for c in grid_rows(ids.len(), width, height) {
+        let row: Vec<_> = ids[k..k + c].iter().copied().map(Node::Leaf).collect();
+        rows.push(equal(Dir::Row, &row));
+        k += c;
+    }
+    equal(Dir::Column, &rows)
+}
+
+/// Adjust only the shape of an automatic overview. Keep the actual panes,
+/// including replacement windows, extra tabs and selections in each pane.
+pub fn reflow(ws: &mut Workspace, area: exodus_scene::Rect) {
+    if !ws.cards || ws.panes.len() < 2 {
+        return;
+    }
+    let ids = ws.leaves();
+    let tree = grid_tree(&ids, area.width, area.height);
+    let minimum = minimum(ids.len(), area.width, area.height).map(|p| p.1);
+    if ws.root != tree || ws.row_min != minimum {
+        ws.row_min = minimum;
+        ws.root = tree;
+        ws.reveal(area, ws.focus);
     }
 }
 
@@ -224,15 +260,7 @@ pub fn arrange(members: &[Member], width: f64, height: f64) -> Workspace {
 
     // One pane per window, numbered in reading order from 1; the grid fills row by row.
     let n = order.len();
-    let shape = grid_rows(n, width, height);
-    let mut rows = Vec::new();
-    let mut k = 0usize;
-    for &c in &shape {
-        let leaves: Vec<Node> = (k..k + c).map(|i| Node::Leaf(i as PaneId + 1)).collect();
-        rows.push(equal(Dir::Row, &leaves));
-        k += c;
-    }
-    let tree = equal(Dir::Column, &rows);
+    let tree = grid_tree(&(1..=n as PaneId).collect::<Vec<_>>(), width, height);
     let mut panes = BTreeMap::new();
     for (k, &i) in order.iter().enumerate() {
         panes.insert(
@@ -265,8 +293,8 @@ pub fn arrange(members: &[Member], width: f64, height: f64) -> Workspace {
     }
     let mut ws =
         Workspace::restore(tree, panes, focus, maximized).unwrap_or_else(|| Workspace::new(None));
-    if n > GRID_MAX {
-        ws.row_min = Some(MIN_PANE_H);
+    if let Some((_, min_h)) = minimum(n, width, height) {
+        ws.row_min = Some(min_h);
         // The focused pane in view, wherever the front window landed in the grid.
         let area = exodus_scene::Rect {
             x: 0.0,
@@ -501,6 +529,34 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_reflows_the_overview_without_losing_tabs_or_manual_dividers() {
+        let mut ws = arr(&cascade(7));
+        ws.cards = true;
+        ws.add_tab(2, 1234);
+        let panes = ws.panes.clone();
+        let phone = Rect {
+            x: 0.,
+            y: 64.,
+            width: 390.,
+            height: 780.,
+        };
+        reflow(&mut ws, phone);
+        assert!(ws.max_scroll(phone) > 0.);
+        assert_eq!(ws.panes, panes);
+        assert_eq!(ws.focused().current(), Some(1234));
+        for (_, r) in ws.layout(phone).0 {
+            assert!(r.height >= 297. && r.width >= 389.);
+        }
+        reflow(&mut ws, AREA);
+        assert_eq!(ws.max_scroll(AREA), 0.);
+        assert_eq!(ws.panes, panes);
+        ws.split(2, crate::split::Edge::Bottom, 1235);
+        let manual = ws.clone();
+        reflow(&mut ws, phone);
+        assert_eq!(ws, manual);
+    }
+
+    #[test]
     fn overlapping_windows_each_get_a_pane_in_reading_order() {
         // The old rule made this cascade one pane of five tabs.
         let m = cascade(5);
@@ -544,7 +600,7 @@ mod tests {
             grid_rows(15, AREA.width, AREA.height),
             vec![2, 2, 2, 2, 2, 2, 2, 1]
         );
-        // Eight rows of 320 and seven dividers: the content is 2567 high, 1733 more than shown.
+        // Eight rows and seven dividers.
         assert_eq!(
             ws.max_scroll(AREA),
             8.0 * MIN_PANE_H + 7.0 * DIVIDER - AREA.height

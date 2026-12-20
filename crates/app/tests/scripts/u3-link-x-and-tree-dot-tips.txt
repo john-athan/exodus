@@ -5,6 +5,7 @@
 size 1400 900
 open "corpus:17948755__Material_characterization.opju"
 click tree:Figure3a
+click tool:Overview
 tooltip badge:1
 expect "tooltip: Link X, off: while on, zooming or typing this graph's X range sets the X range of every other graph with the link on. Click to turn on."
 click badge:1

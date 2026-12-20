@@ -1,0 +1,33 @@
+# file: example:
+# Exercise the compact drawer, landscape dock and the large folder's grid.
+motion off
+size 390 844
+key s
+expect "workspace: Source"
+expect "row 770"
+click tool:Inspector
+expect "drawer Some(Inspector)"
+key esc
+expect "drawer None"
+size 844 390
+click dock:770
+expect "rows: {770}"
+click dock:close
+expect "workspace: Figure"
+click tool:Project
+click tool:Overview
+expect "sel: None"
+size 1440 900
+click tree:Graph15
+click trace:0,4
+click panel:More
+size 1320 430
+shot ui3-small-viewport
+scroll 0 -500 1240 261 begin
+click style:w+
+plotstyle
+expect "P4 AC Line: colour #3D4989 width 4"
+key z cmd
+plotstyle
+expect "P4 AC Line: colour #3D4989 width 3.75"
+expect "undo: None"

@@ -3,6 +3,13 @@
 Everything in the window is drawn through `scene`. Native are the menu bar, the open and save panels,
 the alert for a file that cannot be opened, and text input.
 
+## Open a project
+
+Launching without a document shows **Open Project**, **Try Example**, a starting guide and
+an appearance switch. The example is embedded in the app and opens on Graph15. Saving it
+first requires a destination. Dropping a project or choosing one in the picker opens its
+own window. For a walkthrough, see [Follow a figure back to its data](interface.md).
+
 ## Menus
 
 The menu bar is data in `crates/platform-mac/src/menu.rs`; AppKit builds it from there and
@@ -14,7 +21,7 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 |---|---|---|
 | Open..., Open Recent | Cmd-O | Open panel for .opj and .opju; the system's recent list |
 | Import... | Cmd-I | Open panel for data files (.csv .tsv .txt .dat .tab .xlsx .xlsm .xls), then the import sheet |
-| Save | Cmd-S | Writes the sheet changes into the file, or explains why nothing was written ([saving.md](saving.md), "In the app") |
+| Save | Cmd-S | Writes supported project changes into the file, or explains why nothing was written ([saving.md](saving.md), "In the app") |
 | Save As... | Shift-Cmd-S | Save panel for the file's own extension; the window then shows the new file, its layout and graphs files copied beside it |
 | Close Tab | Cmd-W | Closes the open tab; with none, the window (the title says so) |
 | Close Window | Shift-Cmd-W | Closes the window |
@@ -29,9 +36,9 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 
 Cmd-W closed a tab before the menu bar existed, so it still does; the window has Shift-Cmd-W.
 
-A split refuses to make a view narrower than 220 pt or shorter than 160 pt and says so in the
-status bar. Splitting a maximized view splits only what is on screen: the new view shares the
-area with it while the rest stays hidden; a double click on either tab shows every view again.
+A split needs 220 pt of width and 160 pt of height per view. A message explains when there is too
+little room. Splitting a maximized view shares the visible area between the two views. Double-click
+either tab to show the other views again.
 
 Scripted, offscreen checks of the window: [testing.md](testing.md).
 
@@ -64,30 +71,35 @@ not open the window (a left click does); the row is tinted while the menu is ope
 | Text, legend | Edit; Delete; Bigger Font; Smaller Font; Regenerate Legend (legend only) |
 | Note | Copy Note Text |
 
-A refusal of the file writer (a style or axis control it cannot store) shows in the status bar and
-in the inspector, which opens. Left out because the command does not exist yet: rename, duplicate
+If the writer cannot store a style or axis change, a message appears over the workspace and
+the inspector opens with the reason. Left out because the command does not exist yet: rename, duplicate
 and delete of windows, folders and sheets, New Workbook or Graph Here, sort, mask, fill, paste on a
 graph, a note's Cut, Paste and Select All ([features.md](features.md)). Rescale All Axes is one undo
 step per axis. Scripts: `rclick TARGET`, `ctxmenu`, `choose "Plot As > Scatter"`, `clip TEXT`
 (`c1-tree-menus` to `c8-note-menu`, [testing.md](testing.md)).
 
-## Title strip
+## Title strip and workspace
 
-The window has a full-size content view under a transparent title bar, so the application's
-own title strip (the top 40 points: file name, zoom badge) takes every click and AppKit never
-sees a double click on a title bar. The strip stands in for it: a double click outside the zoom
-badge makes the application push `Request::TitleDoubleClick`, and the platform layer does what
-System Settings says ("Double-click a window's title bar to": `AppleActionOnDoubleClick`
-"Maximize" or "Fill" or missing zooms, "Minimize" miniaturizes, "None" does nothing; the old
-bool `AppleMiniaturizeOnDoubleClick` counts only when the text is absent;
-`TitleDoubleClick::from_defaults`, unit-tested). Any other press in the strip pushes
-`Request::WindowDrag`, which calls `performWindowDragWithEvent:` with that press (`ffi.rs`).
-The window buttons are AppKit's own. Proof: script `t1-title-double-click` logs the requests;
-the harness cannot zoom or drag a real window, so the live behaviour is checked by hand.
+The native window buttons live above the sidebar. The toolbar identifies the focused window,
+groups Figure, Source and Compare, and offers Undo, Redo, Save and Export as space allows.
+Zoom controls sit below the page. Unoccupied title space still drags the window. Double-click
+there to apply the System Settings action. `Request::WindowDrag` and
+`Request::TitleDoubleClick` handle those presses. Script `t1-title-double-click` checks the
+requests separately from the native action.
+
+Press **F6** to focus the workspace controls, even in a worksheet. Tab and Shift-Tab move
+between them, Return activates a choice and Esc dismisses it. **F** hides or restores both
+panels, **I** toggles the inspector, **D** changes appearance, **W** opens Project Report
+and **?** shows the guide. Text fields retain normal typing and editing keys.
+
+The view exposes the current selection and focused action as an accessibility group value.
+Its label follows the document name. A full control tree and VoiceOver walkthrough remain
+open. Increase Contrast, Reduce Transparency and Reduce Motion affect the workspace.
 
 ## Export
 
-Export Graph opens a sheet drawn by us (`exportview.rs`): format (PDF, SVG, PNG, TIFF), width
+Export Graph shows the drawing, fidelity warnings and output controls in a sheet
+(`exportview.rs`). Choose the format (PDF, SVG, PNG, TIFF), width
 (single column 85 mm, 1.5 column 114 mm, double column 174 mm, or a typed width of 20 to 1000
 mm) and, for PNG and TIFF, 300, 600 or 1200 dpi. The height follows the page's aspect. The sheet
 says the size in mm and pixels and the size of the smallest text at that width ("Smallest text
@@ -96,13 +108,14 @@ the graph's long name, else its short name. The file is the page as laid out, on
 theme, no window chrome. PDF is written through a CoreGraphics PDF context (text stays text, fonts
 embedded), SVG by the scene's own writer, PNG and TIFF through ImageIO with the dpi recorded.
 Scripts: `export pdf|svg|png|tiff MM [DPI] PATH`, `menu ExportGraph`, `click exp:png|w114|d600|custom`
-(`crates/app/tests/scripts/e1-export-graph.txt`). The live save panel has not been driven in a real
-window yet.
+(`crates/app/tests/scripts/e1-export-graph.txt`). The [Mac dialog checks](testing.md#mac-window-and-system-dialogs)
+exercise the system panel separately from the export writer.
 
 ## Import
 
-File > Import... and a data file dropped on a window open the import sheet (`importview.rs`, reading
-by the `exodus-import` crate). The sheet previews the first 2000 rows as they will land and shows
+File > Import... and dropping a data file on a project open the import sheet. `importsheet.rs`
+draws the paged preview, which scrolls separately from the footer. `importview.rs` applies
+the choices using `exodus-import`. The sheet previews the first 2000 rows as they will land and shows
 every guess as an outlined chip: encoding (UTF-8, UTF-16 with a byte order mark, Latin-1 read as
 Windows-1252), delimiter (comma, tab, semicolon, whitespace), decimal point or comma, the header
 lines with the role of each (long name, units, comments, skipped), and the type of each column
@@ -125,25 +138,25 @@ data into the columns the import made, as one Undo step; graphs and fits follow.
 sheet tab menus have Re-import from and Show Source (the inspector names the file). Not on the web.
 Scripts: `sourcecheck`, `source:reimport`, `source:dismiss` (`i6-reimport`).
 
-Saving: the file writer edits the windows a file holds and cannot create one yet, so a new
-workbook, a new sheet and a date column imported here are session-only: Save lists each with its
-reason and closing asks first. Columns appended as numbers or text save like any edit. The imported
-file's name is the book's comment.
+Imported workbooks and sheets are pending changes as soon as they appear. They can be saved
+when the file has a compatible worksheet and destination. Imported date formats have a
+separate refusal because they would reopen as day numbers. Appended numeric and text columns
+follow ordinary undo and save rules.
 
 ## Documents
 
-Each file is its own window. More open from File > Open, Open Recent, the Finder, the Dock
-icon and a file dropped on a window; a file that is already open brings its window forward.
-From a shell, `exodus a.opj b.opju` opens both; a file that cannot be read stops the process
-with its reason, as before. Started from the Finder with no file, the open panel asks for one.
+Each file has its own window. File > Open, Open Recent, the Finder, the Dock icon and drop
+all bring an already open file forward. From a shell, `exodus a.opj b.opju` opens both.
 
-Closing a window or quitting with unsaved sheet or graph axis changes asks first, in a sheet
-drawn over the window: Save (Return), Don't Save (Cmd-D), Cancel (Esc). Changes that last only
-for the session (fits) ask too, with Close and Cancel when there is nothing to save. Quitting asks
-each such window in turn (`App::needs_asking`); Cancel, or a window showing why a save failed,
-stops the quit, and so does a window list that cannot be read at that moment. The close button
-shows AppKit's dot and the title strip says "Edited" while the file lacks a sheet change or
-an axis change of one of its graphs (`App::edited`, `App::should_close`, `App::requests`).
+Toolbar Save reviews the destination. Save a Copy keeps the original file and moves the window
+to the copy after a successful write. Cmd-S uses the existing direct save path. If some
+changes cannot be written, Save Partial Copy creates a separate file and keeps the original
+project open with all its edits. See [the saving rules](saving.md#in-the-app).
+
+The close button's dot and the sidebar show unsaved edits. Close and Quit ask each affected
+window about its changes. Return saves project edits, Cmd-D discards and Esc cancels. A
+question about session-only work defaults to keeping the window open. Unsaved typed text
+gets its own choice first. A cancellation or failed save stops a pending quit.
 
 ## Text input
 
@@ -156,25 +169,19 @@ never go to the input methods.
 
 ## Tooltips
 
-The view has one native tooltip rect (`addToolTipRect:owner:userData:` in `ffi.rs`); AppKit asks
-the view for the text under the resting pointer, and `App::tooltip` answers per point (`None`:
-no tooltip). Today two controls answer (`Viewer::tooltip_at`):
-
-- **The Link X icon** in a graph pane's tab bar. The tooltip says what it does (while on,
-  zooming or typing this graph's X range sets the X range of every other graph with the link
-  on) and whether it is on; the icon takes an accent tint when on. A click flips it.
-- **The dot at the right of a tree row.** It means the window is open in a view other than the
-  focused one. A name ends in an ellipsis before the dot (and before the ring of a graph made in
-  Exodus that the file does not hold yet).
+The view registers a native tooltip area with AppKit. `Viewer::tooltip_at` supplies labels
+for toolbar buttons, source rows, plot controls, the Link X icon and project and pane names.
+A blue dot in Overview indicates a window open in another view. Amber takes precedence when
+the graph has a drawing warning. The ring marks a graph created in Exodus. Moving over a
+sample in Figure gives a separate in-page readout of its original X and Y values.
 
 `tooltip T` in a script logs what the pointer at T would show. Offscreen runs cannot show the
 native tooltip itself.
 
 ## Search
 
-The field at the top of the sidebar (magnifier button, tooltip "Search the project (Cmd-F)"; Cmd-F;
-Edit > Find in Project) searches the whole project, folders and windows alike, ignoring case and
-diacritics ("uber" finds "über"). A match is a line that holds every word typed, as a
+Click Search or use Cmd-F (Edit > Find in Project). The filter menu next to Search limits
+the visible windows by type or drawing warning. The text search ignores case and diacritics ("uber" finds "über"). A match is a line that holds every word typed, as a
 substring. Searched: folder names; window names and long names; sheet names; column names, long
 names, units, comments; cells as the grid shows them (numbers in the grid's format, dates as
 dates); note lines; axis titles, legend and text labels of graphs (escapes resolved); plot names.
@@ -201,12 +208,12 @@ queries in about 40 ms, longer words in 10 to 15 ms; the 148 MB file builds in 4
 
 ## Plot styles
 
-Selecting a plot (click its line or legend entry, double-click a point, or click its row in the
-graph inspector) shows the inspector's Style and Fit tabs. Style holds colour (default palette,
-the graph's own colours, a hex field, line or symbols for line + symbol plots), line width and
-style, symbol shape, size and fill, Hide plot and Match others. Each choice applies at once, is
-one undo step and marks the project edited; Save writes it (`save.rs` `plot_steps`). Shift-click
-more plots and one choice reaches all of them. A control the file writer cannot honour is dimmed
+Select a plot in the drawing, the legend or the inspector. In a focused figure, miniature
+traces and source columns identify the plot. A click on a sampled point opens Source.
+Choose **Style** for the palette, width and connection controls. One slider drag creates one
+undo step on release. Esc cancels it. Additional style controls cover dash, symbols, hide
+and match. Choose **Fit** for models. Short windows let you scroll the detailed editor.
+Shift-click more plots and one choice reaches all of them. A control the file writer cannot honour is dimmed
 and its tooltip says why (`plotstyle.rs` `refusal`); a match or multi-plot choice names what it
 left out under the controls. The rows of the graph inspector also select axes, whose fields
 (range, step, minor ticks, scale, title) are then editable. Script targets: `style:CTL`,
@@ -221,7 +228,8 @@ probability scale are not zoomed this way.
 
 ## Motion
 
-Splits, closes, drops, maximize and the inspector move on a 160 ms spring; zooms, resets, typed
+The project panel, inspector and Source dock resize the page over 190 ms. Selection highlights
+move over 185 ms. Split, close, drop and maximize transitions have their own spring. Zooms, resets, typed
 ranges, linked X and their undo glide 200 ms in the axis's scale with real tick labels; a folder
 switch cross-fades 120 ms; undo and redo tint what they changed for 400 ms, then fade; hover
 and a new selection fade in. Input always acts on the target state; with Reduce Motion on,
@@ -259,8 +267,8 @@ formula (a division by zero, a log outside its range), else the start values.
 
 ## The bundle
 
-`tools/bundle.sh` builds release, draws the icon with `exodus --icon` (an Exodus axis, a
-peak and its points), packs it with `iconutil`, writes `Info.plist` (bundle id
-`dev.kaleve.exodus`; .opj and .opju as imported types `com.originlab.opj` and
-`com.originlab.opju`, role Viewer: saving works, but its close, quit and save panel paths have not been checked in a live window yet) and installs into
+`tools/bundle.sh` builds release, creates the shared glass peak icon with
+`exodus --icon`, packs it with `iconutil`, writes `Info.plist` (bundle id
+`dev.kaleve.exodus`, with .opj and .opju imported as `com.originlab.opj` and
+`com.originlab.opju` using the Viewer role) and installs into
 `~/Applications` through the fleet's `install-app.sh` from oss-kit.

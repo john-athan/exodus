@@ -1,7 +1,7 @@
 # Testing the app by script
 
-`exodus --script <file.opj|synth:ROWSxCOLS> <script.txt> <outdir>` opens the file (or a
-generated sheet) in an offscreen window and replays a script through the same event handler the
+`exodus --script <file.opj|example:|synth:ROWSxCOLS> <script.txt> <outdir>` opens the file (or a
+generated sheet or bundled example) in an offscreen window and replays a script through the same event handler the
 real window uses: clicks, drags, keys, typed text, menu items, pastes. `shot NAME` renders
 `<outdir>/NAME.png`; every line is timed into `<outdir>/log.txt`, a handler or frame over 16 ms
 marked `SLOW`. Nothing touches the screen, the pasteboard or another application. The commands
@@ -13,21 +13,60 @@ and targets are listed at the top of `crates/app/src/script.rs`.
 copy and compare the file read back with the window. `$DIR` in a line is the output folder.
 Every command that writes refuses a path under `~/Downloads`; the corpus is only read.
 
+## Mac window and system dialogs
+
+Use separate disposable copies of `web/example.opju` in a temporary directory. Leave the
+bundled example and corpus files alone. Run the app from `tools/bundle.sh --no-install`.
+
+1. Open a copy. Choose Book2 and change A1 from 80 to 218.125. Press Return. The window
+   should show an edited dot. Cancel Close, Quit and File → Save As in turn. The dot and
+   the new value must remain after each cancellation.
+2. Close again and choose Save. Reopen the file and verify the value. Compare its
+   `.exodus-backup` with the original example using `cmp`. They should be identical.
+3. Edit another disposable copy and use Save As to create a fresh file. Verify the window
+   title changes and the dot clears. Reopen the new file and check A1. Compare the file
+   you saved from with the example. It should still be identical.
+4. Choose Graph15 and export a PNG at 114 mm and 600 dpi. Check that the system panel
+   proposes a PNG name. The file should measure 2693 × 2154 px. Repeat in dark appearance
+   and compare the two PNG files. The selection markers belong only to the window.
+
 ## Regression scripts
 
 `crates/app/tests/scripts/*.txt` replay in `cargo test` (`script::tests`). The first line names
-the project: `# file: synth:RxC`, or `# file: corpus:NAME` from the corpus (skipped when absent,
-a failure with `EXODUS_REQUIRE_CORPUS`). `expect TEXT` fails unless TEXT was logged since the
-last `expect` or is in the window's state; `expectnot TEXT` fails if it is in the state. Each
-script reproduces one QA finding and proves its fix:
+the project. Use `# file: example:` for the bundled document and its real Save a Copy path,
+`# file: synth:RxC` for a generated worksheet or `# file: corpus:NAME` for a real project.
+A missing corpus skips its cases unless `EXODUS_REQUIRE_CORPUS` is set. `expect TEXT` looks
+at the latest command output and window state. `expectnot TEXT` checks the state.
+
+To reproduce the source and keyboard workflow without a private project, run
+
+```sh
+cargo build -p exodus-app
+target/debug/exodus --script example: crates/app/tests/scripts/ui1-linked-source.txt "$(mktemp -d)"
+```
+
+Use `motion off` for still captures. `contrast on` and `opaque on` exercise display preferences.
+Use `cancelpointer` during a held drag to simulate interrupted input. `tool:`, `trace:`,
+`sample:`, `panel:` and `dock:` address controls through the same geometry used to draw them.
+Layer, plot and source row indices in script targets are zero-based. The interface displays
+row numbers starting at one. The `describe` command prints the focus or selection description.
+[Browser checks](web.md) cover DOM input, canvas rendering, offline launch, touch and
+asynchronous saves.
 
 | Script | Finding |
 |---|---|
+| `ui1-linked-source` | Select a sample and follow its X/Y cells through a trace change, two row steps, the full workbook, a return to the figure and the sheet picker. |
+| `ui2-figure-style` | Drag the line width, cancel and undo. Check the example’s save sheet, export dimensions and a drawing report. |
+| `ui3-workspace-sizes` | Project and inspector drawers, landscape Source, desktop Overview and a short inspector with scrolling controls. |
+| `ui4-paged-import` | Page through a narrow import table and change the type of the intended column. |
+| `ui5-new-graph-copy` | Create a graph in the example, cancel a close, undo, redo, save a copy and reopen its companion. |
+| `ui6-fit-and-copy` | Save a partial project copy when a fit workbook cannot be written. Check the original session and the copied plot style. |
+| `ui7-measurement-copy` | Edit a measurement from Source in its workbook. Check the figure readout through undo, redo, Save a Copy and reopening. |
 | `d2-numbers-and-text` | text that looks like a number, `1e309`, -0, cell names |
 | `d4-writer-limits`, `d4-rows` | what the writer refuses is refused while typing and pasting |
 | `p4-paste-copy` | a large paste and copy, whole and undoable |
 | `i5-import` | the import sheet: guesses, overrides, UTF-16, Latin-1, xlsx sheets, append, save refusals |
-| `n1-new-workbook-saved` | an imported CSV is saved as a new workbook of an `.opju`, reopens with the same cells, labels and folder |
+| `n1-new-workbook-saved` | an imported workbook and sheet both guard close, edits undo to their saved state, and the reopened file matches every cell |
 | `i1-click-after-refusal` | a click lands on the field that was on screen |
 | `i2-i3-splits` | a split of a maximized pane, the least pane size |
 | `i4-fit-messages` | division by zero, more parameters than points |

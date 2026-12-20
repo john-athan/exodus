@@ -1,0 +1,32 @@
+# file: example:
+# The example cannot add the fit folder. Preserve the supported style edit
+# in a verified partial copy while retaining the fit in the original window.
+motion off
+size 1440 900
+click trace:0,4
+click panel:Color
+click panel:Edit(Swatch(1))
+click panel:Fit
+click chip:0
+click fitbtn:0
+expect "Fit Linear"
+click tool:Save
+expect "Fit reports and plotted fits last only for this session."
+key esc
+filesave
+panel $DIR/Fitted.opju
+expect "Nothing was saved"
+expect "FitCurve1"
+expect "A partial copy leaves out changes"
+button CopyWithout
+panel $DIR/WithStyle.opju
+expect "Saved WithStyle.opju without 1 change"
+expect "Urbach.opju edited true asks true"
+tree
+expect "Fit report"
+open $DIR/WithStyle.opju
+click tree:Graph15
+plotstyle
+expect "P4 AC Line: colour #F14040"
+verify
+expect "0 differences"

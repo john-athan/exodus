@@ -10,6 +10,10 @@ rust-version.workspace = true
 name = "exodus"
 path = "src/main.rs"
 
+[features]
+# GUI package for launching from Explorer. CLI and scripted builds keep stdout.
+windows-gui = []
+
 [dependencies]
 exodus-model = { path = "../model" }
 exodus-scene = { path = "../scene" }

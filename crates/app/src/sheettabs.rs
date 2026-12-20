@@ -16,7 +16,7 @@ const KEY_PAGE_UP: u16 = 116;
 const KEY_PAGE_DOWN: u16 = 121;
 /// Room left and right of a tab's name, and the narrowest tab.
 const TAB_PAD: f64 = 14.0;
-const TAB_MIN: f64 = 56.0;
+const TAB_MIN: f64 = 76.0;
 const TAB_MAX: f64 = 240.0;
 /// The key column of the book inspector's sheet rows.
 pub(crate) const SHEET_KEY_W: f64 = 138.0;
@@ -32,69 +32,105 @@ pub fn sheet_names(w: Option<&Window>) -> Vec<&str> {
     }
 }
 
+/// Leave room for complete names. On wide books the current tab stays
+/// fully visible next to a pager and a menu of all the sheets.
+pub struct SheetBar {
+    pub tabs: Vec<(usize, Rect)>,
+    pub clip: Rect,
+    pub pager: Option<[Rect; 3]>,
+}
+
+impl SheetBar {
+    pub fn hit(&self, pos: Point) -> Option<usize> {
+        if !layout::contains(self.clip, pos) {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .find(|(_, b)| layout::contains(*b, pos))
+            .map(|(i, _)| *i)
+    }
+}
+
 impl Viewer {
-    /// The tabs in `bar` of `book`'s grid, by sheet index, laid out left to right from the
-    /// first; when they do not all fit, moved left so the shown sheet's tab is whole.
-    pub fn sheet_tabs(&self, book: usize, shown: usize, bar: Rect) -> Vec<(usize, Rect)> {
+    pub fn sheet_tabs(&self, book: usize, shown: usize, bar: Rect) -> SheetBar {
         let th = self.theme();
         let names = sheet_names(self.window(book));
-        // A name's own width, at most TAB_MAX (longer ends in an ellipsis).
-        let natural: Vec<f64> = names
+        let widths: Vec<f64> = names
             .iter()
             .enumerate()
             .map(|(i, n)| {
-                (self.ui.width(&sans(n, 12.0, i == shown, th.text)) + 2.0 * TAB_PAD)
+                (self.ui.width(&sans(n, 12., i == shown, th.text)) + 2. * TAB_PAD)
                     .clamp(TAB_MIN, TAB_MAX)
                     .ceil()
             })
             .collect();
-        // When the tabs do not all fit, the shown one keeps its width and the others share
-        // what is left (down to TAB_MIN), so every sheet stays in reach.
-        let room_all = bar.width - 2.0 * BAR_INSET;
-        let mut widths = natural.clone();
-        if natural.iter().sum::<f64>() > room_all && names.len() > 1 {
-            let kept = natural.get(shown).copied().unwrap_or(0.0);
-            let share = ((room_all - kept) / (names.len() - 1) as f64)
-                .floor()
-                .max(TAB_MIN);
-            for (i, w) in widths.iter_mut().enumerate() {
-                if i != shown {
-                    *w = w.min(share);
-                }
-            }
-        }
-        let mut x = bar.x + BAR_INSET;
-        let mut out: Vec<(usize, Rect)> = widths
+        let mut clip = bar;
+        let pager = if widths.iter().sum::<f64>() + 2. * BAR_INSET > bar.width && bar.width >= 145.
+        {
+            let w = if bar.width < 260. { 96. } else { 142. };
+            let btn = if w < 100. { 25. } else { 36. };
+            let l = bar.x + bar.width - w;
+            clip.width -= w;
+            Some([
+                Rect {
+                    x: l,
+                    width: btn,
+                    ..bar
+                },
+                Rect {
+                    x: l + btn,
+                    width: w - 2. * btn,
+                    ..bar
+                },
+                Rect {
+                    x: l + w - btn,
+                    width: btn,
+                    ..bar
+                },
+            ])
+        } else {
+            None
+        };
+        let room = (clip.width - 2. * BAR_INSET).max(0.);
+        let mut x = clip.x + BAR_INSET;
+        let mut tabs: Vec<_> = widths
             .iter()
             .enumerate()
             .map(|(i, &w)| {
-                let r = Rect {
+                let b = Rect {
                     x,
-                    y: bar.y,
-                    width: w,
-                    height: bar.height,
+                    width: w.min(room),
+                    ..bar
                 };
-                x += w;
-                (i, r)
+                x += b.width;
+                (i, b)
             })
             .collect();
-        let room = bar.x + bar.width - BAR_INSET;
-        let shift = out
-            .get(shown)
-            .map_or(0.0, |(_, r)| (r.x + r.width - room).max(0.0));
-        for (_, r) in &mut out {
-            r.x -= shift;
+        // Keep a following tab in view for stepping through a long book.
+        let shift = tabs.get(shown).map_or(0., |(_, b)| {
+            let peek = tabs
+                .get(shown + 1)
+                .map_or(0., |(_, c)| c.width.min(room - b.width));
+            (b.x + b.width + peek - (clip.x + clip.width - BAR_INSET)).max(0.)
+        });
+        for (_, b) in &mut tabs {
+            b.x -= shift;
         }
-        out
+        SheetBar { tabs, clip, pager }
     }
 
-    /// The row of sheet tabs of `book`'s grid `g`, showing sheet `shown`.
     pub(crate) fn draw_sheet_bar(&self, p: &mut Painter<'_>, book: usize, shown: usize, g: &Grid) {
+        use crate::{
+            inspector::{segment, short},
+            paint::inset,
+            studio::mid,
+            symbols::Symbol,
+        };
         let Some(bar) = g.sheet_bar else { return };
         let th = p.th;
-        // The blank strip the whole-row body leaves above the bar.
         let gap = bar.y - (g.body.y + g.body.height);
-        if gap > 0.0 {
+        if gap > 0. {
             p.fill(
                 Rect {
                     y: g.body.y + g.body.height,
@@ -104,61 +140,128 @@ impl Viewer {
                 th.panel,
             );
         }
-        p.fill(bar, th.side);
-        p.clip(bar);
+        let strip = self.sheet_tabs(book, shown, bar);
         let names = sheet_names(self.window(book));
-        let cy = bar.y + bar.height / 2.0;
-        for (i, r) in self.sheet_tabs(book, shown, bar) {
-            let Some(name) = names.get(i) else { continue };
+        p.fill(bar, th.win);
+        p.hline(bar.x, bar.x + bar.width, bar.y, th.line);
+        p.clip(strip.clip);
+        for (i, b) in strip.tabs {
+            if b.x + b.width <= strip.clip.x || b.x >= strip.clip.x + strip.clip.width {
+                continue;
+            }
             let on = i == shown;
             if on {
-                // The shown sheet's tab is of a piece with the grid above it.
-                p.fill(
-                    Rect {
-                        height: r.height - 3.0,
-                        ..r
-                    },
-                    th.panel,
-                );
-                p.vline(r.x, r.y, r.y + r.height - 3.0, th.line);
-                p.hline(r.x, r.x + r.width, r.y + r.height - 3.0, th.line);
+                segment(p, inset(b, 4.), true, false)
+            } else if i > 0 && i != shown + 1 {
+                p.vline(b.x, b.y + 11., b.y + b.height - 11., th.line);
             }
-            p.vline(r.x + r.width, r.y + 5.0, r.y + r.height - 5.0, th.line);
-            let col = if on { th.text } else { th.muted };
-            let run = p.fit_run(sans(name, 12.0, on, col), r.width - 2.0 * TAB_PAD + 8.0);
-            p.runs(r.x + r.width / 2.0, cy - 1.0, vec![run], HAlign::Center);
+            short(
+                p,
+                inset(b, 9.),
+                names[i],
+                12.,
+                on,
+                if on { th.link } else { th.muted },
+                HAlign::Center,
+            );
         }
         p.unclip();
-        // The line between the grid and its tabs, open over the shown one.
-        let open = self
-            .sheet_tabs(book, shown, bar)
-            .into_iter()
-            .find(|(i, _)| *i == shown)
-            .map(|(_, r)| r);
-        match open {
-            Some(r) => {
-                p.hline(bar.x, r.x.max(bar.x), bar.y, th.line);
-                p.hline(
-                    (r.x + r.width).min(bar.x + bar.width),
-                    bar.x + bar.width,
-                    bar.y,
-                    th.line,
-                );
+        if let Some([prev, list, next]) = strip.pager {
+            p.vline(prev.x, bar.y + 6., bar.y + bar.height - 6., th.line);
+            let name = format!("{} / {}", shown + 1, names.len());
+            short(p, list, &name, 12., true, th.text, HAlign::Center);
+            for (b, symbol) in [(prev, Symbol::Back), (next, Symbol::Forward)] {
+                p.symbol(symbol, mid(b).x, mid(b).y, 15., th.link);
             }
-            None => p.hline(bar.x, bar.x + bar.width, bar.y, th.line),
         }
     }
 
-    /// A press in the sheet tabs of `book`'s grid `g`: the sheet under it is shown.
+    pub fn sheet_tab_tip(
+        &self,
+        book: usize,
+        shown: usize,
+        bar: Rect,
+        pos: Point,
+    ) -> Option<String> {
+        let strip = self.sheet_tabs(book, shown, bar);
+        if let Some([prev, list, next]) = strip.pager {
+            for (b, title) in [
+                (prev, "Previous sheet"),
+                (list, "All sheets"),
+                (next, "Next sheet"),
+            ] {
+                if layout::contains(b, pos) {
+                    return Some(title.into());
+                }
+            }
+        }
+        let k = strip.hit(pos)?;
+        sheet_names(self.window(book))
+            .get(k)
+            .map(|name| name.to_string())
+    }
+
     pub(crate) fn press_sheet_bar(&mut self, book: usize, shown: usize, g: &Grid, pos: Point) {
         let Some(bar) = g.sheet_bar else { return };
-        if let Some((i, _)) = self
-            .sheet_tabs(book, shown, bar)
-            .into_iter()
-            .find(|(_, r)| layout::contains(*r, pos) && r.x >= bar.x)
-        {
+        let strip = self.sheet_tabs(book, shown, bar);
+        if let Some([prev, list, next]) = strip.pager {
+            let n = strip.tabs.len();
+            if layout::contains(prev, pos) {
+                self.show_sheet(book, (shown + n - 1) % n);
+                return;
+            }
+            if layout::contains(next, pos) {
+                self.show_sheet(book, (shown + 1) % n);
+                return;
+            }
+            if layout::contains(list, pos) {
+                self.sheet_list(
+                    book,
+                    shown,
+                    Point {
+                        x: list.x,
+                        y: list.y,
+                    },
+                );
+                return;
+            }
+        }
+        if let Some(i) = strip.hit(pos) {
             self.show_sheet(book, i);
         }
+    }
+
+    pub fn sheet_list(&mut self, book: usize, start: usize, at: Point) {
+        use crate::ctxmenu::{ContextMenu, MenuCmd, MenuItem, menu_row};
+        let names = sheet_names(self.window(book));
+        let shown = self.sheet_for(book);
+        // Page even on a short display. Checked entries retain the workbook
+        // and sheet index, so duplicate names do not change the target.
+        let page = ((self.size.height - 26.) / menu_row(self.size.width))
+            .floor()
+            .max(3.) as usize
+            - 2;
+        let first = (start / page) * page;
+        let mut items = Vec::new();
+        if first > 0 {
+            items.push(Some(MenuItem::new(
+                "Previous sheets…",
+                MenuCmd::SheetList(book, first - page, at),
+            )));
+        }
+        for (i, name) in names.iter().enumerate().skip(first).take(page) {
+            items.push(Some(
+                MenuItem::new(format!("{}   {name}", i + 1), MenuCmd::ShowSheet(book, i))
+                    .checked(i == shown),
+            ));
+        }
+        if first + page < names.len() {
+            items.push(Some(MenuItem::new(
+                "More sheets…",
+                MenuCmd::SheetList(book, first + page, at),
+            )));
+        }
+        self.context_menu = Some(ContextMenu::new(at, items));
     }
 
     /// Shows sheet `k` of `book` wherever the book is shown: a workbook selects its first cell
@@ -169,6 +272,9 @@ impl Viewer {
         }
         let id = self.window_id(book);
         self.shown_sheets.insert(id, k);
+        // Sheet changes select A1. Clear the previous sheet's viewport,
+        // including a position brought here by Show Source.
+        self.scroll.retain(|key, _| key.book != book);
         match self.window(book) {
             Some(Window::Workbook(_)) => self.select_cells(book, k, GridSel::cell(0, 0)),
             _ => {

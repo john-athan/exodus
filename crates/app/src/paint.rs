@@ -107,6 +107,7 @@ pub struct Painter<'a> {
     pub items: Vec<Item>,
     /// Item ranges that are figure content, drawn in the document's own fonts.
     pub doc: Vec<std::ops::Range<usize>>,
+    pub pages: Vec<crate::pagecache::Drawing>,
     pub th: Theme,
     pub metrics: &'a dyn TextMetrics,
 }
@@ -116,9 +117,45 @@ impl<'a> Painter<'a> {
         Painter {
             items: Vec::new(),
             doc: Vec::new(),
+            pages: Vec::new(),
             th,
             metrics,
         }
+    }
+
+    /// Vertical extent of an inspector, including text and the bottom
+    /// edges of controls. Content inside a clip can't move its parent.
+    pub fn panel_height(&self, start: usize, top: f64) -> f64 {
+        let mut bottom = top;
+        let mut depth = 0;
+        for i in &self.items[start..] {
+            match i {
+                Item::PushClip(r) => {
+                    if depth == 0 {
+                        bottom = bottom.max(r.y + r.height);
+                    }
+                    depth += 1;
+                }
+                Item::PopClip => depth -= 1,
+                _ if depth > 0 => (),
+                Item::Text { at, runs, .. } => {
+                    let h = runs.iter().map(|r| r.size).fold(0., f64::max);
+                    bottom = bottom.max(at.y + h * 0.65);
+                }
+                Item::Path { commands, .. } => {
+                    for command in commands {
+                        match *command {
+                            PathCommand::MoveTo(p)
+                            | PathCommand::LineTo(p)
+                            | PathCommand::CubicTo(_, _, p) => bottom = bottom.max(p.y),
+                            PathCommand::Close => (),
+                        }
+                    }
+                }
+                Item::Image { rect, .. } => bottom = bottom.max(rect.y + rect.height),
+            }
+        }
+        bottom - top + 20.
     }
 
     pub fn path(
@@ -248,6 +285,117 @@ impl<'a> Painter<'a> {
 
     pub fn unclip(&mut self) {
         self.items.push(Item::PopClip);
+    }
+
+    /// Cut out the part hidden behind opaque paper. Filling the whole
+    /// page for every shadow pass can cost more than drawing the UI.
+    pub fn shadow_pass(&mut self, r: Rect, radius: f64, ink: Color, inside: Rect) {
+        if inside.width <= 48. || inside.height <= 48. {
+            self.round(r, radius, Some(ink), None);
+            return;
+        }
+        // Renderers can allocate a coverage mask as large as the bounding
+        // box of a hollow path. Split the shadow into two rounded ends and
+        // two straight rails, snapped where the edges are already square.
+        let top = inside.y.floor();
+        let bottom = (inside.y + inside.height).ceil();
+        let left = inside.x;
+        let right = left + inside.width;
+        let end = r.y + r.height;
+        for (y, h) in [(r.y, top - r.y), (bottom, end - bottom)] {
+            if h > 0. {
+                self.clip(Rect { y, height: h, ..r });
+                self.round(r, radius, Some(ink), None);
+                self.unclip()
+            }
+        }
+        for (x, w) in [(r.x, left - r.x), (right, r.x + r.width - right)] {
+            self.fill(
+                Rect {
+                    x,
+                    y: top,
+                    width: w,
+                    height: bottom - top,
+                },
+                ink,
+            );
+        }
+    }
+
+    /// A broad, feathered penumbra under paper and a small contact shadow
+    /// under controls. Drawn with paths, off the document's item list.
+    pub fn lift(&mut self, r: Rect, radius: f64, paper: bool) {
+        if self.th.contrast {
+            return;
+        }
+        if r.width <= 0.0 || r.height <= 0.0 {
+            return;
+        }
+        let c = if self.th.dark {
+            crate::theme::hex(0x040510)
+        } else {
+            crate::theme::hex(0x17243b)
+        };
+        let (reach, drop, strength) = if paper {
+            (21.0, 12.0, if self.th.dark { 0.42 } else { 0.14 })
+        } else {
+            (7.0, 2.0, if self.th.dark { 0.22 } else { 0.085 })
+        };
+        let n = if paper { 16 } else { 6 };
+        let inside = inset(r, radius + drop + 2.);
+        for i in (0..n).rev() {
+            let f = (f64::from(i) + 0.5) / f64::from(n);
+            let d = reach * f * f;
+            let mut s = inset(r, -d);
+            s.y += drop * (0.6 + 0.4 * f);
+            self.shadow_pass(
+                s,
+                radius + d,
+                with_alpha(c, strength * (1.55 - 1.1 * f) / f64::from(n)),
+                inside,
+            );
+        }
+        let mut contact = inset(r, -1.);
+        contact.y += 1.;
+        self.shadow_pass(
+            contact,
+            radius + 1.,
+            with_alpha(c, if self.th.dark { 0.10 } else { 0.035 }),
+            inside,
+        );
+    }
+
+    /// The small amount of shading on a primary button is independent of
+    /// appearance so the white label always has enough contrast.
+    pub fn primary(&mut self, r: Rect, hover: bool) {
+        let radius = r.height / 2.0;
+        if self.th.contrast {
+            let fill = if hover {
+                crate::theme::hex(0x003164)
+            } else {
+                self.th.accent
+            };
+            self.round(r, radius, Some(fill), Some(self.th.text));
+            return;
+        }
+        let (top, bottom) = if hover {
+            (0x1175e5, 0x0665d5)
+        } else {
+            (0x006ce0, 0x005dce)
+        };
+        self.round(r, radius, Some(crate::theme::hex(bottom)), None);
+        for i in 0..10 {
+            let mut band = r;
+            band.height = r.height * (1.0 - f64::from(i) * 0.092);
+            self.clip(band);
+            self.round(
+                r,
+                radius,
+                Some(with_alpha(crate::theme::hex(top), 0.17)),
+                None,
+            );
+            self.unclip();
+        }
     }
 
     /// A soft drop shadow under `r`, the CSS `0 1px 3px` of the mockup in three layers.

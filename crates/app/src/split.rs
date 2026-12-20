@@ -96,6 +96,9 @@ pub struct Workspace {
     /// divider, maximized a pane) since it was made automatically. Only such workspaces are
     /// saved, so a folder left alone gets the current automatic arrangement next time.
     pub rearranged: bool,
+    /// Folder overview mode survives a round trip through a single figure.
+    /// A hand-made split keeps showing all its panes when navigating the tree.
+    pub cards: bool,
     next: PaneId,
 }
 
@@ -307,6 +310,7 @@ impl Workspace {
             row_min: None,
             scroll: 0.0,
             rearranged: false,
+            cards: false,
             next: 2,
         }
     }
@@ -343,6 +347,7 @@ impl Workspace {
             row_min: None,
             scroll: 0.0,
             rearranged: false,
+            cards: false,
         })
     }
 
@@ -574,6 +579,7 @@ impl Workspace {
         }
         let id = self.next;
         self.next += 1;
+        self.cards = false;
         self.rearranged = true;
         let dir = match edge {
             Edge::Left | Edge::Right => Dir::Row,
@@ -669,6 +675,7 @@ impl Workspace {
     pub fn set_ratio(&mut self, path: &[bool], ratio: f64) {
         if let Some(Node::Split { ratio: r, .. }) = node_at(&mut self.root, path) {
             *r = ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO);
+            self.cards = false;
             self.rearranged = true;
         }
     }

@@ -347,21 +347,36 @@ The corpus holds no such pair today.
 
 `crates/app/src/save.rs` (rules, pure) and `crates/app/src/saveview.rs` (window, sheets).
 
-**What is unsaved.** A sheet step in the undo history (cells, rows, columns, designation, long
-name, units, comments, Set Column Values) between the state last saved and now, done or undone.
-Undoing past a save makes the window edited again; redoing back clears it. An axis step of a
-graph the file holds (range, scale, major step, minor ticks, title) counts the same way
-(`History::dirty_with`); when a new step drops a saved one from the redo list, the window stays
-edited until the next Save, which finds the net change. A graphs companion file that could not
-be written also keeps the window edited until a later write succeeds. Fits are not written into the file (their curve books are, as new workbooks): graphs made here
-stay in their companion file. Closing or quitting asks about those too (Close or Cancel when there is
-nothing Save could write), and a Save leaves them as they are.
+**Save in the toolbar** reviews the file, destination and pending work. **Save a Copy**
+keeps the original and switches the window to the verified copy. It requires a different
+destination. The bundled example starts with no destination. On desktop its first save
+creates companion files beside the chosen copy. The File menu and Cmd-S still save directly.
+
+**What is unsaved.** Cell, row, column, label, plot style, text and axis edits participate
+in the save mark. Undoing past a save marks the document edited. Redoing back clears the
+mark. Creating an imported workbook or sheet also guards closing, even before any cell
+edit. Creation itself is outside the undo history. Each successful full write acknowledges
+the imports it contains and later edits on those sheets use the normal undo mark.
+
+A failed graphs companion write keeps the window edited. A native example with a new graph
+also prompts for a copy. Browser graphs and graphs made while a damaged companion file is
+protected last for the session. A fit report and a plotted fit are session work. The curve
+workbook is checked separately and can be refused, for example when the project lacks the
+destination folder. A partial copy keeps the window on the original project with all edits
+still available. Return on a session-only close question keeps the window open.
+
+**Browser saves.** The app holds a pending document and history mark until the browser
+reports the matching operation. Only a successful write and stream close, or explicit
+confirmation of a changed download, adopts that revision. Errors, cancellation and old
+callbacks cannot acknowledge later edits. A partial download keeps the unsaved original.
+See [Saving from a tab](web.md#saving-from-a-tab) for file handles, downloads and limitations.
 
 **Save (Cmd-S)** does not replay the history. It compares each worksheet with the same worksheet
 as the file holds it and turns the net difference into `ProjectEdit` calls:
 
 | Net change | Edit |
 |---|---|
+| Imported workbook or new worksheet | `add_workbook` or `add_sheet` when the file has a compatible worksheet and destination |
 | One block of rows inserted into or deleted from every column that reaches it | `insert_rows`, `delete_rows` |
 | A column's cells differ (after the row block) | `set_values` with the whole column |
 | Designation; long name, units, comments | `set_designation`; `set_label` with only the changed parts |
@@ -379,7 +394,7 @@ file read twice gives the same ids, and two books of one name (12 corpus files;
 `10715905__Fig2b.opju` has a book of loose datasets /Book1 and a worksheet /Folder1/Book1) are two
 books. Every step and every writer call carries the id, so a change reaches its own book only
 (`d1-books-named-alike`). A change to a sheet whose name its book holds twice is still refused.
-Books made in Exodus (fit curves) are not part of the file.
+An imported date format that the writer cannot preserve is listed before a full save.
 
 Before anything is written, the edited bytes are read back by a fresh reader and compared with
 the window sheet by sheet; a sheet that differs is refused like any other change.
@@ -409,8 +424,8 @@ window shows the values the file stores.
 |---|---|
 | Any refused change: nothing is written, a sheet lists each change and its reason | a file half saved is a file silently changed |
 | A copy without the refused changes only on request, and it leaves out each sheet with a refusal whole. Its message counts what the sheet counted, the changes that cannot be written, and names the sheets kept as the file has them (`q9-copy-without-count`) | rows refused in one column but written in the next would shift against each other; one count keeps one meaning |
-| The copy never replaces the document's file; the window keeps its file and its changes | the copy is the person's choice, not the document |
-| The file on disk must still be the bytes read; otherwise nothing is written | another program's version is never overwritten |
+| A partial copy keeps the original open with all its edits. Save a Copy switches to the complete copy. | A refused edit must stay available in the window. |
+| On desktop the file on disk must still be the bytes read, otherwise nothing is written | another program's version is never overwritten |
 | Before the file is first overwritten, and only when no backup exists: `<file>.exodus-backup`, written after the new bytes are verified; never replaced. To keep a newer state, delete the backup and the next save makes a new one. The save's own message names it and goes with the next action (`q12-backup-note`) | the backup is the file as it came, not Exodus's own earlier output |
 | A read-only file is not replaced | renaming over it would bypass its permissions; a replaced file keeps its permissions |
 | No net change: nothing is written, no backup | opening and saving never rewrites a file |

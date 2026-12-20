@@ -234,7 +234,7 @@ impl Viewer {
     /// The box of the open formula field, on screen.
     pub fn formula_field(&self) -> Option<Rect> {
         let e = self.formula_edit.as_ref()?;
-        let ins = self.chrome().inspector?;
+        let ins = self.detail_inspector()?;
         let (t, card) = self.fit_card_rects(ins)?;
         if t.target != e.target {
             return None;

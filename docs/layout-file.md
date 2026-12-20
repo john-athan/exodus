@@ -21,7 +21,7 @@ closing a project without changing anything never writes it. It is written to
 ## Format, version 4 (version 5 adds `source` blocks)
 
 UTF-8 text, one statement per line. Leading spaces are ignored (they only show the nesting),
-as are empty lines and lines starting with `#`.
+as are empty lines and comments. The optional overview marker below has meaning to newer readers.
 
 ```
 exodus-layout 4
@@ -76,14 +76,18 @@ folder /Runs
 then its second; each child is a `pane` (with its `tab` lines) or another split. Splits nest at
 most 64 deep.
 
+A folder may have the comment `# exodus automatic overview` immediately below its
+`folder` line. It marks a saved grid that may reflow at the available width. The actual
+pane tree, tabs and focus are still present. Earlier readers skip this comment and use
+the saved tree. An older layout without the marker keeps its original splits. Changing
+a divider or creating a manual split also preserves the custom arrangement.
+
 A folder is written by its names from the root: `/` is the root folder, `/Raw/Spectra` the
 folder `Spectra` inside `Raw`. Only folders the user rearranged are written: split, moved, closed or
 added a tab, dragged a divider, maximized a pane. Looking (switching tabs, moving the focus,
 scrolling, zooming) is not rearranging. A folder still in its automatic arrangement is left
 out, so it gets the first arrangement (`folders.md`) of whichever Exodus opens it, and a
-change of those rules reaches it. Windows are named by their Origin short name (`Graph1`,
-`Book1`), not by position, so the file keeps its meaning when the project gains or loses
-windows. In a name a backslash is written `\\`, a line feed `\n`, a carriage return `\r`; in a
+change of those rules reaches it. Windows are recorded by ID and Origin short name so that duplicate names remain distinct. In a name a backslash is written `\\`, a line feed `\n`, a carriage return `\r`; in a
 folder name also a slash is written `\/`. No other escape exists.
 
 A window is found by its id when the window of that id still has that name, else by its name

@@ -1,156 +1,119 @@
-//! The application icon, drawn with the scene like everything else: a sheet of paper with an
-//! Exodus axis, a fitted peak and the measured points it runs through. `exodus --icon
-//! <dir.iconset>` writes it at every size `iconutil` wants; `tools/bundle.sh` makes the .icns.
-
-use crate::paint::{circle_path, round_path};
+//! Render the glass peak into a transparent icon grid or a maskable launcher tile.
+//! The source is shared with the welcome artwork in assets/launch.
+use crate::brand::Bitmap;
+use crate::paint::{round_path, with_alpha};
 use crate::platform::render_png;
-use exodus_scene::{Color, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Stroke};
-use std::path::Path;
+use exodus_scene::{Color, Item, Rect, Scene};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
-/// The icon's own units: a 1024 square, with the body on Apple's 824 grid.
 const SIDE: f64 = 1024.0;
 
-const INK: Color = Color {
-    r: 0x1F,
-    g: 0x23,
-    b: 0x28,
-    a: 255,
-};
-
-/// The accent of the window's light palette.
-const ACCENT: Color = Color {
-    r: 0x24,
-    g: 0x58,
-    b: 0xE6,
-    a: 255,
-};
-
-fn alpha(c: Color, a: f64) -> Color {
-    Color {
-        a: (a * 255.0).round() as u8,
-        ..c
-    }
+/// Mask the mark on its original coordinates before scaling to each display
+/// size. The source has a few faint pixels outside the rounded glass.
+fn glass() -> &'static Bitmap {
+    static GLASS: OnceLock<Bitmap> = OnceLock::new();
+    GLASS.get_or_init(|| {
+        let mut b = Bitmap::from_png(include_bytes!("../../../assets/launch/icon.png"));
+        let n = f64::from(b.width);
+        let radius = 0.213 * n;
+        let pixels = Arc::make_mut(&mut b.rgba);
+        for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (i % b.width as usize) as f64 + 0.5;
+            let y = (i / b.width as usize) as f64 + 0.5;
+            let dx = (0.0772 * n + radius - x)
+                .max(x - 0.9031 * n + radius)
+                .max(0.0);
+            let dy = (0.0895 * n + radius - y)
+                .max(y - 0.906 * n + radius)
+                .max(0.0);
+            let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
+            p[3] = (f64::from(p[3]) * coverage).round() as u8;
+        }
+        b
+    })
 }
 
-fn pt(x: f64, y: f64) -> Point {
-    Point { x, y }
-}
-
-fn line(width: f64, color: Color) -> Stroke {
-    Stroke {
-        color,
-        width,
-        dash: Vec::new(),
-        cap: LineCap::Round,
-        join: LineJoin::Round,
-    }
-}
-
-fn fill(commands: Vec<PathCommand>, color: Color) -> Item {
-    Item::Path {
-        commands,
-        stroke: None,
-        fill: Some(color),
-    }
-}
-
-fn polyline(points: &[Point]) -> Vec<PathCommand> {
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, &p)| {
-            if i == 0 {
-                PathCommand::MoveTo(p)
-            } else {
-                PathCommand::LineTo(p)
-            }
-        })
-        .collect()
-}
-
-/// The peak: baseline at `base`, height to `top`, centred at `mid` with width `sigma`.
-fn peak(x: f64) -> f64 {
-    let (base, top, mid, sigma) = (712.0, 318.0, 548.0, 78.0);
-    base - (base - top) * (-((x - mid) / sigma).powi(2) / 2.0).exp()
-}
-
-/// The icon as a scene of `SIDE` points.
-pub fn scene() -> Scene {
-    let body = Rect {
-        x: 100.0,
-        y: 100.0,
-        width: 824.0,
-        height: 824.0,
-    };
-    let radius = 185.0;
+fn scene(maskable: bool) -> Scene {
+    let edge = if maskable { 684.0 } else { 824.0 };
+    let inset = (SIDE - edge) * 0.5;
     let mut items = Vec::new();
-    // A soft shadow under the sheet, as the system draws under its own icons.
-    for (grow, drop, a) in [(12.0, 14.0, 0.025), (7.0, 9.0, 0.04), (2.0, 4.0, 0.07)] {
+    for (grow, dy, opacity) in [(12.0, 18.0, 0.02), (7.0, 11.0, 0.04), (2.0, 5.0, 0.06)] {
         let r = Rect {
-            x: body.x - grow,
-            y: body.y - grow + drop,
-            width: body.width + 2.0 * grow,
-            height: body.height + 2.0 * grow,
+            x: inset - grow,
+            y: inset - grow + dy,
+            width: edge + grow * 2.0,
+            height: edge + grow * 2.0,
         };
-        items.push(fill(round_path(r, radius + grow), alpha(Color::BLACK, a)));
-    }
-    items.push(Item::Path {
-        commands: round_path(body, radius),
-        stroke: Some(line(3.0, alpha(Color::BLACK, 0.10))),
-        fill: Some(Color::WHITE),
-    });
-
-    let (x0, x1, y_axis_top, y_base) = (292.0, 772.0, 252.0, 744.0);
-    // The area under the peak, a wash of the accent.
-    let xs: Vec<f64> = (0..=96).map(|i| x0 + 20.0 + f64::from(i) * 4.6).collect();
-    let curve: Vec<Point> = xs.iter().map(|&x| pt(x, peak(x))).collect();
-    let mut area = polyline(&curve);
-    area.push(PathCommand::LineTo(pt(xs[xs.len() - 1], y_base)));
-    area.push(PathCommand::LineTo(pt(xs[0], y_base)));
-    area.push(PathCommand::Close);
-    items.push(fill(area, alpha(ACCENT, 0.10)));
-    items.push(Item::Path {
-        commands: polyline(&curve),
-        stroke: Some(line(30.0, ACCENT)),
-        fill: None,
-    });
-
-    // The Exodus with its ticks, and the abscissa, in ink.
-    for y in [380.0, 512.0, 644.0] {
         items.push(Item::Path {
-            commands: polyline(&[pt(x0 - 40.0, y), pt(x0, y)]),
-            stroke: Some(line(18.0, INK)),
-            fill: None,
+            commands: round_path(r, edge * 0.258 + grow),
+            stroke: None,
+            fill: Some(with_alpha(Color::BLACK, opacity)),
         });
     }
-    items.push(Item::Path {
-        commands: polyline(&[pt(x0, y_axis_top), pt(x0, y_base), pt(x1, y_base)]),
-        stroke: Some(line(30.0, INK)),
-        fill: None,
-    });
-
-    // The measured points, a little off the curve as measurements are.
-    for (x, off) in [
-        (392.0, 10.0),
-        (470.0, -14.0),
-        (548.0, 12.0),
-        (626.0, -12.0),
-        (704.0, 8.0),
-    ] {
-        let c = pt(x, peak(x) + off);
-        items.push(fill(circle_path(c, 25.0), Color::WHITE));
-        items.push(Item::Path {
-            commands: circle_path(c, 19.0),
-            stroke: Some(line(13.0, INK)),
-            fill: None,
-        });
-    }
+    let w = edge / (0.9031 - 0.0772);
+    let h = edge / (0.906 - 0.0895);
+    items.push(glass().place(Rect {
+        x: inset - 0.0772 * w,
+        y: inset - 0.0895 * h,
+        width: w,
+        height: h,
+    }));
     Scene {
         width: SIDE,
         height: SIDE,
-        background: None,
+        background: maskable.then_some(crate::theme::hex(0xe4edff)),
         items,
     }
+}
+
+/// Generate the web app icons from the same artwork as the native app.
+pub fn web(dir: &str) -> i32 {
+    for (name, px, opaque) in [
+        ("icon-192.png", 192.0, false),
+        ("icon-512.png", 512.0, false),
+        ("icon-maskable-512.png", 512.0, true),
+        ("apple-touch-icon.png", 180.0, true),
+    ] {
+        let file = Path::new(dir).join(name);
+        let result = render_png(&scene(opaque), px / SIDE)
+            .map_err(|e| e.to_string())
+            .and_then(|b| std::fs::write(&file, b).map_err(|e| e.to_string()));
+        if let Err(e) = result {
+            eprintln!("exodus: {}: {e}", file.display());
+            return 1;
+        }
+    }
+    0
+}
+
+/// Windows accepts PNG frames in an ICO. Zero in an 8-bit dimension
+/// represents 256. Include sizes used in taskbars with display scaling.
+fn ico() -> Result<Vec<u8>, String> {
+    let source = scene(false);
+    const PIXELS: [u16; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+    let mut icon = vec![0, 0, 1, 0, PIXELS.len() as u8, 0];
+    let mut data = Vec::new();
+    for px in PIXELS {
+        let png = render_png(&source, f64::from(px) / SIDE).map_err(|e| e.to_string())?;
+        let offset = 6 + 16 * PIXELS.len() + data.len();
+        icon.extend_from_slice(&[px as u8, px as u8, 0, 0, 1, 0, 32, 0]);
+        icon.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        icon.extend_from_slice(&(offset as u32).to_le_bytes());
+        data.extend_from_slice(&png);
+    }
+    icon.extend(data);
+    Ok(icon)
+}
+
+pub fn windows(path: &str) -> i32 {
+    if let Err(e) = ico().and_then(|icon| std::fs::write(path, icon).map_err(|e| e.to_string())) {
+        eprintln!("exodus: {path}: {e}");
+        return 1;
+    }
+    0
 }
 
 /// The sizes of an iconset: each point size at 1x and 2x.
@@ -163,7 +126,7 @@ pub fn run(dir: &str) -> i32 {
         eprintln!("exodus: cannot make {}: {e}", dir.display());
         return 1;
     }
-    let s = scene();
+    let s = scene(false);
     for size in SIZES {
         for (k, suffix) in [(1u32, ""), (2, "@2x")] {
             let px = f64::from(size * k);
@@ -189,11 +152,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_peak_sits_inside_the_axes() {
-        assert!((peak(548.0) - 318.0).abs() < 1e-9);
-        assert!(peak(312.0) > 700.0 && peak(312.0) <= 712.0);
-        let s = scene();
-        assert_eq!((s.width, s.height), (SIDE, SIDE));
-        assert!(s.items.len() > 10);
+    fn launcher_art_fits_the_icon_grid() {
+        let g = glass();
+        assert_eq!(g.width, g.height);
+        assert!(g.width >= 1024);
+        assert_eq!(g.rgba[3], 0);
+        let i = (g.width as usize / 2) * (g.width as usize + 1) * 4;
+        assert!(
+            g.rgba[i + 3] >= 250,
+            "centre of the glass is substantially opaque"
+        );
+        assert!(scene(false).background.is_none());
+        assert!(scene(true).background.is_some());
     }
 }

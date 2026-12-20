@@ -4,7 +4,7 @@
 size 2600 1400
 open corpus:18349687__DSC.opj
 click tree:ExpDatKoBo450
-click pane:3,0.5,0.9
+click pane:0,0.5,0.9
 rclick head:2
 click "menu:Insert Column Right"
 click cell:0,3

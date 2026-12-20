@@ -758,7 +758,7 @@ impl Viewer {
     /// The box of the start value being typed, on screen.
     pub fn param_field(&self) -> Option<Rect> {
         let e = self.param_edit.as_ref()?;
-        let ins = self.chrome().inspector?;
+        let ins = self.detail_inspector()?;
         let (t, card) = self.fit_card_rects(ins)?;
         if t.target != e.target {
             return None;
@@ -942,7 +942,7 @@ impl Viewer {
         });
         match &self.sel {
             Selection::Plot { .. } => {
-                heading(p, x, &mut y, "PLOT", what.as_deref().unwrap_or(""));
+                heading(p, x, &mut y, "Plot", what.as_deref().unwrap_or(""));
                 if let Some(pl) = &plot {
                     kv(
                         p,
@@ -960,7 +960,7 @@ impl Viewer {
                 }
             }
             Selection::Rows { rows, .. } => {
-                heading(p, x, &mut y, "POINTS", what.as_deref().unwrap_or(""));
+                heading(p, x, &mut y, "Points", what.as_deref().unwrap_or(""));
                 p.text(
                     x,
                     y + 2.0,
@@ -980,7 +980,7 @@ impl Viewer {
                     .graph_name_of(t.graph_row)
                     .map(|(_, n)| n)
                     .unwrap_or_default();
-                heading(p, x, &mut y, "GRAPH", &name);
+                heading(p, x, &mut y, "Graph", &name);
                 kv(p, x, &mut y, w, "Fitted", what.as_deref().unwrap_or(""));
             }
             Selection::Axis { .. } | Selection::Cells { .. } | Selection::Object { .. } => return,
@@ -1006,7 +1006,7 @@ impl Viewer {
             model.name()
         };
         let mut y = card.top;
-        heading(p, x, &mut y, "FIT", &model_name);
+        heading(p, x, &mut y, "Fit", &model_name);
 
         // The badge: the status, and never more than it is.
         let badge = match (rec, o) {
@@ -1041,11 +1041,11 @@ impl Viewer {
                 None => ("Custom", custom),
             };
             if on {
-                p.round(*c, 6.0, Some(th.accent), None);
+                p.round(*c, 8., Some(th.selected), Some(th.focus));
             } else {
-                p.round(*c, 6.0, Some(th.field), Some(th.line));
+                crate::inspector::capsule(p, *c, false);
             }
-            let fg = if on { th.on_accent } else { th.text };
+            let fg = if on { th.selected_text } else { th.text };
             p.text(
                 c.x + c.width / 2.0,
                 c.y + c.height / 2.0,
@@ -1082,7 +1082,7 @@ impl Viewer {
             .target_plot(&t)
             .and_then(|pl| pl.y_error.as_ref().map(|e| e.column.clone()));
         let seg = card.weights;
-        p.round(seg, 6.0, Some(th.field), Some(th.line));
+        p.round(seg, 9., Some(th.inset), None);
         let half = seg.width / 2.0;
         let labels = [
             "No weights".to_string(),
@@ -1094,12 +1094,9 @@ impl Viewer {
         for (i, label) in labels.iter().enumerate() {
             let cell = r(seg.x + i as f64 * half, seg.y, half, seg.height);
             let on = (i == 0) == (weights == Weights::None);
-            if on {
-                let shape = crate::draw::half_round(cell, 6.0, i == 0);
-                p.path(shape, Some(th.accent), None);
-            }
+            crate::inspector::segment(p, crate::paint::inset(cell, 2.), on, false);
             let fg = if on {
-                th.on_accent
+                th.text
             } else if i == 1 && has_err.is_none() {
                 with_alpha(th.muted, 0.6)
             } else {
@@ -1319,9 +1316,9 @@ impl Viewer {
         for (b, label) in card.buttons.iter().zip(&labels) {
             let primary = rec.is_none();
             if primary {
-                p.round(*b, 6.0, Some(th.accent), None);
+                p.primary(*b, false);
             } else {
-                p.round(*b, 6.0, Some(th.field), Some(th.line));
+                crate::inspector::capsule(p, *b, false);
             }
             let fg = if primary { th.on_accent } else { th.text };
             p.text(
@@ -1736,7 +1733,7 @@ impl Viewer {
             let free: Vec<usize> = (0..n).filter(|&k| cor.get(k, k).is_finite()).collect();
             let cell_w = ((w - 70.0) / free.len().max(1) as f64).clamp(56.0, 86.0);
             for (caption, which) in [("CORRELATION", 0), ("COVARIANCE", 1)] {
-                p.text(x, y, caption, 11.0, true, th.muted, HAlign::Left);
+                p.text(x, y, caption, 12.0, true, th.muted, HAlign::Left);
                 y += 20.0;
                 for (c, &j) in free.iter().enumerate() {
                     let run = p.fit_run(mono(&labels[j], 11.0, th.muted), cell_w - 6.0);

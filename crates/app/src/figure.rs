@@ -1,10 +1,11 @@
 //! Where things are on a graph's page, for clicking: axes, data points, layer frames.
 //!
-//! The plot crate draws; this mirrors its placement (bottom and left axes on the frame edges,
-//! points through the same [`AxisMap`]) so a click lands on what was drawn. Coordinates are
-//! page points, origin top-left, y down, as in the graph's scene.
+//! The plot crate reports its sample coordinates while it draws. This module
+//! adds the axis and legend targets and the placement of the page in the pane.
 
-use exodus_model::{Graph, PlotKind, Scale};
+#[cfg(test)]
+use exodus_model::PlotKind;
+use exodus_model::{Graph, Scale};
 use exodus_plot::{AxisMap, DataSource};
 use exodus_scene::{Item, TextMetrics, TextRun};
 use exodus_scene::{Point, Rect};
@@ -62,25 +63,23 @@ pub enum Hit {
     Nothing,
 }
 
-/// The visible position of `v` on an axis, or `None` when it falls in a break or cannot be
-/// shown on the scale.
-fn along(map: &AxisMap, v: f64) -> Option<f64> {
-    map.segs
-        .iter()
-        .find(|s| s.contains(map.scale, v))
-        .and_then(|s| s.along(map.scale, v))
-}
-
-/// Geometry of every layer of `graph` whose axes are valid; a layer the plot crate cannot lay
-/// out is left out (the plot crate reports it).
-pub fn geometry(graph: &Graph, data: &dyn DataSource) -> FigureGeom {
+/// Collect the coordinates from exactly the layout displayed. Two samples
+/// either side of a gap, a mask or a break do not make a clickable segment.
+pub fn layout(
+    graph: &Graph,
+    data: &dyn DataSource,
+    metrics: &dyn TextMetrics,
+) -> (
+    Result<exodus_plot::Layout, exodus_plot::PlotError>,
+    FigureGeom,
+) {
     let mut g = FigureGeom::default();
     for (li, layer) in graph.layers.iter().enumerate() {
         let f = layer.frame;
         if !(f.width > 0.0 && f.height > 0.0) {
             continue;
         }
-        let (Ok(xm), Ok(ym)) = (
+        let (Ok(_), Ok(_)) = (
             AxisMap::new(&layer.x, f.width),
             AxisMap::new(&layer.y, f.height),
         ) else {
@@ -109,58 +108,36 @@ pub fn geometry(graph: &Graph, data: &dyn DataSource) -> FigureGeom {
             a: Point { x: f.x, y: bottom },
             b: Point { x: f.x, y: f.y },
         });
-        for (pi, plot) in layer.plots.iter().enumerate() {
-            let Some(y) = data.values(&plot.y) else {
-                continue;
-            };
-            let x: Vec<f64> = match &plot.x {
-                Some(r) => match data.values(r) {
-                    Some(v) => v.into_owned(),
-                    None => continue,
-                },
-                None => (1..=y.len()).map(|i| i as f64).collect(),
-            };
-            let swap = plot.kind == PlotKind::Bar;
-            let lined = matches!(
-                plot.kind,
-                PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area
-            );
-            let mut curve = Vec::new();
-            for row in 0..x.len().min(y.len()) {
-                let (dx, dy) = if swap {
-                    (y[row], x[row])
-                } else {
-                    (x[row], y[row])
-                };
-                if exodus_model::is_missing(dx) || exodus_model::is_missing(dy) {
-                    continue;
-                }
-                if let (Some(ax), Some(ay)) = (along(&xm, dx), along(&ym, dy)) {
-                    let at = Point {
-                        x: f.x + ax,
-                        y: bottom - ay,
-                    };
-                    g.points.push(PointGeom {
-                        layer: li,
-                        plot: pi,
-                        row,
-                        at,
-                    });
-                    if lined {
-                        curve.push(at);
-                    }
-                }
-            }
-            if curve.len() > 1 {
+    }
+    let mut continuing = false;
+    let result = exodus_plot::layout_with_samples(graph, data, metrics, &mut |s| {
+        if s.connected
+            && let Some(prev) = g.points.last()
+        {
+            if !continuing {
                 g.curves.push(CurveGeom {
-                    layer: li,
-                    plot: pi,
-                    at: curve,
+                    layer: s.layer,
+                    plot: s.plot,
+                    at: vec![prev.at, s.at],
                 });
+            } else if let Some(last) = g.curves.last_mut() {
+                last.at.push(s.at)
             }
         }
-    }
-    g
+        continuing = s.connected;
+        g.points.push(PointGeom {
+            layer: s.layer,
+            plot: s.plot,
+            row: s.row,
+            at: s.at,
+        });
+    });
+    (result, g)
+}
+
+#[cfg(test)]
+pub fn geometry(graph: &Graph, data: &dyn DataSource) -> FigureGeom {
+    layout(graph, data, &exodus_scene::ApproxMetrics).1
 }
 
 fn dist_to_segment(p: Point, a: Point, b: Point) -> f64 {
@@ -177,8 +154,8 @@ fn dist_to_segment(p: Point, a: Point, b: Point) -> f64 {
 
 impl FigureGeom {
     /// What is under `p`. `tol` is the reach in page points (a few screen points divided by the
-    /// zoom). Points win over axes; among points the nearest wins. An axis also takes clicks on
-    /// its tick labels: up to `labels` page points outside the frame.
+    /// zoom). A click right on the axis stroke beats an adjacent curve. A point
+    /// on the axis still wins. Tick labels extend the hit area outside the frame.
     pub fn hit(&self, p: Point, tol: f64, labels: f64) -> Hit {
         let near = self
             .points
@@ -187,6 +164,20 @@ impl FigureGeom {
             .map(|(i, q)| (i, ((q.at.x - p.x).powi(2) + (q.at.y - p.y).powi(2)).sqrt()))
             .filter(|(_, d)| *d <= tol)
             .min_by(|a, b| a.1.total_cmp(&b.1));
+        // In small windows the six-point picking radius can cover several
+        // traces at the edge. Keep the actual axis accessible at every zoom.
+        let stroke = tol / 4.;
+        if near.is_none_or(|(_, d)| d > stroke)
+            && let Some((i, _)) = self
+                .axes
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (i, dist_to_segment(p, a.a, a.b)))
+                .filter(|&(_, d)| d <= stroke)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            return Hit::Axis(i);
+        }
         if let Some((i, _)) = near {
             return Hit::Point(i);
         }
@@ -649,6 +640,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn screen_samples_keep_original_rows_offsets_and_gaps_without_altering_the_scene() {
+        let (mut project, mut graph) = sample();
+        let Window::Workbook(b) = &mut project.root.windows[0] else {
+            unreachable!()
+        };
+        b.sheets[0].columns[1].mask = exodus_model::Mask::new(vec![4]);
+        let plot = &mut graph.layers[0].plots[0];
+        plot.kind = PlotKind::Line;
+        plot.rows = Some((2, 8));
+        plot.y_offset = 10.;
+        let data = ProjectData::from_project(&project);
+        let m = exodus_scene::ApproxMetrics;
+        let (observed, geom) = layout(&graph, &data, &m);
+        assert_eq!(
+            observed.unwrap().scene,
+            exodus_plot::layout_with_warnings(&graph, &data, &m)
+                .unwrap()
+                .scene
+        );
+        assert_eq!(
+            geom.points.iter().map(|p| p.row).collect::<Vec<_>>(),
+            [2, 3, 5, 6, 7]
+        );
+        assert_eq!(geom.curves.len(), 2);
+        assert!((geom.points[2].at.y - 170.).abs() < 1e-8);
+        assert_eq!(geom.hit(Point { x: 260., y: 200. }, 5., 10.), Hit::Nothing);
+    }
+
+    #[test]
     fn points_land_where_the_axes_put_them() {
         let (project, graph) = sample();
         let g = geometry(&graph, &ProjectData::from_project(&project));
@@ -677,6 +697,9 @@ pub(crate) mod tests {
         // Left of the y axis, on its labels.
         assert_eq!(g.hit(Point { x: 85.0, y: 120.0 }, 5.0, 20.0), Hit::Axis(1));
         assert_eq!(g.hit(Point { x: 300.0, y: 100.0 }, 5.0, 20.0), Hit::Nothing);
+        // Zoomed out, the nearest sample is inside the picking radius but
+        // three points past the axis stroke.
+        assert_eq!(g.hit(Point { x: 100., y: 347. }, 6., 20.), Hit::Axis(1));
         // The corner point (0, 0) sits on both axes; the point wins.
         assert_eq!(
             g.hit(Point { x: 100.0, y: 350.0 }, 5.0, 20.0),

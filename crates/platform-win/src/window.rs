@@ -41,7 +41,7 @@ pub trait Host {
 }
 
 /// Makes the window for a document, or says why it cannot.
-pub type Opener = Box<dyn FnMut(&Path) -> Result<Box<dyn Host>, String>>;
+pub type Opener = Box<dyn FnMut(exodus_shell::Open<'_>) -> Result<Box<dyn Host>, String>>;
 
 /// How the application starts.
 pub struct Launch {
@@ -51,8 +51,8 @@ pub struct Launch {
     pub extensions: Vec<String>,
     /// Data file extensions the importer takes.
     pub import_extensions: Vec<String>,
-    /// Shows the open dialog when the launch opened no window.
-    pub panel_if_empty: bool,
+    /// Shows the welcome window when the launch opened no window.
+    pub welcome_if_empty: bool,
 }
 
 const CLASS: &str = "ExodusWindow";
@@ -69,6 +69,7 @@ const WM_CLOSE_LATER: u32 = ffi::WM_USER + 1;
 struct Marked;
 
 struct Win {
+    welcome: bool,
     hwnd: Hwnd,
     path: Option<PathBuf>,
     host: Box<dyn Host>,
@@ -277,6 +278,8 @@ fn after_input(hwnd: Hwnd) {
                 // stack here.
                 ffi::post_message(hwnd, WM_CLOSE_LATER, 0, 0);
             }
+            Request::OpenPanel => run_open_dialog(hwnd),
+            Request::OpenExample => open_builtin(false),
             Request::KeepOpen => QUITTING.with(|q| q.set(false)),
             Request::SavePanel {
                 directory,
@@ -559,6 +562,24 @@ fn run_import_dialog(hwnd: Hwnd) {
     }
 }
 
+/// Built-in windows have no on-disk identity. Neither enters Open Recent.
+fn open_builtin(welcome: bool) {
+    use exodus_shell::Open;
+    let target = if welcome {
+        Open::Welcome
+    } else {
+        Open::Example
+    };
+    let made = OPENER.with(|o| o.borrow_mut().as_mut().map(|f| f(target)));
+    match made {
+        Some(Ok(host)) => {
+            let _ = open_window(host, None, welcome);
+        }
+        Some(Err(e)) => ffi::message_box(0, &app_name(), &e),
+        None => {}
+    }
+}
+
 /// Opens `path` in a window of its own, or brings its window forward when it is open already.
 pub fn open_path(path: &Path) {
     let path = paths::normalize(path);
@@ -572,11 +593,15 @@ pub fn open_path(path: &Path) {
         ffi::show_window(hwnd);
         return;
     }
-    let made = OPENER.with(|o| o.borrow_mut().as_mut().map(|f| f(&path)));
+    let made = OPENER.with(|o| {
+        o.borrow_mut()
+            .as_mut()
+            .map(|f| f(exodus_shell::Open::File(&path)))
+    });
     match made {
         None => {}
         Some(Ok(host)) => {
-            if open_window(host, Some(path.clone())).is_ok() {
+            if open_window(host, Some(path.clone()), false).is_ok() {
                 note_recent(&path);
             }
         }
@@ -1027,7 +1052,7 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             0
         }
         ffi::WM_SETTINGCHANGE => {
-            let dark = ffi::apps_use_dark_theme();
+            let (dark, options) = ffi::display_settings();
             let reduce = ffi::reduce_motion();
             let (dark_changed, reduce_changed) = with_win(hwnd, |win| {
                 let r = (win.dark != dark, win.reduce_motion != reduce);
@@ -1050,6 +1075,7 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             if reduce_changed {
                 dispatch(hwnd, Event::ReduceMotionChanged(reduce));
             }
+            dispatch(hwnd, Event::DisplayOptionsChanged(options));
             ffi::def_window_proc(hwnd, msg, w, l)
         }
         ffi::WM_ACTIVATEAPP => {
@@ -1257,7 +1283,7 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
 
 // -- opening windows ------------------------------------------------------------------------------------------------------
 
-fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Hwnd, Error> {
+fn open_window(host: Box<dyn Host>, path: Option<PathBuf>, welcome: bool) -> Result<Hwnd, Error> {
     let size = host.initial_size();
     let title = window_title(&host.title(), false);
     // The first window opens where the system puts it, every later one a little further, which
@@ -1270,13 +1296,14 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Hwnd, Error
         input::to_pixels(size.width, dpi),
         input::to_pixels(size.height, dpi),
     );
-    let dark = ffi::apps_use_dark_theme();
+    let (dark, options) = ffi::display_settings();
     ffi::set_dark_title_bar(hwnd, dark);
     let (bar, popups, recent) = build_menus();
     ffi::set_menu(hwnd, bar);
     ffi::accept_drops(hwnd);
     let reduce = ffi::reduce_motion();
     let win = Win {
+        welcome,
         hwnd,
         path,
         host,
@@ -1314,8 +1341,18 @@ fn open_window(host: Box<dyn Host>, path: Option<PathBuf>) -> Result<Hwnd, Error
         }),
     );
     dispatch(hwnd, Event::ReduceMotionChanged(reduce));
+    dispatch(hwnd, Event::DisplayOptionsChanged(options));
     if let Some(size) = with_win(hwnd, |w| size_points(hwnd, w.dpi)) {
         dispatch(hwnd, Event::Resize(size));
+    }
+    // Retire the welcome window only once a document opens successfully.
+    if !welcome {
+        WINDOWS.with(|w| {
+            if let Some(home) = w.borrow_mut().iter_mut().find(|win| win.welcome) {
+                home.welcome = false;
+                ffi::post_message(home.hwnd, WM_CLOSE_LATER, 0, 0);
+            }
+        });
     }
     Ok(hwnd)
 }
@@ -1334,7 +1371,7 @@ pub fn run(
     ffi::set_process_dpi_aware();
     ffi::init_com();
     ffi::register_class(CLASS, wnd_proc)?;
-    let panel = launch.panel_if_empty && initial.is_empty();
+    let welcome = launch.welcome_if_empty && initial.is_empty();
     BAR.with(|b| *b.borrow_mut() = menu::menu_bar(&launch.name));
     LAUNCH.with(|l| *l.borrow_mut() = Some(launch));
     OPENER.with(|o| *o.borrow_mut() = opener);
@@ -1344,10 +1381,10 @@ pub fn run(
         if let Some(p) = &path {
             note_recent(p);
         }
-        open_window(host, path)?;
+        open_window(host, path, false)?;
     }
-    if panel {
-        run_open_dialog(0);
+    if welcome {
+        open_builtin(true);
     }
     if WINDOWS.with(|w| w.borrow().is_empty()) {
         return Ok(());

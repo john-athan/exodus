@@ -3,23 +3,19 @@
 
 use exodus_scene::{Point, Rect};
 
-pub const TITLE_H: f64 = 40.0;
-pub const STATUS_H: f64 = 26.0;
-pub const TREE_W: f64 = 240.0;
-/// The search field and its button at the top of the sidebar.
-pub const SEARCH_H: f64 = 38.0;
-pub const INSPECTOR_W: f64 = 300.0;
-/// The worksheet under a graph in the single view.
-pub const SHEET_H: f64 = 228.0;
-pub const TAB_H: f64 = 32.0;
+pub const TITLE_H: f64 = 76.0;
+pub const TREE_W: f64 = 254.0;
+pub const SEARCH_H: f64 = 46.0;
+pub const INSPECTOR_W: f64 = 296.0;
+pub const SHEET_H: f64 = 235.0;
+pub const TAB_H: f64 = 36.0;
 pub const CAPTION_H: f64 = 32.0;
 
-/// Tree: rows start below the PROJECT heading; a row is 28 high with 2 between.
-pub const TREE_TOP: f64 = 38.0;
-pub const TREE_ROW: f64 = 28.0;
-pub const TREE_PITCH: f64 = 30.0;
-pub const TREE_PAD: f64 = 10.0;
-pub const TREE_INDENT: f64 = 14.0;
+pub const TREE_TOP: f64 = 46.0;
+pub const TREE_PAD: f64 = 5.0;
+pub const TREE_INDENT: f64 = 12.0;
+pub const SIDEBAR_BREAK: f64 = 950.;
+pub const INSPECTOR_BREAK: f64 = 1180.;
 
 /// Grid: header row and body rows.
 pub const GRID_HEAD: f64 = 28.0;
@@ -37,7 +33,7 @@ pub fn num_width(rows: usize) -> f64 {
 }
 pub const GRID_MIN_COL: f64 = 132.0;
 /// The row of sheet tabs along the bottom of the grid of a book with several sheets.
-pub const SHEET_BAR_H: f64 = 26.0;
+pub const SHEET_BAR_H: f64 = 36.0;
 /// Width of the Link X icon's button in a graph pane's tab bar.
 pub const LINK_BADGE_W: f64 = 34.0;
 /// Room a tree row keeps at its right edge for the dot of a window open in another view, and
@@ -55,6 +51,8 @@ pub const PAGE_MARGIN: f64 = 8.0;
 /// The fixed regions of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chrome {
+    pub sidebar: Option<Rect>,
+    pub drawer: Option<Drawer>,
     pub title: Rect,
     /// The sidebar's rows: below the search field, above the results while searching.
     pub tree: Rect,
@@ -68,56 +66,138 @@ pub struct Chrome {
     pub status: Rect,
 }
 
-pub fn chrome(width: f64, height: f64, inspector: bool) -> Chrome {
-    let body_y = TITLE_H;
-    let body_h = (height - TITLE_H - STATUS_H).max(0.0);
-    let tree_w = TREE_W.min(width * 0.3).max(0.0);
-    // The inspector gives way first when the window is narrow.
-    let ins_w = if inspector && width - tree_w - INSPECTOR_W >= 360.0 {
-        INSPECTOR_W
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drawer {
+    Project,
+    Inspector,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Panels {
+    pub project: bool,
+    pub inspector: bool,
+    pub drawer: Option<Drawer>,
+}
+
+impl Chrome {
+    /// Only the open drawer and its exposed toolbar accept pointer input.
+    pub fn shielded(&self, pos: Point) -> bool {
+        match self.drawer {
+            Some(Drawer::Project) => self.sidebar.is_none_or(|a| !contains(a, pos)),
+            Some(Drawer::Inspector) => {
+                self.inspector.is_none_or(|a| !contains(a, pos)) && pos.y >= self.title.height
+            }
+            None => false,
+        }
+    }
+}
+
+pub fn chrome(width: f64, height: f64, panels: Panels) -> Chrome {
+    let w = width.max(0.);
+    let h = height.max(0.);
+    let small = w < 560. || h < 540.;
+    let top = (if small { 64. } else { TITLE_H }).min(h);
+    let drawer = panels.drawer.filter(|d| match d {
+        Drawer::Project => w < SIDEBAR_BREAK,
+        Drawer::Inspector => w < INSPECTOR_BREAK,
+    });
+    let side_w = if drawer == Some(Drawer::Project) {
+        (w - 36.).clamp(0., 300.)
+    } else if panels.project && w >= SIDEBAR_BREAK {
+        (w * TREE_W / 1440.).round().clamp(235., 278.)
     } else {
-        0.0
+        0.
     };
-    let center_x = tree_w + 1.0;
-    let center_w = (width - center_x - if ins_w > 0.0 { ins_w + 1.0 } else { 0.0 }).max(0.0);
+    let iw = if drawer == Some(Drawer::Inspector) {
+        (w - 36.).clamp(0., 326.)
+    } else if panels.inspector && w >= INSPECTOR_BREAK {
+        (w * INSPECTOR_W / 1440.).round().clamp(276., 326.)
+    } else {
+        0.
+    };
+    let x = if drawer == Some(Drawer::Project) {
+        0.
+    } else {
+        side_w
+    };
+    let right = if drawer == Some(Drawer::Inspector) {
+        w
+    } else {
+        w - iw
+    };
+    let sidebar = if side_w > 20. {
+        let y = if crate::platform::INSET_WINDOW_BUTTONS {
+            28.
+        } else {
+            10.
+        };
+        Some(Rect {
+            x: 10.,
+            y,
+            width: side_w - 10.,
+            height: (h - y - 10.).max(0.),
+        })
+    } else {
+        None
+    };
+    let side = sidebar.unwrap_or(Rect {
+        x: 0.,
+        y: 0.,
+        width: 0.,
+        height: 0.,
+    });
+    let head = if h < 600. {
+        58.
+    } else if crate::platform::INSET_WINDOW_BUTTONS {
+        54.
+    } else {
+        76.
+    };
+    let search = Rect {
+        x: side.x,
+        y: side.y + head,
+        width: side.width,
+        height: if h < 600. { 38. } else { SEARCH_H },
+    };
+    let foot = if h < 560. { 46. } else { 91. };
+    let status = Rect {
+        x: side.x + TREE_PAD,
+        y: (side.y + side.height - foot).max(0.),
+        width: (side.width - 2. * TREE_PAD).max(0.),
+        height: if side.width > 0. { 36. } else { 0. },
+    };
+    let tree_y = search.y + search.height + 4.;
+    let tree = Rect {
+        x: side.x,
+        y: tree_y,
+        width: side.width,
+        height: (status.y - tree_y - 4.).max(0.),
+    };
     Chrome {
         title: Rect {
-            x: 0.0,
-            y: 0.0,
-            width,
-            height: TITLE_H,
+            x,
+            y: 0.,
+            width: (w - x).max(0.),
+            height: top,
         },
-        tree: Rect {
-            x: 0.0,
-            y: body_y + SEARCH_H.min(body_h),
-            width: tree_w,
-            height: (body_h - SEARCH_H).max(0.0),
-        },
-        search: Rect {
-            x: 0.0,
-            y: body_y,
-            width: tree_w,
-            height: SEARCH_H.min(body_h),
-        },
+        sidebar,
+        drawer,
+        tree,
+        search,
         results: None,
+        status,
         center: Rect {
-            x: center_x,
-            y: body_y,
-            width: center_w,
-            height: body_h,
+            x,
+            y: top,
+            width: (right - x).max(0.),
+            height: (h - top).max(0.),
         },
-        inspector: (ins_w > 0.0).then_some(Rect {
-            x: width - ins_w,
-            y: body_y,
-            width: ins_w,
-            height: body_h,
+        inspector: (iw > 0.).then_some(Rect {
+            x: w - iw,
+            y: top,
+            width: iw,
+            height: (h - top).max(0.),
         }),
-        status: Rect {
-            x: 0.0,
-            y: height - STATUS_H,
-            width,
-            height: STATUS_H,
-        },
     }
 }
 
@@ -125,23 +205,94 @@ pub fn contains(r: Rect, p: Point) -> bool {
     p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
 }
 
-/// Rectangle of the `k`th visible tree row.
-pub fn tree_row(tree: Rect, k: usize, scroll: f64) -> Rect {
+/// Overview stays available while a long project scrolls.
+pub fn tree_header(tree: Rect) -> Rect {
     Rect {
         x: tree.x + TREE_PAD,
-        y: tree.y + TREE_TOP + k as f64 * TREE_PITCH - scroll,
-        width: tree.width - 2.0 * TREE_PAD,
-        height: TREE_ROW,
+        y: tree.y + 4.,
+        width: (tree.width - 2. * TREE_PAD).max(0.),
+        height: 36.,
     }
 }
 
-/// The PROJECT heading above the rows, which stands for the root folder.
-pub fn tree_header(tree: Rect, scroll: f64) -> Rect {
-    Rect {
-        x: tree.x + TREE_PAD,
-        y: tree.y + 8.0 - scroll,
-        width: tree.width - 2.0 * TREE_PAD,
-        height: TREE_ROW,
+/// The same variable-height rows are used for clicks, drawing, keyboard
+/// navigation and automatic reveal. `row` is an index into the project tree.
+pub struct TreeLayout {
+    pub clip: Rect,
+    pub items: Vec<(usize, Rect)>,
+    pub max_scroll: f64,
+    pub scroll: f64,
+}
+impl TreeLayout {
+    pub fn new(
+        tree: Rect,
+        rows: impl IntoIterator<Item = (usize, crate::rows::Kind)>,
+        scroll: f64,
+    ) -> Self {
+        use crate::rows::Kind;
+        let clip = Rect {
+            y: tree.y + TREE_TOP,
+            height: (tree.height - TREE_TOP).max(0.),
+            ..tree
+        };
+        let mut y = clip.y;
+        let mut items = Vec::new();
+        let mut last = None;
+        for (row, kind) in rows {
+            if matches!(last, Some(Kind::Graph)) && matches!(kind, Kind::Workbook | Kind::Matrix) {
+                y += 12.;
+            }
+            let height = match kind {
+                Kind::Folder => 38.,
+                Kind::Graph => 64.,
+                _ => 54.,
+            };
+            items.push((
+                row,
+                Rect {
+                    x: tree.x + TREE_PAD,
+                    y,
+                    width: (tree.width - 2. * TREE_PAD).max(0.),
+                    height,
+                },
+            ));
+            y += height + 2.;
+            last = Some(kind);
+        }
+        let max_scroll = (y + 6. - clip.y - clip.height).max(0.);
+        let scroll = scroll.clamp(0., max_scroll);
+        for (_, r) in &mut items {
+            r.y -= scroll
+        }
+        Self {
+            clip,
+            items,
+            max_scroll,
+            scroll,
+        }
+    }
+    pub fn hit(&self, p: Point) -> Option<usize> {
+        if !contains(self.clip, p) {
+            return None;
+        }
+        self.items
+            .iter()
+            .find(|(_, r)| contains(*r, p))
+            .map(|(i, _)| *i)
+    }
+    pub fn get(&self, row: usize) -> Option<Rect> {
+        self.items.iter().find(|(i, _)| *i == row).map(|(_, r)| *r)
+    }
+    pub fn reveal(&self, row: usize) -> f64 {
+        let Some(r) = self.get(row) else {
+            return self.scroll;
+        };
+        let d = if r.y < self.clip.y {
+            r.y - self.clip.y
+        } else {
+            (r.y + r.height - self.clip.y - self.clip.height).max(0.)
+        };
+        (self.scroll + d).clamp(0., self.max_scroll)
     }
 }
 
@@ -149,28 +300,11 @@ pub fn tree_header(tree: Rect, scroll: f64) -> Rect {
 /// letter, a folder's disclosure triangle.
 pub fn tree_glyph(row: Rect, depth: usize) -> Rect {
     Rect {
-        x: row.x + 8.0 + depth as f64 * TREE_INDENT,
+        x: row.x + 8.0 + (depth as f64 * TREE_INDENT).min(69.),
         y: row.y + (row.height - 18.0) / 2.0,
         width: 18.0,
         height: 18.0,
     }
-}
-
-/// The visible row under `p`, of `n`.
-pub fn tree_hit(tree: Rect, p: Point, scroll: f64, n: usize) -> Option<usize> {
-    if !contains(tree, p) || p.y < tree.y + TREE_TOP {
-        return None;
-    }
-    let k = ((p.y - tree.y - TREE_TOP + scroll) / TREE_PITCH).floor();
-    if k < 0.0 {
-        return None;
-    }
-    let k = k as usize;
-    (k < n && contains(tree_row(tree, k, scroll), p)).then_some(k)
-}
-
-pub fn tree_content_h(n: usize) -> f64 {
-    TREE_TOP + n as f64 * TREE_PITCH + 12.0
 }
 
 /// The parts of one pane.
@@ -828,90 +962,59 @@ mod tests {
     }
 
     #[test]
-    fn the_window_is_cut_like_the_mockup() {
-        let c = chrome(1440.0, 900.0, true);
-        assert_eq!(c.tree.width, 240.0);
-        assert_eq!(c.inspector.unwrap().width, 300.0);
-        assert_eq!(c.center.x, 241.0);
-        assert_eq!(c.center.width, 1440.0 - 241.0 - 301.0);
-        assert_eq!(c.center.height, 900.0 - 40.0 - 26.0);
-        // Too narrow: the inspector goes.
-        assert!(chrome(800.0, 600.0, true).inspector.is_none());
+    fn workspace_insets_and_drawers_leave_room_for_the_page() {
+        let panels = Panels {
+            project: true,
+            inspector: true,
+            drawer: None,
+        };
+        let c = chrome(1440., 900., panels);
+        assert_eq!(c.tree.width, 244.);
+        assert_eq!(c.inspector.unwrap().width, 296.);
+        assert_eq!(
+            (c.center.x, c.center.width, c.center.height),
+            (254., 890., 824.)
+        );
+        let compact = chrome(800., 600., panels);
+        assert!(compact.sidebar.is_none() && compact.inspector.is_none());
+        let drawer = chrome(
+            800.,
+            600.,
+            Panels {
+                drawer: Some(Drawer::Inspector),
+                ..panels
+            },
+        );
+        assert!(drawer.inspector.is_some());
+        assert_eq!(compact.center, drawer.center);
         let p = pane_parts(c.center, false, true);
-        assert_eq!(p.sheet.unwrap().height, 228.0);
-        assert_eq!(p.body.height + 228.0, c.center.height);
+        assert_eq!(p.sheet.unwrap().height, SHEET_H);
+        assert_eq!(p.body.height + SHEET_H, c.center.height);
     }
 
     #[test]
-    fn tree_clicks_find_rows() {
-        let tree = Rect {
-            x: 0.0,
-            y: 40.0,
-            width: 240.0,
-            height: 600.0,
+    fn tree_clicks_match_mixed_rows_and_scroll() {
+        use crate::rows::Kind::*;
+        let area = Rect {
+            x: 10.,
+            y: 100.,
+            width: 235.,
+            height: 170.,
         };
-        let y0 = 40.0 + TREE_TOP;
-        assert_eq!(
-            tree_hit(
-                tree,
-                Point {
-                    x: 50.0,
-                    y: y0 + 5.0
-                },
-                0.0,
-                3
-            ),
-            Some(0)
-        );
-        assert_eq!(
-            tree_hit(
-                tree,
-                Point {
-                    x: 50.0,
-                    y: y0 + 65.0
-                },
-                0.0,
-                3
-            ),
-            Some(2)
-        );
-        assert_eq!(
-            tree_hit(
-                tree,
-                Point {
-                    x: 50.0,
-                    y: y0 + 95.0
-                },
-                0.0,
-                3
-            ),
-            None
-        );
-        // In the 2 pt gap between rows.
-        assert_eq!(
-            tree_hit(
-                tree,
-                Point {
-                    x: 50.0,
-                    y: y0 + 29.0
-                },
-                0.0,
-                3
-            ),
-            None
-        );
-        assert_eq!(
-            tree_hit(
-                tree,
-                Point {
-                    x: 50.0,
-                    y: y0 + 5.0
-                },
-                30.0,
-                3
-            ),
-            Some(1)
-        );
+        let rows = [(4, Folder), (7, Graph), (8, Workbook)];
+        let t = TreeLayout::new(area, rows, 0.);
+        let hit = |dy| Point {
+            x: 50.,
+            y: area.y + TREE_TOP + dy,
+        };
+        assert_eq!(t.hit(hit(6.)), Some(4));
+        assert_eq!(t.hit(hit(39.)), None);
+        assert_eq!(t.hit(hit(43.)), Some(7));
+        assert_eq!(t.hit(hit(133.)), None);
+        let t = TreeLayout::new(area, rows, t.reveal(8));
+        assert_eq!(t.hit(hit(91.)), Some(8));
+        assert_eq!(t.hit(hit(-2.)), None);
+        assert!(t.scroll > 0.);
     }
 
     #[test]

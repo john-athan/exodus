@@ -57,6 +57,39 @@ pub fn layout_with_warnings(
     data: &dyn DataSource,
     metrics: &dyn TextMetrics,
 ) -> Result<Layout, PlotError> {
+    layout_observed(graph, data, metrics, None)
+}
+
+/// One source sample, as actually placed by the renderer. The callback
+/// gets page coordinates after stacking, display offsets, plot ranges,
+/// masks, log scales and breaks. `row` retains its worksheet index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedSample {
+    pub layer: usize,
+    pub plot: usize,
+    pub row: usize,
+    pub at: Point,
+    /// The sample belongs to the same visible line run as the previous one.
+    pub connected: bool,
+}
+
+/// The interactive host collects samples during layout. Exporters use
+/// `layout_with_warnings` and never allocate an interaction map.
+pub fn layout_with_samples(
+    graph: &m::Graph,
+    data: &dyn DataSource,
+    metrics: &dyn TextMetrics,
+    samples: &mut dyn FnMut(PlacedSample),
+) -> Result<Layout, PlotError> {
+    layout_observed(graph, data, metrics, Some(samples))
+}
+
+fn layout_observed<'a>(
+    graph: &'a m::Graph,
+    data: &'a dyn DataSource,
+    metrics: &'a dyn TextMetrics,
+    samples: Option<&'a mut dyn FnMut(PlacedSample)>,
+) -> Result<Layout, PlotError> {
     if !(graph.width.is_finite()
         && graph.height.is_finite()
         && graph.width > 0.0
@@ -65,6 +98,7 @@ pub fn layout_with_warnings(
         return Err(PlotError::InvalidGeometry("page size"));
     }
     let mut cx = Ctx {
+        samples,
         data,
         layers: &graph.layers,
         metrics,
@@ -92,6 +126,7 @@ pub fn layout_with_warnings(
 }
 
 struct Ctx<'a> {
+    samples: Option<&'a mut dyn FnMut(PlacedSample)>,
     data: &'a dyn DataSource,
     /// Every layer of the graph: a legend may name plots of other layers (`\l(2.1)`).
     layers: &'a [m::Layer],
@@ -515,7 +550,7 @@ fn draw_plot(
     plot: &m::Plot,
     pd: &PlotData,
     group: (usize, usize),
-) {
+) -> (Vec<Option<Point>>, f64) {
     let style = &plot.style;
     let col = color(style.color);
     let placed: Vec<Option<Point>> = pd
@@ -677,6 +712,75 @@ fn draw_plot(
         0.0
     };
     draw_error_bars(items, cell, plot, pd, shift);
+    (placed, shift)
+}
+
+/// Report only the points inside this axis segment. Offscreen endpoints
+/// still participate in a clipped line, but have no selectable centre.
+fn report_samples(
+    sink: &mut dyn FnMut(PlacedSample),
+    key: (usize, usize),
+    cell: &Cell,
+    plot: &m::Plot,
+    pd: &PlotData,
+    placed: &[Option<Point>],
+    shift: f64,
+) {
+    use m::PlotKind::*;
+    if matches!(plot.kind, Box | ColorMap) || plot.function.is_some() {
+        return;
+    }
+    let (layer, plot_index) = key;
+    let rect = cell.rect();
+    let tol = 1e-6 * (rect.width.abs() + rect.height.abs());
+    let visible = |p: Point| {
+        p.x >= rect.x - tol
+            && p.x <= rect.x + rect.width + tol
+            && p.y >= rect.y - tol
+            && p.y <= rect.y + rect.height + tol
+    };
+    let line = matches!(plot.kind, Line | LineSymbol | Area | StackedArea)
+        && plot.style.connect != m::Connect::NoLine;
+    let mut connected = false;
+    for (i, p) in placed.iter().enumerate() {
+        let Some(mut at) = *p else {
+            connected = false;
+            continue;
+        };
+        if pd.swap {
+            at.y += shift
+        } else {
+            at.x += shift
+        }
+        if visible(at) {
+            sink(PlacedSample {
+                layer,
+                plot: plot_index,
+                row: pd.first_row + i,
+                at,
+                connected,
+            });
+            connected = line;
+        } else {
+            connected = false;
+        }
+    }
+    // Red symbols are visible, but never part of a line.
+    if matches!(plot.kind, Scatter | LineSymbol) {
+        for &(row, x, y) in &pd.masked {
+            if let Some(at) = cell.place(pd.swap, x, y)
+                && visible(at)
+            {
+                sink(PlacedSample {
+                    layer,
+                    plot: plot_index,
+                    row,
+                    at,
+                    connected: false,
+                });
+            }
+        }
+    }
 }
 
 /// A matrix as coloured cells: each value fills the cell around its place (columns from `x.0`
@@ -1559,7 +1663,11 @@ impl<'a> Ctx<'a> {
                         }
                         continue;
                     }
-                    draw_plot(&mut self.items, &cell, plot, &prepared[pi], groups[pi]);
+                    let (placed, shift) =
+                        draw_plot(&mut self.items, &cell, plot, &prepared[pi], groups[pi]);
+                    if let Some(sink) = &mut self.samples {
+                        report_samples(*sink, (li, pi), &cell, plot, &prepared[pi], &placed, shift);
+                    }
                 }
                 self.items.push(Item::PopClip);
                 // Symbols get a clip of their own, grown by the largest symbol, so a symbol on
@@ -1813,17 +1921,14 @@ impl<'a> Ctx<'a> {
         }
         // The data.
         for (pi, (plot, pd)) in layer.plots.iter().zip(prepared).enumerate() {
-            let pts: Vec<Point> = pd
-                .pts
-                .iter()
-                .filter_map(|p| {
-                    if pol.radius_from_x {
-                        to_page(p.y, p.x)
-                    } else {
-                        to_page(p.x, p.y)
-                    }
-                })
-                .collect();
+            let coord = |p: &Pt| {
+                if pol.radius_from_x {
+                    to_page(p.y, p.x)
+                } else {
+                    to_page(p.x, p.y)
+                }
+            };
+            let pts: Vec<Point> = pd.pts.iter().filter_map(coord).collect();
             let st = &plot.style;
             let lines = matches!(plot.kind, m::PlotKind::Line | m::PlotKind::LineSymbol);
             let symbols = matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol);
@@ -1833,6 +1938,23 @@ impl<'a> Ctx<'a> {
                     format!("{:?} plot on polar axes not drawn", plot.kind),
                 );
                 continue;
+            }
+            if let Some(sink) = &mut self.samples
+                && plot.function.is_none()
+            {
+                let mut connected = false;
+                for (i, p) in pd.pts.iter().enumerate() {
+                    if let Some(at) = coord(p) {
+                        sink(PlacedSample {
+                            layer: li,
+                            plot: pi,
+                            row: pd.first_row + i,
+                            at,
+                            connected,
+                        });
+                        connected = lines && st.connect != m::Connect::NoLine;
+                    }
+                }
             }
             if lines && pts.len() >= 2 && st.connect != m::Connect::NoLine {
                 let mut c = vec![PathCommand::MoveTo(pts[0])];

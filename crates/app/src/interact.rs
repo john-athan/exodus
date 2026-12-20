@@ -484,7 +484,7 @@ impl Viewer {
         if e.on_figure.is_some() {
             return self.figure_field();
         }
-        let ins = self.chrome().inspector?;
+        let ins = self.detail_inspector()?;
         Some(self.axis_panel_rects(ins, e.axis).field(e.field))
     }
 
@@ -650,6 +650,9 @@ impl Viewer {
 
     /// The pane, graph and body under `p`, if it shows a laid-out figure.
     pub fn figure_under(&mut self, p: Point) -> Option<(PaneId, usize, Rect)> {
+        if self.page_mode() == crate::studio::Page::Compare {
+            return None;
+        }
         let views = self.pane_views();
         let v = views
             .into_iter()
@@ -707,14 +710,44 @@ impl Viewer {
     /// The pointer shape for `p` when no button is held.
     pub fn cursor_at(&mut self, p: Point) -> Cursor {
         let ch = self.chrome();
-        if let Some(z) = self.zoom_pill
-            && layout::contains(z, p)
+        if self.context_menu.is_some() || ch.shielded(p) {
+            return Cursor::Arrow;
+        }
+        if self.studio.traces.palette {
+            return if self.palette_target(p).is_some() {
+                Cursor::PointingHand
+            } else {
+                Cursor::Arrow
+            };
+        }
+        if self.tool_at(p).is_some()
+            || layout::contains(ch.tree, p) && self.navigator(ch.tree).hit(p).is_some()
         {
             return Cursor::PointingHand;
+        }
+        if self.compare_cursor(p) {
+            return Cursor::ResizeLeftRight;
+        }
+        if self.page_mode() == crate::studio::Page::Compare && layout::contains(ch.center, p) {
+            return Cursor::Arrow;
+        }
+        if layout::contains(ch.search, p) {
+            return Cursor::IBeam;
         }
         if let Some(ins) = ch.inspector
             && layout::contains(ins, p)
         {
+            if let Some((c, _)) = self.panel_target(ins, p) {
+                return if c == crate::inspector::Control::Width {
+                    Cursor::ResizeLeftRight
+                } else {
+                    Cursor::PointingHand
+                };
+            }
+            if self.plot_panel(ins).is_some() {
+                return Cursor::Arrow;
+            }
+            let ins = self.detail_contents(ins);
             match self.over_sheet_field(ins, p) {
                 Some(true) => return Cursor::IBeam,
                 Some(false) => return Cursor::PointingHand,
@@ -734,6 +767,9 @@ impl Viewer {
         if !layout::contains(ch.center, p) || self.show_warnings {
             return Cursor::Arrow;
         }
+        if self.dock_at(p).and_then(|d| d.hit(p)).is_some() {
+            return Cursor::PointingHand;
+        }
         if let Some(d) = self.ws.divider_at(ch.center, p) {
             return match d.dir {
                 Dir::Row => Cursor::ResizeLeftRight,
@@ -745,6 +781,8 @@ impl Viewer {
             return Cursor::Arrow;
         };
         if v.tabs.iter().any(|(_, r)| layout::contains(*r, p))
+            || v.grid
+                .is_some_and(|(_, _, g)| g.sheet_bar.is_some_and(|b| layout::contains(b, p)))
             || v.badge.is_some_and(|b| layout::contains(b, p))
         {
             return Cursor::PointingHand;
@@ -776,6 +814,7 @@ impl Viewer {
                 Dir::Row => Cursor::ResizeLeftRight,
                 Dir::Column => Cursor::ResizeUpDown,
             },
+            Drag::Wipe { .. } | Drag::LineWidth { .. } => Cursor::ResizeLeftRight,
             Drag::Moving { .. } => Cursor::ClosedHand,
             Drag::Handle { axis, .. } => match axis.kind {
                 AxisKind::X => Cursor::ResizeLeftRight,
@@ -1034,6 +1073,7 @@ impl Viewer {
             .remove(&active)
             .unwrap_or_else(|| self.arrange_folder(&active));
         self.folder = active;
+        self.refit_folder();
         self.reveal_shown_folder();
         self.zooms.clear();
         self.scroll.clear();

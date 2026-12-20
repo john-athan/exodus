@@ -33,7 +33,7 @@ fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
     }
 }
 
-fn col(c: Rgba) -> Color {
+pub(crate) fn col(c: Rgba) -> Color {
     Color {
         r: c.0,
         g: c.1,
@@ -729,7 +729,7 @@ impl Viewer {
 
     /// Applies `f` to every plot the choice reaches, as one undoable step. Plots that refuse
     /// are left alone and named in the note.
-    fn style_run(
+    pub(crate) fn style_run(
         &mut self,
         prop: Prop,
         no_line: bool,
@@ -1154,7 +1154,10 @@ impl Viewer {
     pub fn style_field_box(&self) -> Option<Rect> {
         let e = self.style.edit.as_ref()?;
         let ins = self.chrome().inspector?;
-        let pn = self.style_panel(ins)?;
+        if let Some(panel) = self.plot_panel(ins) {
+            return self.compact_field(&panel, e.field);
+        }
+        let pn = self.style_panel(self.detail_contents(ins))?;
         Some(match e.field {
             NumField::Hex => pn.hex,
             NumField::Width => pn.w[1],
@@ -1170,7 +1173,11 @@ impl Viewer {
         let Some(e) = self.style.edit.as_ref() else {
             return;
         };
-        let left = if e.field == NumField::Hex { 30.0 } else { 9.0 };
+        let left = if self.inspector_row().is_none() && e.field == NumField::Hex {
+            30.0
+        } else {
+            9.0
+        };
         let x = p.x - (b.x + left) + self.edit_scroll(&e.edit, b.width - left - 9.0);
         let ui = self.ui;
         if let Some(e) = self.style.edit.as_mut() {
@@ -1204,6 +1211,9 @@ impl Viewer {
                 }),
                 Err(why) => self.style.note = Some(why),
             },
+        }
+        if !self.studio.traces.advanced {
+            self.style_feedback()
         }
     }
 
@@ -1239,21 +1249,19 @@ impl Viewer {
         let w = ins.width - 2.0 * INSPECTOR_PAD;
         let ty = tabs_top(y0);
         let seg = r(x, ty, w, 24.0);
-        p.round(seg, 6.0, Some(th.field), Some(th.line));
+        p.round(crate::paint::inset(seg, -2.), 9., Some(th.inset), None);
         let half = w / 2.0;
         for (i, name) in ["Style", "Fit"].iter().enumerate() {
             let cell = r(x + i as f64 * half, ty, half, 24.0);
             let on = (i == 0) == (self.style.tab == PlotTab::Style);
-            if on {
-                p.path(paint::round_path(cell, 6.0), Some(th.accent), None);
-            }
+            crate::inspector::segment(p, crate::paint::inset(cell, 0.5), on, false);
             p.text(
                 cell.x + half / 2.0,
                 cell.y + 12.0,
                 name,
                 13.0,
                 on,
-                if on { th.on_accent } else { th.text },
+                if on { th.text } else { th.muted },
                 HAlign::Center,
             );
         }
@@ -1284,7 +1292,7 @@ impl Viewer {
             }
         };
         let caption = |p: &mut Painter<'_>, y: f64, s: &str, extra: &str| {
-            p.text(x, y + 8.0, s, 11.0, true, th.muted, HAlign::Left);
+            p.text(x, y + 8.0, s, 12.0, true, th.muted, HAlign::Left);
             if !extra.is_empty() {
                 p.text(x + w, y + 8.0, extra, 11.0, false, th.muted, HAlign::Right);
             }
@@ -1296,7 +1304,7 @@ impl Viewer {
             String::new()
         };
         // Plot type.
-        caption(p, pn.type_label, "PLOT TYPE", &extra);
+        caption(p, pn.type_label, "Plot type", &extra);
         let current_type = PlotType::of(primary.kind, st);
         let type_off = off(Ctl::Kind(0));
         for (b, ty) in pn.types.iter().zip(PlotType::ALL) {
@@ -1312,7 +1320,7 @@ impl Viewer {
             veil(p, *b, type_off);
         }
         // Colour.
-        caption(p, pn.color_label, "COLOUR", &extra);
+        caption(p, pn.color_label, "Color", &extra);
         if let Some(segs) = pn.color_of {
             p.round(
                 r(segs[0].x, segs[0].y, w, 24.0),
@@ -1378,7 +1386,7 @@ impl Viewer {
             }
         }
         // Line.
-        caption(p, pn.line_label, "LINE", "");
+        caption(p, pn.line_label, "Line", "");
         let line_off = off(Ctl::WField);
         self.draw_stepper(p, &pn.w, &pts(st.line_width), NumField::Width, line_off);
         let current = ps::line_kind(st);
@@ -1447,7 +1455,7 @@ impl Viewer {
             veil(p, *b, dim);
         }
         // Symbol.
-        caption(p, pn.symbol_label, "SYMBOL", "");
+        caption(p, pn.symbol_label, "Symbol", "");
         let sym_off = off(Ctl::Sym(0));
         for (b, sym) in pn.symbols.iter().zip(ps::SYMBOLS) {
             let on = st.symbol == sym;

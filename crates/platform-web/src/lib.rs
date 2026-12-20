@@ -95,14 +95,13 @@ pub struct Documents {
     pub import_extensions: Vec<String>,
     /// Documents already opened; the first is shown. Empty: the opener's empty name.
     pub initial: Vec<(std::path::PathBuf, Box<dyn App>)>,
-    pub panel_if_empty: bool,
+    pub welcome_if_empty: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
 mod api {
     use super::*;
     use exodus_scene::{Scene, TextMetrics, TextRun};
-    use std::path::Path;
 
     /// Measures with the browser's fonts, so layout and pixels agree. `new` is the document's
     /// fonts (figures), `interface` the system interface fonts (window chrome).
@@ -180,14 +179,14 @@ mod api {
     pub fn quit_after(_seconds: f64) {}
 
     /// Starts the application in the page and returns: the page drives it. `open` gets a
-    /// file's name (the empty name for the application with no file) and finds its bytes
+    /// document request and finds the page’s bytes
     /// with [`take_file`].
     pub fn run_documents(
         mut docs: Documents,
-        mut open: impl FnMut(&Path) -> Result<Box<dyn App>, String> + 'static,
+        mut open: impl FnMut(exodus_shell::Open<'_>) -> Result<Box<dyn App>, String> + 'static,
     ) -> Result<(), Error> {
         let first = if docs.initial.is_empty() {
-            open(Path::new("")).map_err(|_| Error::Platform("no first window"))?
+            open(exodus_shell::Open::Welcome).map_err(|_| Error::Platform("no first window"))?
         } else {
             docs.initial.remove(0).1
         };
@@ -227,9 +226,8 @@ mod api {
         ))
     }
 
-    /// Hands a file to the person: written into the file they opened or picked where the
-    /// browser allows it, else downloaded. Returns true for the first.
-    pub fn deliver(name: &str, bytes: &[u8]) -> bool {
+    /// A stand-alone download. Project writes require an acknowledgement.
+    pub fn deliver(name: &str, bytes: &[u8]) {
         let mime = match name
             .rsplit('.')
             .next()
@@ -260,3 +258,5 @@ pub use api::{
     WebMetrics as CoreTextMetrics, deliver, media_time, pick_file, quit_after, render_frame_png,
     render_pdf, render_png, render_raster, render_rgba, report, run_documents, take_file,
 };
+#[cfg(target_arch = "wasm32")]
+pub use ffi::{appearance, begin_write, detach, file_access};

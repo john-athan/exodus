@@ -16,6 +16,11 @@ pub use exodus_platform_mac::{
     render_png, render_raster, render_rgba, run_documents,
 };
 
+#[cfg(all(test, target_os = "macos"))]
+pub use exodus_platform_mac::{LayerCache, render_layers_rgba};
+#[cfg(all(test, windows))]
+pub use exodus_platform_win::{LayerCache, render_layers_rgba};
+
 #[cfg(windows)]
 pub use exodus_platform_win::{
     DirectWriteMetrics as CoreTextMetrics, Documents, Raster, media_time, quit_after,
@@ -26,10 +31,55 @@ pub use exodus_platform_win::{
 #[cfg(target_arch = "wasm32")]
 #[allow(unused_imports)]
 pub use exodus_platform_web::{
-    CoreTextMetrics, Documents, Raster, deliver, media_time, pick_file, quit_after,
-    render_frame_png, render_pdf, render_png, render_raster, render_rgba, report, run_documents,
-    take_file,
+    CoreTextMetrics, Documents, Raster, appearance, begin_write, deliver, detach, media_time,
+    pick_file, quit_after, render_frame_png, render_pdf, render_png, render_raster, render_rgba,
+    report, run_documents, take_file,
 };
+
+/// Windows packages launched from Explorer have no console for startup errors.
+pub fn startup_error(message: &str) {
+    #[cfg(all(windows, feature = "windows-gui"))]
+    exodus_platform_win::startup_error(message);
+    #[cfg(not(all(windows, feature = "windows-gui")))]
+    eprintln!("exodus: {message}");
+}
+
+/// Hosts with asynchronous delivery keep the verified bytes pending until the operation
+/// completes. Other hosts use the regular synchronous, atomic file replacement.
+pub fn write_project(name: &str, bytes: &[u8], target: exodus_shell::ProjectTarget) -> Option<u32> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(begin_write(name, bytes, target))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (name, bytes, target);
+        None
+    }
+}
+
+/// Can this host address the original and let us choose a file for a copy?
+pub fn project_access() -> (bool, bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let access = exodus_platform_web::file_access();
+        (access & 1 != 0, access & 2 != 0)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        (true, true)
+    }
+}
+
+pub fn detach_download() {
+    #[cfg(target_arch = "wasm32")]
+    detach();
+}
+
+/// The window controls occupy the top left of the content area on macOS.
+pub const INSET_WINDOW_BUTTONS: bool = cfg!(target_os = "macos");
+/// A browser tab supplies its own menu, file destinations and export formats.
+pub const WEB: bool = cfg!(target_arch = "wasm32");
 
 /// How far right of the window's left edge the title strip's text starts: on the Mac the
 /// window buttons sit in the strip (three of 12 pt, 20 pt apart from x = 14, and a gap); on
@@ -38,29 +88,6 @@ pub use exodus_platform_web::{
 pub const TITLE_INSET: f64 = 80.0;
 #[cfg(any(windows, target_arch = "wasm32"))]
 pub const TITLE_INSET: f64 = 16.0;
-
-/// The room the menu button takes at the left of the title strip: there is no menu bar on the
-/// web, so the strip has one small button that opens the application's own menu.
-#[cfg(target_arch = "wasm32")]
-pub const MENU_BUTTON: f64 = 40.0;
-#[cfg(not(target_arch = "wasm32"))]
-pub const MENU_BUTTON: f64 = 0.0;
-
-/// Whether this program was started the way the platform starts a document application with
-/// no file: from the Finder inside an app bundle, or from Explorer (there is no bundle).
-pub fn started_as_app() -> bool {
-    #[cfg(any(windows, target_arch = "wasm32"))]
-    {
-        true
-    }
-    #[cfg(not(any(windows, target_arch = "wasm32")))]
-    {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.canonicalize().ok())
-            .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
-    }
-}
 
 /// A shortcut as a menu shows it: `⌘X` and `⇧⌘C` on the Mac, `Ctrl+X` and `Ctrl+Shift+C` on
 /// Windows, where Control does what Command does.

@@ -94,5 +94,11 @@ pub use winapp::{Documents, register_file_types, run, run_documents, unregister_
 #[cfg(windows)]
 pub use window::quit_after;
 
+/// The first document can fail before the application has an owner window.
+#[cfg(windows)]
+pub fn startup_error(message: &str) {
+    ffi::message_box(0, "Exodus", message)
+}
+
 #[cfg(windows)]
 mod winapp;

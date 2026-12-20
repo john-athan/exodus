@@ -5,10 +5,8 @@ use crate::ffi::{self, Target};
 use crate::gfx::{self, LayerCache};
 use crate::window::{self, Host, Launch, Opener};
 use exodus_scene::{Point, Rect};
-use exodus_shell::{
-    Action, App, Cursor, Event, Frame, MenuState, Performed, Redraw, Request, Size,
-};
-use std::path::{Path, PathBuf};
+use exodus_shell::{Action, App, Cursor, Event, MenuState, Performed, Redraw, Request, Size};
+use std::path::PathBuf;
 
 struct Adapter {
     app: Box<dyn App>,
@@ -32,9 +30,11 @@ impl Host for Adapter {
         self.app.initial_size()
     }
     fn draw(&mut self, target: &Target, size: Size) {
-        let frame: Frame = self.app.frame(size);
-        let layers = self.app.layers();
+        let (frame, layers) = self
+            .app
+            .window_frame(size, target.device_scale(), &|k| self.layers.contains(k));
         if let Err(e) = gfx::draw_frame_layers(&frame, &layers, &mut self.layers, target, size) {
+            self.layers = LayerCache::new();
             eprintln!("exodus: cannot draw scene: {e}");
         }
     }
@@ -89,7 +89,7 @@ pub fn run(app: impl App + 'static) -> Result<(), Error> {
         name: app.title(),
         extensions: Vec::new(),
         import_extensions: Vec::new(),
-        panel_if_empty: false,
+        welcome_if_empty: false,
     };
     window::run(
         launch,
@@ -109,8 +109,8 @@ pub struct Documents {
     pub import_extensions: Vec<String>,
     /// Documents already opened, each with its file, one window each.
     pub initial: Vec<(PathBuf, Box<dyn App>)>,
-    /// Shows the open dialog when the launch opened no window (a start from Explorer).
-    pub panel_if_empty: bool,
+    /// Shows the welcome window when the launch opened no window (a start from Explorer).
+    pub welcome_if_empty: bool,
 }
 
 /// Runs a document application: one window per open file. `open` makes the application of a
@@ -119,16 +119,16 @@ pub struct Documents {
 /// window forward. Runs on the main thread until the application quits.
 pub fn run_documents(
     docs: Documents,
-    mut open: impl FnMut(&Path) -> Result<Box<dyn App>, String> + 'static,
+    mut open: impl FnMut(exodus_shell::Open<'_>) -> Result<Box<dyn App>, String> + 'static,
 ) -> Result<(), Error> {
     let launch = Launch {
         name: docs.name,
         extensions: docs.extensions,
         import_extensions: docs.import_extensions,
-        panel_if_empty: docs.panel_if_empty,
+        welcome_if_empty: docs.welcome_if_empty,
     };
     let opener: Opener =
-        Box::new(move |p: &Path| open(p).map(|a| Box::new(Adapter::new(a)) as Box<dyn Host>));
+        Box::new(move |p| open(p).map(|a| Box::new(Adapter::new(a)) as Box<dyn Host>));
     let initial = docs
         .initial
         .into_iter()

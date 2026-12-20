@@ -2,3 +2,5 @@
 __pycache__/
 .claude/worktrees/
 /web/dist
+/.wrangler/
+.DS_Store

@@ -5,6 +5,7 @@
 size 2000 900
 open corpus:10715905__Fig2b.opju
 click treerow:3
+click tool:Overview
 rclick tab:0,0
 ctxmenu
 expect "ctxmenu: Close Tab [⌘W] | Maximize Pane | Split Right"

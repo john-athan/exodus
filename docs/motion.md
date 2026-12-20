@@ -32,7 +32,7 @@ clock, false pauses the link (or invalidates the timer). Closing the window inva
 Measured with `cargo run -p exodus-platform-mac --example clock` on a 120 Hz screen: 73 ticks
 in the 0.6 s glide, mean interval 8.33 ms; in the 2 s at rest after it, 0 ticks and 0 draws.
 
-**App API** (`crates/platform-mac/src/app.rs`), all default methods, so nothing changes until the
+**App API** (`crates/shell/src/lib.rs`), all default methods, so nothing changes until the
 app uses them:
 
 - `App::animating(&self) -> bool`, `App::advance(&mut self, now) -> Redraw`: one call per
@@ -72,7 +72,8 @@ Hit testing, undo, saving and the layout file read targets only (`pane_views`); 
 | Transition | Key, value | Curve | How |
 |---|---|---|---|
 | Split, close a pane, drop a tab or window on an edge, maximize and back, folder re-arranged for a new window size | `PaneId`, `Rect` | Spring, 160 ms | From the rect shown before the step to the workspace's layout after it. A new pane grows from the edge it shares with the pane it came out of; a closed one collapses into the pane that takes its space, drawn blank in its own ground. The pane's content is laid out for its rect each frame (the figure is a scaled scene, so this is cheap). A resize animates only a change of arrangement, from where the old arrangement sits at the new size. |
-| Inspector show/hide | width, `f64` | Spring, 160 ms | Slides in from the right edge at full width; the work area as drawn follows it, the panes through their own springs. |
+| Project sidebar, inspector and Source dock | `Slide`, position | Ease-out, 190 ms | `transitions.rs` resizes the page as a panel opens, closes or reverses. Input uses the destination bounds. |
+| Trace and view selection | `Slide`, position | Ease-out, 185 ms | The selected background moves to the new row or toolbar segment. Reduce Motion uses the final geometry immediately. |
 | Tabs making room | `(PaneId, tab)`, x offset | Spring, 120 ms | A tab dragged out of its strip leaves a gap that the others close; any change of a tab's offset in a strip of unchanged width slides. |
 | Zoom rectangle, double click reset, inspector From/To, the X range carried to linked graphs, undo and redo of any of these | `AxisId`, `AxisRange` | Ease-out, 200 ms | `glide_changes` from each `Change`'s before to after (or back). Each frame lays the graph out at the shown ranges (`glide_view`), so tick labels are real; a change of scale, an axis with a break, a graph not on show, or a heavy graph jumps. |
 | Folder switch | `()`, `Opacity` | Linear, 120 ms | `switch_folder` draws the old folder's work area once into a snapshot of scene items; it is drawn over the new folder with every colour's alpha scaled. Per item, not as one layer: overlapping items of the old folder show through each other a little while it fades. |
@@ -101,10 +102,28 @@ Pos, PosNeg, raw_data, 6.2 to 13.9 ms), `7393172__Fig2.opj` DVT_fit (17.2),
 Graph50 (17.9), `22643708__AlGaAs_data.opju` figure5 (13.0),
 `6623361__6623361_Dataset_2022.165847.opju` Graph7a and Graph8 (10.4).
 
-## Heavy graphs
+## Reusing a figure page
 
-A plot with 10^5 points cannot be laid out 120 times a second. During an axis-range glide the
-plot layer is drawn from a bitmap:
+The live window calls `App::window_frame`. The app can mark a dense page for reuse
+through `pagecache.rs`. A document layout serial, page bounds and display scale identify
+the drawing. The host must also confirm the layer still exists. Changes to the data or
+style, undo and changes of pixel density trigger a fresh rendering.
+
+When only the pointer, selection or inspector text changes, the platform can composite
+the unchanged page again. During a panel transition it scales the previous page, then
+renders at the exact final size. A window budgets 12 million pixels for these layers and
+limits either side to 8190 pixels. Oversized pages draw directly. A complete `frame` is
+still available for offscreen screenshots. Export uses the document scene.
+
+Sidebar thumbnails have a separate, bounded cache. When a graph has no stored preview,
+a small graph may be drawn on demand without retaining its full scene. The thumbnail
+uses a minimum visible stroke on a copy. The document geometry stays unchanged.
+
+## Heavy graphs and axis changes
+
+Large range changes can still jump. One possible extension would cache individual plot
+layers during an axis glide and redraw the axes on every frame. This differs from the
+whole-page reuse above. The proposed sequence follows.
 
 1. When a glide starts, the frame marks the plot's items (inside the layer frame's clip) with
    `Layer::Keep { key, items, clip }`. The platform draws them once into a bitmap at the
@@ -120,7 +139,7 @@ Zooming in stretches the bitmap, so it softens until the last frame: acceptable 
 the final frame is sharp. Points outside the kept range are missing while zooming out; the plot
 layout could keep a margin (lay out at 1.5x the range once) if that shows.
 
-Built in phase 1 in `platform-mac` only: `Layer`, `Mapping`, `LayerCache`, the drawing in
+The original Mac implementation used `Layer`, `Mapping`, `LayerCache`, the drawing in
 `draw.rs`, `render_layers_rgba` for offscreen checks, and tests in
 `crates/platform-mac/tests/layers.rs` (kept part matches direct drawing to 1/255; moved,
 stretched, clipped; dropped when unnamed; bad ranges and unknown keys refused). `scene` did not
@@ -135,7 +154,7 @@ plots, for given ranges. With both, a heavy graph's glide keeps its plots once
 
 ## What remains
 
-- Kept bitmaps for heavy graphs (above): until then their ranges jump.
+- Keep individual plot layers during axis-range changes on heavy graphs. Whole-page caching only helps unchanged drawings.
 - Cmd-=, Cmd-- and Cmd-0 page zoom do not glide yet (`Zoom`, `Placement`).
 - Tab reordering within a strip does not exist; tabs make room only when one leaves.
 - The folder cross-fade fades items one by one; a layer opacity in `platform-mac` would make it

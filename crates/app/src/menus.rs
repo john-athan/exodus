@@ -169,7 +169,11 @@ impl Viewer {
     /// How the menu item of `action` shows now.
     pub fn menu_item(&mut self, action: Action) -> MenuState {
         // A sheet over the window waits for its answer, as AppKit's sheets do.
-        if self.save.sheet.is_some() || self.export_open() {
+        if self.save.sheet.is_some()
+            || self.export_open()
+            || self.import_open()
+            || self.studio.guide
+        {
             return MenuState::default();
         }
         let field = self.field().cloned();
@@ -196,7 +200,7 @@ impl Viewer {
             Action::SelectAll => on(field.is_some() || self.focused_sheet().is_some()),
             Action::ToggleInspector => titled(
                 true,
-                if self.inspector {
+                if self.chrome().inspector.is_some() {
                     "Hide Inspector"
                 } else {
                     "Show Inspector"
@@ -242,7 +246,11 @@ impl Viewer {
 
     /// Carries out a menu item's `action`.
     pub fn act(&mut self, action: Action, pasted: Option<&str>) -> Performed {
-        if self.save.sheet.is_some() || self.export_open() {
+        if self.save.sheet.is_some()
+            || self.export_open()
+            || self.import_open()
+            || self.studio.guide
+        {
             return Performed::NOTHING;
         }
         // As with a key: what the last worksheet command said is stale now (a menu Undo of a
@@ -352,7 +360,7 @@ impl Viewer {
                     self.follow_selection();
                 }
             }
-            Action::ToggleInspector => self.inspector = !self.inspector,
+            Action::ToggleInspector => self.toggle_inspector(),
             Action::ExportGraph => self.open_export(),
             Action::CopyGraph => done.copied_data = self.copy_graph(),
             Action::FitPage => self.fit_focused(),

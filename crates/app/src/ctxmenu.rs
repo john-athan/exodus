@@ -23,13 +23,35 @@ use exodus_model::{Designation, PlotKind, Window};
 use exodus_scene::{HAlign, Point, Rect};
 
 pub const MENU_W: f64 = 236.0;
-pub const SUB_W: f64 = 196.0;
-pub const MENU_ITEM: f64 = 22.0;
+pub const SUB_W: f64 = 252.0;
+const BACK_H: f64 = 40.;
+const BACK_SPACE: f64 = BACK_H + 5.;
+
+/// On narrow screens the next level replaces the list under the pointer.
+/// Stepping back returns to the same parent item.
+fn stacked(width: f64) -> bool {
+    width < MENU_W + SUB_W + 16.
+}
+
+fn back_row(frame: Rect) -> Rect {
+    Rect {
+        x: frame.x + 5.,
+        y: frame.y + 5.,
+        width: frame.width - 10.,
+        height: BACK_H,
+    }
+}
+pub const MENU_ITEM: f64 = 27.0;
+pub fn menu_row(width: f64) -> f64 {
+    if width < 600. { 40. } else { MENU_ITEM }
+}
 pub const MENU_SEP: f64 = 9.0;
 
 /// What an item does when it is chosen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuCmd {
+    Connection(exodus_model::Connect),
+    Filter(crate::studio::Filter),
     // -- worksheet (`sheetview.rs`) --
     Designate(Designation),
     InsertColumnsLeft,
@@ -49,6 +71,8 @@ pub enum MenuCmd {
     ShowInspector,
     /// Selects every cell of a sheet and copies them (the sheet tab's menu).
     SheetSelectAll(usize, usize),
+    ShowSheet(usize, usize),
+    SheetList(usize, usize, Point),
     SheetCopy(usize, usize),
     /// Reads the file an imported book (or its sheet, if given) came from again.
     Reimport(usize, Option<usize>),
@@ -203,12 +227,17 @@ fn frame_of(
     at: Point,
     width: f64,
     win: (f64, f64),
+    header: f64,
 ) -> (Rect, Vec<Option<Rect>>) {
-    let h: f64 = items
-        .iter()
-        .map(|i| if i.is_some() { MENU_ITEM } else { MENU_SEP })
-        .sum::<f64>()
-        + 10.0;
+    let n = items.iter().flatten().count();
+    let separators = (items.len() - n) as f64 * MENU_SEP;
+    let row = menu_row(win.0).min(
+        ((win.1 - 20. - separators - header) / n.max(1) as f64)
+            .floor()
+            .max(15.),
+    );
+    let h = n as f64 * row + separators + header + 10.;
+    let width = width.min((win.0 - 8.).max(0.));
     let x = at.x.min(win.0 - width - 4.0).max(4.0);
     let y = if at.y + h > win.1 - 4.0 {
         (at.y - h).max(4.0)
@@ -221,11 +250,11 @@ fn frame_of(
         width,
         height: h,
     };
-    let mut cy = y + 5.0;
+    let mut cy = y + 5.0 + header;
     let boxes = items
         .iter()
         .map(|i| {
-            let hh = if i.is_some() { MENU_ITEM } else { MENU_SEP };
+            let hh = if i.is_some() { row } else { MENU_SEP };
             let b = Rect {
                 x: x + 5.0,
                 y: cy,
@@ -253,7 +282,25 @@ impl ContextMenu {
 
     /// The menu's frame and each item's box (`None` for separators), kept inside the window.
     pub fn rects(&self, win_w: f64, win_h: f64) -> (Rect, Vec<Option<Rect>>) {
-        frame_of(&self.items, self.at, MENU_W, (win_w, win_h))
+        let mut at = self.at;
+        let width = if stacked(win_w) {
+            (win_w - 24.).clamp(0., 284.)
+        } else {
+            // Reserve room on one side from the first paint. Opening a
+            // submenu never shifts a parent from under the pointer.
+            let left = SUB_W;
+            let right = win_w - MENU_W - SUB_W;
+            if at.x > right && at.x < left && self.items.iter().flatten().any(|i| !i.sub.is_empty())
+            {
+                at.x = if at.x - right < left - at.x {
+                    right
+                } else {
+                    left
+                };
+            }
+            MENU_W
+        };
+        frame_of(&self.items, at, width, (win_w, win_h), 0.)
     }
 
     /// The open submenu: its items, frame and boxes. It opens right of its item, or left when
@@ -271,13 +318,21 @@ impl ContextMenu {
         }
         let (frame, boxes) = self.rects(win_w, win_h);
         let b = boxes.get(k).copied().flatten()?;
+        if stacked(win_w) {
+            let at = Point {
+                x: frame.x,
+                y: frame.y,
+            };
+            let (f, bx) = frame_of(&parent.sub, at, frame.width, (win_w, win_h), BACK_SPACE);
+            return Some((&parent.sub, f, bx));
+        }
         let x = if frame.x + frame.width + SUB_W - 4.0 > win_w - 4.0 {
             frame.x - SUB_W + 4.0
         } else {
             frame.x + frame.width - 4.0
         };
         let at = Point { x, y: b.y - 5.0 };
-        let (f, bx) = frame_of(&parent.sub, at, SUB_W, (win_w, win_h));
+        let (f, bx) = frame_of(&parent.sub, at, SUB_W, (win_w, win_h), 0.);
         // `frame_of` keeps x inside the window; the offset above already chose the side.
         Some((&parent.sub, f, bx))
     }
@@ -380,6 +435,12 @@ impl Viewer {
         if layout::contains(ch.tree, pos) {
             return self.tree_menu(ch.tree, pos);
         }
+        if self.page_mode() == crate::studio::Page::Compare
+            || ch.drawer.is_some()
+            || self.dock_at(pos).is_some()
+        {
+            return false;
+        }
         if !layout::contains(ch.center, pos) || self.show_warnings {
             return false;
         }
@@ -437,14 +498,12 @@ impl Viewer {
     // -- the tree -------------------------------------------------------------------------------
 
     fn tree_menu(&mut self, tree: Rect, pos: Point) -> bool {
-        if layout::contains(layout::tree_header(tree, self.tree_scroll), pos) {
+        if layout::contains(layout::tree_header(tree), pos) {
             return self.folder_menu(0, pos);
         }
-        let vis = self.visible_rows();
-        let Some(k) = layout::tree_hit(tree, pos, self.tree_scroll, vis.len()) else {
+        let Some(row) = self.navigator(tree).hit(pos) else {
             return false;
         };
-        let row = vis[k];
         if self.rows[row].kind == Kind::Folder {
             self.folder_menu(row, pos)
         } else {
@@ -600,12 +659,7 @@ impl Viewer {
         let Some(bar) = g.sheet_bar else {
             return false;
         };
-        let Some(k) = self
-            .sheet_tabs(book, shown, bar)
-            .into_iter()
-            .find(|(_, r)| layout::contains(*r, pos))
-            .map(|(k, _)| k)
-        else {
+        let Some(k) = self.sheet_tabs(book, shown, bar).hit(pos) else {
             return false;
         };
         // Selected as a click on the tab does.
@@ -818,63 +872,69 @@ impl Viewer {
     /// A press while the menu is open: an item runs, a submenu's parent opens it, anywhere else
     /// closes the menu. The press goes no further either way.
     pub fn press_menu(&mut self, pos: Point) {
+        let hit = self.menu_hover(pos);
         let Some(mut m) = self.context_menu.take() else {
             return;
         };
-        let (w, h) = (self.size.width, self.size.height);
-        if let Some((items, _, boxes)) = m.sub_rects(w, h)
-            && let Some(item) = items.iter().zip(boxes).find_map(|(i, b)| match (i, b) {
-                (Some(i), Some(b)) if layout::contains(b, pos) => Some(i.clone()),
-                _ => None,
-            })
-        {
-            if item.enabled {
-                self.choose(item.cmd);
-            }
-            return;
-        }
-        let (_, boxes) = m.rects(w, h);
-        let hit = m
-            .items
-            .iter()
-            .enumerate()
-            .zip(boxes)
-            .find_map(|((k, i), b)| match (i, b) {
-                (Some(i), Some(b)) if layout::contains(b, pos) => Some((k, i.clone())),
-                _ => None,
-            });
         match hit {
-            Some((k, item)) if !item.sub.is_empty() => {
-                m.sub_open = if m.sub_open == Some(k) { None } else { Some(k) };
-                m.focus = Some(k);
+            Some(Hover::MenuBack) => {
+                m.focus = m.sub_open.take();
                 m.sub_focus = None;
                 self.context_menu = Some(m);
             }
-            Some((_, item)) if item.enabled => self.choose(item.cmd),
+            Some(Hover::MenuSub(k)) => {
+                if let Some(i) = m.sub_open
+                    && let Some(parent) = m.items[i].as_ref()
+                    && let Some(item) = parent.sub[k].as_ref()
+                    && item.enabled
+                {
+                    self.choose(item.cmd);
+                }
+            }
+            Some(Hover::Menu(k)) => {
+                let Some(item) = m.items[k].as_ref().filter(|i| i.enabled) else {
+                    return;
+                };
+                if item.sub.is_empty() {
+                    self.choose(item.cmd);
+                } else {
+                    m.sub_open = Some(k);
+                    m.focus = Some(k);
+                    m.sub_focus = None;
+                    self.context_menu = Some(m);
+                }
+            }
             _ => {}
         }
     }
 
-    /// The menu item under `pos`: of the open submenu, else of the menu.
+    /// The deepest visible level owns its entire rectangle, including gaps.
     pub fn menu_hover(&self, pos: Point) -> Option<Hover> {
         let m = self.context_menu.as_ref()?;
         let (w, h) = (self.size.width, self.size.height);
-        if let Some((_, _, boxes)) = m.sub_rects(w, h)
-            && let Some(i) = boxes
+        let hit = |boxes: &[Option<Rect>]| {
+            boxes
                 .iter()
                 .position(|b| b.is_some_and(|b| layout::contains(b, pos)))
-        {
-            return Some(Hover::MenuSub(i));
+        };
+        if let Some((_, frame, boxes)) = m.sub_rects(w, h) {
+            if stacked(w) && layout::contains(back_row(frame), pos) {
+                return Some(Hover::MenuBack);
+            }
+            if stacked(w) || layout::contains(frame, pos) {
+                return hit(&boxes).map(Hover::MenuSub);
+            }
         }
-        let (_, boxes) = m.rects(w, h);
-        boxes
-            .iter()
-            .position(|b| b.is_some_and(|b| layout::contains(b, pos)))
-            .map(Hover::Menu)
+        hit(&m.rects(w, h).1).map(Hover::Menu)
     }
 
     /// The pointer moved onto an item: a submenu's parent opens it, another item closes it.
     pub fn menu_follow(&mut self, h: Hover) {
+        // Replacing a menu during hover would put an unrelated command
+        // under the next click. In a single column only a press advances.
+        if stacked(self.size.width) {
+            return;
+        }
         let Some(m) = self.context_menu.as_mut() else {
             return;
         };
@@ -901,6 +961,7 @@ impl Viewer {
         let Some(m) = self.context_menu.as_mut() else {
             return false;
         };
+        self.hover = Hover::None;
         match key {
             KEY_ESC => {
                 if m.sub_open.is_some() {
@@ -912,7 +973,8 @@ impl Viewer {
             }
             KEY_DOWN | KEY_UP => {
                 let dir = if key == KEY_DOWN { 1 } else { -1 };
-                let in_sub = m.sub_open.is_some() && m.sub_focus.is_some();
+                let in_sub =
+                    m.sub_open.is_some() && (m.sub_focus.is_some() || stacked(self.size.width));
                 if in_sub {
                     let sub = m
                         .sub_open
@@ -979,6 +1041,14 @@ impl Viewer {
         self.context_menu = None;
         match c {
             MenuCmd::Act(a) => self.save.requests.push(Request::Perform(a)),
+            MenuCmd::ShowSheet(book, k) => self.show_sheet(book, k),
+            MenuCmd::SheetList(book, start, at) => self.sheet_list(book, start, at),
+            MenuCmd::Connection(c) => self.change_connection(c),
+            MenuCmd::Filter(f) => {
+                self.studio.filter = f;
+                self.tree_scroll = 0.;
+                self.studio.reveal = true;
+            }
             MenuCmd::Sub => {}
             #[cfg(target_arch = "wasm32")]
             MenuCmd::WebOpen => crate::platform::pick_file(),
@@ -1010,11 +1080,8 @@ impl Viewer {
                 None => self.reimport_book(row, false),
             },
             MenuCmd::ShowSource(row, sheet) => self.show_source(row, sheet),
-            MenuCmd::OpenRow(row) => {
-                self.open_row(row, false);
-                self.search_opened(row);
-            }
-            MenuCmd::OpenRowTab(row) => self.open_row(row, true),
+            MenuCmd::OpenRow(row) => self.open_from_project(row, false),
+            MenuCmd::OpenRowTab(row) => self.open_from_project(row, true),
             MenuCmd::OpenRowSplit(row, edge) => self.open_in_split(row, edge),
             MenuCmd::ShowInFolder(row) => {
                 if let Some(f) = self.folder_of(row) {
@@ -1237,13 +1304,20 @@ impl Viewer {
             Hover::Menu(i) => Some(i),
             _ => m.focus,
         };
-        draw_level(p, &m.items, frame, &boxes, hot, m.sub_open);
+        if !stacked(w) || m.sub_open.is_none() {
+            draw_level(p, &m.items, frame, &boxes, hot, m.sub_open, None);
+        }
         if let Some((items, f, bx)) = m.sub_rects(w, h) {
             let hot = match self.hover {
                 Hover::MenuSub(i) => Some(i),
                 _ => m.sub_focus,
             };
-            draw_level(p, items, f, &bx, hot, None);
+            let back = m
+                .sub_open
+                .filter(|_| stacked(w))
+                .and_then(|k| m.items[k].as_ref())
+                .map(|parent| (parent.title.as_str(), self.hover == Hover::MenuBack));
+            draw_level(p, items, f, &bx, hot, None, back);
         }
     }
 }
@@ -1255,20 +1329,39 @@ fn draw_level(
     boxes: &[Option<Rect>],
     hot: Option<usize>,
     open: Option<usize>,
+    back: Option<(&str, bool)>,
 ) {
     let th = p.th;
-    p.shadow(frame);
-    p.round(frame, 7.0, Some(th.field), Some(th.line));
+    p.lift(frame, 13., false);
+    p.round(frame, 13., Some(th.field), Some(th.line));
     let checks = items.iter().flatten().any(|i| i.checked);
     let mut sep_y = frame.y + 5.0;
+    if let Some((title, over)) = back {
+        let b = back_row(frame);
+        let y = b.y + b.height / 2.;
+        if over {
+            p.round(b, 7., Some(th.selected), None)
+        }
+        let ink = if over { th.selected_text } else { th.link };
+        p.symbol(crate::symbols::Symbol::Back, b.x + 16., y, 16., ink);
+        let text = p.fit_run(crate::paint::sans(title, 14., true, ink), b.width - 44.);
+        p.runs(b.x + 32., y, vec![text], HAlign::Left);
+        sep_y += BACK_SPACE;
+        p.hline(
+            frame.x + 14.,
+            frame.x + frame.width - 14.,
+            sep_y - 2.5,
+            th.line,
+        );
+    }
     for (i, (item, b)) in items.iter().zip(boxes).enumerate() {
         match (item, b) {
             (Some(item), Some(b)) => {
                 let lit = item.enabled && hot == Some(i);
                 if lit {
-                    p.round(*b, 4.0, Some(th.accent), None);
+                    p.round(*b, 7.0, Some(th.accent), None);
                 } else if open == Some(i) {
-                    p.round(*b, 4.0, Some(crate::paint::with_alpha(th.text, 0.10)), None);
+                    p.round(*b, 7.0, Some(crate::paint::with_alpha(th.text, 0.10)), None);
                 }
                 let col = if lit {
                     th.on_accent
@@ -1281,21 +1374,42 @@ fn draw_level(
                 let mut x = b.x + 10.0;
                 if checks {
                     if item.checked {
-                        p.text(x, mid, "\u{2713}", 12.0, false, col, HAlign::Left);
+                        p.symbol(
+                            crate::symbols::Symbol::Check,
+                            x + 4.,
+                            mid,
+                            14.,
+                            if lit { col } else { th.link },
+                        );
                     }
                     x += 16.0;
                 }
-                p.text(x, mid, &item.title, 13.0, false, col, HAlign::Left);
-                let ink = if lit { th.on_accent } else { th.muted };
-                if !item.sub.is_empty() {
-                    p.text(
-                        b.x + b.width - 12.0,
-                        mid,
-                        "\u{203a}",
-                        15.0,
+                let allowance = if !item.sub.is_empty() {
+                    27.
+                } else if item.key.is_empty() {
+                    10.
+                } else {
+                    p.text_width(item.key, 12., false) + 22.
+                };
+                let room = b.x + b.width - x - allowance;
+                let label = p.fit_run(
+                    crate::paint::sans(
+                        &item.title,
+                        if b.height > 32. { 14. } else { 13. },
                         false,
                         col,
-                        HAlign::Center,
+                    ),
+                    room,
+                );
+                p.runs(x, mid, vec![label], HAlign::Left);
+                let ink = if lit { th.on_accent } else { th.muted };
+                if !item.sub.is_empty() {
+                    p.symbol(
+                        crate::symbols::Symbol::Right,
+                        b.x + b.width - 12.,
+                        mid,
+                        14.,
+                        ink,
                     );
                 } else if !item.key.is_empty() {
                     p.text(
@@ -1308,7 +1422,7 @@ fn draw_level(
                         HAlign::Right,
                     );
                 }
-                sep_y += MENU_ITEM;
+                sep_y += b.height;
             }
             _ => {
                 p.hline(
@@ -1375,6 +1489,40 @@ mod tests {
         let (f, _) = m.rects(1440.0, 900.0);
         let (_, sf, _) = m.sub_rects(1440.0, 900.0).unwrap();
         assert!(sf.x + sf.width <= f.x + 5.0, "left of the menu");
+    }
+
+    #[test]
+    fn both_menu_levels_stay_inside_short_and_narrow_windows() {
+        let sub = (0..10)
+            .map(|i| Some(MenuItem::new(i.to_string(), MenuCmd::Clear)))
+            .collect();
+        let mut menu = menu(vec![Some(MenuItem::submenu("Edit", sub))]);
+        menu.sub_open = Some(0);
+        for (w, h) in [
+            (320., 290.),
+            (390., 844.),
+            (503., 390.),
+            (504., 320.),
+            (568., 320.),
+            (1440., 900.),
+        ] {
+            for x in [0., w / 3., w / 2., w - 80.] {
+                menu.at = Point { x, y: h - 54. };
+                let (parent, _) = menu.rects(w, h);
+                let (_, f, boxes) = menu.sub_rects(w, h).unwrap();
+                assert!(
+                    f.x >= 4. && f.y >= 4. && f.x + f.width <= w - 4. && f.y + f.height <= h - 4.
+                );
+                let first = boxes[0].unwrap();
+                if stacked(w) {
+                    let back = back_row(f);
+                    assert!(first.y >= back.y + back.height);
+                    assert_eq!((parent.x, parent.width), (f.x, f.width));
+                } else {
+                    assert!(f.x + f.width <= parent.x + 5. || f.x + 5. >= parent.x + parent.width);
+                }
+            }
+        }
     }
 
     #[test]

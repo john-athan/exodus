@@ -1,7 +1,6 @@
 // Exodus's service worker: keeps Exodus's own files so the page opens offline. Plain script.
-// build-web.sh replaces the two lines below with the build's version and file list. The list
-// leaves out the example project (almost 10 MB in its two forms): it is kept the first time
-// someone opens it, like any other own file the list does not name.
+// The generated list includes the example module. Try Example and the Guide
+// download share its bytes. The raw project URL only caches on direct request.
 const VERSION = "dev";
 const FILES = [];
 const NAME = "exodus-" + VERSION;

@@ -34,7 +34,7 @@ undoable step labelled "Edit B[4] (B now Text & Numeric)". Changing the text dro
 Only a second Return answers the question: Tab, an arrow key, a click elsewhere, Plot, Set Column
 Values or Save never do (QA round three found Save, a click, the plot strip and Set Values storing
 it). Tab and the arrows ask again; a click elsewhere, Close Tab (Cmd-W) on the tab that shows the
-field, and switching the sheet drop the typed text and say so in the status bar ("B[2] not
+field, and switching the sheet drop the typed text and say so in a workspace message ("B[2] not
 changed: ..."), a note that stays until the next stored edit, so the second press of a double
 click or the typing into the next cell never clears it before it is seen (QA round four). Save
 and Save As stop with the field still open and say why ("Not saved: A[1] holds typed text the
@@ -61,7 +61,7 @@ alike. Numbers show seven significant digits; -0 shows as `-0` (it differs from 
 The row-number column widens to the largest row number.
 
 Each stored edit is one undoable command. Graphs that plot from the sheet lay out again at once;
-a fit whose data changed is marked stale in the status bar.
+a fit whose data changed is marked stale in a workspace message.
 
 ## Formula and link cells
 
@@ -137,16 +137,26 @@ between midnights show the time, the first and those at midnight with the date
 (`date_step` in `crates/plot/src/ticks.rs`). The statistics of a date column show Mean, Minimum, Maximum and Median as dates in the same format (`2023/8/31 00:01`, with the time when the column has one), SD and SE of mean as a duration of at most two units (`2 h 15 min`, `2 d 14 h`), and Sum as n/a; the tooltip still has the day number. Code: `dates.rs`, the day origin from
 `exodus_plot::civil_date`.
 
+## Finding a cell from a graph
+
+Choose a trace and **Source**, or click a sample in a focused figure. This table is a
+read-only view. It labels X and Y, keeps those columns visible and shows the original
+numbers independently of display offsets. When you select a different curve, the nearest
+available X can be on a different row. A formula, matrix plot or ambiguous source can
+prevent the app from resolving the columns. See the [example walkthrough](interface.md).
+
+Choose **Open Workbook** to select the cells in the editable sheet. The return action in
+the toolbar restores the graph and its selection. The `ui1-linked-source` regression
+covers both directions.
+
 ## Sheets
 
-A book of several sheets has a row of sheet tabs along the bottom of its grid, drawn like the
-pane tabs; the shown sheet's tab is joined to the grid. A click on a tab, a click on a sheet row
-of the book inspector (nothing selected), or Ctrl-Page Up and Ctrl-Page Down show another sheet
-and select its first cell. A book keeps the sheet last shown when the selection leaves it. Undo
-labels name the sheet in such a book ("Edit B[1] in Figure 3(c)"), and an undo or redo turns
-the book to the sheet it changes. A book opens on its first sheet: neither the reader nor
-liborigin decodes which sheet the file had active (liborigin keeps one only for matrices).
-Code: `sheettabs.rs`.
+A multi-sheet book has a strip of tabs below the last full visible row. When the strip
+overflows, use the arrows to step through the sheets or the numbered control to choose
+one from a list. A click on a tab, a book inspector row or Ctrl-Page Up and Ctrl-Page Down
+changes the sheet, resets its viewport and selects the first cell. A book keeps the
+sheet last shown when the selection leaves it. Undo and Redo select the sheet they change.
+A book initially opens on its first sheet. See `sheettabs.rs` and `q4-sheet-tabs`.
 
 ## Selection
 
@@ -173,7 +183,7 @@ undoable command, and selects what it wrote.
 | --- | --- |
 | one cell | the whole block, starting there |
 | a range | allowed when the block fits inside it, or reaches only past the end of the columns |
-| refused | when it would overwrite existing cells outside the selection; the status bar names both sizes and how many cells |
+| refused | when it would overwrite existing cells outside the selection; the message names both sizes and how many cells |
 
 Pasting past the last row grows the sheet; past the last column adds columns (Text & Numeric if
 the block holds text there). A paste never turns a numeric column into text and never takes a
@@ -187,7 +197,7 @@ clears cells. With a column selected the inspector edits its designation, long n
 comments. New columns take the next free letter that no graph still refers to, so a graph whose
 column was deleted never reattaches to unrelated data.
 
-Deleting a column a graph plots asks nothing: the status bar names each graph that lost its data
+Deleting a column a graph plots asks nothing: the message names each graph that lost its data
 ("Graph2 lost the data of B (Cmd-Z brings it back)"), and undo restores the column with every
 value.
 

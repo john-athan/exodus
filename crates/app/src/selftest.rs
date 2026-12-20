@@ -421,8 +421,7 @@ fn plan(i: usize, app: &Shared, memo: &Rc<RefCell<Memo>>) -> Option<Step> {
             let at = r.named("tree", "Synth");
             let hit = at.is_some_and(|p| {
                 let ch = r.v.chrome();
-                crate::layout::tree_hit(ch.tree, p, r.v.tree_scroll, r.v.visible_rows().len())
-                    .is_some()
+                r.v.navigator(ch.tree).hit(p).is_some()
             });
             drop(r);
             match at {
@@ -618,9 +617,9 @@ pub fn run(file: &str, out: &str) -> i32 {
             .collect(),
         import_extensions: Vec::new(),
         initial: vec![(name, Box::new(shared) as Box<dyn App>)],
-        panel_if_empty: false,
+        welcome_if_empty: false,
     };
-    let opened = |_: &std::path::Path| -> Result<Box<dyn App>, String> {
+    let opened = |_: exodus_shell::Open<'_>| -> Result<Box<dyn App>, String> {
         Err("the self test opens no other file".into())
     };
     if let Err(e) = run_documents(docs, opened) {

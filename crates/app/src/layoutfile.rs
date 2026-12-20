@@ -70,6 +70,8 @@ pub struct FolderLayout {
     pub max_group: Vec<usize>,
     /// The least height of a row of panes in a scrolling workspace (`Workspace::row_min`).
     pub row_min: Option<f64>,
+    /// A responsive grid, as distinct from splits the user placed.
+    pub cards: bool,
 }
 
 /// A folder by the names of the folders leading to it from the root; empty is the root.
@@ -348,6 +350,10 @@ fn print_source(s: &Source, out: &mut String) {
 }
 
 /// The file text: version 4, or version 5 where the project has `source` blocks.
+// Advisory comment, so readers without responsive overviews still restore
+// the full split tree and every tab. Older layouts retain their exact splits.
+const OVERVIEW: &str = "# exodus automatic overview";
+
 pub fn print(s: &Saved) -> String {
     let version = if s.sources.is_empty() {
         VERSION
@@ -366,6 +372,9 @@ pub fn print(s: &Saved) -> String {
     }
     for (path, f) in &s.folders {
         out.push_str(&format!("folder {}\n", path_text(path)));
+        if f.cards {
+            out.push_str(&format!("  {OVERVIEW}\n"));
+        }
         out.push_str(&format!("  focus {}\n", f.focus));
         if let Some(m) = f.maximized {
             out.push_str(&format!("  maximized {m}\n"));
@@ -664,6 +673,10 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
         if folders.iter().any(|(p, _)| *p == path) {
             return Err(format!("line {n}: folder {} comes twice", path_text(&path)));
         }
+        let cards = ls.peek().is_some_and(|(_, l)| l == OVERVIEW);
+        if cards {
+            ls.next();
+        }
         let (focus, maximized, max_group, row_min) = parse_head(ls)?;
         let root = parse_node(ls, 0)?;
         let count = leaves(&root);
@@ -677,6 +690,7 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
         }
         let fl = FolderLayout {
             root,
+            cards,
             focus,
             maximized,
             max_group,
@@ -700,7 +714,7 @@ pub fn parse(text: &str) -> Result<Saved, Unusable> {
         .lines()
         .enumerate()
         .map(|(i, l)| (i + 1, l.trim()))
-        .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+        .filter(|(_, l)| !l.is_empty() && (!l.starts_with('#') || *l == OVERVIEW))
         .collect();
     let mut ls = Lines {
         lines,
@@ -780,6 +794,7 @@ pub fn save_folder(ws: &Workspace, name_of: NameOf<'_>) -> FolderLayout {
             Vec::new()
         },
         row_min: ws.row_min,
+        cards: ws.cards,
     }
 }
 
@@ -859,6 +874,7 @@ pub fn restore(s: &FolderLayout, row_of: RowOf<'_>) -> Option<(Workspace, Vec<St
     let id = |i: usize| i as PaneId + 1;
     let mut ws = Workspace::restore(root, panes, id(s.focus), s.maximized.map(id))?;
     ws.row_min = s.row_min;
+    ws.cards = s.cards && s.max_group.is_empty();
     if ws.maximized.is_some() {
         ws.max_group = s
             .max_group
@@ -905,6 +921,7 @@ mod tests {
                         maximized: None,
                         max_group: Vec::new(),
                         row_min: None,
+                        cards: false,
                     },
                 ),
                 (
@@ -925,6 +942,7 @@ mod tests {
                         maximized: Some(1),
                         max_group: vec![2],
                         row_min: None,
+                        cards: false,
                     },
                 ),
                 (
@@ -935,11 +953,30 @@ mod tests {
                         maximized: None,
                         max_group: Vec::new(),
                         row_min: Some(320.0),
+                        cards: false,
                     },
                 ),
             ],
             sources: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_automatic_grid_can_reflow_after_reopen_and_older_files_keep_splits() {
+        let mut saved = sample();
+        let card = &mut saved.folders[1].1;
+        card.cards = true;
+        card.max_group.clear();
+        let out = print(&saved);
+        let reopened = parse(&out).unwrap();
+        assert_eq!(saved, reopened);
+        let (ws, _) = restore(&reopened.folders[1].1, &|t| Some(t.id as usize)).unwrap();
+        assert!(ws.cards);
+        let older = parse(&out.replace(OVERVIEW, "")).unwrap();
+        let (old, _) = restore(&older.folders[1].1, &|t| Some(t.id as usize)).unwrap();
+        assert!(!old.cards);
+        assert_eq!(old.panes, ws.panes);
+        assert_eq!(old.root, ws.root);
     }
 
     #[test]
@@ -1168,6 +1205,7 @@ mod tests {
                     maximized: None,
                     max_group: Vec::new(),
                     row_min: None,
+                    cards: false,
                 },
             )],
         };

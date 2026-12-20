@@ -38,7 +38,7 @@ const HIT_H: f64 = 24.0;
 const TAG_W: f64 = 50.0;
 const PAD: f64 = 10.0;
 
-pub const PLACEHOLDER: &str = "Search project";
+pub const PLACEHOLDER: &str = "Search";
 pub const BUTTON_TIP: &str = concat!("Search the project (", crate::platform::shortcut!("F"), ")");
 
 type Rev = (usize, usize, u64, u64, usize);
@@ -121,8 +121,8 @@ impl SearchUi {
 }
 
 /// The text field and the magnifier button inside the header strip.
-fn header_parts(s: Rect) -> (Rect, Rect) {
-    let h = 26.0;
+pub(crate) fn header_parts(s: Rect) -> (Rect, Rect) {
+    let h = 32.0;
     let y = s.y + (s.height - h) / 2.0;
     let button = Rect {
         x: s.x + s.width - PAD - h,
@@ -246,6 +246,7 @@ impl Viewer {
 
     /// Opens the field and gives it the keyboard; open already, selects its text (Cmd-F).
     pub fn search_open(&mut self) {
+        self.show_project();
         // What was typed into a sheet field goes where it belongs first.
         if self.cell_edit.is_some() {
             self.commit_or_drop();
@@ -383,9 +384,12 @@ impl Viewer {
             let (field, button) = header_parts(ch.search);
             if layout::contains(button, pos) {
                 if self.search.open {
-                    self.search_close();
+                    self.search_close()
                 } else {
-                    self.search_open();
+                    self.filter_menu(Point {
+                        x: field.x,
+                        y: field.y + field.height + 4.,
+                    })
                 }
             } else if layout::contains(field, pos) {
                 if !self.search.open {
@@ -475,6 +479,16 @@ impl Viewer {
     pub fn search_tooltip(&self, pos: Point) -> Option<String> {
         let ch = self.chrome();
         if layout::contains(ch.search, pos) {
+            if layout::contains(header_parts(ch.search).1, pos) {
+                return Some(
+                    if self.search.open {
+                        "Close Search"
+                    } else {
+                        "Filter project windows"
+                    }
+                    .into(),
+                );
+            }
             return Some(BUTTON_TIP.to_string());
         }
         let panel = ch.results?;
@@ -521,6 +535,10 @@ impl Viewer {
         self.search.selected = i;
         self.search_scroll_to_selected();
         self.reveal_hit(&h);
+        if self.studio.drawer.is_some() {
+            self.studio.drawer = None;
+            self.search.focused = false;
+        }
     }
 
     fn reveal_hit(&mut self, h: &Hit) {
@@ -534,6 +552,9 @@ impl Viewer {
             return;
         }
         self.open_row(row, false);
+        if self.overview() {
+            self.focus_page()
+        }
         match h.at {
             At::Cell { sheet, col, row: r } => {
                 self.select_cells(row, sheet as usize, GridSel::cell(r as usize, col as usize));
@@ -620,15 +641,37 @@ impl Viewer {
     pub fn paint_search(&mut self, p: &mut Painter<'_>, ch: &Chrome) {
         let th = p.th;
         let s = ch.search;
-        p.fill(s, th.side);
-        p.hline(s.x, s.x + s.width, s.y + s.height - 1.0, th.line);
+        let bg = if th.dark {
+            crate::theme::hex(0x363a42)
+        } else {
+            crate::theme::hex(0xe5eaf1)
+        };
+        p.round(
+            rect(
+                s.x + PAD,
+                s.y + (s.height - 32.) / 2.,
+                s.width - PAD * 2.,
+                32.,
+            ),
+            10.,
+            Some(bg),
+            Some(with_alpha(th.line, 0.72)),
+        );
         let (field, button) = header_parts(s);
         let open = self.search.open;
         let edit = self.search.edit.clone();
         if open && self.search.focused {
             self.edit_box(p, field, &edit, false);
         } else {
-            p.round(field, 6.0, Some(th.field), Some(th.line));
+            if !open {
+                p.symbol(
+                    crate::symbols::Symbol::Search,
+                    field.x + 17.,
+                    field.y + 16.,
+                    17.,
+                    th.muted,
+                );
+            }
             if open {
                 p.clip(rect(
                     field.x + 2.0,
@@ -653,7 +696,7 @@ impl Viewer {
                 + if open && self.search.focused {
                     14.0
                 } else {
-                    9.0
+                    31.0
                 };
             p.text(
                 x,
@@ -676,26 +719,18 @@ impl Viewer {
                 );
             }
         }
-        // The magnifier: a lens and a handle; tinted while the search is open.
-        if open {
-            p.round(button, 6.0, Some(th.soft), None);
-        }
-        let ink = if open { th.accent } else { th.muted };
-        let c = Point {
-            x: button.x + 11.5,
-            y: button.y + 11.5,
-        };
-        p.circle(c, 5.0, None, Some(paint::stroke(ink, 1.6)));
-        p.line(
-            Point {
-                x: c.x + 3.6,
-                y: c.y + 3.6,
+        let filtered = self.studio.filter != crate::studio::Filter::All;
+        let ink = if filtered { th.link } else { th.muted };
+        p.symbol(
+            if open {
+                crate::symbols::Symbol::Close
+            } else {
+                crate::symbols::Symbol::Filter
             },
-            Point {
-                x: c.x + 8.0,
-                y: c.y + 8.0,
-            },
-            paint::stroke(ink, 1.8),
+            button.x + button.width / 2.,
+            button.y + button.height / 2.,
+            18.,
+            ink,
         );
         let results = ch.results;
         self.overlay(p, Overlay::Results, Look::Fade, |v, p| {
@@ -843,7 +878,7 @@ impl Viewer {
         let right = rr.x + rr.width - reserve + 4.0;
         let b = rect(right - w, rr.y + (rr.height - 16.0) / 2.0, w, 16.0);
         let (bg, fg) = if active {
-            (with_alpha(th.on_accent, 0.25), th.on_accent)
+            (with_alpha(th.panel, 0.65), th.selected_text)
         } else {
             (th.soft, th.accent)
         };

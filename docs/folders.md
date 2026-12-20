@@ -4,26 +4,21 @@ Each folder of an Origin project is a workspace of its own. Clicking a folder in
 shows that folder's panes and tabs; the other folders' windows leave the work area but stay in
 the tree. Switching back brings a folder back exactly as it was left: split tree, tabs, focus,
 zoom and scrolling per pane. Linked X axes belong to the graphs and hold in every folder. The
-`PROJECT` heading stands for the root folder, which is a folder like any other. A folder row's
-disclosure triangle only folds it; the rest of the row switches to it. **Folded on open.** A
-project opens with every folder collapsed, except the ancestors of the folder on show, so its
-row is visible; the shown folder itself stays collapsed. Origin's files do not store which
-folders were open ([format/opju.md](format/opju.md) "Folder header"), and the layout file
-does not either, so nothing restores a fold. Showing a folder from elsewhere (a warning, a
-window of another folder) opens its ancestors. The folder on show has
-an accent tint and bar in the tree, and its name in the title strip.
+project name and icon at the top of the sidebar lead to the root. A disclosure
+triangle folds or unfolds a folder. The rest of the folder row visits its workspace.
+On open, the active branch unfolds down to and including the current folder. Neither the
+Origin file nor the layout companion remembers tree disclosure. Other folders stay folded.
+The first visible graphs receive priority in the sidebar. Window IDs disambiguate names.
 
 A window belongs to exactly one folder, as in Origin. Data are shared: a graph in one folder may
 plot a book in another. Subfolders inherit nothing from their parent.
 
-**Clicking a window in the tree** whose folder is not the one on screen switches the view to
-that folder, exactly as clicking the folder does (its side-by-side grid, its remembered layout,
-selection and zoom), then focuses the window's pane and scrolls it into view. Only that window
-changing while the rest of the old folder stays would mix two folders. A window that sits
-directly in the project root is shown alone, filling the view as one pane, not mixed into the
-root's grid. A window already on screen is only focused. Cmd-click still opens a window of
-another folder as a tab of the current workspace. Navigation is not an edit: Undo is
-unaffected. Proof: `crates/app/tests/scripts/f1-fit-pane-and-folder-switch.txt`.
+**Overview** shows the panes in the current folder. Click a window in the sidebar to
+focus it, switching folders first when necessary. From Overview this enlarges that pane.
+Overview brings the other panes back. A manual split stays available. Cmd-click opens a
+window as a tab in the current workspace. The empty-folder surface offers child folders or
+project search. Navigation leaves the edit history alone. See `ui3-workspace-sizes` and
+`f1-fit-pane-and-folder-switch`.
 
 ## A graph pane shows its page fitted
 
@@ -33,7 +28,7 @@ whenever the pane changes size (grid, split, window resize) as long as the user 
 that pane. At the fit there is no scroll or pan inside the pane and no stale offset: a zoom
 that ends at or below the fit is dropped, so the page is centred again. Scrolling over it moves
 the grid. Only zoomed in past the fit does the page pan; zooming out to the fit, or Cmd-0,
-returns to the fitted state. The zoom percentage in the title follows the fitted scale.
+returns to the fitted state. The floating zoom control shows Fit or the current percentage.
 
 ## The first arrangement of a folder
 
@@ -48,32 +43,24 @@ overlap heavily; they still think of them as many windows side by side. So:
   below that window's top), each row left to right. A cascade reads in the order it was
   cascaded. Windows without a placement, or with an empty rectangle, come after, in folder
   order.
-- **Up to nine windows fill the area** as a balanced grid, filled row by row, the last row
-  sharing out the whole width. The columns are the ones whose pane body (below the tab bar)
-  comes nearest to square, an empty cell counting against the shape; in the work area of a
-  1440 x 900 window that gives 1, 2 side by side, 2 + 1, 2 x 2, 3 + 2, 3 x 2, 3 + 3 + 1,
-  3 + 3 + 2, 3 x 3. A tall area stacks, a wide one takes more columns.
-- **More than nine** get panes of at least 420 x 320 points and the workspace scrolls
-  vertically. 420 wide leaves a page about 360 points wide after the margins: an Origin page of
-  6.5 inches at three quarters of its size, its tick labels still readable. 320 high is the tab
-  bar, the margins and the height such a page takes. As many columns as fit at that width (one
-  if none does), chosen like the grid above.
+- **Up to nine windows** use a balanced grid. The last row shares the available width.
+  If a multi-pane area is narrower than 760 points or shorter than 390 points, the grid
+  uses a target minimum of 300 × 298 points and scrolls as needed.
+- **More than nine** use rows at least 405 points tall. Columns aim for at least 372
+  points of width. A narrower viewport uses one column. The example's 16 views at
+  1440 × 900 form a three-column grid with two rows visible at a time.
 - **Minimized windows** become tabs of the last pane, behind its own window. **Hidden windows**
   stay in the tree only.
 - **Focus.** The frontmost window's pane has the focus; a scrolling workspace starts scrolled
-  so that pane is in view. A maximized window's pane fills the area alone (double-click its tab
-  to see the others; Escape leaves the layout alone).
+  so that pane is in view. Choose Overview to return from a maximized pane.
 - Without any placement the folder's first graph opens alone (else its first window, else an
   empty pane): a folder of ninety windows as ninety panes would help nobody, and the tree lists
   them all.
 
-While the user has not rearranged a folder (see `layout-file.md` for what counts), it follows
-the work area: when the window opens at its real size, is resized, or the inspector is
-toggled, the shown folder is arranged again for the new shape, and a shelved one when it is
-shown next. The focused window and the tab each pane shows stay.
-
-The arrangement is an ordinary split tree, so panes resize, tabs drag between them and panes
-close as anywhere else.
+An automatic overview follows window and panel sizes. Reflow changes the shape around
+the existing panes while preserving their tab selections and focus. A divider drag or a
+manual split fixes the arrangement. The [layout file](layout-file.md) records which grids
+can still reflow. The layout stores ordinary panes and tabs in both cases.
 
 ## Scrolling a folder of many windows
 
@@ -97,7 +84,7 @@ that ran a sheet to its end never spills into the grid. A trackpad tells gesture
 gesture after a pause of 300 ms or a change of modifier. A glide that finds no gesture moves
 nothing.
 
-When the grid fits the work area (nine panes or fewer, a maximized pane), worksheets and notes
+When the grid fits the work area (for example a maximized pane), worksheets and notes
 keep their own scrolling; a graph shown whole never pans.
 
 **The scroll bar.** While the grid overflows, an overlay bar sits at the work area's right
@@ -113,7 +100,7 @@ window from the tree, scrolls its pane into view.
 grid at once, with the hand. Only a scroll into view for a focus change glides, through the
 panes' springs (`docs/motion.md`); with Reduce Motion it arrives at once.
 
-The grid never gets wider than the work area: it takes as many columns of at least 420 points
+The grid never gets wider than the work area: it takes as many columns of the target width
 as fit, one if none does, so there is no horizontal scrolling of the grid; horizontal
 gestures go to sheets as before.
 

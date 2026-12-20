@@ -66,10 +66,21 @@ unsafe extern "C" {
         mime_len: usize,
         data_ptr: *const u8,
         data_len: usize,
+    );
+    fn write_project(
+        name_ptr: *const u8,
+        name_len: usize,
+        data_ptr: *const u8,
+        data_len: usize,
+        target: u32,
     ) -> u32;
-    fn save_as_next();
+    fn detach_file();
+    fn project_access() -> u32;
+    fn set_appearance(dark: u32);
     fn pick_file();
+    fn pick_example();
     fn set_title(ptr: *const u8, len: usize, edited: u32);
+    fn describe_focus(ptr: *const u8, len: usize);
     fn show_error(ptr: *const u8, len: usize);
     fn show_tooltip(ptr: *const u8, len: usize);
     fn clipboard_write(ptr: *const u8, len: usize);
@@ -119,9 +130,8 @@ pub fn wall_time() -> f64 {
     unsafe { wall() }
 }
 
-/// Hands `bytes` to the page. Returns true when the page writes them into the file the
-/// person opened (or picked for Save As) and false when it downloads a copy.
-pub fn save_file(name: &str, mime: &str, bytes: &[u8]) -> bool {
+/// A standalone export is always a download.
+pub fn save_file(name: &str, mime: &str, bytes: &[u8]) {
     // SAFETY: the page reads the three blocks during the call and keeps no pointer.
     unsafe {
         download(
@@ -131,17 +141,64 @@ pub fn save_file(name: &str, mime: &str, bytes: &[u8]) -> bool {
             mime.len(),
             bytes.as_ptr(),
             bytes.len(),
-        ) != 0
+        )
     }
 }
 
-/// The next `save_file` is a Save As: the page shows its save picker, where it has one.
-pub fn choose_save_target() {
-    // SAFETY: no arguments.
-    unsafe { save_as_next() }
+/// Returns an operation ID. The page copies both slices before returning.
+pub fn begin_write(name: &str, bytes: &[u8], target: exodus_shell::ProjectTarget) -> u32 {
+    // SAFETY: both slices live for the call. No pointer is retained by the page.
+    unsafe {
+        write_project(
+            name.as_ptr(),
+            name.len(),
+            bytes.as_ptr(),
+            bytes.len(),
+            target as u32,
+        )
+    }
+}
+
+/// The user has confirmed they are keeping a downloaded copy as their new document.
+pub fn detach() {
+    // SAFETY: no arguments or result.
+    unsafe { detach_file() }
+}
+
+/// Reflect an explicit choice in the page and subsequent documents.
+pub fn appearance(dark: bool) {
+    // SAFETY: the import accepts a boolean encoded in one integer.
+    unsafe { set_appearance(u32::from(dark)) }
+}
+
+/// Bit 0 indicates an open file handle, bit 1 a Save As picker.
+pub fn file_access() -> u32 {
+    // SAFETY: no inputs or pointers. The result is a bit set.
+    unsafe { project_access() }
+}
+
+/// The message names the actual destination on success, or the reason on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn exodus_delivery(ptr: *const u8, len: usize, operation: u32, status: u32) -> u32 {
+    use exodus_shell::Delivery;
+    let message = string(ptr, len);
+    host::delivery(
+        operation,
+        match status {
+            1 => Delivery::Written(message),
+            2 => Delivery::Downloaded(message),
+            3 => Delivery::Cancelled,
+            _ => Delivery::Failed(message),
+        },
+    )
 }
 
 /// Asks the page to open its file picker. It must come from inside an event the person made.
+pub fn open_example() {
+    // SAFETY: no parameters. The page queues the request after this event.
+    unsafe { pick_example() }
+}
+
 pub fn open_picker() {
     // SAFETY: no arguments.
     unsafe { pick_file() }
@@ -150,6 +207,11 @@ pub fn open_picker() {
 pub fn title(text: &str, edited: bool) {
     // SAFETY: read during the call.
     unsafe { set_title(text.as_ptr(), text.len(), u32::from(edited)) }
+}
+
+pub fn describe(text: &str) {
+    // SAFETY: the page reads this UTF-8 slice during the call.
+    unsafe { describe_focus(text.as_ptr(), text.len()) }
 }
 
 pub fn error(text: &str) {
@@ -359,11 +421,19 @@ pub extern "C" fn exodus_resize(width: f64, height: f64, dpr: f64) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn exodus_scheme(dark: u32, reduce_motion: u32) -> u32 {
-    host::scheme(dark != 0, reduce_motion != 0)
+pub extern "C" fn exodus_scheme(dark: u32, reduce_motion: u32, contrast: u32, opaque: u32) -> u32 {
+    host::scheme(
+        dark != 0,
+        reduce_motion != 0,
+        exodus_shell::DisplayOptions {
+            contrast: contrast != 0,
+            opaque: opaque != 0,
+        },
+    )
 }
 
-/// `kind` 0 down, 1 up, 2 move, 3 drag; `button` 0 left, 1 right, 2 other; `mods` shift 1,
+/// Pointer kinds are 0 down, 1 up, 2 move, 3 drag, 4 query touch target,
+/// 5 cancel. `button` 0 left, 1 right, 2 other. `mods` shift 1,
 /// alt 2, command 4, control 8.
 #[unsafe(no_mangle)]
 pub extern "C" fn exodus_pointer(
@@ -436,10 +506,12 @@ pub extern "C" fn exodus_open(
     name_len: usize,
     data_ptr: *const u8,
     data_len: usize,
+    example: u32,
 ) -> u32 {
     host::open(
         &string(name_ptr, name_len),
         bytes(data_ptr, data_len).to_vec(),
+        example != 0,
     )
 }
 

@@ -19,13 +19,14 @@ use crate::sheetedit::Op;
 use crate::split::PaneId;
 use crate::view::{Hover, Viewer};
 use exodus_model::{Axis, ColumnData, Window};
-use exodus_plot::{ProjectData, layout_with_warnings};
+use exodus_plot::ProjectData;
 use exodus_scene::{Color, Item, Rect, Scene};
 
 /// What the window looked like before an event, for the transitions it starts.
 pub struct Before {
     panes: Vec<(PaneId, Rect)>,
     inspector: f64,
+    studio: Option<crate::transitions::State>,
     folder: FolderId,
     hover: Hover,
     /// The selection, for pointer events only (a selection made with the pointer appears).
@@ -141,7 +142,7 @@ impl Viewer {
             // folder (a different grid for the new shape) animates, from where the panes would
             // be at the new size.
             Event::Resize(s) => {
-                let ch = crate::layout::chrome(s.width, s.height, self.inspector);
+                let ch = self.chrome_at(*s);
                 (
                     self.ws.layout(ch.center).0,
                     ch.inspector.map_or(0.0, |r| r.width),
@@ -153,6 +154,8 @@ impl Viewer {
         Before {
             panes,
             inspector,
+            studio: (!matches!(event, Event::Resize(_)) && !self.motion.off)
+                .then(|| self.transition_state()),
             folder: self.folder.clone(),
             hover: self.hover,
             sel: pointer.then(|| self.sel.clone()),
@@ -168,6 +171,7 @@ impl Viewer {
         Before {
             panes: self.pane_targets(),
             inspector: self.inspector_target(),
+            studio: (!self.motion.off).then(|| self.transition_state()),
             folder: self.folder.clone(),
             hover: self.hover,
             sel: None,
@@ -198,6 +202,14 @@ impl Viewer {
             let ins = self.inspector_target();
             self.motion
                 .move_inspector(before.inspector, ins, before.how, now);
+        }
+        if before.folder == self.folder
+            && self.motion.drawn
+            && let Some(state) = before.studio
+        {
+            self.slide_controls(state, before.how, now);
+        } else {
+            self.motion.slides.finish_all();
         }
         if before.hover != self.hover {
             self.motion
@@ -367,9 +379,22 @@ impl Viewer {
 
     /// Handles `event` and starts the transitions it causes.
     pub fn handle(&mut self, event: Event) -> Redraw {
+        if let Event::DisplayOptionsChanged(options) = event {
+            if self.studio.display == options {
+                return Redraw::No;
+            }
+            self.studio.display = options;
+            self.studio.frost = None;
+            return Redraw::Yes;
+        }
         if let Event::ReduceMotionChanged(on) = event {
+            let moving = self.motion.animating();
             self.motion.set_reduce_motion(on);
-            return Redraw::No;
+            return if on && moving {
+                Redraw::Yes
+            } else {
+                Redraw::No
+            };
         }
         // Back from another application, where a source file is most likely to have changed.
         if let Event::Activated = event {
@@ -533,16 +558,18 @@ impl Viewer {
     /// The work area as drawn: narrower or wider than the target while the inspector slides.
     pub fn drawn_center(&self) -> Rect {
         let ch = self.chrome();
-        let target = ch.inspector.map_or(0.0, |r| r.width);
-        let w = self.motion.inspector_width(target);
-        if w == target {
-            return ch.center;
+        let mut r = ch.center;
+        if self.size.width >= crate::layout::INSPECTOR_BREAK {
+            let target = ch.inspector.map_or(0.0, |r| r.width);
+            r.width = (self.size.width - self.motion.inspector_width(target) - r.x).max(0.);
         }
-        let right = self.size.width - if w > 0.0 { w + 1.0 } else { 0.0 };
-        Rect {
-            width: (right - ch.center.x).max(0.0),
-            ..ch.center
+        if self.size.width >= crate::layout::SIDEBAR_BREAK
+            && let Some(width) = self.motion.slides.shown(&crate::animate::Slide::Sidebar)
+        {
+            r.width = (r.x + r.width - width).max(0.);
+            r.x = width;
         }
+        r
     }
 
     /// The inspector as drawn: sliding in or out from the window's right edge, at its full
@@ -557,7 +584,9 @@ impl Viewer {
         Some(Rect {
             x: self.size.width - w,
             y: ch.center.y,
-            width: crate::layout::INSPECTOR_W.max(w),
+            width: ch
+                .inspector
+                .map_or(crate::layout::INSPECTOR_W.max(w), |r| r.width),
             height: ch.center.height,
         })
     }
@@ -596,8 +625,8 @@ impl Viewer {
     /// The scene and geometry of `g` over the open project, fitted curves not selectable.
     pub fn build_graph(&self, g: &exodus_model::Graph) -> Option<(Scene, FigureGeom)> {
         let data = ProjectData::from_project(&self.project);
-        let scene = layout_with_warnings(g, &data, &self.metrics).ok()?.scene;
-        let mut geom = figure::geometry(g, &data);
+        let (laid, mut geom) = figure::layout(g, &data, &self.metrics);
+        let scene = laid.ok()?.scene;
         let curves = self.fit_curve_books();
         geom.points.retain(|q| {
             !g.layers[q.layer]

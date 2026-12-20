@@ -335,7 +335,7 @@ impl Viewer {
 
     /// The box of the focused field, on screen.
     pub fn form_field_box(&self) -> Option<Rect> {
-        let ins = self.chrome().inspector?;
+        let ins = self.detail_inspector()?;
         let f = self.set_values.as_ref()?;
         Some(self.form_rects(ins)?.field(f.focus))
     }

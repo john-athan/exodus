@@ -5,6 +5,7 @@
 size 1400 900
 open corpus:10715905__Fig2b.opju
 click tree:Graph1
+click tool:Overview
 click pane:1,0.5,0.5
 click axis:y
 axisinfo

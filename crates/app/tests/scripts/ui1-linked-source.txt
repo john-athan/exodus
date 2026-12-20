@@ -1,0 +1,34 @@
+# file: example:
+# Open the real bundled project. A chosen sample follows the graph to its
+# worksheet, with the original X/Y columns and a single unambiguous row.
+motion off
+size 1440 900
+expect "active trace: 120 K (layer 0, plot 4)"
+expect "workspace: Figure"
+click sample:0,4,769
+expect "workspace: Source"
+expect "row 770"
+expect "rows: {769}"
+click trace:0,0
+expect "active trace: 280 K (layer 0, plot 0), row 433"
+key down
+key down
+expect "row 435"
+click dock:book
+expect "grid: sheet Sheet1 (1 of 32)"
+expect "anchor: Pos { row: 434, col: 12 }"
+expect "cursor: Pos { row: 434, col: 13 }"
+click tool:ReturnGraph
+expect "workspace: Source"
+expect "active trace: 280 K (layer 0, plot 0), row 435"
+click dock:book
+click sheettab:next
+expect "grid: sheet FitPeaks1 (2 of 32)"
+expect "cursor: Pos { row: 0, col: 0 }"
+click sheettab:prev
+click sheettab:list
+key down
+key down
+key return
+expect "grid: sheet FitPeaks1 (2 of 32)"
+expect "undo: None redo: None"

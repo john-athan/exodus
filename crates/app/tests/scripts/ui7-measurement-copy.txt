@@ -1,0 +1,46 @@
+# file: example:
+# Follow a real measurement, change it in the workbook, and read the
+# saved copy. Dismissing an undo message cannot move the selected row.
+motion off
+size 1440 900
+click sample:0,4,769
+click dock:book
+expect "cursor: Pos { row: 769, col: 28 }"
+click cell:769,28
+type 1.2345678\r
+expect "Edit AC[770] in Sheet1"
+click tool:ReturnGraph
+expect "workspace: Source"
+expect "active trace: 120 K (layer 0, plot 4), row 770"
+describe
+expect "AB, X 1.5597740. AC, Y 1.2345678. Y display offset +3.0740."
+key z cmd
+expect "edited false asks false"
+describe
+expect "Row 770. AB, X 1.5597740. AC, Y 0.6554340."
+size 390 844
+click tool:Dismiss
+expect "active trace: 120 K (layer 0, plot 4), row 770"
+key z cmd shift
+describe
+expect "Row 770. AB, X 1.5597740. AC, Y 1.2345678."
+size 844 390
+click tool:Dismiss
+expect "active trace: 120 K (layer 0, plot 4), row 770"
+size 1440 900
+click tool:Save
+button SaveCopy
+panel $DIR/TraceEdit.opju
+expect "TraceEdit.opju edited false asks false"
+verify
+expect "331362 cells, 0 differences"
+reopen
+click tree:Graph15
+click sample:0,4,769
+describe
+expect "Row 770. AB, X 1.5597740. AC, Y 1.2345678."
+click dock:book
+cell 769 27
+expect "AB [X] row 769: Number(1.55977398907864e0"
+cell 769 28
+expect "AC [Y] row 769: Number(1.2345678e0"

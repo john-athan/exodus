@@ -9,9 +9,13 @@ layer, so `crates/app` has one code path; it picks the platform crate in `src/pl
 
 ## Build
 
-On Windows (release, what people get):
+For a release opened from Explorer, build the graphical package on Windows with
 
-    cargo build --release -p exodus-app          # target/release/exodus.exe
+    cargo build --release -p exodus-app --features windows-gui
+
+This produces `target/release/exodus.exe` with the Windows GUI subsystem. Startup errors
+appear in a native message box. For command-line work, omit `--features windows-gui` so
+that script output stays in the terminal.
 
 `crates/app/build.rs` runs `rc.exe` (Windows SDK) and puts `windows/exodus.manifest` (per-monitor
 v2 DPI, common controls 6, UTF-8 code page, long paths) and the icon into the exe. Without a
@@ -20,11 +24,13 @@ resource compiler the exe still builds and says so.
 From a Mac or Linux (a real exe, for Wine and for a look):
 
     brew install mingw-w64 && rustup target add x86_64-pc-windows-gnu
-    tools/build-windows.sh            # release; "debug" as argument for a debug build
+    tools/build-windows.sh gui        # graphical package under target/windows-app
+    tools/build-windows.sh            # console build for the CLI
+    tools/build-windows.sh debug      # console build for the live test
 
-The exe is a console program: a double click opens a console window next to the app window.
-That keeps `--script`, `--png` and `--svg` printing as on the Mac; a later change can make it a
-GUI program that attaches to the parent console.
+The graphical and console cross-builds have separate output paths. The shared icon comes
+from `assets/launch/icon.png`. Regenerate the nine-size resource with
+`exodus --windows-icon crates/app/windows/exodus.ico` on a desktop build.
 
 File types: `exodus.exe --register-file-types` registers `.opj` and `.opju` for the current
 user (HKCU, no administrator; Open With and double click); `--unregister-file-types` removes it.
@@ -65,10 +71,13 @@ differ on real Windows too, since CoreText and DirectWrite measure differently.
 
 ## Decisions
 
-- **Title strip.** The app's own title strip stays (document name; on the Mac also the window
-  buttons). On Windows the native caption sits above it with the standard buttons, so the strip
-  reserves less space (`TITLE_INSET` 16 instead of 80). Double click on the strip maximizes;
-  the caption follows the system theme through `DwmSetWindowAttribute`.
+- **Workspace.** Launch without a file for Open Project, Try Example and Guide. The
+  shared [workspace](interface.md) uses the native caption above the toolbar. Double-click
+  empty title space to maximize. Windows high contrast and transparency preferences
+  feed the workspace theme. The paper and the figure keep their original colors.
+- **Navigation.** F6 enters the workspace controls from a worksheet. Use Tab or Shift-Tab
+  to move through them. Press Return to activate and Esc to dismiss. The window does
+  not yet expose individual drawn controls to Narrator.
 - **Keys.** Ctrl is Cmd: menus show `Ctrl+S`, the app sees `cmd`. Tab, Page Up and Page Down keep
   `ctrl`. AltGr gives no modifier; the Windows key is never reported. Accelerators are matched
   in the key handler (not a Win32 accelerator table), so a disabled item does nothing, as on
@@ -91,4 +100,4 @@ differ on real Windows too, since CoreText and DirectWrite measure differently.
 - TIFF export is encoded by WIC but not checked in a viewer.
 - No EMF or SVG on the clipboard; no installer; only x86_64 is linted.
 - The exe is unsigned: SmartScreen warns on first start.
-- Never run on Windows or Wine so far, see above.
+- The graphical launcher and new workspace still need a live Windows check.

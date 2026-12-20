@@ -38,7 +38,7 @@ pub struct Stamp {
 
 /// The stamp of the file at `path`; `None` when it cannot be read (and always on the web).
 pub fn stamp_of(path: &Path) -> Option<Stamp> {
-    if cfg!(target_arch = "wasm32") {
+    if crate::platform::WEB {
         return None;
     }
     let m = std::fs::metadata(path).ok()?;
@@ -206,7 +206,7 @@ pub enum BarHit {
 impl Viewer {
     /// Whether any source is remembered, so events and activation look at the files.
     pub fn watching(&self) -> bool {
-        !cfg!(target_arch = "wasm32") && !self.import.links.is_empty()
+        !crate::platform::WEB && !self.import.links.is_empty()
     }
 
     /// Looks at every remembered file; true when what is offered changed.
@@ -885,7 +885,7 @@ mod tests {
         v.open_import(vec![csv.clone()]);
         v.press_import(Chip::Delim(Delimiter::Semicolon));
         v.press_import(Chip::Import);
-        if cfg!(target_arch = "wasm32") {
+        if crate::platform::WEB {
             return;
         }
         assert_eq!(v.import.links.len(), 1);
@@ -915,7 +915,7 @@ mod tests {
         let mut v = Viewer::from_project(project, "x.opj");
         v.open_import(vec![csv.clone()]);
         v.press_import(Chip::Import);
-        if cfg!(target_arch = "wasm32") {
+        if crate::platform::WEB {
             return;
         }
         assert!(!v.check_sources());

@@ -12,6 +12,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join, extname, resolve } from "node:path";
 import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { standalone } from "./web-single.mjs";
 
 const root = resolve(import.meta.dir, "..");
 const dist = join(root, "web", "dist");
@@ -43,12 +45,20 @@ function parseHeaders(text) {
 }
 const rules = parseHeaders(readFileSync(join(dist, "_headers"), "utf8"));
 const matches = (pattern, path) => (pattern.endsWith("/*") || pattern === "/*" ? path.startsWith(pattern.slice(0, -1)) : pattern === path);
-const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".opju": "application/octet-stream", ".wasm": "application/wasm" };
+const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".opju": "application/octet-stream", ".wasm": "application/wasm", ".png": "image/png" };
+// Emulated page connectivity alone may leave a service worker online.
+let serving = true;
+const offlineMisses = [];
 const server = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   fetch(req) {
     let path = new URL(req.url).pathname;
+    if (!serving) {
+      // Chrome can look for a worker update independently of the page.
+      if (path !== "/sw.js") offlineMisses.push(path);
+      return new Response(null, { status: 503 });
+    }
     const file = join(dist, path === "/" ? "index.html" : path);
     if (!file.startsWith(dist) || !existsSync(file)) return new Response("not found", { status: 404 });
     const headers = new Headers({ "content-type": types[extname(file)] || "application/octet-stream" });
@@ -98,6 +108,7 @@ async function main() {
 
   let id = 0;
   const pending = new Map();
+  const parsed = new Set();
   ws.onmessage = (m) => {
     const msg = JSON.parse(m.data);
     if (msg.id && pending.has(msg.id)) {
@@ -106,6 +117,8 @@ async function main() {
       msg.error ? rej(new Error(msg.error.message)) : res(msg.result);
       return;
     }
+    if (msg.method === "Page.lifecycleEvent" && msg.params.name === "DOMContentLoaded")
+      parsed.add(msg.params.loaderId);
     if (msg.method === "Runtime.exceptionThrown") problems.push("exception: " + (msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text));
     if (msg.method === "Runtime.consoleAPICalled") {
       const text = msg.params.args.map((a) => a.value ?? a.description ?? "").join(" ");
@@ -125,6 +138,10 @@ async function main() {
       ws.send(JSON.stringify({ id: i, method, params, sessionId }));
     });
 
+  // Keep the browser's real downloads inside its disposable profile.
+  const downloads = join(profile, "exodus-files");
+  mkdirSync(downloads, { recursive: true });
+  await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const cdp = (method, params) => send(method, params, sessionId);
@@ -132,6 +149,14 @@ async function main() {
   await cdp("Runtime.enable");
   await cdp("Log.enable");
   await cdp("Page.enable");
+  await cdp("Page.setLifecycleEventsEnabled", { enabled: true });
+  // Page.navigate resolves before a fresh document has parsed. Waiting for
+  // its loader avoids reading an old frame count or an absent canvas.
+  const navigate = async (target = url) => {
+    const { loaderId, errorText } = await cdp("Page.navigate", { url: target });
+    if (errorText) throw new Error("navigation failed: " + errorText);
+    await waitFor(() => parsed.has(loaderId), "the new document to finish parsing");
+  };
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
   await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
   // Policy violations are events of the page: collect them where this script can read them.
@@ -167,7 +192,7 @@ async function main() {
   };
 
   // 1. the empty window
-  await cdp("Page.navigate", { url });
+  await navigate();
   await waitFor(async () => (await frames()) >= 1, "the first frame");
   await settle();
   const emptyColors = await inkOnCanvas();
@@ -194,12 +219,41 @@ async function main() {
   await waitFor(() => evaluate(`navigator.serviceWorker.getRegistration().then((r) => r && r.active && r.active.state === "activated")`), "the service worker to activate");
   const names = await evaluate(`caches.keys()`);
   console.log(`service worker: ${state} then activated, caches ${names.join(", ")}`);
-  await cdp("Page.navigate", { url });
+  await navigate();
   await waitFor(async () => (await evaluate(`!!navigator.serviceWorker.controller`)) && (await frames()) >= 1, "the page under the worker");
   await cdp("Network.enable");
+  const cachedExample = await evaluate('caches.match("/example-data.js").then(Boolean)');
+  if (!cachedExample) throw new Error("Try Example is unavailable on the first offline launch");
+  serving = false;
   await cdp("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await cdp("Page.navigate", { url });
+  await navigate();
   await waitFor(async () => (await frames()) >= 1, "the first frame offline");
+  await settle();
+  // Download through the visible guide while the server is unreachable.
+  // Read back the real browser file before any edits or other downloads.
+  // On a short display only the reading area should scroll. Autofocusing
+  // Done used to leave the guide scrolled past the first paragraph.
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 568, height: 320, deviceScaleFactor: 1, mobile: false });
+  await settle();
+  await evaluate('document.getElementById("guide").click()');
+  await settle();
+  const readable = await evaluate(`(() => {
+    const copy = document.querySelector(".guide-copy");
+    const title = document.getElementById("about").getBoundingClientRect();
+    const done = document.getElementById("done").getBoundingClientRect();
+    const text = copy.getBoundingClientRect();
+    return title.top >= 0 && title.bottom <= text.top && text.bottom <= done.top &&
+      done.bottom <= innerHeight && text.height > 64 &&
+      copy.scrollHeight > copy.clientHeight && copy.scrollTop === 0;
+  })()`);
+  if (!readable) problems.push("the short-screen Guide hid its title, opening lines or Done control");
+  await evaluate('document.getElementById("download-example").click()');
+  const fromGuide = join(downloads, "Urbach.opju");
+  await waitFor(() => existsSync(fromGuide), "offline download from Guide");
+  if (!readFileSync(fromGuide).equals(readFileSync(join(dist, "example.opju"))))
+    problems.push("the offline guide download differs from the original project");
+  await evaluate('document.getElementById("done").click()');
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
   await settle();
   await evaluate(`document.getElementById("try").click()`);
   await waitFor(() => evaluate(`document.body.classList.contains("open")`), "the example to open offline", 60000);
@@ -207,8 +261,161 @@ async function main() {
   const offlineColors = await inkOnCanvas();
   await shot("web-offline.png");
   if (!(offlineColors > emptyColors && offlineColors > 8)) problems.push(`offline: the canvas looks empty after the example (${offlineColors} colours)`);
+
+  const selection = () => evaluate('document.getElementById("selection").textContent');
+  if (!(await selection()).includes("Graph15")) problems.push("missing the opening graph description");
+  await key("F6", "F6", 117, 0);
+  await settle();
+  if (!(await selection()).includes("project sidebar")) problems.push("F6 missed the first toolbar control");
+  await key("Escape", "Escape", 27, 0);
+  await settle();
+  // Use real touch events on the offline example. The comparison and Source
+  // are read-only. Only a completed width drag should change the document.
+  const portrait = { width: 390, height: 844, mobile: true, deviceScaleFactor: 1 };
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await cdp("Emulation.setDeviceMetricsOverride", portrait);
+  await cdp("Emulation.setEmulatedMedia", { features: [
+    { name: "prefers-color-scheme", value: "light" },
+    { name: "prefers-reduced-motion", value: "reduce" },
+  ] });
+  await settle();
+  const touch = (type, x, y) => cdp("Input.dispatchTouchEvent", {
+    type, touchPoints: x == null ? [] : [{ x, y, id: 1 }],
+  });
+  const tap = async (x, y) => {
+    await touch("touchStart", x, y);
+    await touch("touchEnd");
+    await sleep(220);
+  };
+  const drag = async (x, y, toX, toY, abort = false) => {
+    await touch("touchStart", x, y);
+    for (let k = 1; k <= 4; k++)
+      await touch("touchMove", x + (toX - x) * k / 4, y + (toY - y) * k / 4);
+    await touch(abort ? "touchCancel" : "touchEnd");
+    await settle();
+  };
+  // Compare pixels within one run. This does not depend on host typefaces.
+  const region = (x, y, w, h) => evaluate(`(() => {
+    const d = document.getElementById("screen").getContext("2d").getImageData(${x}, ${y}, ${w}, ${h}).data;
+    let mark = 0;
+    for (let i = 0; i < d.length; i += 4) mark = (mark * 23 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) % 1000000007;
+    return mark;
+  })()`);
+  const isDirty = () => evaluate('document.title.startsWith("•")');
+  // The compact menu overlaps Search. Go back one level and reopen
+  // File, then make sure Export opens without activating the field.
+  await tap(26, 32);
+  await tap(238, 49);
+  await tap(187, 97);
+  if (!(await selection()).includes("Menu. File")) problems.push("touch could not open the File menu");
+  await tap(137, 101);
+  await tap(187, 97);
+  await shot("web-menu-compact.png");
+  await tap(162, 266);
+  if (!(await selection()).includes("Export Graph15")) problems.push("the compact File menu missed Export");
+  await key("Escape", "Escape", 27, 0);
+  await settle();
+  if ((await selection()).includes("Search")) problems.push("the File menu activated Search behind it");
+  await tap(274, 49); // Close the project drawer.
+  await tap(196, 33);
+  await shot("web-source.png");
+  // The graph is the author's artwork. A change to the operating system
+  // contrast level applies to the toolbar, leaving pixels on paper alone.
+  const toolbar = await region(0, 0, 390, 64);
+  const paper = await region(80, 148, 224, 200);
+  const contrast = async value => {
+    await cdp("Emulation.setEmulatedMedia", { features: [
+      { name: "prefers-color-scheme", value: "light" },
+      { name: "prefers-reduced-motion", value: "reduce" },
+      { name: "prefers-contrast", value },
+    ] });
+    await settle();
+  };
+  await contrast("more");
+  await shot("web-contrast.png");
+  if (toolbar === await region(0, 0, 390, 64)) problems.push("higher contrast missed the toolbar");
+  if (paper !== await region(80, 148, 224, 200)) problems.push("higher contrast altered the figure");
+  await contrast("no-preference");
+  if (toolbar !== await region(0, 0, 390, 64)) problems.push("normal contrast failed to return");
+  const spoken = await selection();
+  if (!["120 K", "Row 770", "AB, X 1.5597740", "AC, Y 0.6554340", "+3.0740"].every(s => spoken.includes(s)))
+    problems.push("incomplete Source selection description: " + spoken);
+  const ax = await cdp("Accessibility.getFullAXTree");
+  if (!ax.nodes.some(n => n.role?.value === "status") ||
+      !ax.nodes.some(n => n.role?.value === "StaticText" && n.name?.value.includes("Row 770")))
+    problems.push("Source description is missing from the accessibility tree");
+  const table = () => region(23, 621, 330, 170);
+  const source = await table();
+  await drag(128, 743, 128, 638);
+  if (source === await table()) problems.push("source rows did not scroll");
+  await tap(239, 33);
+  await tap(255, 806);
+  const divider = () => region(20, 292, 320, 278);
+  const before = await divider();
+  await drag(195, 435, 81, 435);
+  if (before === await divider()) problems.push("touch comparison divider did not move");
+  await shot("web-compare.png");
+  await tap(151, 33);
+  await tap(365, 33);
+  const width = () => region(156, 530, 205, 34);
+  const narrow = await width();
+  await drag(185, 547, 248, 547, true);
+  if (narrow !== await width() || await isDirty()) problems.push("interrupted swipe changed the project");
+  await drag(185, 547, 248, 547);
+  if (narrow === await width() || !(await isDirty())) problems.push("width drag did not edit the project");
+  await key("z", "KeyZ", 90, 2);
+  await settle();
+  if (narrow !== await width() || await isDirty()) problems.push("one undo did not recover the initial width");
+
+  // A started download cannot mark a changed project saved by itself.
+  await evaluate(`(() => {
+    window.showSaveFilePicker = undefined;
+    window.__copies = [];
+    const make = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (b) => { window.__copies.push(b); return make(b); };
+  })()`);
+  await drag(185, 547, 245, 547);
+  await tap(22, 355);
+  await tap(274, 33);
+  await shot("web-save-copy.png");
+  await key("Enter", "Enter", 13, 0);
+  await waitFor(() => evaluate("window.__copies.length === 1"), "download of edited example");
+  await settle();
+  await shot("web-download-confirmation.png");
+  if (!(await isDirty())) problems.push("download cleared the dirty mark before confirmation");
+  await key("Escape", "Escape", 27, 0);
+  if (!(await isDirty())) problems.push("Keep Editing lost the dirty mark");
+  await key("z", "KeyZ", 90, 2);
+  if (await isDirty()) problems.push("undo failed after Keep Editing");
+  await settle();
+
+  // Verify a real export in both appearances while the service worker is
+  // offline. The figure is the same at print resolution in either theme.
+  for (const [i, tone] of ["light", "dark"].entries()) {
+    if (i) await key("d", "KeyD", 68, 0);
+    await settle();
+    if (await evaluate("document.documentElement.dataset.theme") !== tone)
+      problems.push("appearance did not reach the page: " + tone);
+    await tap(317, 33);
+    await shot("web-export-" + tone + ".png");
+    await key("Enter", "Enter", 13, 0);
+    await waitFor(() => evaluate(`window.__copies.length === ${i+2}`), "PNG " + tone);
+  }
+  const exportResult = await evaluate(`(async () => {
+    const [a,b] = await Promise.all(window.__copies.slice(1).map(async (blob) => new Uint8Array(await blob.arrayBuffer())));
+    const header = new DataView(a.buffer);
+    return [header.getUint32(16),header.getUint32(20),a.length === b.length && a.every((v,i)=>v===b[i])];
+  })()`);
+  if (exportResult.join() !== "2693,2154,true") problems.push("PNG size or theme difference: " + exportResult.join());
+  if ((await evaluate("window.__violations")).length) problems.push("offline project triggered a policy violation");
+  console.log("Touch: Source, comparison, drag cancellation, width undo, download protection and 600 dpi PNGs checked");
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+  serving = true;
+  if (offlineMisses.length) problems.push("uncached resources on the offline server: " + offlineMisses.join());
   await cdp("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await cdp("Page.navigate", { url });
+  await navigate();
   await waitFor(async () => !(await evaluate(`document.body.classList.contains("open")`)) && (await frames()) >= 1, "the page back online");
   console.log(`offline: the page booted from the worker, the example drew (${offlineColors} colours)`);
 
@@ -216,8 +423,8 @@ async function main() {
   await evaluate(`document.getElementById("try").click()`);
   await waitFor(() => evaluate(`document.body.classList.contains("open")`), "the example button to open the project", 60000);
   const tried = await evaluate("document.title");
-  if (!tried.includes("example.opju")) problems.push("the example button did not open the example: " + tried);
-  await cdp("Page.navigate", { url });
+  if (!tried.includes("Urbach.opju")) problems.push("the example button did not open the example: " + tried);
+  await navigate();
   await waitFor(async () => !(await evaluate(`document.body.classList.contains("open")`)) && (await frames()) >= 1, "the page to start over");
   await settle();
 
@@ -241,10 +448,16 @@ async function main() {
   if (!title.includes("example.opju")) problems.push("the title does not name the file: " + title);
 
   // 3. the menu button opens the app's own menu
-  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 22, y: 17 });
-  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 22, y: 17, button: "left", clickCount: 1 });
-  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: 22, y: 17, button: "left", clickCount: 1 });
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 222, y: 47 });
+  const tipVisible = () => evaluate('!document.getElementById("tip").hidden');
+  await waitFor(tipVisible, "the menu button tooltip");
+  await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: 222, y: 47, button: "left", clickCount: 1 });
+  await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: 222, y: 47, button: "left", clickCount: 1 });
   await settle();
+  if (await tipVisible()) problems.push("the menu tooltip covers the File command");
+  await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: 224, y: 47 });
+  await settle();
+  if (await tipVisible()) problems.push("a tooltip appeared behind the open menu");
   const menuColors = await inkOnCanvas();
   await shot("web-menu.png");
   await key("Escape", "Escape", 27, 0);
@@ -296,7 +509,7 @@ async function main() {
   await shot("web-saved.png");
 
   // 6. a launch from the file manager: the launch queue hands over a handle, Save writes through it
-  await cdp("Page.navigate", { url });
+  await navigate();
   await waitFor(() => evaluate(`!!window.__consumer`), "the launch consumer");
   await evaluate(`(() => {
     const bin = atob(${JSON.stringify(b64)});
@@ -311,7 +524,12 @@ async function main() {
       requestPermission: async () => "granted",
       createWritable: async () => ({
         write: async (b) => { window.__lwritten.push(b); },
-        close: async () => { window.__lclosed++; },
+        close: async () => {
+            if (window.__hold) await new Promise(resolve => {
+              window.__finish = () => { window.__hold = false; resolve(); };
+            });
+            window.__lclosed++;
+          },
         abort: async () => {},
       }),
     }] });
@@ -330,14 +548,111 @@ async function main() {
       await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: i });
     }
   };
-  await click(851, 624, 2);
+  // Focus the workbook before editing. The same cell stays in place throughout a pending save.
+  await click(95, 572, 1);
+  await settle();
+  const firstCell = () => click(384, 142, 2);
+  await firstCell();
   await settle();
   await cdp("Input.insertText", { text: "81" });
   await key("Enter", "Enter", 13, 0);
   await settle();
   await shot("web-edited.png");
+  const guard = async (label, dirty, expectGuard = dirty) => {
+    const seen = await evaluate(`(() => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return [document.title, e.defaultPrevented];
+    })()`);
+    if (seen[0].startsWith("•") !== dirty || seen[1] !== expectGuard || !seen[0].includes("launched.opju"))
+      problems.push(label + " · unexpected document state " + JSON.stringify(seen));
+  };
+  const cancel = () => key("Escape", "Escape", 27, 0);
+  await guard("edited", true);
+  // A picker can return a different handle for the open file. "Save a Copy"
+  // must refuse that alias before opening a stream and keep the original handle.
+  await evaluate(`(() => {
+    window.__alias = null;
+    window.__aliasWrites = 0;
+    window.showSaveFilePicker = async () => ({
+      name: "launched.opju",
+      isSameEntry: async original => {
+        window.__alias = original.name;
+        return true;
+      },
+      createWritable: async () => { window.__aliasWrites++; throw new Error("opened an alias"); },
+    });
+  })()`);
+  await click(1340, 38, 1);
+  await settle();
+  await key("Tab", "Tab", 9, 0);
+  await settle();
+  if (!(await selection()).startsWith("Save a Copy")) problems.push("missing copy action in the Save sheet");
+  await key("Enter", "Enter", 13, 0);
+  await settle();
+  if (!(await selection()).includes("different file") ||
+      !(await evaluate('window.__alias === "launched.opju" && window.__aliasWrites === 0')))
+    problems.push("the Save a Copy path did not reject an alias of the original file: " + await selection());
+  await guard("same entry refused", true);
+  await cancel();
+  await evaluate(`window.showSaveFilePicker = () => new Promise((resolve, reject) => {
+    window.__cancel = () => reject(new DOMException("cancelled", "AbortError"));
+  })`);
+  await saveAs();
+  await waitFor(() => evaluate("!!window.__cancel"), "Save As picker");
+  await guard("picker pending", true);
+  await evaluate("window.__cancel()");
+  await settle();
+  await guard("picker cancelled", true);
+  // A denied picker, a rejected write and a stream which fails to close must
+  // preserve the old handle as well as the old saved revision.
+  for (const fail of ["permission", "write", "close"]) {
+    await evaluate(`(() => {
+      const stage = ${JSON.stringify(fail)};
+      window.__failed = false;
+      const reject = () => {
+        window.__failed = true;
+        throw new DOMException("refused " + stage, "NotAllowedError");
+      };
+      window.showSaveFilePicker = async () => {
+        if (stage === "permission") reject();
+        return {
+          name: "unwritten.opju",
+          createWritable: async () => ({
+            write: async () => { if (stage === "write") reject(); },
+            close: async () => reject(),
+            abort: async () => {},
+          }),
+        };
+      };
+    })()`);
+    await saveAs();
+    await waitFor(() => evaluate("window.__failed"), "failing " + fail);
+    await settle();
+    await guard("failed " + fail, true);
+    await cancel();
+  }
+  if (await evaluate("window.__lwritten.length !== 0")) problems.push("Save As used the open file before confirmation");
+  // Exercise an actual pending close. An edit made after the write is still dirty.
+  await evaluate("window.__hold = true");
   await key("s", "KeyS", 83, 2);
-  await waitFor(() => evaluate(`window.__lclosed > 0`), "the launched file's in-place write");
+  await waitFor(() => evaluate("!!window.__finish"), "pending file stream");
+  await guard("stream not closed", true);
+  await firstCell();
+  await cdp("Input.insertText", { text: "82" });
+  await key("Enter", "Enter", 13, 0);
+  await settle();
+  await evaluate("window.__finish()");
+  await waitFor(() => evaluate("window.__lclosed === 1"), "confirmed file close");
+  await guard("edited during save", true);
+  await key("z", "KeyZ", 90, 2);
+  await guard("undo to delivered revision", false);
+  await key("Z", "KeyZ", 90, 2 | 8);
+  await guard("redo later edit", true);
+  console.log("Save safety: cancellation, permission, write, close, pending edits and undo checked");
+  await key("s", "KeyS", 83, 2);
+  await waitFor(() => evaluate(`window.__lclosed === 2`), "the launched file's in-place write");
+  await guard("retry confirmed", false);
   // the edit must be in the written bytes: they differ from the file that was launched
   const launchSaved = await evaluate(`(() => {
     const got = window.__lwritten[0];
@@ -347,8 +662,90 @@ async function main() {
   if (!launchSaved) problems.push("Save did not write the edited project through the launched handle");
   console.log(`launch: opened "${launchTitle}", Save wrote ${launchSaved ? "through its handle" : "NOTHING"}`);
 
+  // A new graph is a session change on the web. It needs close protection
+  // even when the underlying Origin file has no unsaved worksheet edits.
+  await click(740, 120, 1); // Book2, column B
+  await key("p", "KeyP", 80, 2);
+  await settle();
+  await key("Enter", "Enter", 13, 0);
+  await settle();
+  await guard("graph in this tab", false, true);
+  await shot("web-new-graph.png");
+  await key("z", "KeyZ", 90, 2);
+  await guard("undid new graph", false);
+  // 7. Real file streams in Chrome's temporary, origin-private filesystem. Supply
+  // only the two file choices. Save As must adopt the new handle for the next Save.
+  await evaluate(`(async () => {
+    const dir = await navigator.storage.getDirectory();
+    window.__source = await dir.getFileHandle("Readout.opju", { create: true });
+    window.__copy = await dir.getFileHandle("Saved.opju", { create: true });
+    const stream = await window.__source.createWritable();
+    await stream.write(window.__bytes);
+    await stream.close();
+    window.showSaveFilePicker = async () => window.__copy;
+    window.__consumer({ files: [window.__source] });
+  })()`);
+  const selectBookCell = async (value) => {
+    await waitFor(async () => (await selection()).includes("Folder1"), "the reopened overview");
+    await click(95, 572, 1);
+    await settle();
+    await click(384, 142, 1);
+    await waitFor(async () => (await selection()).includes("Book2. Column A, row 1. " + value), "Book2 A1 = " + value);
+  };
+  await waitFor(() => evaluate('document.title.startsWith("Readout.opju")'), "the private project");
+  await selectBookCell("80");
+  for (const [value, copy] of [["218.125", true], ["193.5", false]]) {
+    await key("Enter", "Enter", 13, 0);
+    await cdp("Input.insertText", { text: value });
+    await key("Enter", "Enter", 13, 0);
+    await waitFor(isDirty, "the cell edit");
+    if (copy) await saveAs();
+    else await key("s", "KeyS", 83, 2);
+    await waitFor(() => evaluate('document.title.startsWith("Saved.opju")'), "the saved file to close");
+    const untouched = await evaluate(`(async () => {
+      const file = await window.__source.getFile();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return bytes.length === window.__bytes.length && bytes.every((v, i) => v === window.__bytes[i]);
+    })()`);
+    if (!untouched) problems.push("saving the copy changed the original file");
+    await evaluate("window.__consumer({ files: [window.__copy] })");
+    await selectBookCell(value);
+  }
+  console.log("File readback: Save As and Save preserved the original and reopened the edited copy");
+
   const violations = await evaluate("window.__violations");
   for (const v of violations) problems.push("content security policy violation: " + v);
+
+  // No server and no prior cache. Both illustrations have to decode, even
+  // when the larger one is too large to put directly in a CSS variable.
+  if (!process.env.EXODUS_WEB_URL) {
+    const file = join(profile, "Exodus.html");
+    writeFileSync(file, standalone(dist));
+    await cdp("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await navigate(pathToFileURL(file).href);
+    await waitFor(() => evaluate('!!document.querySelector("#try:enabled")'), "the portable file to boot");
+    const art = () => evaluate(`(async () => {
+      const css = getComputedStyle(document.querySelector(".art")).backgroundImage;
+      if (!css.startsWith('url("')) return null;
+      const image = new Image();
+      image.src = css.slice(5, -2);
+      await image.decode();
+      return image.naturalWidth ? image.src : null;
+    })()`);
+    const day = await art();
+    await evaluate('document.getElementById("appearance").click()');
+    const night = await art();
+    if (!day || !night || day === night) problems.push("missing an offline opening illustration");
+    await evaluate('document.getElementById("try").click()');
+    await waitFor(async () => (await selection()).includes("Graph15"), "the embedded project");
+    await key("s", "KeyS", 83, 0);
+    await waitFor(async () => (await selection()).includes("AC, Y 0.6554340"), "the portable file's Source view");
+    await settle();
+    if (await inkOnCanvas() <= 8) problems.push("the portable workspace looks empty");
+    for (const v of await evaluate("window.__violations")) problems.push("portable file policy violation: " + v);
+    await shot("web-portable.png");
+    console.log("Portable HTML: offline start, both appearances, example and Source checked");
+  }
 
   console.log(`colours on the canvas: empty ${emptyColors}, project ${openColors}, with menu ${menuColors}`);
   console.log(`download path: ${same ? "same bytes" : "DIFFERENT"}; in-place path (stubbed showSaveFilePicker): ${inPlace ? "same bytes, closed once" : "FAILED"}`);

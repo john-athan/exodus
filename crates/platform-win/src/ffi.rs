@@ -491,6 +491,7 @@ unsafe extern "system" {
     fn SetWindowTextW(hwnd: isize, text: *const u16) -> i32;
     fn GetDoubleClickTime() -> u32;
     fn GetSystemMetrics(index: i32) -> i32;
+    fn GetSysColor(index: i32) -> u32;
     fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, ini: u32) -> i32;
     fn OpenClipboard(hwnd: isize) -> i32;
     fn EmptyClipboard() -> i32;
@@ -869,10 +870,9 @@ pub fn reduce_motion() -> bool {
     ok != 0 && on == 0
 }
 
-/// Whether apps are set to the dark theme (Settings > Personalization > Colors).
-pub fn apps_use_dark_theme() -> bool {
+fn personalization(setting: &str) -> Option<u32> {
     let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let name = wide("AppsUseLightTheme");
+    let name = wide(setting);
     let mut value: u32 = 1;
     let mut size: u32 = 4;
     // SAFETY: HKEY_CURRENT_USER, RRF_RT_REG_DWORD; `value` has the 4 bytes `size` says.
@@ -887,7 +887,44 @@ pub fn apps_use_dark_theme() -> bool {
             &mut size,
         )
     };
-    status == 0 && value == 0
+    (status == 0).then_some(value)
+}
+
+/// Personalization > Colors, and Accessibility > Contrast themes. A
+/// contrast theme can use light paper while apps are set to dark or
+/// vice versa. Follow the brightness of its actual window colour.
+pub fn display_settings() -> (bool, exodus_shell::DisplayOptions) {
+    #[repr(C)]
+    struct HighContrast {
+        size: u32,
+        flags: u32,
+        scheme: *mut u16,
+    }
+    let mut hc = HighContrast {
+        size: std::mem::size_of::<HighContrast>() as u32,
+        flags: 0,
+        scheme: ptr::null_mut(),
+    };
+    // SAFETY: SPI_GETHIGHCONTRAST receives a writable HIGHCONTRASTW and
+    // its exact size. Only HCF_HIGHCONTRASTON is read after success.
+    let ok =
+        unsafe { SystemParametersInfoW(0x0042, hc.size, (&mut hc as *mut HighContrast).cast(), 0) };
+    let contrast = ok != 0 && hc.flags & 1 != 0;
+    let dark = if contrast {
+        // SAFETY: COLOR_WINDOW, returns a COLORREF (BGR).
+        let color = unsafe { GetSysColor(5) };
+        let (r, g, b) = (color & 255, (color >> 8) & 255, (color >> 16) & 255);
+        299 * r + 587 * g + 114 * b < 128000
+    } else {
+        personalization("AppsUseLightTheme") == Some(0)
+    };
+    (
+        dark,
+        exodus_shell::DisplayOptions {
+            contrast,
+            opaque: contrast || personalization("EnableTransparency") == Some(0),
+        },
+    )
 }
 
 /// Lines a wheel notch scrolls (the system setting; 3 by default).

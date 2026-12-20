@@ -7,8 +7,28 @@ open corpus:20181598__I-V.opju
 import $DIR/messung.csv
 importgo
 expect Imported messung.csv as
+expect edited true asks true
+close
+expect close: asks
+expect save sheet: Save changes
+key esc
+click tool:Save
+expectnot last only for this session
+key esc
 filesave
 expect flash: Saved 20181598__I-V.opju
+expect edited false asks false
+# Cell edits in the new book participate in the save mark just like old ones.
+click tree:Book4
+click cell:0,1
+type 6.25\r
+expect edited true asks true
+key z cmd
+expect edited false asks false
+key z cmd shift
+expect edited true asks true
+filesave
+expect edited false asks false
 verify
 expect 0 differences
 reopen
@@ -18,6 +38,27 @@ shot n1-reopened
 col 8 0 2 3
 expect C [Y] row 2: Text
 col 8 0 1 3
+expect B [Y] row 0: Number(6.25e0
+col 8 0 1 3
 expect B [Y] row 1: Number(2.5e0
+verify
+expect 0 differences
+# An additional sheet in an existing book must ask too.
+mkfile $DIR/run.csv utf8 Time;Signal\r\n0,5;12,0\r\n1,0;27,0\r\n
+import $DIR/run.csv
+importset dest sheet
+importgo
+expect edited true asks true
+close
+expect close: asks
+key esc
+filesave
+expect edited false asks false
+verify
+expect 0 differences
+reopen
+click tree:Book4
+col 8 1 1 2
+expect B [Y] row 1: Number(2.7e1
 verify
 expect 0 differences

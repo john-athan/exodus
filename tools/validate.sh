@@ -40,11 +40,15 @@ check cargo clippy --workspace $skip --all-targets --quiet -- -D warnings
 step "tests"
 check cargo test --workspace $skip --quiet
 
-if [ "$native_windows" = 0 ] && [ "$windows" = 1 ]; then
+if [ "$native_windows" = 1 ]; then
+  step "windows: graphical launcher"
+  check cargo clippy -p exodus-app --features windows-gui --quiet -- -D warnings
+elif [ "$windows" = 1 ]; then
   target=x86_64-pc-windows-msvc
   if rustup target list --installed 2>/dev/null | grep -q "^$target\$"; then
     step "windows: check and clippy for $target"
     check cargo clippy --workspace --exclude exodus-platform-mac --target "$target" --all-targets --quiet -- -D warnings
+    check cargo clippy -p exodus-app --target "$target" --features windows-gui --quiet -- -D warnings
   else
     echo "skipped the Windows cross-check: rustup target add $target"
   fi
@@ -75,7 +79,7 @@ if [ -n "${EXODUS_SHOTS:-}" ]; then
   check cargo build --quiet -p exodus-app --bin exodus
   bin=${CARGO_TARGET_DIR:-target}/debug/exodus
   [ -x "$bin" ] || bin="$bin.exe"
-  for s in $(grep -l '^# file: synth:' crates/app/tests/scripts/*.txt); do
+  for s in $(grep -El '^# file: (synth|example):' crates/app/tests/scripts/*.txt); do
     name=$(basename "$s" .txt)
     mkdir -p "$EXODUS_SHOTS/$name"
     check "$bin" --script "$(sed -n 's/^# file: //p' "$s" | head -1)" "$s" "$EXODUS_SHOTS/$name"

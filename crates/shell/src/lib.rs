@@ -54,6 +54,14 @@ pub enum Appearance {
     Dark,
 }
 
+/// Preferences for interface surfaces. These never change the contents
+/// of a worksheet or the colours on a figure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayOptions {
+    pub contrast: bool,
+    pub opaque: bool,
+}
+
 /// Positions are in scene coordinates: points, origin top-left, y down.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -64,6 +72,8 @@ pub enum Event {
         /// 1 for a single click, 2 for a double click, and so on.
         clicks: u32,
     },
+    /// The host lost pointer capture. Drop a drag without committing it.
+    PointerCancelled,
     MouseUp {
         pos: Point,
         button: MouseButton,
@@ -119,6 +129,7 @@ pub enum Event {
     /// The drawing area changed size.
     Resize(Size),
     AppearanceChanged(Appearance),
+    DisplayOptionsChanged(DisplayOptions),
     /// The system's Reduce Motion setting: sent once when the window opens and again whenever
     /// it changes. While true, things should arrive at once instead of moving there.
     ReduceMotionChanged(bool),
@@ -334,10 +345,21 @@ impl Performed {
     }
 }
 
+/// Which application a document host should create. A bundled example has no
+/// backing path and cannot collide with a real file of the same name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open<'a> {
+    Welcome,
+    Example,
+    File(&'a std::path::Path),
+}
+
 /// What an application asks of its window besides a redraw. The window collects them with
 /// [`App::requests`] after every event, menu action and answer it passes on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    OpenPanel,
+    OpenExample,
     /// Close the window now: what it held is saved, or the person chose not to save it.
     Close,
     /// The close or quit that [`App::should_close`] held up is called off.
@@ -392,7 +414,42 @@ impl TitleDoubleClick {
     }
 }
 
+/// Destination of a verified project handed to an asynchronous host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ProjectTarget {
+    Original,
+    SaveAs,
+    /// A download which cannot replace the original, including partial copies.
+    Download,
+    /// Choose a distinct destination and continue editing that copy.
+    Copy,
+}
+
+/// Only Written confirms the bytes have reached the chosen file and its stream closed.
+#[derive(Debug)]
+pub enum Delivery {
+    Written(String),
+    Downloaded(String),
+    Cancelled,
+    Failed(String),
+}
+
 pub trait App {
+    /// A short, human-readable description of the current selection or
+    /// keyboard target, independent of animated geometry and pointer hover.
+    fn accessibility_value(&self) -> String {
+        String::new()
+    }
+    /// A horizontal touch drag here moves a control. Elsewhere a swipe scrolls.
+    fn drag_on_touch(&self, _pos: exodus_scene::Point) -> bool {
+        false
+    }
+
+    fn project_delivered(&mut self, _operation: u32, _result: Delivery) -> Redraw {
+        Redraw::No
+    }
+
     /// The frame for a drawing area of `size` points. Called for every redraw.
     fn frame(&mut self, size: Size) -> Frame;
     fn event(&mut self, event: Event) -> Redraw;
@@ -441,6 +498,16 @@ pub trait App {
     /// not on the wall clock.
     fn advance(&mut self, _now: f64) -> Redraw {
         Redraw::No
+    }
+    /// Interactive drawing can reuse bitmaps backed by the window.
+    /// Offscreen readers of `frame` always get the full scene.
+    fn window_frame(
+        &mut self,
+        size: Size,
+        _density: f64,
+        _available: &dyn Fn(u64) -> bool,
+    ) -> (Frame, Vec<Layer>) {
+        (self.frame(size), self.layers())
     }
     /// Which parts of the frame just made are drawn into or from kept bitmaps. Asked right
     /// after every [`App::frame`].

@@ -1,78 +1,77 @@
 # file: corpus:19114867__Urbach.opju
 # A folder of many windows (Folder1, 16 views) is a grid of panes taller than the work area.
 # "You cannot scroll the set of boxes, only inside the boxes": each rule of docs/folders.md,
-# "Scrolling a folder of many windows". At 1440 x 900 the grid opens scrolled to 130 of 1733,
-# panes 2 wide and about 320 high: Graph13 at y 232, Book2 (a sheet of 474 points to scroll)
-# at 691,554.
+# "Scrolling a folder of many windows". At 1440 x 900 the grid opens scrolled to 0 of 1611,
+# three columns wide. Graph13 begins at y 85. Book2 has 421 pt of vertical scroll.
 size 1440 900
-expect grid scroll 130 of 1733
+expect grid scroll 0 of 1611
 
 # Rule 3: over a tab bar the grid moves.
-scroll 0 -50 500 245 begin
-expect grid scroll 180 of 1733
+scroll 0 -50 790 100 begin
+expect grid scroll 50 of 1611
 shot g1-tabbar
 
 # Rule 1: over a graph shown whole the grid moves.
-scroll 0 -50 465 450 begin
-expect grid scroll 230 of 1733
+scroll 0 -50 1200 215 begin
+expect grid scroll 100 of 1611
 # Zoomed in, the graph pans and the grid stays.
-pinch 0.6 465 450
+pinch 0.6 1200 215
 expect pane 2 zoomed
-scroll 0 -50 465 450 begin
-scroll 0 -80 465 450 fingers
-scroll 0 -80 465 450 momentum
-expect grid scroll 230 of 1733
+scroll 0 -50 1200 215 begin
+scroll 0 -80 1200 215 fingers
+scroll 0 -80 1200 215 momentum
+expect grid scroll 100 of 1611
 # Option still moves the grid over it.
-scroll 0 -20 465 450 alt begin
-expect grid scroll 250 of 1733
-scroll 0 20 465 450 alt begin
-expect grid scroll 230 of 1733
+scroll 0 -20 1200 215 alt begin
+expect grid scroll 120 of 1611
+scroll 0 20 1200 215 alt begin
+expect grid scroll 100 of 1611
 # Cmd still zooms; zoomed back out past the whole page, scrolling moves the grid again.
-scroll 0 -400 465 450 cmd begin
-expect grid scroll 230 of 1733
-scroll 0 -50 465 450 begin
-expect grid scroll 280 of 1733
+scroll 0 -400 1200 215 cmd begin
+expect grid scroll 100 of 1611
+scroll 0 -50 1200 215 begin
+expect grid scroll 150 of 1611
 
 # Rule 2: over a sheet the rows move until their end; the gesture that reaches it stops
 # there, its glide included; the next one moves the grid.
-scroll 0 -300 900 700 begin
-expect grid scroll 280 of 1733
-expect pane 5 grid scrolled 0,300 of 0,474
-scroll 0 -300 900 700 fingers
-expect pane 5 grid scrolled 0,474 of 0,474
-scroll 0 -300 900 700 momentum
-scroll 0 -300 900 700 momentum
-expect grid scroll 280 of 1733
-scroll 0 -100 900 700 begin
-expect grid scroll 380 of 1733
+scroll 0 -300 1200 600 begin
+expect grid scroll 150 of 1611
+expect pane 5 grid scrolled 0,300 of 72,421
+scroll 0 -300 1200 600 fingers
+expect pane 5 grid scrolled 0,421 of 72,421
+scroll 0 -300 1200 600 momentum
+scroll 0 -300 1200 600 momentum
+expect grid scroll 150 of 1611
+scroll 0 -100 1200 600 begin
+expect grid scroll 250 of 1611
 shot g1-sheet-end
-# Back the other way the rows move first (Book2 is now at 691,304).
-scroll 0 100 900 500 begin
-expect pane 3 grid scrolled 0,374 of 0,474
-expect grid scroll 380 of 1733
+# Back the other way the rows move first (Book2 is now at 1055,242).
+scroll 0 100 1200 490 begin
+expect pane 5 grid scrolled 0,321 of 72,421
+expect grid scroll 250 of 1611
 
 # The same with a wheel, which has no phases: a pause of 300 ms ends a gesture.
-scroll 0 -10 900 500 lines
-expect pane 3 grid scrolled 0,474 of 0,474
-scroll 0 -10 900 500 lines
-expect grid scroll 380 of 1733
+scroll 0 -10 1200 490 lines
+expect pane 5 grid scrolled 0,421 of 72,421
+scroll 0 -10 1200 490 lines
+expect grid scroll 250 of 1611
 wait 400
-scroll 0 -2 900 500 lines
-expect grid scroll 416 of 1733
+scroll 0 -2 1200 490 lines
+expect grid scroll 286 of 1611
 
 # Rule 4: the bar pages on a click in its track, follows a drag of its thumb.
 click gridbar:below
-expect grid scroll 1210 of 1733
+expect grid scroll 1070 of 1611
 click gridbar:above
-expect grid scroll 416 of 1733
+expect grid scroll 286 of 1611
 drag gridbar:thumb 1130 840
-expect grid scroll 1733 of 1733
+expect grid scroll 1611 of 1611
 shot g1-bottom
 # Option-Page Up and Down page it from the keyboard.
 key pageup alt
-expect grid scroll 939 of 1733
+expect grid scroll 827 of 1611
 key pagedown alt
-expect grid scroll 1733 of 1733
+expect grid scroll 1611 of 1611
 # Ctrl-Tab brings the pane it focuses into view.
 key tab ctrl
-expect (focus) at 691,40
+expect (focus) at 1055,85 376x387: [Book2 · Sheet1]

@@ -21,6 +21,18 @@ expectnot "text 1"
 menu Redo
 objects
 expect "text 1"
+# Interrupted drags leave the original placement and no move to undo.
+dragheld text:1 frame:0.3,0.4
+cancelpointer
+up frame:0.3,0.4
+objects
+expect "at 0.500,0.120 size 12"
+menu Undo
+objects
+expectnot "text 1"
+menu Redo
+objects
+expect "at 0.500,0.120 size 12"
 # Move it by a drag.
 drag text:1 frame:0.3,0.4
 objects

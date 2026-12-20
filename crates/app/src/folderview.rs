@@ -5,10 +5,14 @@
 
 use crate::figure::Zoom;
 use crate::folders::{self, Member, Placement};
+use crate::paint::Painter;
 use crate::rows::Kind;
 use crate::selection::Selection;
 use crate::split::{PaneId, Workspace};
+use crate::studio::{Tool, mid, rect};
+use crate::view::Hover;
 use crate::view::{Drag, GridKey, Viewer};
+use exodus_scene::Rect;
 use std::collections::HashMap;
 
 /// A folder by its indices from the root: the `path` of its tree row. Empty is the root.
@@ -64,8 +68,8 @@ impl Viewer {
         first.and_then(|r| self.folder_of(r)).unwrap_or_default()
     }
 
-    /// The tree as a project opens: every folder collapsed except the ancestors of the folder
-    /// on show, so its row is visible. Only Origin's file could say otherwise; it does not
+    /// The tree as a project opens: every folder collapsed except the active folder and its ancestors. The window
+    /// itself is visible on opening. Only Origin's file could say otherwise; it does not
     /// store which folders were open (`docs/format/opju.md`, "Folder header").
     pub fn collapse_folders(&mut self) {
         let shown = self.folder.clone();
@@ -97,7 +101,9 @@ impl Viewer {
             })
             .collect();
         let area = self.chrome().center;
-        folders::arrange(&members, area.width, area.height)
+        let mut ws = folders::arrange(&members, area.width, area.height);
+        ws.cards = true;
+        ws
     }
 
     /// The shown folder arranged again for the work area as it is now, if it is still in its
@@ -105,13 +111,14 @@ impl Viewer {
     /// opening folder for a default one, and a resized window should get the grid of its new
     /// shape. Focus and the tabs shown stay. A folder the user rearranged is left alone.
     pub fn refit_folder(&mut self) {
+        let area = self.chrome().center;
         if self.ws.rearranged {
+            folders::reflow(&mut self.ws, area);
             return;
         }
-        let area = self.chrome().center;
         let fresh = self.arrange_folder(&self.folder);
         let ws = folders::refit(&self.ws, fresh, area.width, area.height);
-        if ws.root != self.ws.root {
+        if ws.root != self.ws.root || ws.row_min != self.ws.row_min {
             // Pane ids follow the reading order, the same before and after, so zooms and
             // scrolling kept per pane still belong to the same window.
             self.ws = ws;
@@ -197,36 +204,119 @@ impl Viewer {
         }
     }
 
-    /// What an empty pane says: a folder that holds only folders names them (three at most),
-    /// else the pane invites a drag.
-    pub fn empty_pane_note(&self) -> String {
-        let mut cur = &self.project.root;
-        for &i in &self.folder {
-            match cur.folders.get(i) {
-                Some(f) => cur = f,
-                None => break,
+    /// A pane with no open window can still lead to subfolders or a
+    /// project-wide search. Bound the list so it fits a short drawer too.
+    pub fn empty_actions(&self, area: Rect) -> Vec<(Tool, Rect)> {
+        if area.width < 146. || area.height < 92. {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let available = ((area.height - 186.) / 54.).floor().clamp(0., 4.) as usize;
+        let mut direct = self.rows.iter().enumerate().filter(|(_, r)| {
+            r.kind == Kind::Folder
+                && r.path.len() == self.folder.len() + 1
+                && r.path.starts_with(&self.folder)
+        });
+        let folders: Vec<_> = direct.by_ref().take(available).map(|(i, _)| i).collect();
+        let width = (area.width - 28.).min(386.);
+        let cx = mid(area).x;
+        let mut y =
+            mid(area).y + if area.height < 170. { 0. } else { 26. } - folders.len() as f64 * 27.;
+        for i in folders {
+            out.push((Tool::BrowseFolder(i), rect(cx - width / 2., y, width, 46.)));
+            y += 54.;
+        }
+        let act = if direct.next().is_some() {
+            Tool::BrowseMore
+        } else if self.rows.iter().any(|r| r.is_window) {
+            Tool::FindWindow
+        } else {
+            Tool::ChooseProject
+        };
+        let w = width.min(202.);
+        out.push((act, rect(cx - w / 2., y + 5., w, 38.)));
+        out
+    }
+
+    pub fn draw_empty(&self, p: &mut Painter<'_>, area: Rect) {
+        use crate::inspector::short;
+        use crate::symbols::Symbol;
+        use exodus_scene::HAlign;
+        let t = p.th;
+        let actions = self.empty_actions(area);
+        let y = actions.first().map_or(mid(area).y + 24., |(_, b)| b.y);
+        let has_folders = actions
+            .iter()
+            .any(|(a, _)| matches!(a, Tool::BrowseFolder(_) | Tool::BrowseMore));
+        let label = if has_folders {
+            "Choose a folder"
+        } else if self.rows.iter().any(|r| {
+            r.is_window
+                && r.path
+                    .split_last()
+                    .is_some_and(|(_, path)| path == self.folder)
+        }) {
+            "No windows open"
+        } else {
+            "This folder is empty"
+        };
+        if y - area.y >= 76. {
+            p.symbol(Symbol::Folder, mid(area).x, y - 68., 37., t.link);
+        }
+        short(
+            p,
+            rect(area.x + 6., y - 46., area.width - 12., 31.),
+            label,
+            if area.width > 286. { 19. } else { 14. },
+            true,
+            t.text,
+            HAlign::Center,
+        );
+        for (tool, b) in actions {
+            let hover = self.hover == Hover::Tool(tool);
+            let cy = mid(b).y;
+            if let Tool::BrowseFolder(i) = tool {
+                p.lift(b, 12., false);
+                p.round(
+                    b,
+                    12.,
+                    Some(if hover { t.selected } else { t.raised }),
+                    Some(t.line),
+                );
+                p.symbol(Symbol::Folder, b.x + 23., cy, 19., t.link);
+                short(
+                    p,
+                    rect(b.x + 43., b.y, b.width - 80., b.height),
+                    &self.rows[i].text,
+                    14.,
+                    true,
+                    t.text,
+                    HAlign::Left,
+                );
+                p.symbol(Symbol::Right, b.x + b.width - 21., cy, 14., t.muted);
+            } else {
+                let name = match tool {
+                    Tool::FindWindow => "Search Project",
+                    Tool::BrowseMore => "Browse All Folders",
+                    _ => "Open Project…",
+                };
+                p.round(
+                    b,
+                    b.height * 0.5,
+                    Some(if hover { t.selected } else { t.soft }),
+                    None,
+                );
+                short(
+                    p,
+                    rect(b.x + 5., b.y, b.width - 10., b.height),
+                    name,
+                    13.,
+                    true,
+                    t.link,
+                    HAlign::Center,
+                );
             }
         }
-        if !cur.windows.is_empty() || cur.folders.is_empty() {
-            return "Drag a window from the project here".into();
-        }
-        let n = cur.folders.len();
-        let names: Vec<&str> = cur
-            .folders
-            .iter()
-            .take(3)
-            .map(|f| f.name.as_str())
-            .collect();
-        let more = if n > 3 {
-            format!(" and {} more", n - 3)
-        } else {
-            String::new()
-        };
-        format!(
-            "This folder holds only {}: {}{more}",
-            if n == 1 { "one folder" } else { "folders" },
-            names.join(", ")
-        )
     }
 
     /// Every folder with a workspace, the shown one included, in tree order.
@@ -242,7 +332,7 @@ impl Viewer {
     }
 }
 
-/// Whether folder `a` (a path of folder indices) is a proper ancestor of folder `of`.
+/// Whether folder `a` (a path of folder indices) contains or is folder `of`.
 fn is_ancestor(a: &[usize], of: &[usize]) -> bool {
-    a.len() < of.len() && of.starts_with(a)
+    of.starts_with(a)
 }

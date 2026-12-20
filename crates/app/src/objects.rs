@@ -473,6 +473,15 @@ impl Viewer {
         self.objs.drag = Some(d);
     }
 
+    pub fn cancel_object_drag(&mut self) {
+        if let Some(d) = self.objs.drag.take()
+            && d.moved
+        {
+            self.set_layer_objects(d.row, d.layer, &d.start);
+            self.relayout(&[d.row]);
+        }
+    }
+
     pub fn object_release(&mut self) {
         let Some(d) = self.objs.drag.take() else {
             return;
@@ -796,8 +805,8 @@ impl Viewer {
         let w = ins.width - 2.0 * layout::INSPECTOR_PAD;
         let mut y = ins.y + layout::INSPECTOR_PAD;
         let (cap, shown) = match which {
-            Which::Legend => ("LEGEND", "Legend".to_string()),
-            Which::Text(i) => ("TEXT", format!("Text {}", i + 1)),
+            Which::Legend => ("Object", "Legend".to_string()),
+            Which::Text(i) => ("Object", format!("Text {}", i + 1)),
         };
         crate::draw::heading(p, x, &mut y, cap, &shown);
         let one_line: String = field_text(&t.text).chars().take(60).collect();

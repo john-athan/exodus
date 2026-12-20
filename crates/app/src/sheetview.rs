@@ -349,7 +349,7 @@ impl Viewer {
                     height: c.height + 6.0,
                 })
             }
-            Target::Meta { field, .. } => Some(column_panel(self.chrome().inspector?).field(field)),
+            Target::Meta { field, .. } => Some(column_panel(self.detail_inspector()?).field(field)),
         }
     }
 
@@ -2142,7 +2142,7 @@ impl Viewer {
                 p,
                 x,
                 &mut y,
-                if single { "COLUMN" } else { "COLUMNS" },
+                if single { "Column" } else { "Columns" },
                 &title,
             );
             let panel = column_panel(ins);
@@ -2163,7 +2163,7 @@ impl Viewer {
                 .filter_map(|c| ws.columns.get(c).map(|c| c.designation))
                 .collect();
             current.dedup();
-            p.round(d, 6.0, Some(th.field), Some(th.line));
+            p.round(d, 9., Some(th.inset), None);
             let cw = d.width / DESIGNATIONS.len() as f64;
             for (i, (des, tag)) in DESIGNATIONS.iter().enumerate() {
                 let cell = Rect {
@@ -2172,25 +2172,14 @@ impl Viewer {
                     ..d
                 };
                 let on = current.len() == 1 && current.contains(des);
-                if on {
-                    let shape = if i == 0 {
-                        crate::draw::half_round(cell, 6.0, true)
-                    } else if i + 1 == DESIGNATIONS.len() {
-                        crate::draw::half_round(cell, 6.0, false)
-                    } else {
-                        crate::paint::rect_path(cell)
-                    };
-                    p.path(shape, Some(th.accent), None);
-                } else if i > 0 {
-                    p.vline(cell.x, cell.y + 1.0, cell.y + cell.height - 1.0, th.line);
-                }
+                crate::inspector::segment(p, crate::paint::inset(cell, 2.), on, false);
                 p.text(
                     cell.x + cw / 2.0,
                     d.y + d.height / 2.0,
                     tag,
                     12.0,
                     on,
-                    if on { th.on_accent } else { th.text },
+                    if on { th.text } else { th.muted },
                     HAlign::Center,
                 );
             }
@@ -2265,7 +2254,7 @@ impl Viewer {
                 y = panel.bottom;
             }
         } else {
-            heading(p, x, &mut y, "CELLS", &name);
+            heading(p, x, &mut y, "Cells", &name);
             // The cursor cell with every digit it holds.
             let c = sel.cursor;
             if c.col < ws.columns.len() {
@@ -2344,7 +2333,7 @@ impl Viewer {
         (dates, all): (&[Option<bool>], usize),
     ) {
         let th = p.th;
-        p.text(x, *y, "STATISTICS", 11.0, true, th.muted, HAlign::Left);
+        p.text(x, *y, "Statistics", 12.0, true, th.muted, HAlign::Left);
         *y += 18.0;
         if st.is_empty() {
             return;
