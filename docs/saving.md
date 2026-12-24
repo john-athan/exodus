@@ -328,8 +328,8 @@ wrong); the app script `y1-text-and-legend`. Origin itself has not opened a file
 edits; the object counter at header 0x67 is written 0 for new objects (the corpus has 0 on
 some).
 
-Not written: adding a plot, adding or deleting a layer, showing a hidden plot, hollow symbols,
-a line switched off. What would settle the rest, on corpus pairs (one project saved by Origin
+Not written: adding or deleting a layer. Plot changes are under "Plot edits" above.
+What would settle the rest, on corpus pairs (one project saved by Origin
 before and after the object was deleted):
 
 - whether a layer header counts its curves or objects. No layer header byte or u16 equals the

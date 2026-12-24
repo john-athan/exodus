@@ -27,13 +27,13 @@ The 15 missing or partial items worth most, in order.
 
 1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Open: rotation, frame and colour editing, a file with no text to copy.
 2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, no line, symbol shape and size, hollow or filled (inspector Style tab, saved); open: the symbol edge and the fill of columns and bars.
-3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: adding a plot, layers, a title where there is none.
+3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends, added and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: layers, a title where there is none.
 4. **Change the plot type of an existing plot**: done (inspector Style tab).
 5. **Legend editing (entries, text, position, frame, font size)**: text, position (drag), size, delete and regenerate from the plots are done; saved where the stored position agrees with the model. Open: frame, columns, a second legend.
-6. **Export a graph from the window (PNG, SVG, PDF via the system, copy as image)**: export exists only as the command line `--svg` / `--png`; papers need a file or a paste.
+6. ~~Export a graph from the window~~: done for PNG, SVG, desktop PDF and TIFF, and Copy Graph (`e1-export-graph`).
 7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
 8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); open: tick label font, axis colour and width, prefix and suffix.
-9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: a graph's plots are fixed to what the file or the plot strip gave.
+9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: dragging a column adds one, and hiding takes one off; open: Layer Contents, a second added plot per layer and session in Save, changing a plot's columns.
 10. ~~Context menu on the graph, the tree and tabs~~: done 2026-12-07 for the tree, worksheet, sheet tabs, pane tabs, graph page, plots, axes, texts, legend and notes (`c1` to `c8` scripts, [mac-app.md](mac-app.md) "Context menus"); open: Rename, Duplicate and Delete (items 11 and the rows below), Paste on a graph page.
 11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
 12. **Write fit results into the project (curve, report, parameters table)**: fits last for the session; a paper needs them saved with the data.
@@ -310,8 +310,8 @@ The 15 missing or partial items worth most, in order.
 | Plot style: area fill, hatch | read-only | |
 | Per-point colours (`PointStyle`) | read-only | |
 | Colour increment / plot group | missing | |
-| **Delete a plot from a graph** | missing | Backspace does nothing |
-| **Add a plot to a graph (Layer Contents, drag a column)** | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
+| **Delete a plot from a graph** | partial | Backspace, Delete or Hide Plot takes the selected plot off the page; Save hides it in the file, and deletes its record only where it cannot be hidden (`hide_plot`, `delete_plot`) |
+| **Add a plot through Layer Contents** | missing | no dialog; dragging a column is the one way (next rows) |
 | Reorder plots | missing | |
 | Show / hide a plot | done | the graph inspector lists the layer's hidden plots with a Show toggle (undoable); Hide puts a plot into the list; Save shows or hides it in the file (`show_plot`, `hide_plot`); a type change of a plot that is then hidden is not written with it |
 | **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. Several columns at once draw, but Save refuses the second added to one layer in a session (writer: "the template curve is not where the file's walk placed it") |

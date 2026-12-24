@@ -45,6 +45,9 @@ Choose **Overview** to see the other windows in the folder.
 - Search across the whole project (Cmd-F, Ctrl+F on Windows) and right-click menus everywhere.
 - Unchanged projects are written back byte for byte.
 
+The web version exports PNG and SVG only, and does not import CSV or Excel files
+([web limits](docs/web.md#what-does-not-work)).
+
 Every feature against Origin, with what is missing: [`docs/features.md`](docs/features.md).
 How far Exodus is and where it deliberately differs: [`docs/parity.md`](docs/parity.md).
 
