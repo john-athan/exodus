@@ -2,6 +2,7 @@
 # A graph Exodus cannot draw (curve type of a 3D, pie or contour graph) shows Origin's own
 # thumbnail with the badge "Origin preview: <reason>"; the badge's tooltip names what is not
 # drawn; a graph drawn whole has no badge and a toggle in the inspector instead.
+view grid
 size 1400 900
 open "corpus:20121878__Fig 4 + Fig S4 -  PCR 2D ipsc vs D0 1 after CHIR 15 jun.opju"
 click tree:Graph1

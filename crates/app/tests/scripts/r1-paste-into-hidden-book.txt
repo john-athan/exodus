@@ -1,6 +1,7 @@
 # file: corpus:23554926__CEMS_CuFeO.opj
 # QA3 R1: a cell selected in Book1, then a graph opened from the tree in its place (same
 # folder, the book no longer on show). Cmd-V and Cmd-X must not change the hidden book.
+view grid
 size 1400 900
 open "corpus:23554926__CEMS_CuFeO.opj"
 click treerow:2

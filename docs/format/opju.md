@@ -176,11 +176,11 @@ all 535 `.opj` and `.opju` files of the corpus that have a tree (1 471 folders, 
 | Byte 2 is `01` in exactly one folder of every file | 535 of 535 files, 535 folders; the root in 20 of them (`11234499__Figure_3_ALL_Parameters.opju.opju`), a leaf three deep in `13959907__NF_GapRadDam_Data.opju` (`/Figure3/Rh_gaps_lebail_3s`) while its parents are `00` |
 | It is not "expanded" | the ancestors of the current folder do not carry it, and it sits on leaf folders that have nothing to expand |
 | No other bit follows the ancestors of the current folder or the folders that have subfolders | byte 0 `0x04` on 4 of 447 folders that are ancestors, on 16 of 94 with subfolders |
-| The folder properties hold no tree state either | the records are `FolderLastUsed` (a window name), `__COMMENTS` and an `<OriginStorage/>` blob |
+| The folder properties hold no tree state either | the records are `FolderLastUsed` (an `<OriginStorage/>` blob, empty in most files), `__COMMENTS` and an `<OriginStorage/>` blob |
 
 So the files do not say which folders were open in Project Explorer. Exodus collapses every
 folder when a project opens, except the ancestors of the folder on screen (`folders.md`). The
-current-folder byte is not read yet; the project opens in the folder of its first graph.
+current-folder byte is read (`ProjectFile::current_folder`), and the project opens there.
 
 ## Window placement
 
@@ -200,8 +200,20 @@ and folder path. The window header fields are those of `.opj` (liborigin,
 What Windows stores for a minimized or maximized window is the rectangle it returns to, not
 the icon or the full area: the maximized `Graph2` of `10056580__...` keeps 144, 144, 1160,
 842. The MDI area's own size is not located (0x23 and 0x25 hold 1920 x 1080 in workbooks, the
-page size in graphs). No z-order field is known (liborigin reads none); the modification date
-is the closest stored order. Note state and hidden flag are not located.
+page size in graphs). Note state and hidden flag are not located.
+
+**The order of the window list is the window stack**, back to front, so the last window of the
+current folder is the one that had the focus. Two facts show it:
+
+- The list is not in creation order. In `19114867__Urbach.opju` `Book1` was created first and
+  `TemperaturePL` before most graphs, and both stand near the end, among windows made on a later
+  day. A new window opens on top, which is why untouched windows do stand in creation order.
+- Only the active window of an MDI area can be maximized. Over the corpus, 244 folders show a
+  maximized window beside others, and it is the last one listed in all 244 (choosing at random
+  would find about 67). The latest modification date is a poor guide: it found 25 of 69 in a
+  sample. The test `file_order_is_the_window_stack_over_the_corpus` checks every file.
+
+Notes are a list of their own, so their place among the windows is not known.
 
 ## Column values
 

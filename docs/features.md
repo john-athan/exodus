@@ -138,7 +138,12 @@ The 15 missing or partial items worth most, in order.
 | Close tab (Cmd-W), close window | done | `menus.rs` |
 | Folders as workspaces | done | [folders.md](folders.md) |
 | First arrangement from Origin's window placement | done | `folders.rs` `arrange` |
-| Overview of open views in a folder | done | Scroll through real panes, focus one and return to the same folder and selection. Automatic grids reflow when the window changes size. Manual splits keep their proportions. See `ui3-workspace-sizes` and [folders.md](folders.md). |
+| Desktop view: windows float where Origin left them, in its stacking order, the front one in focus; default | done | `desk.rs`, `deskview.rs`, [folders.md](folders.md) "Desktop and grid"; script `dk1-desktop` |
+| One button (or V) between desktop and grid, an arrangement kept for each | done | `Viewer::switch_view`; script `dk1-desktop` |
+| Move, resize, snap, raise, minimize to a shelf, fill the area and cycle windows on the desktop | done | script `dk1-desktop` |
+| Desktop remembered with the project | done | layout file version 6 ([layout-file.md](layout-file.md)); script `dk2-desktop-remembered`; a window that fills the area is not remembered |
+| Write moved windows back into the Origin file | missing | Origin's own window positions stay as they were |
+| Overview of open views in a folder as a grid | done | Scroll through real panes, focus one and return to the same folder and selection. Automatic grids reflow when the window changes size. Manual splits keep their proportions. See `ui3-workspace-sizes` and [folders.md](folders.md). |
 | Show or hide inspector | done | Toolbar, I or Cmd-Opt-I. On narrow screens the inspector opens over the page. Detailed editors scroll independently. |
 | Resize the project tree by hand | missing | The responsive sidebar switches to a drawer when space runs out. |
 | Hide the project tree | done | Project button. F hides and restores both panels in a focused workspace. |
@@ -186,7 +191,7 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Tree of folders and windows | done | Graph thumbnails, type icons, names, descriptions and warning markers. A bounded cache draws small pages even for older projects without saved previews. Large unsupported rows can fall back to a graph icon. See `sidebar.rs`. |
-| Project tree on open | done | The active branch opens to the selected window. Other folders stay collapsed until requested. See `t2-folders-collapsed-on-open`. |
+| Project tree on open | done | The folder Origin had open is shown (`current_folder`). The active branch opens to the selected window. Other folders stay collapsed until requested. See `t2-folders-collapsed-on-open`. |
 | Window long name beside its short name | done | tree row label |
 | Windows of one name told apart (`Book1 #2`) | done | script `v1-names-alike` |
 | Fold folders | done | disclosure triangle |

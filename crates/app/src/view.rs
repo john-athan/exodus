@@ -75,6 +75,16 @@ pub enum DragSrc {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Drag {
     None,
+    /// A window of the desk held by its title bar or (`grip`) an edge. `start` is where it was
+    /// on screen, `frame` its frame, for Escape.
+    Frame {
+        pane: PaneId,
+        grip: Option<crate::desk::Grip>,
+        from: Point,
+        start: Rect,
+        frame: Rect,
+        moved: bool,
+    },
     Wipe {
         page: Rect,
         start: f64,
@@ -156,6 +166,10 @@ pub enum Hover {
     PlotControl(crate::inspector::Control),
     Dock(crate::sourcedock::Target),
     Tab(PaneId, usize),
+    /// A window of the desk, outside of what it shows.
+    Desk(PaneId, crate::desk::Part),
+    /// A minimized window; 0 is the chip that lists the rest.
+    Chip(PaneId),
     Figure(PaneId, Hit),
     Row(PaneId, bool, usize),
     Badge(PaneId),
@@ -298,6 +312,11 @@ pub struct Viewer {
     pub hidden0: Vec<exodus_opj::HiddenPlots>,
     /// The other folders' workspaces, as they were left.
     pub shelved: std::collections::BTreeMap<crate::folderview::FolderId, crate::folderview::Shelf>,
+    /// How folders are laid out, and each folder's arrangement in the other view.
+    pub view: crate::desk::Arrangement,
+    pub other_view: std::collections::BTreeMap<crate::folderview::FolderId, Workspace>,
+    /// The folder Origin was left in, if the file says.
+    pub left_in: Option<crate::folderview::FolderId>,
     /// Every axis range as the file has it, for a double click that resets a zoom.
     pub file_ranges: HashMap<AxisId, (f64, f64)>,
     /// A worksheet cell or column field being typed into (`sheetview.rs`).
@@ -437,6 +456,7 @@ impl Viewer {
         let exodus_opj::ProjectFile {
             decoded,
             placements,
+            current_folder,
             previews,
         } = exodus_opj::read_project_file(&bytes)
             .map_err(|e| format!("cannot read {file}: {e}"))?;
@@ -454,6 +474,8 @@ impl Viewer {
         let hidden0 = decoded.hidden_plots;
         let mut v = Viewer::build(decoded.project, name, reader_warnings, read_ms, placements);
         v.hidden0 = hidden0;
+        v.left_in = current_folder;
+        v.open_first_folder();
         v.origin = crate::originview::OriginState::new(previews);
         Ok((v, bytes))
     }
@@ -539,6 +561,9 @@ impl Viewer {
             report_hits: Vec::new(),
             folder: Vec::new(),
             shelved: std::collections::BTreeMap::new(),
+            view: Default::default(),
+            other_view: std::collections::BTreeMap::new(),
+            left_in: None,
             file_ranges: HashMap::new(),
             cell_edit: None,
             sheet_warning: None,
@@ -563,15 +588,19 @@ impl Viewer {
             search: Default::default(),
         };
         v.file_ranges = crate::bandzoom::file_ranges(&v.project, &v.rows);
-        // The work area shows one folder: the one the project opens in, arranged.
-        v.folder = v.opening_folder();
-        v.ws = v.arrange_folder(&v.folder);
+        v.open_first_folder();
+        v
+    }
+
+    /// Shows the folder the project opens in, arranged: the work area shows one folder.
+    fn open_first_folder(&mut self) {
+        self.folder = self.opening_folder();
+        self.ws = self.arrange_folder(&self.folder);
         // Overview opens with the inspector tucked away. Refit once using the
         // width of that arrangement, which is only known after the first pass.
-        v.refit_folder();
-        v.collapse_folders();
-        v.pin_opening_windows();
-        v
+        self.refit_folder();
+        self.collapse_folders();
+        self.pin_opening_windows();
     }
 
     /// Opens `file` and, for the window, its saved layout, which is kept up to date from then on.
@@ -607,6 +636,12 @@ impl Viewer {
     pub fn example(name: &str, bytes: Vec<u8>) -> Result<Self, String> {
         let mut v = Self::from_bytes(name, bytes)?;
         v.save.example = true;
+        // The sample greets with one graph whose data and picture are all there, not with the
+        // window its author happened to leave in front.
+        let first = (0..v.rows.len()).find(|&r| v.window_name(r).as_deref() == Some(SAMPLE_GRAPH));
+        if let Some(row) = first {
+            v.open_row(row, false);
+        }
         v.focus_page();
         Ok(v)
     }
@@ -880,9 +915,10 @@ impl Viewer {
         if !several && let Some(row) = self.focused_graph() {
             self.refresh_traces(row)
         }
+        let desk = self.ws.desk_on();
         let mut out = Vec::new();
         for (id, rect) in panes {
-            let rect = if self.overview() {
+            let rect = if self.overview() && !desk {
                 crate::paint::inset(rect, if rect.width < 275. { 5. } else { 9. })
             } else {
                 rect
@@ -896,7 +932,17 @@ impl Viewer {
                 && kind == Some(Kind::Graph)
                 && self.page_mode() == crate::studio::Page::Source;
             let mut parts = layout::pane_parts(rect, show_tabs, dock);
-            if self.overview()
+            if desk {
+                let bar = crate::desk::title(rect);
+                let e = crate::desk::EDGE;
+                parts.bar = Some(bar);
+                parts.body = crate::studio::rect(
+                    rect.x + e,
+                    rect.y + bar.height,
+                    rect.width - 2. * e,
+                    rect.height - bar.height - e,
+                );
+            } else if self.overview()
                 && let Some(bar) = &mut parts.bar
             {
                 let extra = 10.0f64.min(parts.body.height);
@@ -928,6 +974,7 @@ impl Viewer {
                 _ => None,
             };
             let tabs: Vec<(usize, Rect)> = match parts.bar {
+                Some(bar) if desk => tab.map(|t| (t, bar)).into_iter().collect(),
                 Some(bar) => {
                     let widths: Vec<f64> = pane.tabs.iter().map(|&t| self.label_width(t)).collect();
                     let mut rects = layout::tab_rects(bar, &widths);
@@ -974,18 +1021,16 @@ impl Viewer {
                 (Some(Kind::Graph), Some(bar)) => {
                     // The icon alone, in a square as tall as the bar.
                     let w = layout::LINK_BADGE_W;
-                    let end = tabs
-                        .last()
-                        .map_or(bar.x, |(_, r): &(usize, Rect)| r.x + r.width);
+                    let end = match tabs.last() {
+                        Some((_, r)) if !desk => r.x + r.width,
+                        _ => bar.x + 80.0,
+                    };
                     let r = Rect {
                         x: bar.x + bar.width
                             - w
                             - if self.overview() {
-                                if self.graph_issue(tab.expect("graph tab")).is_some() {
-                                    63.
-                                } else {
-                                    35.
-                                }
+                                let issue = self.graph_issue(tab.expect("graph tab"));
+                                self.bar_controls() + if issue.is_some() { 28. } else { 0. }
                             } else {
                                 6.0
                             },
@@ -1040,6 +1085,12 @@ impl Viewer {
 
     /// Where a dragged item would land at `p`: pane, edge and the zone to show.
     pub fn drop_target(&mut self, src: DragSrc, p: Point) -> Option<(PaneId, Edge, Rect)> {
+        if self.ws.desk_on() {
+            let DragSrc::Tree { row } = src else {
+                return None;
+            };
+            return Some((self.ws.focus, Edge::Center, self.desk_drop(row, p)?));
+        }
         let views = self.pane_views();
         let v = views.iter().find(|v| layout::contains(v.rect, p))?;
         let content = Rect {
@@ -1076,15 +1127,15 @@ impl Viewer {
         } else if let Some(f) = folder.filter(|f| *f != self.folder) {
             // A window of another folder: that folder comes on screen as if its row had been
             // clicked. A window of the root stands alone, not mixed into the grid.
-            let root = f.is_empty();
+            let root = f.is_empty() && self.view == crate::desk::Arrangement::Grid;
             self.switch_folder(f);
             if root {
                 self.ws = Workspace::new(Some(row));
                 self.ws.rearranged = true;
             }
-            self.ws.open(row);
+            self.open_window(row);
         } else {
-            self.ws.open(row);
+            self.open_window(row);
         }
         // A window opened in place of another takes the selection with the one it replaced:
         // Cmd-V must never write into a book that is no longer on screen.
@@ -1094,6 +1145,21 @@ impl Viewer {
         self.ws.reveal(center, f);
         self.show_warnings = false;
         self.ensure_graph(row);
+    }
+
+    /// Shows window `row` in the workspace; a new one on the desk lies where Origin had it.
+    fn open_window(&mut self, row: usize) {
+        if self.ws.desk.is_some()
+            && self.ws.find(row).is_none()
+            && let Some(f) = self
+                .placement_of(row)
+                .as_ref()
+                .and_then(crate::desk::frame_of)
+        {
+            self.ws.open_on_desk(row, Some(f));
+        } else {
+            self.ws.open(row);
+        }
     }
 
     /// Lets the selection go when what it names is on no pane of the workspace. Menu commands
@@ -1146,6 +1212,14 @@ impl Viewer {
     /// Focus to the next pane in reading order (`back`: the previous one). A field or a
     /// worksheet being edited took Tab before; Ctrl-Tab always comes here.
     fn cycle_pane(&mut self, back: bool) -> Redraw {
+        if self.ws.desk_on() {
+            self.show_warnings = false;
+            return if self.ws.cycle_desk(back) {
+                Redraw::Yes
+            } else {
+                Redraw::No
+            };
+        }
         let center = self.chrome().center;
         let order: Vec<PaneId> = self.ws.layout(center).0.iter().map(|(id, _)| *id).collect();
         let n = order.len();
@@ -1354,6 +1428,10 @@ impl Viewer {
                         self.show_warnings = false;
                         self.studio.drawer = None;
                     }
+                } else if clicks >= 2 && self.ws.desk_on() {
+                    // The first click brought it to the front of the desk.
+                    self.open_row(row, false);
+                    self.focus_page();
                 } else {
                     self.drag = Drag::Pending {
                         src: DragSrc::Tree { row },
@@ -1375,8 +1453,10 @@ impl Viewer {
             self.drag = Drag::Divider(d);
             return;
         }
-        let views = self.pane_views();
-        let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, pos)) else {
+        if self.press_desk(pos, clicks) {
+            return;
+        }
+        let Some(v) = self.pane_at(pos) else {
             return;
         };
         self.ws.focus = v.id;
@@ -1631,6 +1711,7 @@ impl Viewer {
                 }
             }
             Drag::Object { pane, graph } => self.object_drag(pane, graph, pos),
+            Drag::Frame { .. } => self.drag_frame(pos),
             Drag::None => {}
         }
     }
@@ -1652,6 +1733,7 @@ impl Viewer {
                 key, sheet, cols, ..
             } => self.drop_columns(key, sheet, &cols, pos),
             Drag::Object { .. } => self.object_release(),
+            Drag::Frame { moved, .. } => self.ws.rearranged |= moved,
             Drag::Zoom {
                 pane, graph, from, ..
             } => self.finish_zoom(pane, graph, from, pos),
@@ -1662,6 +1744,10 @@ impl Viewer {
             } => {
                 self.open_from_project(row, cmd);
             }
+            Drag::Moving {
+                src: DragSrc::Tree { row },
+                ..
+            } if self.ws.desk_on() => self.drop_on_desk(row, pos),
             Drag::Moving { src, .. } => {
                 let Some((pane, edge, _)) = self.drop_target(src, pos) else {
                     return;
@@ -1785,8 +1871,10 @@ impl Viewer {
         if let Some(d) = self.dock_at(pos) {
             return d.hit(pos).map_or(Hover::None, Hover::Dock);
         }
-        let views = self.pane_views();
-        let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, pos)) else {
+        if let Some(h) = self.desk_hover(pos) {
+            return h;
+        }
+        let Some(v) = self.pane_at(pos) else {
             return Hover::None;
         };
         if let Some(i) = v.tabs.iter().position(|(_, r)| layout::contains(*r, pos)) {
@@ -1942,7 +2030,7 @@ impl Viewer {
                 Target::Grid
             };
         }
-        let views = self.pane_views();
+        let views: Vec<PaneView> = self.pane_at(pos).into_iter().collect();
         for v in &views {
             if layout::contains(v.parts.body, pos)
                 && v.tab.is_some_and(|t| self.rows[t].kind == Kind::Note)
@@ -2011,6 +2099,11 @@ impl Viewer {
             Drag::Wipe { start, .. } => self.studio.compare.split = start,
             Drag::Object { .. } => self.cancel_object_drag(),
             Drag::Handle { .. } => self.revert_live(),
+            Drag::Frame { pane, frame, .. } => {
+                if let Some(d) = &mut self.ws.desk {
+                    d.frames.insert(pane, frame);
+                }
+            }
             _ => {}
         }
         self.drag = Drag::None;
@@ -2349,6 +2442,9 @@ impl App for Viewer {
                 Some((crate::inspector::Control::Width, _))
             );
         }
+        if ch.drawer.is_none() && self.desk_handle(p) {
+            return true;
+        }
         ch.drawer.is_none()
             && self.studio.compare.slider
             && self
@@ -2369,8 +2465,8 @@ impl App for Viewer {
     ) -> (Frame, Vec<exodus_shell::Layer>) {
         let mut frame = self.frame(size);
         let m = &self.motion;
-        let moving =
-            !m.off && (!m.panes.is_idle() || !m.slides.is_idle() || !m.inspector.is_idle());
+        let moving = matches!(self.drag, Drag::Frame { .. })
+            || !m.off && (!m.panes.is_idle() || !m.slides.is_idle() || !m.inspector.is_idle());
         let layers = self
             .studio
             .pages
@@ -2473,6 +2569,9 @@ pub fn register_file_types(on: bool) -> i32 {
     }
 }
 
+/// The graph the bundled sample opens on.
+const SAMPLE_GRAPH: &str = "Graph15";
+
 /// The file name extensions Exodus opens.
 pub const EXTENSIONS: [&str; 2] = ["opj", "opju"];
 
@@ -2563,8 +2662,18 @@ impl Viewer {
         let b = v.parts.bar?;
         Some((
             row,
-            crate::studio::rect(b.x + b.width - 64., b.y, 26., b.height),
+            crate::studio::rect(
+                b.x + b.width - self.bar_controls() - 28.,
+                b.y,
+                26.,
+                b.height,
+            ),
         ))
+    }
+
+    /// The room the buttons take at the right of a title bar in the overview.
+    pub(crate) fn bar_controls(&self) -> f64 {
+        if self.ws.desk_on() { 60. } else { 35. }
     }
 
     /// Offer hover text only for controls that can receive the next press.
@@ -2639,8 +2748,15 @@ impl Viewer {
                 && self.ui.width(&label) > rr.x + rr.width - x - 80.)
                 .then(|| name.clone());
         }
-        let views = self.pane_views();
-        let v = views.into_iter().find(|v| layout::contains(v.rect, pos))?;
+        let v = self.pane_at(pos);
+        if v.as_ref().is_none_or(|v| {
+            let on = |r: Option<Rect>| r.is_some_and(|b| layout::contains(b, pos));
+            !on(v.badge) && !on(self.overview_warning(v).map(|w| w.1))
+        }) && let Some(tip) = self.desk_tip(pos)
+        {
+            return tip;
+        }
+        let v = v?;
         if let Some((i, b)) = self.overview_warning(&v)
             && layout::contains(b, pos)
         {
@@ -2653,7 +2769,7 @@ impl Viewer {
                 && layout::contains(bar, pos)
             {
                 let row = v.tab?;
-                return Some(if pos.x > bar.x + bar.width - 34. {
+                return Some(if !self.ws.desk_on() && pos.x > bar.x + bar.width - 34. {
                     format!("Focus on {}", self.row_labels(row).0)
                 } else {
                     self.window_tip(row)

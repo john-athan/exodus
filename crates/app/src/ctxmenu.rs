@@ -115,6 +115,9 @@ pub enum MenuCmd {
     TabClose(PaneId, usize),
     TabCloseOthers(PaneId, usize),
     TabMaximize(PaneId),
+    /// A window of the desk onto its shelf, and back.
+    Minimize(PaneId),
+    Unshelve(PaneId),
     TabSplit(PaneId, Edge),
     TabMove(PaneId, usize, Edge),
     // -- a note --
@@ -444,8 +447,7 @@ impl Viewer {
         if !layout::contains(ch.center, pos) || self.show_warnings {
             return false;
         }
-        let views = self.pane_views();
-        let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, pos)) else {
+        let Some(v) = self.pane_at(pos) else {
             return false;
         };
         if v.parts.bar.is_some_and(|b| layout::contains(b, pos)) {
@@ -606,6 +608,16 @@ impl Viewer {
         let panes = self.ws.panes.len();
         let shut = self.ws.maximized.is_some() && self.ws.shown().contains(&v.id);
         let mut it = Items::default();
+        if self.ws.desk_on() {
+            it.add(MenuItem::new("Focus on Window", MenuCmd::TabMaximize(v.id)));
+            it.add(MenuItem::new("Minimize", MenuCmd::Minimize(v.id)));
+            it.add(MenuItem::new("Close Window", MenuCmd::TabClose(v.id, idx)).key(K_CLOSE));
+            if let Some(&(row, _)) = v.tabs.get(idx) {
+                self.source_items(&mut it, row, None);
+            }
+            self.context_menu = Some(ContextMenu::new(pos, it.finish()));
+            return true;
+        }
         it.add(MenuItem::new("Close Tab", MenuCmd::TabClose(v.id, idx)).key(K_CLOSE));
         if n > 1 {
             it.add(MenuItem::new(
@@ -1202,6 +1214,8 @@ impl Viewer {
                 }
             }
             MenuCmd::TabMaximize(pane) => self.ws.toggle_maximize(pane),
+            MenuCmd::Minimize(pane) => self.minimize_pane(pane),
+            MenuCmd::Unshelve(pane) => self.ws.unshelve(pane),
             MenuCmd::TabSplit(pane, edge) => {
                 self.ws.focus = pane;
                 self.split_focused(edge);

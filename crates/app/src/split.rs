@@ -99,6 +99,9 @@ pub struct Workspace {
     /// Folder overview mode survives a round trip through a single figure.
     /// A hand-made split keeps showing all its panes when navigating the tree.
     pub cards: bool,
+    /// The folder's desktop, when its windows lie where Origin left them (`desk.rs`). The split
+    /// tree stays valid beside it and is what shows while a window fills the area.
+    pub desk: Option<crate::desk::Desk>,
     next: PaneId,
 }
 
@@ -311,6 +314,7 @@ impl Workspace {
             scroll: 0.0,
             rearranged: false,
             cards: false,
+            desk: None,
             next: 2,
         }
     }
@@ -348,6 +352,7 @@ impl Workspace {
             scroll: 0.0,
             rearranged: false,
             cards: false,
+            desk: None,
         })
     }
 
@@ -416,11 +421,17 @@ impl Workspace {
         .clamp(0.0, max);
     }
 
-    /// Pane rectangles in tree order, and the dividers between them, in screen coordinates: a
-    /// scrolled workspace's panes may lie partly or wholly outside `area`. A maximized pane
+    /// Pane rectangles in tree order (on a desk: from the back to the front), and the dividers
+    /// between them, in screen coordinates: a scrolled workspace's panes may lie partly or
+    /// wholly outside `area`. A maximized pane
     /// takes the whole area alone, or shares it with the panes split off it since
     /// ([`Workspace::max_group`]): the part of the tree that holds them is laid out in it.
     pub fn layout(&self, area: Rect) -> (Vec<(PaneId, Rect)>, Vec<Divider>) {
+        if self.desk_on()
+            && let Some(d) = &self.desk
+        {
+            return (d.rects(area, self.focus), Vec::new());
+        }
         let (mut panes, mut divs) = (Vec::new(), Vec::new());
         if let Some(m) = self.maximized {
             if self.max_group.is_empty() {
@@ -451,8 +462,14 @@ impl Workspace {
             .any(|id| self.panes.get(id).and_then(Pane::current) == Some(tab))
     }
 
-    /// The panes on screen: all, or the maximized one and those split off it.
+    /// The panes on screen: all, or the maximized one and those split off it. What lies on a
+    /// desk's shelf is not.
     pub fn shown(&self) -> BTreeSet<PaneId> {
+        if self.desk_on()
+            && let Some(d) = &self.desk
+        {
+            return d.stack(self.focus).into_iter().collect();
+        }
         match self.maximized {
             Some(m) => {
                 let mut s = self.max_group.clone();
@@ -469,6 +486,53 @@ impl Workspace {
         self.max_group.clear();
     }
 
+    /// Fills the area with `id`, if there is another pane to hide.
+    pub(crate) fn fill(&mut self, id: Option<PaneId>) {
+        self.set_maximized(id.filter(|_| self.panes.len() > 1));
+    }
+
+    /// Numbers the panes as `like` numbers the ones showing the same windows; the others get
+    /// numbers `like` does not use.
+    pub fn adopt_ids(&mut self, like: &Workspace) {
+        let mut taken: BTreeSet<PaneId> = BTreeSet::new();
+        let mut map: BTreeMap<PaneId, PaneId> = BTreeMap::new();
+        for (&id, p) in &self.panes {
+            if let Some((to, _)) = p.current().and_then(|t| like.find(t))
+                && taken.insert(to)
+            {
+                map.insert(id, to);
+            }
+        }
+        let mut next = like.next.max(self.next);
+        for &id in self.panes.keys() {
+            map.entry(id).or_insert_with(|| {
+                next += 1;
+                next - 1
+            });
+        }
+        fn rename(n: &mut Node, map: &BTreeMap<PaneId, PaneId>) {
+            match n {
+                Node::Leaf(id) => *id = map[id],
+                Node::Split { a, b, .. } => {
+                    rename(a, map);
+                    rename(b, map);
+                }
+            }
+        }
+        rename(&mut self.root, &map);
+        self.panes = std::mem::take(&mut self.panes)
+            .into_iter()
+            .map(|(id, p)| (map[&id], p))
+            .collect();
+        self.focus = map[&self.focus];
+        self.maximized = self.maximized.map(|m| map[&m]);
+        self.max_group = self.max_group.iter().map(|g| map[g]).collect();
+        if let Some(d) = &mut self.desk {
+            d.rename(&map);
+        }
+        self.next = next;
+    }
+
     /// Brings `id` on screen while a pane is maximized: it already is when it is one of the
     /// maximized group, else it becomes the one maximized.
     fn show_maximized(&mut self, id: PaneId) {
@@ -481,7 +545,7 @@ impl Workspace {
     /// [`MIN_PANE_W`] by [`MIN_PANE_H`]. A workspace with a least row height grows downwards,
     /// so only its widths are checked.
     pub fn split_refusal(&self, area: Rect, pane: PaneId, edge: Edge) -> Option<String> {
-        if edge == Edge::Center {
+        if edge == Edge::Center || self.desk_on() {
             return None;
         }
         let (panes, _) = self.layout(area);
@@ -536,12 +600,17 @@ impl Workspace {
         None
     }
 
-    /// Shows `tab`: where it is already open, or in place of the focused pane's current tab.
+    /// Shows `tab`: where it is already open, or in place of the focused pane's current tab. On
+    /// a desk it comes to the front, in a window of its own if it has none.
     pub fn open(&mut self, tab: usize) {
         if let Some((id, i)) = self.find(tab) {
-            self.focus = id;
+            self.unshelve(id);
             self.panes.get_mut(&id).expect("found").active = i;
             self.show_maximized(id);
+            return;
+        }
+        if self.desk.is_some() {
+            self.open_on_desk(tab, None);
             return;
         }
         self.rearranged = true;
@@ -556,6 +625,9 @@ impl Workspace {
 
     /// Adds `tab` to `pane` (or activates it there) and focuses the pane.
     pub fn add_tab(&mut self, pane: PaneId, tab: usize) {
+        if self.desk.is_some() {
+            return self.open(tab);
+        }
         let Some(p) = self.panes.get_mut(&pane) else {
             return;
         };
@@ -575,12 +647,23 @@ impl Workspace {
     pub fn split(&mut self, pane: PaneId, edge: Edge, tab: usize) -> PaneId {
         if edge == Edge::Center || !self.panes.contains_key(&pane) {
             self.add_tab(pane, tab);
-            return pane;
+            return if self.desk.is_some() {
+                self.focus
+            } else {
+                pane
+            };
+        }
+        // A lone window of a desk fills the area: split, the two share it.
+        if self.desk.is_some() && self.panes.len() == 1 {
+            self.maximized = Some(pane);
         }
         let id = self.next;
         self.next += 1;
-        self.cards = false;
+        self.cards = self.desk.is_some();
         self.rearranged = true;
+        if let Some(d) = &mut self.desk {
+            d.add(id, pane, None);
+        }
         let dir = match edge {
             Edge::Left | Edge::Right => Dir::Row,
             _ => Dir::Column,
@@ -618,6 +701,26 @@ impl Workspace {
         id
     }
 
+    /// A new pane holding `tab`, beside `pane` in the tree. The desk places it.
+    pub(crate) fn insert_leaf(&mut self, pane: PaneId, tab: usize) -> PaneId {
+        let id = self.next;
+        self.next += 1;
+        replace_leaf(&mut self.root, pane, &mut |old| Node::Split {
+            dir: Dir::Row,
+            ratio: 0.5,
+            a: Box::new(old),
+            b: Box::new(Node::Leaf(id)),
+        });
+        self.panes.insert(
+            id,
+            Pane {
+                tabs: vec![tab],
+                active: 0,
+            },
+        );
+        id
+    }
+
     /// Removes tab `idx` from `pane` and returns it. A pane left empty closes, unless it is
     /// the last one.
     pub fn take_tab(&mut self, pane: PaneId, idx: usize) -> Option<usize> {
@@ -645,8 +748,13 @@ impl Workspace {
         if self.maximized == Some(pane) {
             self.maximized = self.max_group.pop_first();
         }
+        if let Some(d) = &mut self.desk {
+            d.remove(pane);
+        }
         if self.focus == pane {
-            self.focus = *self.panes.keys().next().expect("one pane left");
+            let front = self.desk.as_ref().and_then(|d| d.front());
+            let first = || *self.panes.keys().next().expect("one pane left");
+            self.focus = self.maximized.or(front).unwrap_or_else(first);
         }
     }
 
@@ -675,7 +783,7 @@ impl Workspace {
     pub fn set_ratio(&mut self, path: &[bool], ratio: f64) {
         if let Some(Node::Split { ratio: r, .. }) = node_at(&mut self.root, path) {
             *r = ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO);
-            self.cards = false;
+            self.cards = self.desk.is_some();
             self.rearranged = true;
         }
     }
@@ -690,6 +798,16 @@ impl Workspace {
 
     /// Moves the focus to the nearest pane towards `edge`; returns whether it moved.
     pub fn focus_towards(&mut self, area: Rect, edge: Edge) -> bool {
+        if self.desk_on() {
+            let (dx, dy) = match edge {
+                Edge::Left => (-1.0, 0.0),
+                Edge::Right => (1.0, 0.0),
+                Edge::Top => (0.0, -1.0),
+                Edge::Bottom => (0.0, 1.0),
+                Edge::Center => return false,
+            };
+            return self.desk_towards(area, dx, dy);
+        }
         let (panes, _) = self.layout(area);
         let Some(&(_, cur)) = panes.iter().find(|(id, _)| *id == self.focus) else {
             return false;
@@ -749,7 +867,7 @@ impl Workspace {
         // A double click in the maximized group shows every pane again.
         let again = self.maximized.is_some() && self.shown().contains(&pane);
         self.set_maximized(if again { None } else { Some(pane) });
-        self.focus = pane;
+        self.unshelve(pane);
         self.rearranged = true;
     }
 

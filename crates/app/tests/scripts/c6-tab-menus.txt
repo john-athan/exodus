@@ -2,6 +2,7 @@
 # C6: right-click on a pane tab: Close Tab with its key, Close Other Tabs, Maximize Pane or Show
 # All Panes, Split Right and Below with their keys, Move to New Split. The items are the code of
 # Cmd-W, a double click on the tab and Cmd-Backslash. Right click selects the tab as a click does.
+view grid
 size 2000 900
 open corpus:10715905__Fig2b.opju
 click treerow:3

@@ -1,5 +1,6 @@
 # file: corpus:22852285__Static_mechanical_tests.opju
 # I2: a split of a maximized folder splits what is on screen; I3: no pane below the least size.
+view grid
 click tree:Compression_tests
 expect pane 0 (focus) at 254,76 890x824
 key backslash cmd

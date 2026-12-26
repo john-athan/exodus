@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- Desktop view, now the default: a folder's windows float where Origin left them, in the same stacking order and with the same window in front. Move, resize, snap and raise them, put them on the shelf along the bottom, or point at a name in the sidebar to see where a window lies. Exodus remembers the arrangement.
+- One button, or V, switches between the desktop and the grid. Each keeps its own arrangement.
+
+### Changed
+
+- A project opens in the folder that was open in Origin.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

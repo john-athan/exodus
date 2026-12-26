@@ -34,6 +34,8 @@ mod compare;
 mod ctxmenu;
 mod customfit;
 mod dates;
+mod desk;
+mod deskview;
 mod draw;
 mod edit;
 #[cfg(not(target_arch = "wasm32"))]

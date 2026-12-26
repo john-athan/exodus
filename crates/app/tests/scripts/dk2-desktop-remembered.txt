@@ -1,0 +1,28 @@
+# file: corpus:19114867__Urbach.opju
+# The desktop is remembered with the project: moved and minimized windows, the stack and the view.
+motion off
+size 1440 900
+open corpus:19114867__Urbach.opju
+expect "view: Desktop"
+expect "(focus) at 306,203 451x337: [Graph13]"
+drag desk:Graph13,title 700 500
+click tree:Graph14
+click tree:Graph13
+click tree:Graph12
+click desk:Graph12,min
+reopen
+expect "view: Desktop"
+expect "Graph14 [718,211 451x337] < Graph13 [638,488 451x337]"
+expect "Graph4, 200K, Graph12]"
+key v
+expect "view: Grid"
+reopen
+expect "view: Grid"
+key v
+expect "Graph14 [718,211 451x337] < Graph13 [638,488 451x337]"
+# The shelf keeps its order too: the window put away last stays last.
+click tree:Graph1
+click desk:Graph1,min
+expect "Graph12, Graph1]"
+reopen
+expect "Graph12, Graph1]"

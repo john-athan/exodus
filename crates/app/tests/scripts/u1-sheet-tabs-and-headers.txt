@@ -3,6 +3,7 @@
 # row above the tabs, and every tab stays inside the bar (long names end in an ellipsis). A column
 # is wide enough for the widest header (within a sane maximum), and when more columns wait to the
 # right the grid says so (a fade at the edge and a bar under the header).
+view grid
 size 1400 900
 open "corpus:17948755__Material_characterization.opju"
 click treerow:4

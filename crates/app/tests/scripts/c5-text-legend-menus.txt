@@ -1,8 +1,10 @@
 # file: corpus:17948755__Material_characterization.opju
 # C5: right-click on a text or the legend: Edit, Delete, Bigger Font, Smaller Font and, for the
 # legend, Regenerate Legend: the object inspector's buttons, one undo step each.
+view grid
 size 1400 900
 open corpus:17948755__Material_characterization.opju
+click tree:Figure4b
 objects
 expect "layer 0 plots: 2"
 key t

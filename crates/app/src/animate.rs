@@ -350,6 +350,50 @@ impl Motion {
         }
     }
 
+    /// The same on a desk, where windows overlap and share no edges: each goes from where it
+    /// was shown to where it lies now, one that is new grows into its place, and one that was
+    /// minimized shrinks into its chip on the shelf (`chips`).
+    pub fn move_windows(
+        &mut self,
+        before: &[(PaneId, Rect)],
+        after: &[(PaneId, Rect)],
+        how: PaneMove,
+        chips: &[(PaneId, Rect)],
+        panel: &dyn Fn(PaneId) -> bool,
+        now: f64,
+    ) {
+        if self.off || before == after {
+            return;
+        }
+        if how == PaneMove::Instant {
+            self.finish_panes();
+            return;
+        }
+        let find = |v: &[(PaneId, Rect)], id| v.iter().find(|p| p.0 == id).map(|p| p.1);
+        for &(id, target) in after {
+            let leaving = self.leaving.shown(&id);
+            self.leaving.finish(&id);
+            let from = match find(before, id) {
+                Some(r) => self.panes.shown_or(&id, r),
+                None => leaving.unwrap_or_else(|| {
+                    crate::paint::inset(target, target.width.min(target.height) * 0.04)
+                }),
+            };
+            self.panes.go(id, from, target, now, PANE_CURVE);
+        }
+        for &(id, r) in before {
+            if find(after, id).is_some() {
+                continue;
+            }
+            let shown = self.panes.shown_or(&id, r);
+            self.panes.finish(&id);
+            if let Some(chip) = find(chips, id) {
+                self.leaving.go(id, shown, chip, now, PANE_CURVE);
+                self.leaving_panel.insert(id, panel(id));
+            }
+        }
+    }
+
     /// The inspector's width heads for `target` from where it is shown.
     pub fn move_inspector(&mut self, before: f64, target: f64, how: PaneMove, now: f64) {
         if self.off || before == target {

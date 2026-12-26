@@ -19,6 +19,7 @@ const GUIDE_COMMANDS: &[(&str, &str)] = &[
     ("Return", "Activate the focused control"),
     ("F", "Hide or restore both panels"),
     ("I", "Show or hide the inspector"),
+    ("V", "Desktop or grid"),
     ("D", "Switch appearance"),
     ("+ / − / 0", "Zoom in, zoom out or fit"),
     ("W", "Open the Project Report"),
@@ -204,6 +205,21 @@ impl Viewer {
             b.append(Tool::ReturnGraph, rect(right, cy - h / 2., width, h));
             right -= space;
         }
+        // Where the folder itself is on show, not one window that fills it.
+        if !self.show_warnings
+            && self.ws.maximized.is_none()
+            && self.can_switch_view()
+            && (!graph || ch.title.width > 655.)
+        {
+            let width = if !graph && right - left > 420. {
+                106.
+            } else {
+                h
+            };
+            right -= width;
+            b.append(Tool::SwitchView, rect(right, cy - h / 2., width, h));
+            right -= space;
+        }
         if graph {
             let room = (right - left).max(0.);
             let width = (if compact && room < 195. {
@@ -331,6 +347,7 @@ impl Viewer {
             Tool::Inspector => "Show or hide the inspector (I)",
             Tool::Quiet => "Hide or restore both panels (F)",
             Tool::Overview => "Overview of this folder",
+            Tool::SwitchView => crate::deskview::switch_look(self.view.other()).2,
             Tool::BrowseFolder(i) => {
                 return self
                     .rows
@@ -445,7 +462,12 @@ impl Viewer {
             if children > 0 {
                 crate::draw::plural(children, "folder", "folders")
             } else {
-                crate::draw::plural(n, "window", "windows")
+                let away = self.ws.desk.as_ref().map_or(0, |d| d.minimized.len());
+                let shown = crate::draw::plural(n, "window", "windows");
+                match away {
+                    0 => shown,
+                    _ => format!("{shown}, {away} minimized"),
+                }
             },
         )
     }
@@ -650,6 +672,15 @@ impl Viewer {
                             .text;
                     }
                     Symbol::Graph
+                }
+                Tool::SwitchView => {
+                    chip(p, r);
+                    let (icon, name, _) = crate::deskview::switch_look(self.view.other());
+                    if r.width > 60. {
+                        label = name.into();
+                        size = 17.;
+                    }
+                    icon
                 }
                 Tool::Quiet => {
                     if self.studio.quiet {

@@ -1,0 +1,60 @@
+# file: example:
+# The desktop: a folder's windows float where Origin left them, the minimized ones wait on the
+# shelf, and one button (or V) goes to the grid and back, each keeping its own arrangement.
+motion off
+size 1440 900
+click tool:Overview
+expect "view: Desktop"
+expect "TemperaturePL [812,204 551x306] < Graph10"
+expect "Graph13 [306,203 451x337] < Graph15 [408,215 681x515]"
+expect "shelf: [Graph2, 280K, 240K, 120K, 80K, 160K, Graph4, 200K]"
+describe
+expect "16 windows, 8 minimized"
+shot dk1-desk
+# A click raises a window, and only that; nothing moves.
+click desk:Graph13,title
+expect "Graph15 [408,215 681x515] < Graph13 [306,203 451x337]"
+# The sidebar raises one too.
+click tree:Graph15
+expect "Graph13 [306,203 451x337] < Graph15 [408,215 681x515]"
+# Its title drags it, an edge sizes it, and Esc puts a window back where it was.
+drag desk:Graph15,title 600 400
+expect "Graph15 [540,329 681x515]"
+dragheld desk:Graph15,right 1300 600
+key esc
+up 1300 600
+expect "Graph15 [540,329 681x515]"
+drag desk:Graph15,right 1300 600
+expect "Graph15 [540,329 759x515]"
+# Minimized, it is a chip; the window behind has the focus. The chip brings it back in front.
+click desk:Graph15,min
+expect "shelf: [Graph2, 280K, 240K, 120K, 80K, 160K, Graph4, 200K, Graph15]"
+expect "(focus) at 306,203 451x337: [Graph13]"
+click desk:Graph15,chip
+expect "Graph13 [306,203 451x337] < Graph15 [540,329 759x515]"
+expectnot "200K, Graph15]"
+# Ctrl-Tab goes through the stack.
+key tab ctrl
+expectnot "(focus) at 540,329"
+key tab ctrl shift
+expect "(focus) at 540,329 759x515: [Graph15]"
+# The grid, and back to the same desk.
+click tool:SwitchView
+expect "view: Grid"
+expectnot "desk:"
+shot dk1-grid
+key v
+expect "view: Desktop"
+expect "Graph13 [306,203 451x337] < Graph15 [540,329 759x515]"
+# Filling the area hides the desk, Esc shows it again as it was.
+click desk:Graph15,max
+expectnot "desk:"
+click tool:Overview
+expect "Graph13 [306,203 451x337] < Graph15 [540,329 759x515]"
+# A small window of the app keeps every window inside it.
+size 900 620
+shot dk1-small
+size 390 844
+shot dk1-phone
+size 1440 900
+expect "Graph13 [306,203 451x337] < Graph15 [540,329 759x515]"

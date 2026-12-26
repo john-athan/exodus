@@ -18,7 +18,7 @@ click tool:Project
 click tool:Overview
 expect "sel: None"
 size 1440 900
-click tree:Graph15
+dclick tree:Graph15
 click trace:0,4
 click panel:More
 size 1320 430

@@ -1,6 +1,7 @@
 # file: corpus:19241586__fig2c-SI.opju
 # Z1: plot type, hollow symbols, no line, show a hidden plot, hide, drag a column onto a graph;
 # one undo step each, Save writes them and a reopened file reads them back.
+view grid
 open corpus:19241586__fig2c-SI.opju
 click tree:Graph2
 shot z1-before

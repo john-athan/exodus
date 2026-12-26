@@ -638,6 +638,53 @@ fn window_placement_over_the_corpus() {
     }
 }
 
+/// The file lists windows from the back of the stack to the front. Only the active window of
+/// Origin's MDI area can be maximized, so wherever the current folder shows a maximized window
+/// beside others, it must be the last one listed.
+#[test]
+fn file_order_is_the_window_stack_over_the_corpus() {
+    use exodus_opj::{PlacedKind, WindowState};
+    let Some(dir) = corpus_dir() else { return };
+    let (mut folders, mut chance) = (0usize, 0.0);
+    for p in all_files(&dir) {
+        let Ok(f) = exodus_opj::read_project_file(&std::fs::read(&p).unwrap()) else {
+            continue;
+        };
+        let Some(path) = &f.current_folder else {
+            continue;
+        };
+        let mut at = &f.decoded.project.root;
+        for &i in path {
+            at = &at.folders[i];
+        }
+        let shown: Vec<_> = f
+            .placements
+            .iter()
+            .filter(|w| w.kind == PlacedKind::Window && !w.hidden)
+            .filter(|w| w.state != WindowState::Minimized)
+            .filter(|w| at.windows.iter().any(|m| m.id() == w.id))
+            .collect();
+        let maximized = shown
+            .iter()
+            .filter(|w| w.state == WindowState::Maximized)
+            .count();
+        if shown.len() < 2 || maximized == 0 {
+            continue;
+        }
+        let front = shown.last().expect("two or more");
+        assert_eq!(
+            front.state,
+            WindowState::Maximized,
+            "{}: {} is listed last",
+            p.display(),
+            front.name
+        );
+        folders += 1;
+        chance += maximized as f64 / shown.len() as f64;
+    }
+    eprintln!("{folders} folders, {chance:.0} expected by chance");
+}
+
 /// Placement facts of `docs/format/opju.md`, on the files that show them.
 #[test]
 fn window_placement_on_proving_files() {

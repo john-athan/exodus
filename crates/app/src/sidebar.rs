@@ -405,7 +405,8 @@ impl Viewer {
                     t.text,
                 ),
                 Tool::Overview => {
-                    p.symbol(Symbol::Overview, r.x + 20., cy, 18., t.link);
+                    let (icon, ..) = crate::deskview::switch_look(self.view);
+                    p.symbol(icon, r.x + 20., cy, 18., t.link);
                     p.text(tx, cy, "Overview", 13., true, t.text, HAlign::Left);
                 }
                 Tool::Help => {
@@ -481,13 +482,16 @@ impl Viewer {
             let kind = self.rows[i].kind;
             let cy = mid(r).y;
             let nested = self.rows[i].depth.saturating_sub(1);
-            let active = current == Some(i) && !self.overview() && !self.show_warnings;
+            let shown = !self.overview() || self.ws.desk_on();
+            let active = current == Some(i) && shown && !self.show_warnings;
             if last == Some(Kind::Graph) && matches!(kind, Kind::Workbook | Kind::Matrix) {
                 p.hline(r.x + 11., r.x + r.width - 11., r.y - 7., t.line);
             }
             last = Some(kind);
             if active {
-                p.round(r, 12., Some(t.selected), None)
+                // On the desk the overview is what is selected, and this its front window.
+                let a = if self.overview() { 0.5 } else { 1. };
+                p.round(r, 12., Some(with_alpha(t.selected, a)), None)
             } else if self.menu_subject() == Some(i) {
                 p.round(r, 12., Some(with_alpha(t.text, 0.11)), None)
             } else {

@@ -10,6 +10,8 @@ pub enum Symbol {
     Book,
     Source,
     Overview,
+    /// Windows lying over one another.
+    Desktop,
     Report,
     Search,
     Filter,
@@ -135,6 +137,11 @@ impl Painter<'_> {
                 if icon == Book {
                     d.lines(&[(3, 15), (21, 15)])
                 }
+            }
+            Desktop => {
+                d.box_at(8, 9, 13, 11, 1.5);
+                d.lines(&[(8, 12), (21, 12)]);
+                d.lines(&[(5, 15), (3, 15), (3, 4), (16, 4), (16, 6)]);
             }
             Overview => {
                 for x in [3, 14] {

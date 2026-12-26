@@ -25,6 +25,7 @@ use exodus_scene::{Color, Item, Rect, Scene};
 /// What the window looked like before an event, for the transitions it starts.
 pub struct Before {
     panes: Vec<(PaneId, Rect)>,
+    desk: bool,
     inspector: f64,
     studio: Option<crate::transitions::State>,
     folder: FolderId,
@@ -153,6 +154,7 @@ impl Viewer {
         let pointer = matches!(event, Event::MouseDown { .. } | Event::MouseUp { .. });
         Before {
             panes,
+            desk: self.ws.desk_on(),
             inspector,
             studio: (!matches!(event, Event::Resize(_)) && !self.motion.off)
                 .then(|| self.transition_state()),
@@ -170,6 +172,7 @@ impl Viewer {
     pub fn motion_before_action(&self) -> Before {
         Before {
             panes: self.pane_targets(),
+            desk: self.ws.desk_on(),
             inspector: self.inspector_target(),
             studio: (!self.motion.off).then(|| self.transition_state()),
             folder: self.folder.clone(),
@@ -197,8 +200,19 @@ impl Viewer {
             let after = self.pane_targets();
             let panels = &before.panels;
             let is_panel = |id: PaneId| panels.contains(&id);
-            self.motion
-                .move_panes(&before.panes, &after, before.how, &is_panel, now);
+            if before.desk || self.ws.desk_on() {
+                let chips: Vec<(PaneId, Rect)> = before
+                    .panes
+                    .iter()
+                    .chain(&after)
+                    .filter_map(|&(id, _)| Some((id, self.chip_of(id)?)))
+                    .collect();
+                self.motion
+                    .move_windows(&before.panes, &after, before.how, &chips, &is_panel, now);
+            } else {
+                self.motion
+                    .move_panes(&before.panes, &after, before.how, &is_panel, now);
+            }
             let ins = self.inspector_target();
             self.motion
                 .move_inspector(before.inspector, ins, before.how, now);
@@ -406,6 +420,7 @@ impl Viewer {
         }
         let before = self.motion_before(&event);
         let r = self.handle_event(event);
+        self.ws.settle();
         self.search_sync();
         self.motion_after(before);
         // A file that changed while the window was elsewhere is seen with the first event back.

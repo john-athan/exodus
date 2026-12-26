@@ -1,7 +1,8 @@
 # The layout file
 
 Exodus keeps the arrangement of a project's window in a small text file next to the project:
-for each folder the user rearranged, its panes, their tabs, which pane has the focus and which
+whether folders are shown on the desktop or as a grid; for each folder the user rearranged, the
+windows of its desktop with their places and stacking, and the panes of its grid, their tabs, which pane has the focus and which
 is maximized; which folder is shown; which graphs have their X axes linked; and, for each
 imported book, sheet or run of appended columns, the file it came from and how it was read
 (see "Imported sheets remember their file"). Folders are
@@ -18,7 +19,7 @@ The window reads it when the project opens and writes it whenever what it record
 closing a project without changing anything never writes it. It is written to
 `<name>.exodus-layout.tmp` and renamed, so a crash never leaves half a file.
 
-## Format, version 4 (version 5 adds `source` blocks)
+## Format, version 4 (version 5 adds `source` blocks, version 6 the desktop)
 
 UTF-8 text, one statement per line. Leading spaces are ignored (they only show the nesting),
 as are empty lines and comments. The optional overview marker below has meaning to newer readers.
@@ -58,8 +59,9 @@ folder /Runs
 
 | Line | Meaning |
 |---|---|
-| `exodus-layout <version>` | First line, always. This document describes versions `4` and `5`. |
+| `exodus-layout <version>` | First line, always. This document describes versions `4`, `5` and `6`. |
 | `active <folder>` | The folder shown. Optional; absent means the folder the project opens in. |
+| `view grid` | Folders are shown as a grid. Optional; absent means the desktop. Version 6. |
 | `link-x <id> <name>` | A graph whose X axis is linked with the others named this way. Any number. |
 | `folder <folder>` | Starts one folder's arrangement; any number (none too), each folder at most once. |
 | `focus <n>` | The folder's focused pane, counted in tree order from 0 (first `pane` line is 0). Optional, default 0. |
@@ -94,6 +96,34 @@ A window is found by its id when the window of that id still has that name, else
 (first in the folder, then anywhere). Origin lets two windows share a name, so before version 4
 a pane showing the second `Book1` came back showing the first (QA round three); and before
 `max-group` a graph split off a maximized pane was hidden after reopening.
+
+## The desktop of a folder
+
+Version 6 adds, after `link-x` and before the `folder` blocks, one block for each folder whose
+desktop the user rearranged (`folders.md`, "Desktop and grid"):
+
+```
+exodus-layout 6
+view grid
+desktop /Figures
+  area 0 0 1900 900
+  usual 640 480
+  minimized 300 40 640 480 9 Book1
+  window 10 20 640 480 7 Graph1
+  window 420 180 800 600 8 Graph2
+```
+
+| Line | Meaning |
+|---|---|
+| `desktop <folder>` | Starts the desktop of a folder; each folder at most once. |
+| `area <x> <y> <w> <h>` | The part of Origin's canvas that is fitted into the work area, in Origin's pixels. Required, first. |
+| `usual <w> <h>` | The usual size of a window there, which decides how far small windows move apart. Optional; absent means the area. |
+| `window <x> <y> <w> <h> <id> <name>` | A window and its place on that canvas. The lines run from the back to the front; the last one has the focus. |
+| `minimized <x> <y> <w> <h> <id> <name>` | The same for a window on the shelf, in the shelf's order. |
+
+Numbers are finite, sizes above 0. A window that fills the area is not recorded: the folder opens
+on its desktop. Version 6 is written only when the file holds a desktop or `view grid`, so a
+project without either stays readable for earlier versions of Exodus.
 
 ## Imported sheets remember their file
 

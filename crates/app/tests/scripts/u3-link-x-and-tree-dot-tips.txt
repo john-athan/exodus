@@ -2,6 +2,7 @@
 # UI fix 5 and the Link X icon. The icon alone sits in a graph pane's tab bar; what it does and
 # its state are its tooltip, and a click flips it. The dot of a tree row is a window open in
 # another view, and says so. A tree name ends before the dot (an ellipsis), never under it.
+view grid
 size 1400 900
 open "corpus:17948755__Material_characterization.opju"
 click tree:Figure3a

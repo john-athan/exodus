@@ -3,6 +3,7 @@
 # "You cannot scroll the set of boxes, only inside the boxes": each rule of docs/folders.md,
 # "Scrolling a folder of many windows". At 1440 x 900 the grid opens scrolled to 0 of 1611,
 # three columns wide. Graph13 begins at y 85. Book2 has 421 pt of vertical scroll.
+view grid
 size 1440 900
 expect grid scroll 0 of 1611
 
@@ -74,4 +75,4 @@ key pagedown alt
 expect grid scroll 1611 of 1611
 # Ctrl-Tab brings the pane it focuses into view.
 key tab ctrl
-expect (focus) at 1055,85 376x387: [Book2 · Sheet1]
+expect (focus) at 263,85 377x387: ["Graph3"]

@@ -108,8 +108,8 @@ impl Viewer {
             }
         });
         self.overlay(&mut p, Overlay::Source, Look::Fade, |v, p| {
-            if !v.show_warnings {
-                v.draw_source_bars(p);
+            if !v.show_warnings && !v.ws.desk_on() {
+                v.draw_source_bars(p, None);
             }
         });
         self.title_strip(&mut p, &ch);
@@ -200,11 +200,25 @@ impl Viewer {
             .collect();
         for (id, r) in leaving {
             let panel = self.motion.leaving_panel.get(&id).copied().unwrap_or(false);
-            p.fill(r, if panel { th.panel } else { th.backdrop });
+            let ground = if panel { th.panel } else { th.backdrop };
+            if self.ws.desk_on() {
+                p.round(r, crate::desk::RADIUS, Some(ground), Some(th.line));
+            } else {
+                p.fill(r, ground);
+            }
         }
         let now = self.now();
         let mut drawn = Vec::new();
-        for v in &views {
+        let desk = self.ws.desk_on();
+        for (k, v) in views.iter().enumerate() {
+            // Wholly behind another window: nothing of it is seen.
+            if desk
+                && views[k + 1..]
+                    .iter()
+                    .any(|o| crate::desk::covers(o.rect, v.rect))
+            {
+                continue;
+            }
             let mut v = v.clone();
             // Tabs slide to where their strip puts them (making room for a dragged one).
             if let Some(bar) = v.parts.bar {
@@ -217,6 +231,10 @@ impl Viewer {
             self.pane(p, &v, several);
         }
         self.motion.keep_tabs(&drawn);
+        if desk {
+            self.draw_shelf(p, center);
+            self.draw_peek(p, &views);
+        }
         self.drop_overlay(p);
         self.workspace_scrollbar(p, center);
     }
@@ -267,7 +285,8 @@ impl Viewer {
             Some(Kind::Graph) | None => th.backdrop,
             _ => th.panel,
         };
-        let card = self.overview();
+        let desk = self.ws.desk_on();
+        let card = self.overview() && !desk;
         let ground = if self.single() && kind == Some(Kind::Graph) {
             th.win
         } else {
@@ -276,10 +295,26 @@ impl Viewer {
         if card {
             p.lift(v.rect, 16., false);
         }
-        p.fill(v.rect, ground);
+        if desk {
+            // A frame around the content: its square corners end inside the round ones.
+            let radius = crate::desk::RADIUS;
+            let e = crate::desk::EDGE;
+            p.lift(v.rect, radius, v.focused);
+            p.round(v.rect, radius, Some(th.top), None);
+            let top = v.parts.bar.map_or(0., |b| b.height);
+            let inner = r(
+                v.rect.x + e,
+                v.rect.y + top,
+                (v.rect.width - 2. * e).max(0.),
+                (v.rect.height - top - e).max(0.),
+            );
+            p.fill(inner, ground);
+        } else {
+            p.fill(v.rect, ground);
+        }
         p.clip(v.rect);
         if let Some(bar) = v.parts.bar {
-            if card && v.tabs.len() == 1 {
+            if (card || desk) && v.tabs.len() == 1 {
                 self.overview_bar(p, v, bar);
             } else {
                 self.tab_bar(p, v, bar, ground, several);
@@ -307,7 +342,22 @@ impl Viewer {
         if let Some((key, sheet, g)) = v.grid {
             self.grid(p, key, sheet, g);
         }
+        if desk && self.source_bar_open() {
+            self.draw_source_bars(p, Some(v.id));
+        }
         p.unclip();
+        if desk {
+            let (ink, width) = if v.focused {
+                (th.focus, 2.)
+            } else {
+                (th.line, 1.)
+            };
+            p.path(
+                paint::round_path(v.rect, crate::desk::RADIUS),
+                None,
+                Some(stroke(ink, width)),
+            );
+        }
         if card {
             let radius = 16.0f64.min(v.rect.height / 2.).min(v.rect.width / 2.);
             // Cover only the four corners outside the card. The rectangular
@@ -362,7 +412,11 @@ impl Viewer {
     fn overview_bar(&self, p: &mut Painter<'_>, v: &PaneView, bar: Rect) {
         use crate::symbols::Symbol;
         let t = p.th;
-        p.fill(bar, t.top);
+        let desk = self.ws.desk_on();
+        let quiet = desk && !v.focused;
+        if !desk {
+            p.fill(bar, t.top);
+        }
         p.hline(bar.x, bar.x + bar.width, bar.y + bar.height - 1., t.line);
         let Some(row) = v.tab else { return };
         let (name, mut sub) = self.row_labels(row);
@@ -378,14 +432,18 @@ impl Viewer {
             _ => Symbol::Book,
         };
         let y = bar.y + bar.height / 2.;
-        p.symbol(icon, bar.x + 23., y, 19., t.link);
-        let left = bar.x + 40.;
+        let (icon_x, icon_size) = if desk { (19., 16.) } else { (23., 19.) };
+        let ink = if quiet { t.muted } else { t.link };
+        p.symbol(icon, bar.x + icon_x, y, icon_size, ink);
+        let left = bar.x + icon_x + 17.;
         let issue = self.graph_issue(row).is_some();
         let right = bar.x + bar.width
-            - 42.
+            - self.bar_controls()
+            - 7.
             - if issue { 24. } else { 0. }
             - if v.badge.is_some() { 28. } else { 0. };
-        let name = p.fit_run(sans(&name, 13.5, true, t.text), right - left);
+        let ink = if quiet { t.muted } else { t.text };
+        let name = p.fit_run(sans(&name, 13.5, true, ink), right - left);
         let x = left + p.width(&name) + 8.;
         p.runs(left, y, vec![name], HAlign::Left);
         if x + 30. < right {
@@ -408,7 +466,11 @@ impl Viewer {
         if let Some((_, b)) = self.overview_warning(v) {
             p.symbol(Symbol::Warning, crate::studio::mid(b).x, y, 16., t.notice)
         }
-        p.symbol(Symbol::Focus, bar.x + bar.width - 21., y, 17., t.muted);
+        if desk {
+            self.draw_controls(p, v, bar);
+        } else {
+            p.symbol(Symbol::Focus, bar.x + bar.width - 21., y, 17., t.muted);
+        }
     }
 
     fn tab_bar(&self, p: &mut Painter<'_>, v: &PaneView, bar: Rect, ground: Color, several: bool) {

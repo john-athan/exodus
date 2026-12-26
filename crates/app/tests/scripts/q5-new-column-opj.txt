@@ -1,6 +1,7 @@
 # file: corpus:18349687__DSC.opj
 # Q5: a numeric column added after a Text & Numeric one is written as a numeric column (its
 # records copied from a numeric column of the file) and reads back numeric.
+view grid
 size 2600 1400
 open corpus:18349687__DSC.opj
 click tree:ExpDatKoBo450

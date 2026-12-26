@@ -2,7 +2,9 @@
 # Y1: a text is added (T, then a click), typed into, moved by a drag, edited in place with bold,
 # made larger; the legend is moved by a drag; a plot is deleted with Delete; each is one undo
 # step. Save writes them into the file and a reopened file has them.
+view grid
 open corpus:17948755__Material_characterization.opju
+click tree:Figure4b
 objects
 expect "layer 0 plots: 2"
 shot y1-before

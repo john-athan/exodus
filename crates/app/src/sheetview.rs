@@ -501,8 +501,7 @@ impl Viewer {
     /// The context menu of the worksheet for what is under `pos`: a column header, a row number
     /// or a cell. What is under `pos` is selected first unless the selection already holds it.
     pub fn open_grid_menu(&mut self, pos: Point) -> bool {
-        let views = self.pane_views();
-        let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, pos)) else {
+        let Some(v) = self.pane_at(pos) else {
             return false;
         };
         let Some((key, sheet, g)) = v.grid else {

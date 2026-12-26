@@ -4,6 +4,7 @@
 # its way), a settled one is at rest and the window idle. Input never waits for a close: the
 # model has changed already, and a click or key during the fade acts on what is underneath.
 # With Reduce Motion the sheet dissolves in place, with no slide.
+view grid
 size 1400 900
 click treerow:8
 shot m2-rest

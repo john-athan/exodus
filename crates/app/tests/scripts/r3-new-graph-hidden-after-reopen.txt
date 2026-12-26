@@ -3,6 +3,7 @@
 # beside its book. Reopened at once, the window comes back in the outer folder, and the nested
 # folder then shows Book1 maximized: Graph4 is selected in the tree and named in the title,
 # but not on screen.
+view grid
 size 1400 900
 open "corpus:23554926__CEMS_CuFeO.opj"
 click treerow:6

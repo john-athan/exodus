@@ -3,8 +3,10 @@
 # it for typing); it is on with a graph pane and off with a worksheet. A text typed near the right
 # or the bottom edge of the pane, or on a page larger than the pane, is drawn inside the pane
 # while typing; its stored position does not change. Undo takes the text away.
+view grid
 size 900 640
 open corpus:17948755__Material_characterization.opju
+click tree:Figure4b
 # With the graph in focus the item is on.
 menus
 expect "Add Text                                                on"

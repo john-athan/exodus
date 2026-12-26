@@ -219,7 +219,10 @@ pub fn read_records(bytes: &[u8]) -> Result<RecordFile> {
 #[derive(Debug)]
 pub struct ProjectFile {
     pub decoded: Decoded,
+    /// From the back of Origin's window stack to the front, windows first, then notes.
     pub placements: Vec<WindowPlacement>,
+    /// The folder Project Explorer showed, by the index of each subfolder from the root.
+    pub current_folder: Option<Vec<usize>>,
     /// Every graph window with how far Exodus draws it faithfully and Origin's own thumbnail
     /// of it ([`fidelity`]).
     pub previews: Vec<fidelity::GraphPreview>,
@@ -242,6 +245,7 @@ pub fn read_project_file(bytes: &[u8]) -> Result<ProjectFile> {
         return Ok(ProjectFile {
             decoded,
             placements: o.placements(),
+            current_folder: opju_placement::current_folder(o.tree()),
             previews,
         });
     }
@@ -257,6 +261,7 @@ pub fn read_project_file(bytes: &[u8]) -> Result<ProjectFile> {
     Ok(ProjectFile {
         decoded,
         placements: opju_placement::placements_opj(opj.records()),
+        current_folder: opju_placement::current_folder_opj(opj.records()),
         previews,
     })
 }

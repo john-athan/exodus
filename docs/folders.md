@@ -13,12 +13,56 @@ The first visible graphs receive priority in the sidebar. Window IDs disambiguat
 A window belongs to exactly one folder, as in Origin. Data are shared: a graph in one folder may
 plot a book in another. Subfolders inherit nothing from their parent.
 
-**Overview** shows the panes in the current folder. Click a window in the sidebar to
-focus it, switching folders first when necessary. From Overview this enlarges that pane.
-Overview brings the other panes back. A manual split stays available. Cmd-click opens a
+**Overview** shows the windows of the current folder, on the desktop or as a grid (next
+section). Click a window in the sidebar to
+focus it, switching folders first when necessary. From the grid this enlarges that pane;
+on the desktop it brings the window to the front, and a double click enlarges it. Overview
+brings the other windows back. A manual split stays available. Cmd-click opens a
 window as a tab in the current workspace. The empty-folder surface offers child folders or
 project search. Navigation leaves the edit history alone. See `ui3-workspace-sizes` and
 `f1-fit-pane-and-folder-switch`.
+
+## Desktop and grid
+
+A folder is shown in one of two views, and one button in the toolbar (or **V**) switches
+between them for the whole project. The button names the view it leads to.
+
+- **Desktop** is the default: windows float where Origin left them, in Origin's stacking order,
+  with Origin's front window in front and in focus.
+- **Grid** puts every window side by side without overlap ("The first arrangement of a folder").
+
+Each folder keeps an arrangement per view. Switching back brings the other one back as it was,
+with the same window in focus, and zoom, scrolling and tabs carry over because a window keeps its
+pane number. What Origin saved is described in [format/opju.md](format/opju.md) ("Window
+placement"): the order of the windows in the file is the stack, and the folder marked as current is
+the one the project opens in.
+
+**From Origin's canvas to the desk.** The windows' bounding box is scaled to fit the work area
+and centred, never above the size it had in Origin. A window is at least 236 x 172 points. Where
+windows are enlarged to that, their middles move apart by as much, as far as there is room, so
+they cover each other no more than in Origin. No part of a window leaves the desk, at any size of
+the app's window; the frames themselves stay in Origin's pixels, so a small app window does not
+lose the arrangement. A folder of which Origin stored nothing opens its first graph alone.
+
+**Working on it.**
+
+| Do | Get |
+|---|---|
+| Click a window, or its row in the sidebar | it comes to the front; nothing else moves |
+| Drag the title | it moves; its edges snap to other windows and to the edge of the desk |
+| Drag an edge or a corner | it is resized, never below its least size |
+| Esc during a drag | it is back where it was |
+| Double-click the title, or the button on its right | it fills the area; Overview shows the desk again |
+| The minus button | it goes to the shelf along the bottom, the next window has the focus |
+| Click a chip on the shelf | the window is back in front, where it was; `+5` lists the chips without room |
+| Ctrl-Tab, Shift-Ctrl-Tab | the next or the previous window of the stack |
+| Point at a sidebar row | an outline shows where its window lies, through those on top of it |
+| Drop a sidebar row or a tab on the desk | the window opens there |
+
+Windows minimized in Origin start on the shelf, hidden ones stay in the tree only. Split Right and
+Split Below work on a window that fills the area and show the two side by side on the desk.
+
+Scripts: `dk1-desktop`, `dk2-desktop-remembered`.
 
 ## A graph pane shows its page fitted
 
@@ -32,7 +76,7 @@ returns to the fitted state. The floating zoom control shows Fit or the current 
 
 ## The first arrangement of a folder
 
-The first time a folder is shown in a session (and it has no saved arrangement), its panes come
+This is the grid. The first time it shows a folder (without a saved arrangement), its panes come
 from where Origin left its windows. In Origin, users pile windows on a large canvas and they
 overlap heavily; they still think of them as many windows side by side. So:
 
@@ -110,7 +154,8 @@ Ratios, dividers and drops work in that area unchanged. Proof:
 `crates/app/tests/scripts/g1-folder-grid-scrolls.txt` (Folder1 of `19114867__Urbach.opju`,
 16 views).
 
-The project opens in the folder that holds its first graph.
+The project opens in the folder Origin had open when it was saved. Without that mark it opens in
+the folder that holds its first graph. The bundled example opens on Graph15.
 
 ## Where it lives in the code
 
@@ -119,11 +164,15 @@ The project opens in the folder that holds its first graph.
 - `crates/app/src/folderview.rs`: the shown folder, the shelf of the others, switching.
   `Viewer::placement_of` is the seam for Origin's window placement: it looks the window up by
   name in what `exodus_opj::read_placements` gave when the project was read
-  (`folders::from_origin`). Origin stores no stacking order, so the window modified last counts
-  as the front; a hidden flag beats any state; a maximized window's stored rectangle is the
+  (`folders::from_origin`). The order of the windows in the file is the stack, the last one in
+  front; notes are listed apart and lie behind. A hidden flag beats any state; a maximized window's stored rectangle is the
   one it returns to, and the area it fills is the whole work area.
 - `crates/app/src/split.rs`: the split tree, and the scrolling of a workspace with a least row
   height.
+- `crates/app/src/desk.rs`: the desktop, pure and tested: frames, stack and shelf, the way from
+  Origin's pixels to the screen and back, hit tests, snapping. `Workspace::desk` holds it.
+- `crates/app/src/deskview.rs`: the desktop in the window: the switch, drags, title buttons, the
+  shelf and its drawing.
 - `crates/app/src/gridscroll.rs`: which gesture moves the grid, the scroll bar's geometry;
   `Viewer::scroll_by` and `Viewer::scroll_target` in `view.rs` act on it.
 - Arrangements the user changed are saved per folder in the layout file, see

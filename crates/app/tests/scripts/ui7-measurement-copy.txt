@@ -35,7 +35,7 @@ expect "TraceEdit.opju edited false asks false"
 verify
 expect "331362 cells, 0 differences"
 reopen
-click tree:Graph15
+dclick tree:Graph15
 click sample:0,4,769
 describe
 expect "Row 770. AB, X 1.5597740. AC, Y 1.2345678."

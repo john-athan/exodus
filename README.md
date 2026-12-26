@@ -23,7 +23,8 @@ can save to the original file. Other browsers download a copy and ask you to che
 
 Choose **Try Example** and click a point on Graph15. **Source** shows the worksheet values and
 the offset used to draw the curve. **Compare** puts the drawing next to the saved Origin preview.
-Choose **Overview** to see the other windows in the folder.
+Choose **Overview** to see the other windows of the folder where Origin left them. The **Grid**
+button puts them side by side.
 
 ## Get Exodus
 

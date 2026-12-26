@@ -1,5 +1,6 @@
 # file: corpus:1482093__R0-2.opj
 # QA2 Q10: Up and Down reach books, Ctrl-Tab moves between panes, Esc on a maximized pane keeps the layout.
+view grid
 click tree:Book2
 key down
 expect Book3

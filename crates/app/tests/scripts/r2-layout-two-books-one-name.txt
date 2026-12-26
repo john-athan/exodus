@@ -2,6 +2,7 @@
 # QA3 R2: the layout file names tabs by window name. Book1 id 30 (project root) shown in
 # Folder1's workspace comes back after reopen as Book1 id 21 (Folder1's own), which then shows
 # in two panes.
+view grid
 size 1400 900
 open "corpus:23555251__LACOSAMIDE_new_2026.opj"
 click treerow:2 cmd

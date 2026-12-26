@@ -4,6 +4,7 @@
 # the fit, or Cmd-0, centres it again. (2) Clicking a window whose folder is not on screen
 # switches to that folder; a window of the root stands alone. Folder1 (16 views) is on screen
 # at the start; Table7..Table14 sit in the root.
+view grid
 size 1440 900
 theme light
 shot f1-before-folder1

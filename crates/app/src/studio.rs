@@ -22,6 +22,8 @@ pub enum Tool {
     Project,
     Inspector,
     Overview,
+    /// Desktop or grid.
+    SwitchView,
     BrowseFolder(usize),
     BrowseMore,
     FindWindow,
@@ -277,7 +279,8 @@ impl Viewer {
 
     pub fn open_from_project(&mut self, row: usize, new_tab: bool) {
         self.open_row(row, new_tab);
-        if !new_tab && self.overview() {
+        // On the desk a window comes to the front, among the others.
+        if !new_tab && self.overview() && !self.ws.desk_on() {
             self.focus_page();
         } else {
             self.studio.drawer = None;
@@ -392,6 +395,7 @@ impl Viewer {
                 self.studio.drawer = None;
             }
             Overview => self.show_overview(),
+            SwitchView => self.switch_view(),
             BrowseFolder(row) => {
                 if let Some(item) = self.rows.get(row).filter(|r| r.kind == Kind::Folder) {
                     self.collapsed.remove(&row);
@@ -503,6 +507,7 @@ impl Viewer {
             "i" => Tool::Inspector,
             "f" => Tool::Quiet,
             "?" => Tool::Help,
+            "v" if self.can_switch_view() => Tool::SwitchView,
             "g" if self.focused_graph().is_some() => Tool::Page(Page::Figure),
             "s" if self.focused_graph().is_some() => Tool::Page(Page::Source),
             "c" if self.focused_graph().is_some() => Tool::Page(Page::Compare),

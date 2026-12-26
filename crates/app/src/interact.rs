@@ -3,6 +3,7 @@
 //! pure and tested in `edit.rs`, `textedit.rs`, `figure.rs` and `layoutfile.rs`; this file
 //! connects them to the viewer's state.
 
+use crate::desk::Arrangement;
 use crate::edit::{self, AxisId, AxisRead, AxisStore, Command, End, Field};
 use crate::figure::{AxisKind, Placement, Zoom};
 use crate::layout::{self, Slot};
@@ -653,10 +654,9 @@ impl Viewer {
         if self.page_mode() == crate::studio::Page::Compare {
             return None;
         }
-        let views = self.pane_views();
-        let v = views
-            .into_iter()
-            .find(|v| layout::contains(v.parts.body, p))?;
+        let v = self
+            .pane_at(p)
+            .filter(|v| layout::contains(v.parts.body, p))?;
         let t = v.tab?;
         self.placement(v.id, t, v.parts.body)?;
         Some((v.id, t, v.parts.body))
@@ -776,8 +776,10 @@ impl Viewer {
                 Dir::Column => Cursor::ResizeUpDown,
             };
         }
-        let views = self.pane_views();
-        let Some(v) = views.into_iter().find(|v| layout::contains(v.rect, p)) else {
+        if let Some(c) = self.desk_cursor(p) {
+            return c;
+        }
+        let Some(v) = self.pane_at(p) else {
             return Cursor::Arrow;
         };
         if v.tabs.iter().any(|(_, r)| layout::contains(*r, p))
@@ -815,7 +817,8 @@ impl Viewer {
                 Dir::Column => Cursor::ResizeUpDown,
             },
             Drag::Wipe { .. } | Drag::LineWidth { .. } => Cursor::ResizeLeftRight,
-            Drag::Moving { .. } => Cursor::ClosedHand,
+            Drag::Moving { .. } | Drag::Frame { grip: None, .. } => Cursor::ClosedHand,
+            Drag::Frame { grip: Some(g), .. } => crate::deskview::grip_cursor(*g),
             Drag::Handle { axis, .. } => match axis.kind {
                 AxisKind::X => Cursor::ResizeLeftRight,
                 AxisKind::Y => Cursor::ResizeUpDown,
@@ -937,11 +940,14 @@ impl Viewer {
     /// it is arranged afresh, by the rules of the Exodus that opens it, every time.
     pub fn layout_text(&self) -> String {
         let linked: Vec<usize> = self.linked_x.iter().copied().collect();
-        let folders: Vec<(layoutfile::FolderPath, &crate::split::Workspace)> = self
+        let mut folders: Vec<(layoutfile::FolderPath, &crate::split::Workspace)> = self
             .workspaces()
             .into_iter()
             .filter_map(|(f, ws)| Some((self.folder_names(&f)?, ws)))
             .collect();
+        for (f, ws) in &self.other_view {
+            folders.extend(self.folder_names(f).map(|n| (n, ws)));
+        }
         let active = self.folder_names(&self.folder).unwrap_or_default();
         let named = |r: usize| {
             let id = self.window(r)?.id().0;
@@ -949,11 +955,14 @@ impl Viewer {
         };
         let mut saved = layoutfile::save(active, &folders, &linked, &named);
         saved.sources = self.source_list();
+        saved.view = self.view;
         layoutfile::print(&saved)
     }
 
     /// Writes the layout file when the layout changed since it was last read or written.
     pub fn persist_layout(&mut self) {
+        // The desk's stack as the step left it.
+        self.ws.settle();
         self.persist_graphs();
         let Some(path) = self.layout_path.clone() else {
             return;
@@ -1021,6 +1030,19 @@ impl Viewer {
         // Every folder first, so a file that cannot be used changes nothing.
         let mut missing = Vec::new();
         let mut restored = std::collections::BTreeMap::new();
+        let mut other = std::collections::BTreeMap::new();
+        for (path, desk) in &saved.desks {
+            let Some(folder) = self.folder_by_names(path) else {
+                missing.push(format!("folder {}", path.join("/")));
+                continue;
+            };
+            let (ws, gone) = layoutfile::restore_desk(desk, &row_of);
+            missing.extend(gone);
+            match saved.view {
+                Arrangement::Desktop => restored.insert(folder, ws),
+                Arrangement::Grid => other.insert(folder, ws),
+            };
+        }
         for (path, fl) in &saved.folders {
             let Some(folder) = self.folder_by_names(path) else {
                 missing.push(format!("folder {}", path.join("/")));
@@ -1046,7 +1068,10 @@ impl Viewer {
                 }
                 Some((ws, gone)) => {
                     missing.extend(gone);
-                    restored.insert(folder, ws);
+                    match saved.view {
+                        Arrangement::Desktop => other.insert(folder, ws),
+                        Arrangement::Grid => restored.insert(folder, ws),
+                    };
                 }
             }
         }
@@ -1069,6 +1094,8 @@ impl Viewer {
                 self.folder.clone()
             }),
         };
+        self.view = saved.view;
+        self.other_view = other;
         self.ws = restored
             .remove(&active)
             .unwrap_or_else(|| self.arrange_folder(&active));
@@ -1080,16 +1107,7 @@ impl Viewer {
         self.report_scroll.clear();
         self.shelved = restored
             .into_iter()
-            .map(|(f, ws)| {
-                let shelf = crate::folderview::Shelf {
-                    ws,
-                    zooms: Default::default(),
-                    scroll: Default::default(),
-                    report_scroll: Default::default(),
-                    sel: Default::default(),
-                };
-                (f, shelf)
-            })
+            .map(|(f, ws)| (f, crate::folderview::Shelf::of(ws)))
             .collect();
         self.linked_x = linked.into_iter().collect();
         self.restore_sources(sources);

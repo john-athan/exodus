@@ -5,7 +5,7 @@
 
 use crate::layout::TAB_H;
 use crate::split::{DIVIDER, Dir, Node, Pane, PaneId, Workspace};
-use exodus_opj::opju_placement::{WindowPlacement, WindowState};
+use exodus_opj::opju_placement::{PlacedKind, WindowPlacement, WindowState};
 use std::collections::{BTreeMap, HashMap};
 
 /// How Origin showed a window in its multiple-document area.
@@ -180,7 +180,7 @@ fn equal(dir: Dir, ids: &[Node]) -> Node {
     }
 }
 
-fn grid_tree(ids: &[PaneId], width: f64, height: f64) -> Node {
+pub(crate) fn grid_tree(ids: &[PaneId], width: f64, height: f64) -> Node {
     let mut rows = vec![];
     let mut k = 0;
     for c in grid_rows(ids.len(), width, height) {
@@ -207,6 +207,25 @@ pub fn reflow(ws: &mut Workspace, area: exodus_scene::Rect) {
     }
 }
 
+/// The windows that get a pane, by index, in the order the panes are numbered: those with a
+/// rectangle in reading order, then those without one. Minimized and hidden ones are left out.
+pub(crate) fn order(members: &[Member]) -> Vec<usize> {
+    let mut placed: Vec<(usize, Bx)> = Vec::new();
+    let mut unplaced: Vec<usize> = Vec::new();
+    for (i, m) in members.iter().enumerate() {
+        match &m.placement {
+            Some(p) if matches!(p.state, Shown::Hidden | Shown::Minimized) => {}
+            p => match p.as_ref().and_then(tile_box) {
+                Some(b) => placed.push((i, b)),
+                None => unplaced.push(i),
+            },
+        }
+    }
+    let mut order = reading_order(&placed);
+    order.extend(unplaced);
+    order
+}
+
 /// The first arrangement of a folder: its windows as panes, from where Origin left them, in an
 /// area of `width` by `height` points. `members` are the folder's windows in folder order.
 ///
@@ -229,25 +248,15 @@ pub fn arrange(members: &[Member], width: f64, height: f64) -> Workspace {
     }
     let z = |i: usize| members[i].placement.map_or(u32::MAX, |p| p.z);
     let frontmost = |v: &[usize]| v.iter().copied().min_by_key(|&i| (z(i), i));
-    let mut placed: Vec<(usize, Bx)> = Vec::new();
-    let mut unplaced: Vec<usize> = Vec::new();
-    let mut minimized: Vec<usize> = Vec::new();
-    for (i, m) in members.iter().enumerate() {
-        match m.placement {
-            None => unplaced.push(i),
-            Some(p) => match p.state {
-                Shown::Hidden => {}
-                Shown::Minimized => minimized.push(i),
-                Shown::Normal | Shown::Maximized => match tile_box(&p) {
-                    Some(b) => placed.push((i, b)),
-                    None => unplaced.push(i),
-                },
-            },
-        }
-    }
+    let minimized: Vec<usize> = (0..members.len())
+        .filter(|&i| {
+            members[i]
+                .placement
+                .is_some_and(|p| p.state == Shown::Minimized)
+        })
+        .collect();
     let tabs_of = |v: &[usize]| v.iter().map(|&i| members[i].tab).collect::<Vec<_>>();
-    let mut order = reading_order(&placed);
-    order.extend(unplaced);
+    let order = order(members);
     if order.is_empty() {
         let mut ws = Workspace::new(None);
         if let Some(f) = frontmost(&minimized) {
@@ -335,15 +344,21 @@ pub fn refit(old: &Workspace, mut fresh: Workspace, width: f64, height: f64) -> 
 }
 
 /// Origin's stored placements as `arrange` takes them, by window id (two windows of one name
-/// each keep their own). Origin keeps no
-/// stacking order, so the window modified last counts as the front (z 0), then the next, ties in
-/// file order; one without a date counts as furthest back. A hidden window is hidden whatever
+/// each keep their own). The file lists its windows from the back of Origin's stack to the front
+/// (`docs/format/opju.md`, "Window placement"), so the last is z 0. Notes are a list of their
+/// own with no place in the stack: they count as behind, the one modified last in front. A hidden window is hidden whatever
 /// its state. A maximized window's rectangle is the one it returns to, as `Placement` wants.
 pub fn from_origin(ps: &[WindowPlacement]) -> HashMap<exodus_model::WindowId, Placement> {
     let mut order: Vec<usize> = (0..ps.len()).collect();
     order.sort_by(|&a, &b| {
-        let m = |i: usize| ps[i].modified.unwrap_or(f64::NEG_INFINITY);
-        m(b).total_cmp(&m(a)).then(a.cmp(&b))
+        let note = |i: usize| ps[i].kind == PlacedKind::Note;
+        let date = |i: usize| match note(i) {
+            true => ps[i].modified.unwrap_or(f64::NEG_INFINITY),
+            false => 0.0,
+        };
+        (note(a).cmp(&note(b)))
+            .then(date(b).total_cmp(&date(a)))
+            .then(b.cmp(&a))
     });
     let mut out = HashMap::new();
     for (z, &i) in order.iter().enumerate() {
@@ -803,8 +818,8 @@ mod tests {
     }
 
     #[test]
-    fn origin_placements_are_read_with_the_latest_window_in_front() {
-        use exodus_opj::opju_placement::{PixelRect, PlacedKind};
+    fn origin_placements_are_read_with_the_last_window_listed_in_front() {
+        use exodus_opj::opju_placement::PixelRect;
         let id = |name: &str| {
             exodus_model::WindowId(match name {
                 "Book1" => 1,
@@ -848,8 +863,13 @@ mod tests {
         assert_eq!(m("Note").state, Shown::Maximized);
         let z = |n: &str| m(n).z;
         assert_eq!(
-            (z("Graph2"), z("Graph1"), z("Book1"), z("Note")),
+            (z("Note"), z("Graph2"), z("Graph1"), z("Book1")),
             (0, 1, 2, 3)
         );
+        // Notes lie behind, whatever their date.
+        let mut note = wp("Note", WindowState::Normal, false, Some(9.0));
+        note.kind = PlacedKind::Note;
+        let m = from_origin(&[wp("Book1", WindowState::Normal, false, Some(2.0)), note]);
+        assert_eq!((m[&id("Book1")].z, m[&id("Note")].z), (0, 1));
     }
 }

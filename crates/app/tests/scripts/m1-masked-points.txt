@@ -1,6 +1,7 @@
 # file: corpus:20360734__.opju
 # M1: points Origin masked are drawn red, counted apart, and left out of a fit, which says so.
 # Graph2 layer 5 plots Book3 B (79 points, 8 masked rows) against A.
+view grid
 size 1400 900
 click treerow:7
 graphinfo

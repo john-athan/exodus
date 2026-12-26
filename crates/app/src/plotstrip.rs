@@ -774,6 +774,9 @@ impl Viewer {
                 })
             });
         }
+        for ws in self.other_view.values_mut() {
+            remap_ws(ws, map);
+        }
         self.collapsed = self.collapsed.iter().filter_map(|&r| map(r)).collect();
         self.linked_x = self.linked_x.iter().filter_map(|&r| map(r)).collect();
         remap_keys(&mut self.file_ranges, &|mut id| {

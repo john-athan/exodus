@@ -2,7 +2,7 @@
 
 Choose **Try Example** in Exodus. The example is a local copy of `Urbach.opju`. It opens on Graph15, a set of six spectra. You can try editing, fitting, saving and exporting without overwriting the bundled file.
 
-[Opening screen](../assets/interface/launch.png) · [Folder overview](../assets/interface/overview.png) · [Dark appearance](../assets/interface/night.png) · [Narrow window](../assets/interface/compact.png)
+[Opening screen](../assets/interface/launch.png) · [Folder on the desktop](../assets/interface/overview.png) · [Folder as a grid](../assets/interface/grid.png) · [Dark appearance](../assets/interface/night.png) · [Narrow window](../assets/interface/compact.png)
 
 ![Hovering over the blue spectrum in Graph15 identifies the 120 K trace and row 770.](../assets/interface/figure.png)
 
@@ -40,7 +40,9 @@ Exodus omits a picture and Table8 from this drawing. The warning remains visible
 
 ## Move around a project
 
-Use the sidebar to search names, labels and cell contents. The filter beside Search narrows the tree to graphs, workbooks and matrices, notes and reports, or graphs with warnings. **Overview** shows the open windows in a folder. A large folder scrolls. A folder keeps its own tabs, focused window and pane layout. Drag a divider or split a pane to customize the arrangement.
+Use the sidebar to search names, labels and cell contents. The filter beside Search narrows the tree to graphs, workbooks and matrices, notes and reports, or graphs with warnings. **Overview** shows the windows of a folder on a desktop: each where Origin left it, with the same one in front. Click a window to raise it, drag its title to move it, drag an edge to resize it, or put it on the shelf along the bottom. Point at a name in the sidebar to see where its window lies.
+
+The **Grid** button puts all windows side by side instead, and **Desktop** leads back. Each view keeps its own arrangement. In the grid a large folder scrolls, and you can drag a divider or split a pane. A folder keeps its own tabs and focused window.
 
 On a narrow screen, open the project and inspector from the ends of the toolbar. Esc closes an open panel. Source moves beside the graph in [a wide, short window](../assets/interface/landscape.png). On touch screens you can tap a point, scroll a table, pinch a figure and drag the comparison divider.
 
@@ -50,6 +52,8 @@ On a narrow screen, open the project and inspector from the ends of the toolbar.
 | **G**, **S**, **C** | Open Figure, Source or Compare when available |
 | **I**, **F** | Toggle the inspector or hide and restore both panels |
 | **+**, **−**, **0** | Zoom in, zoom out, fit the page |
+| **V** | Switch between desktop and grid |
+| **Ctrl-Tab**, **Shift-Ctrl-Tab** | Next or previous window |
 | **W**, **D** | Open Project Report or switch appearance |
 | **F6**, then **Tab** or **Shift-Tab** | Focus and move between workspace controls, including from a worksheet |
 | **Return** or **Space**, **Esc** | Use a focused control or dismiss it |

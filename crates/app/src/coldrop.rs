@@ -119,8 +119,7 @@ pub struct DropPlan {
 impl Viewer {
     /// The graph pane under `pos`, when `pos` is not over the pane the columns come from.
     fn col_drop_pane(&mut self, key: GridKey, pos: Point) -> Option<(usize, Rect, Rect)> {
-        let views = self.pane_views();
-        let v = views.into_iter().find(|v| layout::contains(v.rect, pos))?;
+        let v = self.pane_at(pos)?;
         let t = v.tab?;
         if v.id == key.pane || !matches!(self.window(t), Some(Window::Graph(_))) {
             return None;
@@ -137,11 +136,7 @@ impl Viewer {
         pos: Point,
     ) -> Option<DropPlan> {
         let (row, rect, body) = self.col_drop_pane(key, pos)?;
-        let pane = self
-            .pane_views()
-            .into_iter()
-            .find(|v| layout::contains(v.rect, pos))?
-            .id;
+        let pane = self.pane_at(pos)?.id;
         let pl = self.placement(pane, row, body);
         let Some(Window::Graph(g)) = self.window(row) else {
             return None;

@@ -548,8 +548,16 @@ async function main() {
       await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: i });
     }
   };
-  // Focus the workbook before editing. The same cell stays in place throughout a pending save.
-  await click(95, 572, 1);
+  // A project opens on its desktop, where Book2 lies under other windows. V shows the grid, and a
+  // double click on its title there fills the area with it. The same cell stays in place
+  // throughout a pending save.
+  const openBook2 = async () => {
+    await key("v", "KeyV", 86, 0);
+    await sleep(400);
+    await click(1110, 500, 2);
+    await sleep(400);
+  };
+  await openBook2();
   await settle();
   const firstCell = () => click(384, 142, 2);
   await firstCell();
@@ -687,7 +695,7 @@ async function main() {
   })()`);
   const selectBookCell = async (value) => {
     await waitFor(async () => (await selection()).includes("Folder1"), "the reopened overview");
-    await click(95, 572, 1);
+    await openBook2();
     await settle();
     await click(384, 142, 1);
     await waitFor(async () => (await selection()).includes("Book2. Column A, row 1. " + value), "Book2 A1 = " + value);

@@ -18,6 +18,7 @@ use crate::layoutfile::{Named, Source};
 use crate::paint::{Painter, sans};
 use crate::rows::Kind;
 use crate::sheetedit;
+use crate::split::PaneId;
 use crate::view::Viewer;
 use exodus_import::{Limit, Settings, Table};
 use exodus_model::{Column, Designation, Window, WindowId};
@@ -336,7 +337,7 @@ impl Viewer {
         }
     }
 
-    fn bars(&mut self) -> Vec<(Rect, WindowId, BarText)> {
+    fn bars(&mut self) -> Vec<(PaneId, Rect, WindowId, BarText)> {
         if !self.source_bar_open() {
             return Vec::new();
         }
@@ -352,16 +353,20 @@ impl Viewer {
                 height: BAR_H,
                 ..body
             };
-            out.push((bar, self.window_id(t), text));
+            out.push((v.id, bar, self.window_id(t), text));
         }
         out
     }
 
-    /// Draws every bar: quiet, one line, the file's name and what happened to it.
-    pub fn draw_source_bars(&mut self, p: &mut Painter<'_>) {
+    /// Draws every bar: quiet, one line, the file's name and what happened to it. On a desk
+    /// each belongs to its window, which another may cover (`only`).
+    pub fn draw_source_bars(&mut self, p: &mut Painter<'_>, only: Option<PaneId>) {
         let th = p.th;
         let (dismiss_w, reimport_w) = self.bar_widths();
-        for (bar, _, b) in self.bars() {
+        for (pane, bar, _, b) in self.bars() {
+            if only.is_some_and(|id| id != pane) {
+                continue;
+            }
             p.fill(bar, th.side);
             p.hline(bar.x, bar.x + bar.width, bar.y + bar.height - 0.5, th.line);
             let cy = bar.y + bar.height / 2.0;
@@ -405,7 +410,7 @@ impl Viewer {
     /// The middle of a button of the first bar (Re-import, or else Dismiss), for scripts.
     pub fn source_bar_button(&mut self, reimport: bool) -> Option<Point> {
         let (dismiss_w, reimport_w) = self.bar_widths();
-        let (bar, _, b) = self.bars().into_iter().next()?;
+        let (_, bar, _, b) = self.bars().into_iter().next()?;
         let parts = bar_parts(bar, b.can_reimport, dismiss_w, reimport_w);
         let r = if reimport {
             parts.reimport?
@@ -430,8 +435,9 @@ impl Viewer {
     /// The bar button under `pos`, if any.
     pub fn source_bar_hit(&mut self, pos: Point) -> Option<BarHit> {
         let (dismiss_w, reimport_w) = self.bar_widths();
-        for (bar, id, b) in self.bars() {
-            if !crate::layout::contains(bar, pos) {
+        let top = self.pane_at(pos).map(|v| v.id);
+        for (pane, bar, id, b) in self.bars() {
+            if !crate::layout::contains(bar, pos) || top != Some(pane) {
                 continue;
             }
             let parts = bar_parts(bar, b.can_reimport, dismiss_w, reimport_w);
@@ -894,7 +900,7 @@ mod tests {
         assert_eq!(before.path, csv);
         assert_eq!(before.columns, vec!["A".to_string(), "B".to_string()]);
         let text = v.layout_text();
-        assert!(text.starts_with("exodus-layout 5\n"), "{text}");
+        assert!(text.starts_with("exodus-layout 6\n"), "{text}");
         let file = d.join("x.opj.exodus-layout");
         std::fs::write(&file, &text).unwrap();
         v.import.links.clear();

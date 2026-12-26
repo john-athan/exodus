@@ -3,8 +3,9 @@
 //! first arrangement of a folder comes from `folders::arrange`; saving goes through
 //! `interact.rs` into the layout file.
 
+use crate::desk::Arrangement;
 use crate::figure::Zoom;
-use crate::folders::{self, Member, Placement};
+use crate::folders::{self, Member, Placement, Shown};
 use crate::paint::Painter;
 use crate::rows::Kind;
 use crate::selection::Selection;
@@ -29,6 +30,18 @@ pub struct Shelf {
     /// What was selected when the folder was left: a selection belongs to the folder it was made
     /// in, since an edit must never reach a book that is not on screen.
     pub sel: Selection,
+}
+
+impl Shelf {
+    pub fn of(ws: Workspace) -> Shelf {
+        Shelf {
+            ws,
+            zooms: HashMap::new(),
+            scroll: HashMap::new(),
+            report_scroll: HashMap::new(),
+            sel: Selection::None,
+        }
+    }
 }
 
 impl Viewer {
@@ -56,10 +69,17 @@ impl Viewer {
             .position(|r| r.kind == Kind::Folder && r.path == f)
     }
 
-    /// The folder the project opens in: the one holding its first graph, else its first
-    /// window, else the root. (Origin also saves the folder it was left in; once the reader
-    /// knows it, that comes first.)
+    /// The folder the project opens in: the one Origin was left in, if it shows a window; else
+    /// the one holding the first graph, else the first window, else the root.
     pub fn opening_folder(&self) -> FolderId {
+        let shows = |f: &FolderId| {
+            self.members(f)
+                .iter()
+                .any(|m| m.placement.is_none_or(|p| p.state != Shown::Hidden))
+        };
+        if let Some(f) = self.left_in.as_ref().filter(|f| shows(f)) {
+            return f.clone();
+        }
         let first = self
             .rows
             .iter()
@@ -89,17 +109,25 @@ impl Viewer {
         }
     }
 
-    /// A folder's first arrangement, from where Origin left its windows, for the work area as
-    /// it is now (a grid's columns follow its shape).
-    pub fn arrange_folder(&self, f: &[usize]) -> Workspace {
-        let members: Vec<Member> = (0..self.rows.len())
+    /// The windows of folder `f` and where Origin left them.
+    pub(crate) fn members(&self, f: &[usize]) -> Vec<Member> {
+        (0..self.rows.len())
             .filter(|&r| self.rows[r].is_window && self.folder_of(r).as_deref() == Some(f))
             .map(|r| Member {
                 tab: r,
                 graph: self.rows[r].kind == Kind::Graph,
                 placement: self.placement_of(r),
             })
-            .collect();
+            .collect()
+    }
+
+    /// A folder's first arrangement in the view on show, from where Origin left its windows,
+    /// for the work area as it is now (a grid's columns follow its shape).
+    pub fn arrange_folder(&self, f: &[usize]) -> Workspace {
+        let members = self.members(f);
+        if self.view == Arrangement::Desktop {
+            return crate::desk::arrange(&members);
+        }
         let area = self.chrome().center;
         let mut ws = folders::arrange(&members, area.width, area.height);
         ws.cards = true;
@@ -111,6 +139,10 @@ impl Viewer {
     /// opening folder for a default one, and a resized window should get the grid of its new
     /// shape. Focus and the tabs shown stay. A folder the user rearranged is left alone.
     pub fn refit_folder(&mut self) {
+        // A desk is fitted into the work area whenever it is laid out.
+        if self.ws.desk.is_some() {
+            return;
+        }
         let area = self.chrome().center;
         if self.ws.rearranged {
             folders::reflow(&mut self.ws, area);

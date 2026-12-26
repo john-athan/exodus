@@ -1,7 +1,8 @@
 //! The companion file that keeps a project's pane layout, one arrangement per folder:
 //! `<file name>.exodus-layout` next to the project. Plain text, versioned; the format is
-//! described in `docs/layout-file.md`. Version 4 is written, or version 5 when the project has
-//! imported sheets that remember their file (`Source`); versions 3 to 5 are read.
+//! described in `docs/layout-file.md`. Version 4 is written, version 5 when the project has
+//! imported sheets that remember their file (`Source`), version 6 when a desktop was rearranged
+//! or the grid is on show; versions 3 to 6 are read.
 //! Versions 1 and 2 were written while a folder's automatic arrangement merged overlapping
 //! windows into tabs, and saved every folder visited; they are recognised and ignored, so those
 //! folders get today's arrangement. Pure: printing and parsing only, no file system.
@@ -10,9 +11,11 @@
 //! keeps the file meaning the same after the project gained or lost a window (a version 3 file
 //! has names only). A window the project no longer has is left out when the layout is applied.
 
+use crate::desk::Arrangement;
 use crate::importview::Dest;
 use crate::split::{Dir, Node, Pane, PaneId, Workspace};
 use exodus_import::{ColType, Decimal, Delimiter, Encoding, HeaderRole, Settings};
+use exodus_scene::Rect;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -23,6 +26,8 @@ pub const VERSION: u32 = 4;
 /// The version of a file that holds `source` blocks: a file without any is still written as
 /// version 4, so an older Exodus keeps reading it.
 pub const SOURCES_VERSION: u32 = 5;
+/// The version of a file with a `view` line or `desktop` blocks, likewise only written then.
+pub const DESK_VERSION: u32 = 6;
 /// The oldest version still read: version 3 is version 4 without window ids and `max-group`.
 const OLDEST_READ: u32 = 3;
 
@@ -74,6 +79,24 @@ pub struct FolderLayout {
     pub cards: bool,
 }
 
+/// A window on a folder's desktop: its frame in Origin's pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedWindow {
+    pub window: Named,
+    pub frame: Rect,
+    pub minimized: bool,
+}
+
+/// One folder's desktop: the part of Origin's area that fills the work area, and the windows
+/// from the back to the front. The last one that is not minimized has the focus.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeskLayout {
+    pub area: Rect,
+    /// The usual size of a window (`Desk::usual`).
+    pub usual: (f64, f64),
+    pub windows: Vec<SavedWindow>,
+}
+
 /// A folder by the names of the folders leading to it from the root; empty is the root.
 pub type FolderPath = Vec<String>;
 
@@ -106,7 +129,10 @@ pub struct Saved {
     pub active: Option<FolderPath>,
     /// Graphs whose X axes are linked.
     pub linked_x: Vec<Named>,
-    /// The arrangements of the folders the user rearranged; any number, none included.
+    pub view: Arrangement,
+    /// The desktops the user rearranged.
+    pub desks: Vec<(FolderPath, DeskLayout)>,
+    /// The grids the user rearranged; any number, none included.
     pub folders: Vec<(FolderPath, FolderLayout)>,
     /// Imported sheets and the files they came from; any number.
     pub sources: Vec<Source>,
@@ -355,7 +381,9 @@ fn print_source(s: &Source, out: &mut String) {
 const OVERVIEW: &str = "# exodus automatic overview";
 
 pub fn print(s: &Saved) -> String {
-    let version = if s.sources.is_empty() {
+    let version = if s.view != Arrangement::default() || !s.desks.is_empty() {
+        DESK_VERSION
+    } else if s.sources.is_empty() {
         VERSION
     } else {
         SOURCES_VERSION
@@ -363,6 +391,9 @@ pub fn print(s: &Saved) -> String {
     let mut out = format!("{MAGIC} {version}\n");
     if let Some(a) = &s.active {
         out.push_str(&format!("active {}\n", path_text(a)));
+    }
+    if s.view == Arrangement::Grid {
+        out.push_str("view grid\n");
     }
     for l in &s.linked_x {
         out.push_str(&format!("link-x {}\n", named_text(l)));
@@ -388,7 +419,90 @@ pub fn print(s: &Saved) -> String {
         }
         print_node(&f.root, 1, &mut out);
     }
+    for (path, d) in &s.desks {
+        out.push_str(&format!("desktop {}\n", path_text(path)));
+        out.push_str(&format!("  area {}\n", rect_text(d.area)));
+        out.push_str(&format!("  usual {} {}\n", d.usual.0, d.usual.1));
+        for w in &d.windows {
+            let state = if w.minimized { "minimized" } else { "window" };
+            let (frame, name) = (rect_text(w.frame), named_text(&w.window));
+            out.push_str(&format!("  {state} {frame} {name}\n"));
+        }
+    }
     out
+}
+
+fn rect_text(r: Rect) -> String {
+    format!("{} {} {} {}", r.x, r.y, r.width, r.height)
+}
+
+/// Four numbers from the start of `s`, and the rest.
+fn parse_rect<'a>(s: &'a str, line: usize, what: &str) -> Result<(Rect, &'a str), String> {
+    let mut rest = s;
+    let mut v = [0.0; 4];
+    for x in &mut v {
+        let (w, r) = word(rest.trim_start());
+        *x = w
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && n.abs() < 1e7)
+            .ok_or_else(|| format!("line {line}: {what} {w:?} is not a number of pixels"))?;
+        rest = r;
+    }
+    let [x, y, width, height] = v;
+    if width <= 0.0 || height <= 0.0 {
+        return Err(format!("line {line}: {what} {width} by {height} is empty"));
+    }
+    let r = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    Ok((r, rest))
+}
+
+fn parse_size(s: &str, line: usize) -> Result<(f64, f64), String> {
+    // The same rules as for a frame, which starts at a corner.
+    let (r, _) =
+        parse_rect(&format!("0 0 {}", s.trim()), line, "usual").map(|(r, rest)| (r, rest.len()))?;
+    Ok((r.width, r.height))
+}
+
+/// A `desktop` block after its first line.
+fn parse_desk(ls: &mut Lines<'_>, n: usize) -> Result<DeskLayout, String> {
+    let area = match ls.next() {
+        Some((n, l)) if word(l).0 == "area" => parse_rect(word(l).1, n, "area")?.0,
+        _ => return Err(format!("line {n}: a desktop has no area")),
+    };
+    let mut usual = (area.width, area.height);
+    if let Some((n, l)) = ls.peek()
+        && let ("usual", size) = word(l)
+    {
+        usual = parse_size(size, n)?;
+        ls.next();
+    }
+    let mut windows = Vec::new();
+    while let Some((n, l)) = ls.peek() {
+        let (w, rest) = word(l);
+        let minimized = match w {
+            "window" => false,
+            "minimized" => true,
+            _ => break,
+        };
+        ls.next();
+        let (frame, name) = parse_rect(rest, n, "window")?;
+        windows.push(SavedWindow {
+            window: parse_named(name, n, ls.ver)?,
+            frame,
+            minimized,
+        });
+    }
+    Ok(DeskLayout {
+        area,
+        usual,
+        windows,
+    })
 }
 
 struct Lines<'a> {
@@ -637,13 +751,24 @@ fn parse_source(ls: &mut Lines<'_>, n: usize, head: &str) -> Result<Source, Stri
     })
 }
 
-/// `active` and `link-x` lines, `source` blocks, then one `folder` block per rearranged folder.
+/// `active`, `view` and `link-x` lines, `source` blocks, then one `folder` or `desktop` block
+/// per rearranged folder.
 fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
     let (mut active, mut linked_x) = (None, Vec::new());
+    let mut view = Arrangement::default();
     while let Some((n, l)) = ls.peek() {
         let (w, rest) = word(l);
         match w {
             "active" => active = Some(parse_path(rest, n)?),
+            "view" if ls.ver >= DESK_VERSION => {
+                view = match rest.trim() {
+                    "grid" => Arrangement::Grid,
+                    "desktop" => Arrangement::Desktop,
+                    other => {
+                        return Err(format!("line {n}: view {other:?} is not desktop or grid"));
+                    }
+                };
+            }
             "link-x" => linked_x.push(parse_named(rest, n, ls.ver)?),
             _ => break,
         }
@@ -664,8 +789,20 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
         sources.push(parse_source(ls, n, rest)?);
     }
     let mut folders: Vec<(FolderPath, FolderLayout)> = Vec::new();
+    let mut desks: Vec<(FolderPath, DeskLayout)> = Vec::new();
     while let Some((n, l)) = ls.next() {
         let (w, rest) = word(l);
+        if w == "desktop" && ls.ver >= DESK_VERSION {
+            let path = parse_path(rest, n)?;
+            if desks.iter().any(|(p, _)| *p == path) {
+                return Err(format!(
+                    "line {n}: desktop {} comes twice",
+                    path_text(&path)
+                ));
+            }
+            desks.push((path, parse_desk(ls, n)?));
+            continue;
+        }
         if w != "folder" {
             return Err(format!("line {n}: expected folder, found {w:?}"));
         }
@@ -701,6 +838,8 @@ fn parse_body(ls: &mut Lines<'_>) -> Result<Saved, String> {
     Ok(Saved {
         active,
         linked_x,
+        view,
+        desks,
         folders,
         sources,
     })
@@ -727,14 +866,14 @@ pub fn parse(text: &str) -> Result<Saved, Unusable> {
         return Err(format!("not a layout file (first line {head:?})").into());
     }
     let saved = match ver.trim().parse::<u32>() {
-        Ok(v @ OLDEST_READ..=SOURCES_VERSION) => {
+        Ok(v @ OLDEST_READ..=DESK_VERSION) => {
             ls.ver = v;
             parse_body(&mut ls)?
         }
         Ok(v @ 1..OLDEST_READ) => return Err(Unusable::Older(v)),
         _ => {
             return Err(Unusable::Broken(format!(
-                "unknown layout version {:?} (this Exodus reads {SOURCES_VERSION})",
+                "unknown layout version {:?} (this Exodus reads {DESK_VERSION})",
                 ver.trim()
             )));
         }
@@ -812,11 +951,67 @@ pub fn save(
         linked_x: linked_x.iter().filter_map(|&g| name_of(g)).collect(),
         folders: folders
             .iter()
-            .filter(|(_, ws)| ws.rearranged)
+            .filter(|(_, ws)| ws.rearranged && ws.desk.is_none())
             .map(|(p, ws)| (p.clone(), save_folder(ws, name_of)))
             .collect(),
-        sources: Vec::new(),
+        desks: folders
+            .iter()
+            .filter(|(_, ws)| ws.rearranged)
+            .filter_map(|(p, ws)| Some((p.clone(), save_desk(ws, name_of)?)))
+            .collect(),
+        ..Saved::default()
     }
+}
+
+/// A folder's desktop as `ws` has it. A window that fills the work area is saved where it lies
+/// on the desk: a project opens on its desktop.
+fn save_desk(ws: &Workspace, name_of: NameOf<'_>) -> Option<DeskLayout> {
+    let d = ws.desk.as_ref()?;
+    // A hundredth of a pixel is finer than anything shown.
+    let tidy = |r: Rect| {
+        let f = |v: f64| (v * 100.0).round() / 100.0;
+        Rect {
+            x: f(r.x),
+            y: f(r.y),
+            width: f(r.width),
+            height: f(r.height),
+        }
+    };
+    // The shelf first, in its order: a window taken off it comes to the front anyway.
+    let up = d.order.iter().filter(|id| !d.minimized.contains(id));
+    let windows = d
+        .minimized
+        .iter()
+        .chain(up)
+        .filter_map(|id| {
+            Some(SavedWindow {
+                window: name_of(ws.panes.get(id)?.current()?)?,
+                frame: tidy(*d.frames.get(id)?),
+                minimized: d.minimized.contains(id),
+            })
+        })
+        .collect();
+    Some(DeskLayout {
+        area: tidy(d.extent),
+        usual: d.usual,
+        windows,
+    })
+}
+
+/// A saved desktop made into a workspace again, and the names of the windows it cannot find.
+pub fn restore_desk(s: &DeskLayout, row_of: RowOf<'_>) -> (Workspace, Vec<String>) {
+    let mut missing = Vec::new();
+    let mut windows: Vec<(usize, Rect, bool)> = Vec::new();
+    for w in &s.windows {
+        match row_of(&w.window) {
+            Some(r) if windows.iter().all(|o| o.0 != r) => windows.push((r, w.frame, w.minimized)),
+            Some(_) => {}
+            None => missing.push(w.window.name.clone()),
+        }
+    }
+    let mut ws = crate::desk::of(&windows, s.area, s.usual);
+    ws.rearranged = true;
+    (ws, missing)
 }
 
 /// A saved arrangement made into a workspace again, windows found by `row_of` (window in the
@@ -910,6 +1105,8 @@ mod tests {
 
     fn sample() -> Saved {
         Saved {
+            view: Arrangement::Desktop,
+            desks: Vec::new(),
             active: Some(path(&["Figures"])),
             linked_x: vec![Named::new(3, "Graph1"), Named::new(9, "Decay fit")],
             folders: vec![
@@ -1022,7 +1219,7 @@ mod tests {
         );
         // A newer or unknown version is broken, not older.
         for v in [
-            "exodus-layout 6\n",
+            "exodus-layout 7\n",
             "exodus-layout 0\n",
             "exodus-layout x\n",
         ] {
@@ -1033,6 +1230,8 @@ mod tests {
     #[test]
     fn a_file_without_folders_keeps_the_folder_shown_and_the_links() {
         let s = Saved {
+            view: Arrangement::Desktop,
+            desks: Vec::new(),
             active: Some(path(&["Raw"])),
             linked_x: vec![Named::new(4, "Graph1")],
             folders: Vec::new(),
@@ -1043,6 +1242,85 @@ mod tests {
         assert_eq!(parse(&text).unwrap(), s);
         assert_eq!(parse("exodus-layout 4\n").unwrap().folders.len(), 0);
         assert_eq!(parse("exodus-layout 3\n").unwrap().folders.len(), 0);
+    }
+
+    /// Two windows on a desk, one of them minimized, in a project that shows the grid.
+    fn desks() -> Saved {
+        let window = |id, name: &str, x, minimized| SavedWindow {
+            window: Named::new(id, name),
+            frame: Rect {
+                x,
+                y: -12.5,
+                width: 640.0,
+                height: 480.25,
+            },
+            minimized,
+        };
+        Saved {
+            view: Arrangement::Grid,
+            desks: vec![(
+                path(&["Raw"]),
+                DeskLayout {
+                    area: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1900.0,
+                        height: 900.0,
+                    },
+                    usual: (640.0, 480.0),
+                    windows: vec![
+                        window(4, "Graph 1", 10.0, false),
+                        window(9, "Book1", 300.0, true),
+                    ],
+                },
+            )],
+            active: None,
+            linked_x: Vec::new(),
+            folders: Vec::new(),
+            sources: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_desktop_is_written_as_version_6_and_read_back() {
+        let s = desks();
+        let text = print(&s);
+        assert_eq!(
+            text,
+            "exodus-layout 6\nview grid\ndesktop /Raw\n  area 0 0 1900 900\n  usual 640 480\n  \
+             window 10 -12.5 640 480.25 4 Graph 1\n  minimized 300 -12.5 640 480.25 9 Book1\n"
+        );
+        assert_eq!(parse(&text).unwrap(), s);
+        let row = |n: &Named| ["Graph 1", "Book1"].iter().position(|w| *w == n.name);
+        let (ws, missing) = restore_desk(&s.desks[0].1, &row);
+        assert!(missing.is_empty());
+        let desk = ws.desk.as_ref().unwrap();
+        assert_eq!((desk.frames.len(), desk.minimized.len()), (2, 1));
+        // A window that is gone is named and the rest is shown.
+        let (ws, missing) = restore_desk(&s.desks[0].1, &|n| (n.name == "Book1").then_some(0));
+        assert_eq!((ws.panes.len(), missing), (1, vec!["Graph 1".to_string()]));
+    }
+
+    #[test]
+    fn a_broken_desktop_is_refused_with_its_line() {
+        let good = print(&desks());
+        for (from, to) in [
+            ("  area 0 0 1900 900\n", ""),
+            ("area 0 0 1900 900", "area 0 0 1900"),
+            ("area 0 0 1900 900", "area 0 0 NaN 900"),
+            ("area 0 0 1900 900", "area 0 0 1900 -1"),
+            ("usual 640 480", "usual 640"),
+            ("usual 640 480", "usual inf 480"),
+            ("view grid", "view heap"),
+            ("window 10 ", "window ten "),
+        ] {
+            assert!(good.contains(from), "{from}");
+            let text = good.replacen(from, to, 1);
+            assert!(
+                matches!(parse(&text), Err(Unusable::Broken(e)) if e.contains("line")),
+                "{from:?} as {to:?}"
+            );
+        }
     }
 
     #[test]
@@ -1191,6 +1469,8 @@ mod tests {
     fn two_windows_of_one_name_keep_their_ids_and_a_version_3_file_still_reads() {
         // QA3 R2: two books named Book1 (ids 21 and 30); the pane shows the one with id 30.
         let s = Saved {
+            view: Arrangement::Desktop,
+            desks: Vec::new(),
             active: None,
             linked_x: Vec::new(),
             sources: Vec::new(),
@@ -1288,6 +1568,8 @@ mod tests {
     #[test]
     fn a_broken_source_names_its_line() {
         let ok = print(&Saved {
+            view: Arrangement::Desktop,
+            desks: Vec::new(),
             sources: vec![source("a", Dest::NewBook)],
             ..Saved::default()
         });

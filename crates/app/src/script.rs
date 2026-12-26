@@ -18,6 +18,7 @@
 //! | `size W H` | resizes the window |
 //! | `theme dark\|light` | the system appearance |
 //! | `contrast on\|off`, `opaque on\|off` | increase contrast or reduce transparency |
+//! | `view desktop\|grid` | lays the folders out that way, as the toolbar's switch does |
 //! | `motion on\|off` | animations (off: targets at once); with on, `wait MS` moves the clock |
 //! | `overlay NAME mid\|slide\|noslide\|rest` | NAME is export, import, save, strip, menu, warnings, results, flash, source or inspector: logs its fade (`overlay export amount=0.43 dy=-6.8 scale=1.000`) and fails unless it is on its way (`mid`: amount strictly between 0 and 1), on its way and sliding (`slide`) or not sliding (`noslide`, Reduce Motion), or at rest |
 //! | `animating yes\|no` | fails unless the window asks for frames (yes) or is idle and would be drawn from its targets (no) |
@@ -68,7 +69,7 @@
 //!
 //! Targets `T`: `X Y` in points, or one token: `title` (the title strip, left of centre), `tree:NAME` (first tree row whose text starts
 //! with NAME), `treerow:K`, `cell:R,C`, `head:C`, `rownum:R` (focused grid), `frame:FX,FY`
-//! (fractions of the focused graph's first layer frame), `axis:x|y`, `treetri:NAME` (the disclosure triangle of a folder row), `treedot:K` (where tree row K's dot sits), `tab:P,I`, `pane:P,FX,FY`,
+//! (fractions of the focused graph's first layer frame), `axis:x|y`, `treetri:NAME` (the disclosure triangle of a folder row), `treedot:K` (where tree row K's dot sits), `tab:P,I`, `pane:P,FX,FY`, `desk:NAME,PART` (a window of the desk: title, body, min, max, left, right, bottom, corner, or its chip on the shelf),
 //! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
@@ -665,6 +666,10 @@ impl Run {
                     y: (ax.a.y + ax.b.y) / 2.0,
                 }))
             }
+            "desk" => {
+                let (name, part) = arg.rsplit_once(',')?;
+                self.v.desk_target(name, part)
+            }
             "tab" => {
                 let (p, i) = pair(arg)?;
                 let views = self.v.pane_views();
@@ -1177,6 +1182,7 @@ impl Run {
                 t.label, t.key.layer, t.key.plot
             );
         }
+        s += &self.v.desk_state();
         // The selected book by name and id: scripts expect `book: Book1 id 2`.
         if let crate::selection::Selection::Rows { book, .. }
         | crate::selection::Selection::Cells { book, .. } = &self.v.sel
@@ -1478,6 +1484,17 @@ impl Run {
                 let on = rest.first().is_some_and(|s| s == "on");
                 self.v.motion.off = !on;
                 self.v.motion.fixed = on.then_some(self.clock_ms / 1000.0);
+            }
+            "view" => {
+                let to = match rest.first().map(String::as_str) {
+                    Some("desktop") => crate::desk::Arrangement::Desktop,
+                    Some("grid") => crate::desk::Arrangement::Grid,
+                    _ => return Err("view desktop|grid".into()),
+                };
+                if self.v.view != to {
+                    self.v.switch_view();
+                    self.v.persist_layout();
+                }
             }
             "overlay" => {
                 use crate::animate::Overlay as O;
@@ -2526,6 +2543,10 @@ impl Run {
                 v.motion.fixed = self.v.motion.fixed;
                 v.mode = self.v.mode;
                 v.system_dark = self.v.system_dark;
+                // A document with nothing saved about it opens in the script's view.
+                if v.view != self.v.view && v.layout_path.as_ref().is_none_or(|p| !p.exists()) {
+                    v.switch_view();
+                }
                 let size = self.v.size;
                 self.v = v;
                 self.file = path.to_string_lossy().into_owned();

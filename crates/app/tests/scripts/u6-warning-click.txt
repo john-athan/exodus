@@ -1,6 +1,7 @@
 # file: corpus:17948755__Material_characterization.opju
 # UI fix 7. A warning that names a window is a link: a click shows that window through the tree's
 # own path (its folder comes on screen); the offset stays as a muted detail.
+view grid
 size 1400 900
 open "corpus:17948755__Material_characterization.opju"
 # The root folder is on screen: Figure3a lives in Folder1.

@@ -1,6 +1,7 @@
 # file: corpus:19599284__DRX.opj
 # Z1 for an .opj file: plot type (line + symbol, step), hollow symbols, show a hidden plot,
 # a column dragged onto the graph; Save writes them and a reopened file reads them back.
+view grid
 open corpus:19599284__DRX.opj
 click tree:Graph1
 shot z1-before
