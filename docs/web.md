@@ -20,7 +20,7 @@ that provides the imports and calls the exports. `crates/app/src/platform.rs` pi
     CHROME=... bun tools/web-check.mjs            # serves web/dist, drives Chrome for Testing
 
 `wrangler.jsonc` (repo root) uploads `web/dist` as `exodus-web` on exodus.kaleve.dev. Deploy is
-the owner's step: `toolbox/scripts/with-cf wrangler deploy`.
+the owner's step: `../toolbox/scripts/deploy.ts`, run in the repo root (`--dry-run` shows what it would send).
 
 `tools/validate.sh` lints the workspace for wasm32 (skipped with a message if the target is
 missing) and runs the web build and browser check when `$CHROME` is set. `web-check.mjs` serves the
