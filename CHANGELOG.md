@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Added
 
 - Desktop view, now the default: a folder's windows float where Origin left them, in the same stacking order and with the same window in front. Move, resize, snap and raise them, put them on the shelf along the bottom, or point at a name in the sidebar to see where a window lies. Exodus remembers the arrangement.
