@@ -52,7 +52,7 @@ pub use opju::{Opju, OpjuColumn};
 pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, WindowState};
 pub use opju_thumbs::MAX_THUMBNAILS;
 pub use records::RecordFile;
-pub use write::{AxisSupport, GraphAxis, NewColumn, NewSheet, ProjectEdit};
+pub use write::{AxisSupport, GraphAxis, NewColumn, NewSheet, ProjectEdit, graph_differs};
 
 /// Inflates a raw DEFLATE stream (RFC 1951, the form a zip entry holds); output above `max_out`
 /// bytes is an error, so a hostile stream cannot grow without bound.

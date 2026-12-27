@@ -43,7 +43,9 @@ use std::path::Path;
 
 mod graph_edit;
 pub use graph_edit::{AxisSupport, GraphAxis};
+mod newgraph;
 mod newwin;
+pub use newgraph::differs as graph_differs;
 pub use newwin::{NewColumn, NewSheet};
 
 /// Dataset header: rows, first and last row of the range Origin uses (u32 each).
@@ -494,6 +496,8 @@ pub struct ProjectEdit {
     graph: graph_edit::GraphEdits,
     /// New workbooks and sheets (`newwin.rs`).
     news: newwin::News,
+    /// New graphs and their folders, written after every other edit (`newgraph.rs`).
+    graphs_new: Vec<(exodus_model::Graph, Vec<String>)>,
 }
 
 fn find_column<'a>(f: &'a Folder, c: &ColumnRef) -> Option<&'a Column> {
@@ -749,6 +753,7 @@ impl ProjectEdit {
             edited_books: HashSet::new(),
             graph,
             news: newwin::News::default(),
+            graphs_new: Vec::new(),
         })
     }
 
@@ -1838,6 +1843,11 @@ impl ProjectEdit {
         let out = self.build()?;
         self.verify(&out)
             .map_err(|e| refuse(format!("verification failed: {e}")))?;
+        // Each new graph is added to the verified bytes and verified in turn.
+        let mut out = out;
+        for (graph, folder) in &self.graphs_new {
+            out = newgraph::apply(&out, graph, folder)?.0;
+        }
         Ok(out)
     }
 
@@ -2387,7 +2397,10 @@ impl ProjectEdit {
             if back != out {
                 return Err(refuse("the file on disk differs from the bytes written"));
             }
-            self.verify(&back)?;
+            // With new graphs the bytes on disk are the ones `to_bytes` verified.
+            if self.graphs_new.is_empty() {
+                self.verify(&back)?;
+            }
             std::fs::rename(&tmp, path).map_err(io)?;
             if let Ok(d) = std::fs::File::open(dir) {
                 let _ = d.sync_all();

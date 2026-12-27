@@ -324,7 +324,7 @@ impl ProjectEdit {
 
     /// Whether annotation `k` of layer `l` of window `w` can be copied for a new one: a plain
     /// object (no group, no block 3, no extra records) whose fields this module sets exist.
-    fn template_ok(&self, w: usize, l: usize, k: usize) -> bool {
+    pub(in crate::write) fn template_ok(&self, w: usize, l: usize, k: usize) -> bool {
         let Some(layer) = self.graph.windows.get(w).and_then(|x| x.layers.get(l)) else {
             return false;
         };
@@ -373,7 +373,7 @@ impl ProjectEdit {
     }
 
     /// A text (or legend) of the layer, else of its graph, else of the file, to copy.
-    fn find_template(
+    pub(in crate::write) fn find_template(
         &self,
         wi: usize,
         layer: usize,

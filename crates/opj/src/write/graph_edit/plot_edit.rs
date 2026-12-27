@@ -35,7 +35,7 @@ const INTERIOR_SOLID: u8 = 0;
 const INTERIOR_OPEN: u8 = 1;
 
 /// The curve type Origin stores for a plot type.
-fn type_code(kind: PlotKind) -> Option<u8> {
+pub(in crate::write) fn type_code(kind: PlotKind) -> Option<u8> {
     Some(match kind {
         PlotKind::Line => 200,
         PlotKind::Scatter => 201,

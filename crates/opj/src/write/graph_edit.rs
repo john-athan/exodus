@@ -36,6 +36,7 @@ use exodus_model::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod plot_edit;
+pub(super) use plot_edit::type_code;
 mod structure;
 
 /// Which axis of a layer an edit is for.
@@ -47,14 +48,14 @@ pub enum GraphAxis {
 
 /// The layer header fields of one axis: from and to (f64, to at from + 8), the major step
 /// (f64), the minor tick count (u8) and the scale code (u8).
-struct AxisAt {
-    from: usize,
-    step: usize,
-    minor: usize,
-    scale: usize,
+pub(super) struct AxisAt {
+    pub from: usize,
+    pub step: usize,
+    pub minor: usize,
+    pub scale: usize,
 }
 
-const AXIS_AT: [AxisAt; 2] = [
+pub(super) const AXIS_AT: [AxisAt; 2] = [
     AxisAt {
         from: 0x0F,
         step: 0x1F,
@@ -206,7 +207,7 @@ fn rgb_of(b: &[u8]) -> Option<Rgba> {
 }
 
 /// Origin's scale code of a scale (the reader's `scale_of` the other way).
-fn scale_code(s: Scale) -> u8 {
+pub(super) fn scale_code(s: Scale) -> u8 {
     match s {
         Scale::Linear => 0,
         Scale::Log10 => 1,
@@ -219,7 +220,7 @@ fn scale_code(s: Scale) -> u8 {
 
 /// Origin's symbol shape of a symbol; `keep` is the stored code, kept when it already means it
 /// (20, the shaded sphere, reads as a circle).
-fn symbol_code(s: Symbol, keep: u8) -> u8 {
+pub(super) fn symbol_code(s: Symbol, keep: u8) -> u8 {
     if symbol_of(keep) == Some(s) {
         return keep;
     }
@@ -388,7 +389,7 @@ impl GraphEdits {
     }
 
     /// The decoded name of an annotation, as the reader reads it.
-    fn ann_name(&self, h: &[u8]) -> String {
+    pub(super) fn ann_name(&self, h: &[u8]) -> String {
         let n = h.len().saturating_sub(ANN_NAME).min(41);
         self.cp
             .decode_cstr(h.get(ANN_NAME..ANN_NAME + n).unwrap_or_default())

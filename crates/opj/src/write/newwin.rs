@@ -79,6 +79,15 @@ pub(super) struct NewWin {
     pub label: Vec<u8>,
     /// Subfolder names from the root.
     pub folder: Vec<String>,
+    /// A window written whole (a graph, `newgraph.rs`); else its layers follow as sheets.
+    pub whole: Option<Whole>,
+}
+
+/// The records of a window written whole.
+#[derive(Clone, Debug)]
+pub(super) enum Whole {
+    Opj(Box<WindowRec>),
+    Opju(Group),
 }
 
 /// A new layer (sheet), of a new window or an existing one.
@@ -121,14 +130,14 @@ fn varint(v: u64) -> Vec<u8> {
 }
 
 /// A name: `<varint n> <n bytes> 0a`.
-fn name_bytes(n: &[u8]) -> Vec<u8> {
+pub(super) fn name_bytes(n: &[u8]) -> Vec<u8> {
     let mut o = varint(n.len() as u64);
     o.extend_from_slice(n);
     o.push(b'\n');
     o
 }
 
-const LIST_END: [u8; 6] = [0, 0, 0, 0, 0, b'\n'];
+pub(super) const LIST_END: [u8; 6] = [0, 0, 0, 0, 0, b'\n'];
 
 fn annotation_name(h: &[u8]) -> String {
     let n = h.get(0x46..).unwrap_or_default();
@@ -159,7 +168,7 @@ fn lz4_literals(data: &[u8]) -> Vec<u8> {
 }
 
 /// `81 <varint d> <varint c> <block>`: a record of decompressed size `d`.
-fn lz4_record(data: &[u8]) -> Vec<u8> {
+pub(super) fn lz4_record(data: &[u8]) -> Vec<u8> {
     let block = lz4_literals(data);
     let mut out = vec![0x81];
     encode::put_varint(data.len() as u64, &mut out);
@@ -222,7 +231,7 @@ fn julian_now() -> f64 {
     2_440_587.5 + secs / 86_400.0
 }
 
-fn valid_book_name(n: &str) -> bool {
+pub(super) fn valid_book_name(n: &str) -> bool {
     let mut c = n.chars();
     c.next().is_some_and(|f| f.is_ascii_alphabetic())
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
@@ -236,7 +245,7 @@ fn valid_sheet_name(n: &str) -> bool {
         && !n.contains('@')
 }
 
-fn valid_label(l: &str) -> Option<String> {
+pub(super) fn valid_label(l: &str) -> Option<String> {
     if l.chars().any(char::is_control) || l.contains("@${") {
         return Some("a long name may not hold control characters or `@${`".into());
     }
@@ -257,14 +266,14 @@ struct LayerView {
 }
 
 impl ProjectEdit {
-    fn window_count(&self) -> usize {
+    pub(super) fn window_count(&self) -> usize {
         match &self.backend {
             Backend::Opju(o, _) => o.tree().windows.len(),
             Backend::Opj(rf) => rf.windows.len(),
         }
     }
 
-    fn is_opju(&self) -> bool {
+    pub(super) fn is_opju(&self) -> bool {
         matches!(self.backend, Backend::Opju(..))
     }
 
@@ -480,8 +489,56 @@ impl ProjectEdit {
         Err(why)
     }
 
+    /// Sets a copied window header's name, a new id, today's dates, state and hidden flag.
+    pub(super) fn name_window(&mut self, h: &mut [u8], name: &str) -> Result<()> {
+        let nm = h
+            .get_mut(WIN_NAME..WIN_NAME + DS_NAME_LEN)
+            .ok_or_else(|| refuse("window header too short"))?;
+        nm.fill(0);
+        nm[..name.len()].copy_from_slice(name.as_bytes());
+        let obj = self.next_object_id();
+        put_u32(h, WIN_ID, obj)?;
+        let now = julian_now().to_le_bytes();
+        for at in [WIN_CREATED, WIN_MODIFIED] {
+            h.get_mut(at..at + 8)
+                .ok_or_else(|| refuse("window header too short"))?
+                .copy_from_slice(&now);
+        }
+        h[WIN_STATE] &= !0x03;
+        h[WIN_HIDDEN] &= !0x08;
+        Ok(())
+    }
+
+    /// Sets the long name: the `.opju` label record it returns, or the `.opj` header's tail.
+    pub(super) fn window_label(&self, h: &mut Vec<u8>, long_name: &str) -> Result<Vec<u8>> {
+        if self.is_opju() {
+            let mut l = long_name.as_bytes().to_vec();
+            l.push(0);
+            return Ok(l);
+        }
+        let enc = CodePage::default()
+            .encode(long_name)
+            .ok_or_else(|| refuse("the long name has characters Windows-1252 lacks"))?;
+        let tail = h.get(WIN_LABEL..).unwrap_or_default().to_vec();
+        let cut = tail.iter().position(|&b| b == 0).unwrap_or(tail.len()).min(
+            tail.windows(3)
+                .position(|w| w == b"@${")
+                .unwrap_or(tail.len()),
+        );
+        let rest = tail[cut..].to_vec();
+        h.truncate(WIN_LABEL.min(h.len()));
+        h.resize(WIN_LABEL, 0);
+        h.extend_from_slice(&enc);
+        if rest.is_empty() && !enc.is_empty() {
+            h.push(0);
+        } else {
+            h.extend_from_slice(&rest);
+        }
+        Ok(Vec::new())
+    }
+
     /// An id above every window and layer id the file holds.
-    fn next_object_id(&mut self) -> u32 {
+    pub(super) fn next_object_id(&mut self) -> u32 {
         let mut top = self.news.last_id;
         for w in 0..self.window_count() {
             if let Some(v) = u32_at(self.window_header(w), WIN_ID) {
@@ -500,7 +557,7 @@ impl ProjectEdit {
         top + 1
     }
 
-    fn name_taken(&self, name: &str) -> bool {
+    pub(super) fn name_taken(&self, name: &str) -> bool {
         let key = name.to_lowercase();
         let in_model = self
             .after
@@ -680,46 +737,9 @@ impl ProjectEdit {
         let idx = self.window_count() + self.news.wins.len();
         let id = WindowId(idx as u32 + 1);
         // Header: the copy's, with this window's name, ids, dates, state and label.
-        let opju = self.is_opju();
         let mut h = self.window_header(tpl).to_vec();
-        let nm = h
-            .get_mut(WIN_NAME..WIN_NAME + DS_NAME_LEN)
-            .ok_or_else(|| refuse("window header too short"))?;
-        nm.fill(0);
-        nm[..name.len()].copy_from_slice(name.as_bytes());
-        let obj = self.next_object_id();
-        put_u32(&mut h, WIN_ID, obj)?;
-        let now = julian_now().to_le_bytes();
-        for at in [WIN_CREATED, WIN_MODIFIED] {
-            h.get_mut(at..at + 8)
-                .ok_or_else(|| refuse("window header too short"))?
-                .copy_from_slice(&now);
-        }
-        h[WIN_STATE] &= !0x03;
-        h[WIN_HIDDEN] &= !0x08;
-        let label = if opju {
-            let mut l = long_name.as_bytes().to_vec();
-            l.push(0);
-            l
-        } else {
-            let enc = CodePage::default().encode(long_name).unwrap_or_default();
-            let tail = h.get(WIN_LABEL..).unwrap_or_default().to_vec();
-            let cut = tail.iter().position(|&b| b == 0).unwrap_or(tail.len()).min(
-                tail.windows(3)
-                    .position(|w| w == b"@${")
-                    .unwrap_or(tail.len()),
-            );
-            let rest = tail[cut..].to_vec();
-            h.truncate(WIN_LABEL.min(h.len()));
-            h.resize(WIN_LABEL, 0);
-            h.extend_from_slice(&enc);
-            if rest.is_empty() && !enc.is_empty() {
-                h.push(0);
-            } else {
-                h.extend_from_slice(&rest);
-            }
-            Vec::new()
-        };
+        self.name_window(&mut h, name)?;
+        let label = self.window_label(&mut h, long_name)?;
         // The model: the window with its sheets, columns empty until set.
         let wb = Workbook {
             id,
@@ -755,6 +775,7 @@ impl ProjectEdit {
             header: h,
             label,
             folder: folder.to_vec(),
+            whole: None,
         });
         self.shift_notes(1);
         let f = self.folder_mut(folder)?;
@@ -1037,25 +1058,30 @@ impl ProjectEdit {
     }
 
     /// Refused where a new window's number or the tree would not stay right.
-    fn check_structure_allowed(&self) -> Result<()> {
+    pub(super) fn check_structure_allowed(&self) -> Result<()> {
         if self.cols.iter().any(|c| c.loose) {
             return Err(refuse(
                 "the file holds books of datasets with no window; their ids follow the windows', so a window is not added",
             ));
         }
+        self.check_new_window()
+    }
+
+    /// The same without the books that have no window: a new graph renumbers them
+    /// ([`Self::shift_loose`]), which only an edit that changes nothing else may do.
+    pub(super) fn check_new_window(&self) -> Result<()> {
         if self.cols.iter().any(|c| c.deleted) {
             return Err(refuse(
                 "a column was deleted in this edit; save first, then add the window",
             ));
         }
-        if self
-            .before
-            .project
-            .root
-            .all_windows()
-            .iter()
-            .any(|w| matches!(w, Window::Workbook(_)) && w.id().0 as usize > self.window_count())
-        {
+        if self.before.project.root.all_windows().iter().any(|w| {
+            let loose = self
+                .cols
+                .iter()
+                .any(|c| c.loose && c.cref.book_id == w.id());
+            matches!(w, Window::Workbook(_)) && w.id().0 as usize > self.window_count() && !loose
+        }) {
             return Err(refuse(
                 "the file holds a book that is not one of its windows",
             ));
@@ -1064,7 +1090,7 @@ impl ProjectEdit {
     }
 
     /// Notes are numbered after the windows: each new window moves them up by one.
-    fn shift_notes(&mut self, by: u32) {
+    pub(super) fn shift_notes(&mut self, by: u32) {
         fn go(f: &mut Folder, by: u32) {
             for w in &mut f.windows {
                 if let Window::Note(n) = w {
@@ -1078,7 +1104,35 @@ impl ProjectEdit {
         go(&mut self.after.root, by);
     }
 
-    fn folder_mut(&mut self, path: &[String]) -> Result<&mut Folder> {
+    /// Books of datasets with no window are numbered after the windows and notes: each new
+    /// window moves them up by one, and every graph that plots from them with them.
+    pub(super) fn shift_loose(&mut self, by: u32) {
+        let loose: std::collections::BTreeSet<WindowId> = self
+            .cols
+            .iter()
+            .filter(|c| c.loose)
+            .map(|c| c.cref.book_id)
+            .collect();
+        fn go(f: &mut Folder, by: u32, loose: &std::collections::BTreeSet<WindowId>) {
+            for w in &mut f.windows {
+                match w {
+                    Window::Workbook(b) if loose.contains(&b.id) => b.id = WindowId(b.id.0 + by),
+                    Window::Graph(g) => g.refs_mut(&mut |r| {
+                        if loose.contains(&r.book_id) {
+                            r.book_id = WindowId(r.book_id.0 + by);
+                        }
+                    }),
+                    _ => {}
+                }
+            }
+            for s in &mut f.folders {
+                go(s, by, loose);
+            }
+        }
+        go(&mut self.after.root, by, &loose);
+    }
+
+    pub(super) fn folder_mut(&mut self, path: &[String]) -> Result<&mut Folder> {
         let mut f = &mut self.after.root;
         for n in path {
             let at = f
@@ -1092,7 +1146,7 @@ impl ProjectEdit {
     }
 
     /// The folder `path` names, one of its name among its siblings.
-    fn check_folder(&self, path: &[String]) -> Result<()> {
+    pub(super) fn check_folder(&self, path: &[String]) -> Result<()> {
         if let Backend::Opju(o, tail) = &self.backend
             && let Some(mut node) = o.tree().root.as_ref()
         {
@@ -1130,7 +1184,7 @@ impl ProjectEdit {
 
     /// Where a window appended to the tree's folder lands among the folder's windows as the
     /// reader lists them: after every window and note the folder's entries list.
-    fn insert_position(&self, path: &[String]) -> Result<usize> {
+    pub(super) fn insert_position(&self, path: &[String]) -> Result<usize> {
         let mut f = &self.after.root;
         for n in path {
             f = f
@@ -1241,9 +1295,12 @@ impl ProjectEdit {
     /// `.opj`: the window and layer records of the new windows and sheets, and their tree entries.
     pub(super) fn newwin_into_opj(&self, rf: &mut RecordFile) -> Result<()> {
         for nw in &self.news.wins {
-            rf.windows.push(WindowRec {
-                header: Record::new(nw.header.clone()),
-                layers: Vec::new(),
+            rf.windows.push(match &nw.whole {
+                Some(Whole::Opj(w)) => (**w).clone(),
+                _ => WindowRec {
+                    header: Record::new(nw.header.clone()),
+                    layers: Vec::new(),
+                },
             });
         }
         let mut layers = self.news.layers.clone();
@@ -1437,6 +1494,10 @@ impl ProjectEdit {
             .last()
             .ok_or_else(|| refuse("the file has no window to add one after"))?;
         for nw in &self.news.wins {
+            if let Some(Whole::Opju(g)) = &nw.whole {
+                ch.insert(last.tail.end, vec![Item::Group(g.clone())]);
+                continue;
+            }
             let tw = &t.windows[nw.tpl];
             let mut g = Group::default();
             g.bytes.extend(encode::token_record(&nw.header));
