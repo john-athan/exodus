@@ -1,8 +1,8 @@
 # Curve maths, signal processing and peak analysis
 
 The crate `crates/signal` (package `exodus-signal`) holds the engine: pure functions over
-slices, no interface and no file access. It depends on `exodus-fit` only. The app does not use
-it yet.
+slices, no interface and no file access. It depends on `exodus-fit` only. How the app uses it
+is under "In the app" below.
 
 The formula of each function and its literature reference stand in its doc comment. This page
 gives the rules and the limits.
@@ -62,6 +62,39 @@ because leaving a sample out would shift everything after it.
   be recovered.
 - Tougaard takes X in eV, subtracts the value at the low loss limit as an offset, and is
   quadratic in the number of points (at most 30 000).
+
+## In the app
+
+| Where | What |
+|---|---|
+| A selected plot, tab **Process** (also Analysis > Process) | one operation on the curve, previewed over the data while its parameters change; Apply writes, Escape leaves everything as it was |
+| A selected Y column, **Process...** | the same on a worksheet column |
+| A selected plot, tab **Peaks** (also Analysis > Peaks) | baseline, found peaks, fit, components and residuals on the graph, numbers in the inspector |
+| Selected points of a graph | area above zero and above the chord, mean, maximum and its X, FWHM, centroid |
+
+Apply adds ordinary columns at the end of the source sheet. The comments of each column say
+how it was made, for example "Savitzky-Golay, 21 points, order 2, of column B", and the
+warnings stand there too. It is one undo step. A result with its own X (a spectrum, a
+derivative) is plotted in a new graph, which is kept beside the project
+([companion-graphs.md](companion-graphs.md)). The Peaks tab also adds a sheet "Peaks" with
+position, height, area, FWHM and their errors.
+
+A baseline or fit that did not converge is shown as such and cannot be applied. A fit with
+warnings is applied only through the button "Apply with these warnings".
+
+The FWHM of a selected range lies between the outermost points above half the height over
+the chord, so noise beside the top does not cut it. With two peaks in the range it spans both.
+
+The Peaks tab keeps its choices per curve while the project is open. They are not saved and
+have no undo of their own; "Reset" starts over.
+
+Operations run in the background when the curve is long (over 5000 points, over 1000 for
+LOWESS, median and baselines, over 300 for a peak fit), so typing and drawing go on. With
+100 000 points (release build, 2026-12-27, other builds running): Savitzky-Golay 1.6 ms, low
+pass 22 ms, spectrum 4 ms, LOWESS 73 ms.
+
+Code: `crates/app/src/process.rs` (one function per operation, parameters as a plain value),
+`processview.rs`, `peaks.rs`, `peaksview.rs`, `job.rs`.
 
 ## Speed
 

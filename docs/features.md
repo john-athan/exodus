@@ -423,13 +423,13 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Column formula (Set Column Values) | done | `formula.rs`, `colcalc.rs`; functions of whole columns (`mean`, `sd`, `sum`, `total`, `diff`, `data`, `interp`) in `exodus-expr` |
-| Simple column math (add, subtract, multiply two columns) | partial | through a formula only; engine only, not in the app: `signal::curves::combine` for curves on different X ([signal.md](signal.md)) |
-| Normalize | missing | engine only, not in the app: `signal::curves::normalize` ([signal.md](signal.md)) |
-| Interpolate / extrapolate | missing | engine only, not in the app: linear, monotone, natural spline, Akima in `signal::interp`, extrapolation refused ([signal.md](signal.md)) |
-| Differentiate | missing | engine only, not in the app: `signal::calculus::derivative` and a Savitzky-Golay derivative ([signal.md](signal.md)) |
-| Integrate (area under curve) | missing | integrated area objects warned, not drawn; engine only, not in the app: `signal::calculus`, cumulative and between limits ([signal.md](signal.md)) |
-| Average multiple curves | missing | engine only, not in the app: `signal::curves::average` with SD and SE ([signal.md](signal.md)) |
-| Subtract reference / straight line | missing | engine only, not in the app: `signal::curves::combine`, `signal::baseline::anchors` ([signal.md](signal.md)) |
+| Simple column math (add, subtract, multiply two columns) | partial | through a formula; Process > Subtract and Divide work on curves with different X (`pr1-process`) |
+| Normalize | done | Process > Normalize: maximum, range, area, value at X, Z score ([signal.md](signal.md), `pr1-process`) |
+| Interpolate / extrapolate | partial | Process > Interpolate onto the X of another curve or an even grid: linear, monotone, natural spline, Akima; no extrapolation (`pr1-process`) |
+| Differentiate | done | Process > Differentiate: central differences or a Savitzky-Golay derivative (`pr1-process`) |
+| Integrate (area under curve) | done | Process > Integrate writes the running integral; selected points show the area above zero and above the chord (`pr1-process`). Integrated area objects of a file are warned, not drawn |
+| Average multiple curves | done | Process > Average: mean and SD columns of the chosen curves on one grid; SE is engine only (`pr1-process`) |
+| Subtract reference / straight line | done | Process > Subtract, and Process > Baseline with "subtract" for a straight line (`pr1-process`) |
 | Translate, rescale, reduce points | missing | |
 | Data manipulation: sort, frequency count, remove duplicates | missing | |
 
@@ -437,13 +437,13 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Smoothing (Savitzky-Golay, adjacent average, FFT filter) | missing | engine only, not in the app: `signal::smooth`, also median, percentile, LOWESS ([signal.md](signal.md)) |
-| FFT, IFFT | missing | engine only, not in the app: `signal::fft` and `signal::spectrum`, any length ([signal.md](signal.md)) |
-| Filtering, convolution, correlation | missing | engine only, not in the app: `signal::spectrum`, with deconvolution ([signal.md](signal.md)) |
-| Peak finding | missing | engine only, not in the app: `signal::peaks`, with shoulders and per peak measures ([signal.md](signal.md)) |
-| Baseline creation and subtraction | missing | engine only, not in the app: `signal::baseline`: anchors, polynomial, ALS, arPLS, rubber band, Shirley, Tougaard ([signal.md](signal.md)) |
-| **Peak analyzer, multi-peak fit** | missing | engine only, not in the app: `signal::peakfit`: Gauss, Lorentz, Voigt, pseudo-Voigt with a fitted baseline ([signal.md](signal.md)) |
-| Peak integration | missing | engine only, not in the app: `signal::peaks`, `signal::calculus::area` ([signal.md](signal.md)) |
+| Smoothing (Savitzky-Golay, adjacent average, FFT filter) | done | Process: Savitzky-Golay, moving average, median, LOWESS, low pass, with a live preview (`pr1-process`); percentile is engine only |
+| FFT, IFFT | partial | Process > Spectrum: amplitude or power density into new columns and a new graph (`pr1-process`); phase and IFFT are engine only |
+| Filtering, convolution, correlation | partial | low pass in Process; convolution, correlation and deconvolution are engine only |
+| Peak finding | done | the Peaks tab: handles on the graph, a threshold in units of the noise, click to add, Backspace to remove (`pr2-peaks`); dips and shoulders are engine only |
+| Baseline creation and subtraction | partial | Process > Baseline and the Peaks tab: constant, line, anchors dragged on the graph, polynomial, ALS, arPLS, rubber band, Shirley (`pr2-peaks`); no Tougaard |
+| **Peak analyzer, multi-peak fit** | partial | the Peaks tab: baseline, peaks, fit and residuals live on one graph, per peak shape, held position and width, bounds, one width per shape; Apply writes columns and a sheet (`pr2-peaks`). The choices are not saved with the project and have no undo; an area cannot be held |
+| Peak integration | partial | areas of fitted peaks in the Peaks tab; area of a selected range (`pr2-peaks`) |
 
 ## Fitting
 

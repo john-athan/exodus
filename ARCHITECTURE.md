@@ -10,7 +10,7 @@ into papers, so every boundary below exists to make one kind of silent error imp
 | `model` | Projects, workbooks, columns, graphs: plain data, no I/O | nothing |
 | `scene` | The display list (paths, rich text, clips) and the text-metrics trait | nothing |
 | `fit` | Nonlinear and linear least squares, statistics | nothing |
-| `signal` | Curve maths, smoothing, Fourier methods, baselines, peak finding and multi peak fitting as pure functions over slices ([docs](docs/signal.md)); not used by the app yet | `fit` |
+| `signal` | Curve maths, smoothing, Fourier methods, baselines, peak finding and multi peak fitting as pure functions over slices ([docs](docs/signal.md), "In the app") | `fit` |
 | `stats` | [Statistics](docs/statistics.md): descriptive values, tests, comparisons, distribution checks, relations, control charts, ROC, survival; pure functions | `fit` |
 | `expr` | Formulas: parsing, evaluation, symbolic derivatives; user fit models and column formulas | `model`, `fit` |
 | `opj` | Reading and writing `.opj` and `.opju` | `model` |

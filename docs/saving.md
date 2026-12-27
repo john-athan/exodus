@@ -303,6 +303,12 @@ the style the reader derives from the patched bytes.
 | Hidden plots listed, shown | `hidden_plots`, `show_plot` | 40 hide and show again, identical to the original | 13: error bars would return, styled points |
 | Plot added from columns | `add_plot` | 21 | 3: styled points, no plot to copy |
 
+`add_plot` plots no column added in the same pass. For a plot of a new column (a result of
+Process or Peaks) Save writes the columns, reads those bytes back and adds the plot in a
+second pass (`save.rs` `apply`); the read-back check compares the result of both. The plot
+takes the Y offset of the curve it came from (`add_plot_at`). Origin itself has not opened
+such a file.
+
 `crates/opj/tests/plot_edit.rs` runs them (40 files, 3 graphs each, `tools/re/memcap.sh 8000`): 0
 wrong, every record outside the layer's curves identical, every curve data record untouched.
 
