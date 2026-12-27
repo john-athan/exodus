@@ -404,10 +404,10 @@ The 15 missing or partial items worth most, in order.
 | Lines, arrows, rectangles, ellipses: drawn | read-only | `Shape` |
 | Draw lines, arrows, rectangles, circles | missing | |
 | Move / resize / delete a drawn object | missing | |
-| Brackets, polygons, polylines | missing | warned, not drawn |
+| Brackets, polygons, polylines | partial | Polygons and polylines drawn ([format/graph-objects.md](format/graph-objects.md) "Polygons and polylines"); read only, a change to a polyline's piece is refused. A polygon stored white on white stays warned. Brackets warned, not drawn |
 | Embedded PNG pictures | read-only | [format/opju.md](format/opju.md) "Embedded PNG pictures" |
 | Embedded EMF, BMP, DIB pictures | missing | warned, not drawn |
-| Embedded worksheet tables on a graph | missing | warned, not drawn |
+| Embedded worksheet tables on a graph | read-only | Grid sizes and merged cells from the object, cells from its hidden workbook, report links as their values ([format/graph-objects.md](format/graph-objects.md) "Tables"; test `graph_table`). Cell styles are not read; a title or unit row marks the graph approximate; a table without its workbook is not drawn. A cell edit in that workbook shows in the table; a report value is as read |
 | Insert an image into a graph | missing | |
 | Panel letters, date/time stamp, page title | missing | |
 | Object grouping, alignment, z-order | missing | |

@@ -1,0 +1,14 @@
+# file: corpus:20425941__MDC_fits_set2.opju
+# A worksheet table placed on a graph is drawn inside its frame, in light and dark: a fit
+# report with merged rows and its link values.
+view grid
+size 1400 900
+open "corpus:20425941__MDC_fits_set2.opju"
+click tree:Graph14
+theme light
+shot gt1-light
+theme dark
+shot gt1-dark
+theme light
+origin
+expect "origin: Faithful"

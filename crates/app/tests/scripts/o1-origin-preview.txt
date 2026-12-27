@@ -18,10 +18,10 @@ export png 80 $DIR/o1-origin.png
 expect "Origin's own picture"
 # A graph that is drawn but has parts left out keeps Exodus's drawing; the toggle shows
 # Origin's picture and back.
-open "corpus:8161216__Deconvolution_sediments.opju"
-click tree:Confuciusornisseddecon
+open "corpus:21257118__Figure5_PWM_Airflow_Velocity.opju"
+click tree:Graph1
 origin
-expect "origin: Incomplete | shown=false | preview=153x200 | table not drawn (+1 more)"
+expect "origin: Incomplete | shown=false | preview=200x107 | plot not drawn"
 shot o1-partial-exodus
 click origintoggle:origin
 origin

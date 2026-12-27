@@ -1,0 +1,41 @@
+# file: example:
+# A graph with a worksheet table and its workbook take part in housekeeping: the axis is
+# changed, the graph and the workbook renamed. A copy of it is refused with the reason, because
+# a table cannot be written into a new graph yet. Save, reopen, compare.
+motion off
+size 1440 900
+click tree:Graph6
+graphinfo
+shot before
+click axis:x
+click axfmt:width+
+rclick tree:Graph6
+choose Rename
+type Peak Widths
+key return
+settle
+rclick tree:Graph6
+choose Duplicate
+settle
+state
+expect a table on a graph is not written in a new graph
+rclick tree:TemperaturePL
+choose Rename
+type Fitted Values
+key return
+settle
+filesaveas
+panel $DIR/mixed.opju
+settle
+state
+expect mixed.opju edited false asks false
+verify
+expect "0 differences"
+open $DIR/mixed.opju
+tree
+expect "TemperaturePL  Fitted Values"
+click tree:Graph6
+graphinfo
+shot reopened
+theme dark
+shot reopened-dark

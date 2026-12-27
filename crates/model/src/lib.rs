@@ -207,6 +207,11 @@ impl Graph {
                     _ => {}
                 }
             }
+            for c in l.tables.iter_mut().flat_map(|t| &mut t.cells) {
+                if let TableText::Cell(r, _) = &mut c.text {
+                    f(r);
+                }
+            }
         }
     }
 }
@@ -489,6 +494,8 @@ pub struct Layer {
     pub color_scale: Option<ColorScale>,
     /// Pictures embedded in the graph, drawn over the plots in the order stored.
     pub pictures: Vec<Picture>,
+    /// Worksheet tables placed on the graph, drawn over the pictures in the order stored.
+    pub tables: Vec<Table>,
     /// Polar axes: the x axis is the angle in degrees, the y axis the radius from the centre,
     /// the circle inscribed in the frame. `None` for cartesian axes.
     pub polar: Option<Polar>,
@@ -516,6 +523,96 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: std::sync::Arc<Vec<u8>>,
+}
+
+/// A worksheet table placed on a graph. Its grid is stretched into the rectangle `from`
+/// (top-left) to `to` (bottom-right), in fractions of the layer frame like [`Picture::from`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Table {
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+    /// Column widths and row heights in the grid's own pixels, where text is [`Table::EM`] high.
+    pub widths: Vec<f64>,
+    pub heights: Vec<f64>,
+    /// Every cell once; a merged cell covers several rows or columns.
+    pub cells: Vec<TableCell>,
+}
+
+impl Table {
+    /// The font size of a cell, in the grid's own pixels.
+    pub const EM: f64 = 19.0;
+
+    /// A report value as Origin's tables write it: five decimals with the trailing zeros off, and
+    /// powers of ten below 0.001 (`20425941__MDC_fits_set2` Graph14: `0.15567 \u{b1} 0.0838`,
+    /// `5.79358E-4`).
+    pub fn number(v: f64) -> String {
+        let trim = |s: String| {
+            if s.contains('.') {
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                s
+            }
+        };
+        if v != 0.0 && v.abs() < 1e-3 {
+            let s = format!("{v:.5E}");
+            return match s.split_once('E') {
+                Some((m, e)) => format!("{}E{e}", trim(m.to_string())),
+                None => s,
+            };
+        }
+        trim(format!("{v:.5}"))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableCell {
+    /// From 0.
+    pub row: u32,
+    pub col: u32,
+    /// How many rows and columns it covers, at least 1.
+    pub rows: u32,
+    pub cols: u32,
+    pub text: TableText,
+    pub align: TableAlign,
+    /// A label row (long name, units, comment), filled grey.
+    pub header: bool,
+}
+
+/// What a table cell shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TableText {
+    /// Text read with the file: a column label or the value behind a report link.
+    Fixed(String),
+    /// The cell of a worksheet column, row from 0, as it is now.
+    Cell(ColumnRef, usize),
+}
+
+impl Default for TableText {
+    fn default() -> Self {
+        TableText::Fixed(String::new())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[cfg(test)]
+mod table_tests {
+    #[test]
+    fn table_numbers_read_as_origin_writes_them() {
+        let n = super::Table::number;
+        assert_eq!(n(0.083801), "0.0838");
+        assert_eq!(n(5.793580e-4), "5.79358E-4");
+        assert_eq!(n(1433983.468), "1433983.468");
+        assert_eq!(n(-0.246412), "-0.24641");
+        assert_eq!(n(2.0), "2");
+        assert_eq!(n(0.0), "0");
+    }
 }
 
 /// A drawn object: a line or arrow from `from` to `to`, a rectangle or ellipse in the box
@@ -548,7 +645,8 @@ pub enum ShapeKind {
     Line,
     Rectangle,
     Ellipse,
-    /// Closed through [`Shape::points`]: an integrated area between a curve and its baseline.
+    /// Closed through [`Shape::points`]: a drawn polygon, or an integrated area between a curve
+    /// and its baseline.
     Polygon,
 }
 
@@ -653,6 +751,10 @@ pub struct Axis {
     pub color: Rgba,
     /// Width of the axis line and its ticks in points; `0` when the file stores none.
     pub line_width: f64,
+    /// Colour and width of the opposite side's line where they differ from the axis's own;
+    /// `None` follows it, also when the axis is edited ([`Axis::settle_opposite`]).
+    pub opposite_color: Option<Rgba>,
+    pub opposite_width: Option<f64>,
     /// Colour of the tick labels.
     pub label_color: Rgba,
     /// Colour of the title text where its rich text sets none.
@@ -707,6 +809,20 @@ pub struct OppositeLabels {
     pub title: String,
 }
 
+impl Axis {
+    /// Forgets the opposite line's own colour and width where they are the axis's: from then on
+    /// it follows. The file stores both sides, so a reader and an edit agree only this way.
+    pub fn settle_opposite(&mut self) {
+        if self.opposite_color == Some(self.color) {
+            self.opposite_color = None;
+        }
+        // Widths are stored in 1/500 pt.
+        if (self.opposite_width).is_some_and(|w| (w - self.line_width).abs() < 0.001) {
+            self.opposite_width = None;
+        }
+    }
+}
+
 impl Default for Axis {
     fn default() -> Self {
         Axis {
@@ -725,6 +841,8 @@ impl Default for Axis {
             label_size: 0.0,
             label_rotation: 0.0,
             line_width: 0.0,
+            opposite_color: None,
+            opposite_width: None,
             breaks: Vec::new(),
             line: AxisLine::default(),
             opposite: AxisLine {

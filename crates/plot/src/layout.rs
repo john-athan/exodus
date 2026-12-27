@@ -137,6 +137,8 @@ fn layout_observed<'a>(
     })
 }
 
+mod table;
+
 struct Ctx<'a> {
     samples: Option<&'a mut dyn FnMut(PlacedSample)>,
     data: &'a dyn DataSource,
@@ -2011,6 +2013,10 @@ impl<'a> Ctx<'a> {
         if let Some(l) = &layer.legend {
             self.legend(&format!("layer {li} legend"), li, layer, l, &frame, true);
         }
+        // A table is opaque and lies over the legend where the two meet (`20425941` Graph14).
+        for table in &layer.tables {
+            self.table(li, table, &frame);
+        }
         Ok(())
     }
 
@@ -3043,7 +3049,7 @@ impl<'a> Ctx<'a> {
         let slot = self.items.len();
         self.items.push(Item::Path {
             commands: Vec::new(),
-            stroke: Some(stroke(Color::BLACK, AXIS_WIDTH)),
+            stroke: None,
             fill: None,
         });
         let x_side = Side {
@@ -3054,13 +3060,27 @@ impl<'a> Ctx<'a> {
             shift: self.axis_shift(li, "y", layer.y.position, &y_side, frame.w, xm),
             ..y_side
         };
-        let mut far = self.axis(li, "x", &layer.x, xm, &x_side, &x_opposite)?;
-        far.extend(self.axis(li, "y", &layer.y, ym, &y_side, &y_opposite)?);
-        if far.is_empty() {
-            self.items.remove(slot);
-        } else if let Item::Path { commands, .. } = &mut self.items[slot] {
-            *commands = far;
+        let far_x = self.axis(li, "x", &layer.x, xm, &x_side, &x_opposite)?;
+        let far_y = self.axis(li, "y", &layer.y, ym, &y_side, &y_opposite)?;
+        // One path for both sides where they look alike.
+        let mut far: Vec<(Vec<PathCommand>, (m::Rgba, f64))> = Vec::new();
+        for (commands, a) in [(far_x, &layer.x), (far_y, &layer.y)] {
+            let look = (
+                a.opposite_color.unwrap_or(a.color),
+                a.opposite_width.unwrap_or(axis_width(a)),
+            );
+            match far.last_mut() {
+                Some((c, l)) if *l == look => c.extend(commands),
+                _ if commands.is_empty() => {}
+                _ => far.push((commands, look)),
+            }
         }
+        let far = far.into_iter().map(|(commands, (c, width))| Item::Path {
+            commands,
+            stroke: Some(stroke(color(c), width)),
+            fill: None,
+        });
+        self.items.splice(slot..=slot, far);
         // Grid lines go under the data and the filled shapes, minor ones first.
         let grids = std::mem::take(&mut self.grids);
         let at = grid_slot.min(self.items.len());

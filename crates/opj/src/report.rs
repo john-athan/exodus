@@ -48,8 +48,14 @@ impl Node {
     }
 
     /// The node's row label: its label, else the sub header Origin writes for a column, else
-    /// its element name.
+    /// its element name. A label that is a script (`?$OP:...`) keeps its result in
+    /// `EscTransl`: `20425941__MDC_fits_set2` heads its columns `Peak1(0.09)` so.
     fn row_label(&self) -> String {
+        if self.attr("Label").is_some_and(|l| l.starts_with('?'))
+            && let Some(shown) = self.attr("EscTransl").filter(|l| !l.is_empty())
+        {
+            return shown.to_string();
+        }
         let label = self
             .attr("Label")
             .filter(|l| !l.is_empty() && !l.starts_with('?'));
@@ -150,11 +156,22 @@ impl Reports {
         let tree = self.sheets.get(&(link.book.clone(), link.sheet.clone()))?;
         let mut path = link.path.as_slice();
         let last = path.last()?.as_str();
-        let special = matches!(last, "row_label" | "Value+Error");
+        let special = matches!(
+            last,
+            "row_label" | "row_label2" | "col_label" | "Value+Error"
+        );
         if special {
             path = &path[..path.len() - 1];
         }
         let mut n = tree;
+        // `Parameters.Value.col_label` heads the column of every parameter's `Value`.
+        let column = if last == "col_label" {
+            let (name, parents) = path.split_last()?;
+            path = parents;
+            Some(name.as_str())
+        } else {
+            None
+        };
         for seg in path {
             n = match n.child(seg) {
                 Some(c) => c,
@@ -166,6 +183,14 @@ impl Reports {
         }
         match last {
             "row_label" => Some(Resolved::Text(n.row_label())),
+            // The second name of a row: the parameter, where the first names the data.
+            "row_label2" => Some(Resolved::Text(
+                n.attr("SubHeader0").unwrap_or(&n.name).to_string(),
+            )),
+            "col_label" => {
+                let c = n.children.iter().find_map(|c| c.child(column?))?;
+                Some(Resolved::Text(c.attr("Label")?.to_string()))
+            }
             "Value+Error" => {
                 let v = n.child("Value")?.text.trim().parse().ok()?;
                 let e = n.child("Error")?.text.trim().parse().ok()?;
@@ -542,7 +567,7 @@ fn unescape(s: &str) -> String {
 mod tests {
     use super::*;
 
-    const XML: &str = r#"<OriginStorage><Calculation AnalysisName="FitLinear" Label="Linear Fit (1)"><Notes Label="Notes"><Equation Label="Equation">y = Intercept + Slope*x</Equation></Notes><Parameters><Intercept Label="?$OP:A=1" SubHeader0="Intercept"><Value>8.5</Value><Error>0.25</Error></Intercept></Parameters><RegStats><C1><RSqCOD Label="R-Square (COD)">0.9</RSqCOD></C1></RegStats></Calculation></OriginStorage>"#;
+    const XML: &str = r#"<OriginStorage><Calculation AnalysisName="FitLinear" Label="Linear Fit (1)"><Notes Label="Notes"><Equation Label="Equation">y = Intercept + Slope*x</Equation></Notes><Parameters><Intercept Label="?$OP:A=1" SubHeader0="Intercept"><Value Label="Value">8.5</Value><Error>0.25</Error></Intercept></Parameters><RegStats><C1><RSqCOD Label="R-Square (COD)">0.9</RSqCOD></C1></RegStats></Calculation></OriginStorage>"#;
 
     fn reports() -> Reports {
         let root = parse(XML).unwrap();
@@ -585,6 +610,10 @@ mod tests {
             Some(Resolved::Text("R-Square (COD)".into()))
         );
         assert_eq!(get("cell://[Book14]FitLinear1!RegStats.RSqCOD"), None);
+        assert_eq!(
+            get("cell://[Book14]FitLinear1!Parameters.Value.col_label"),
+            Some(Resolved::Text("Value".into()))
+        );
         assert_eq!(get("cell://[Book14]FitLinear1!RegStats.C1.Nope"), None);
         assert_eq!(get("cell://[Other]FitLinear1!RegStats.C1.RSqCOD"), None);
     }

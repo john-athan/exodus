@@ -48,7 +48,7 @@ expect "export sheet: Export Graph | Graph15"
 expect "2693 x 2154"
 expect "Smallest text 12.1 pt"
 key esc
-click tree:Graph3
+click tree:Graph1
 click tool:Compare
 expect "workspace: Compare"
 click tool:Slider

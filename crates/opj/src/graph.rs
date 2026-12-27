@@ -272,6 +272,11 @@ fn embedded_png(a: &AnnotationRec) -> std::result::Result<([f64; 4], crate::png:
     Ok((rect, img))
 }
 
+/// Whether a rectangle (left, top, right, bottom) lies wholly outside a page of this size.
+fn off_page([l, t, r, b]: [f64; 4], (w, h): (f64, f64)) -> bool {
+    r <= 0.0 || b <= 0.0 || l >= w || t >= h
+}
+
 /// How a line is placed, and its begin and end.
 type LineEnds = (Anchor, (f64, f64), (f64, f64));
 
@@ -333,6 +338,8 @@ struct LayerTexts {
     /// Embedded pictures: the header rectangle (left, top, right, bottom in page units) and the
     /// decoded pixels.
     pictures: Vec<([f64; 4], crate::png::Image)>,
+    /// Tables: the header rectangle, the object's name and offset and its grid.
+    tables: Vec<([f64; 4], String, usize, crate::graph_table::Grid)>,
 }
 
 impl LayerTexts {
@@ -633,18 +640,20 @@ fn label_size(params: &[Record], side: AxisSide) -> f64 {
         .map_or(0.0, f64::from)
 }
 
-/// The width of the axis line of the side an axis is drawn on: the u16 at 0x15 of record 3
-/// (near side) or 5 (far side) in 1/500 pt, as a grid line's; `0` for a record without it.
-fn line_width(params: &[Record], side: AxisSide) -> f64 {
-    let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
-        5
-    } else {
-        3
+/// The widths of an axis's own line and of the opposite one: the u16 at 0x15 of record 3 (near
+/// side) and 5 (far side) in 1/500 pt, as a grid line's; `None` for a record without it. Proof
+/// against the thumbnails, measured on 43 graphs: Origin draws the top line of
+/// `20181598__IV.opju` Graph1 3.15 pt wide where record 5 stores 3, and the medians of drawn
+/// and stored width agree within 5 % on both sides.
+fn line_widths(params: &[Record], side: AxisSide) -> (Option<f64>, Option<f64>) {
+    let far = matches!(side, AxisSide::Top | AxisSide::Right);
+    let (own, other) = if far { (5, 3) } else { (3, 5) };
+    let at = |index: usize| {
+        let r = params.get(index)?;
+        let v = Fields::new(r, "axis line").u16(0x15).ok()?;
+        Some(f64::from(v) / 500.0)
     };
-    params
-        .get(index)
-        .and_then(|r| Fields::new(r, "axis line").u16(0x15).ok())
-        .map_or(0.0, |v| f64::from(v) / 500.0)
+    (at(own), at(other))
 }
 
 /// Angle of the tick labels: the i16 at 0x13 of the same record, in tenths of a degree,
@@ -709,6 +718,8 @@ fn tick_length(params: &[Record], side: AxisSide) -> f64 {
 /// Origin numbers that name no model plot. A line that names such a plot is left out: its plot
 /// is not drawn, so neither is its entry (rewriting it to `\l(0)` left sample-less lines with an
 /// unresolved name, 113 of them in one .opju legend of 15300633, whose box plots are skipped).
+/// A line with several samples loses only the entries of those plots: `21362841__PPMS` Graph2
+/// writes "\l(3) F30 \l(4) %(4)" with plot 4 hidden, and Origin shows F30.
 /// References that are not numbers (`%(?X)`) are left as they are.
 pub(crate) fn renumber_legend(
     text: &str,
@@ -718,13 +729,47 @@ pub(crate) fn renumber_legend(
     let mut out = String::with_capacity(text.len());
     let mut lost = Vec::new();
     for line in text.split_inclusive('\n') {
-        let (kept, line_lost) = renumber_line(line, li, maps);
-        if line_lost.is_empty() {
-            out.push_str(&kept);
+        let start = out.len();
+        let mut dropped_end = false;
+        for part in legend_entries(line) {
+            let (kept, part_lost) = renumber_line(part, li, maps);
+            dropped_end = !part_lost.is_empty();
+            if !dropped_end {
+                out.push_str(&kept);
+            }
+            lost.extend(part_lost);
         }
-        lost.extend(line_lost);
+        if dropped_end && out.len() > start {
+            out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+        }
     }
     (out, lost)
+}
+
+/// The entries of a legend line: it is cut before every sample `\l(` but the first, where
+/// the sample is not inside another command's parentheses.
+fn legend_entries(line: &str) -> Vec<&str> {
+    let b = line.as_bytes();
+    let mut depth = 0usize;
+    let mut samples = 0;
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'\\' if depth == 0 && matches!(b.get(i + 1..i + 3), Some(b"l(" | b"L(")) => {
+                samples += 1;
+                if samples > 1 {
+                    out.push(&line[from..i]);
+                    from = i;
+                }
+            }
+            _ => {}
+        }
+    }
+    out.push(&line[from..]);
+    out
 }
 
 fn renumber_line(text: &str, li: usize, maps: &[Vec<Option<usize>>]) -> (String, Vec<String>) {
@@ -1159,6 +1204,107 @@ impl Decoder<'_> {
         }))
     }
 
+    /// A `Polygon` as one filled and outlined shape, a `Polyline` as its straight pieces.
+    fn polygon(
+        &mut self,
+        a: &AnnotationRec,
+        gname: &str,
+    ) -> std::result::Result<Vec<RawShape>, String> {
+        let Block2::Data(r) = &a.block2 else {
+            return Err("its contents are a group".into());
+        };
+        let p = crate::graph_poly::parse(&r.payload)?;
+        let h = Fields::new(&a.header, "drawn object header");
+        let attach = h.u8(0x28).map_err(|_| "header too short".to_string())? & 0x0F;
+        let anchor = match attach {
+            0 => Anchor::Frame,
+            1 => Anchor::Page,
+            2 => Anchor::Data,
+            other => return Err(format!("attachment code {other} not known")),
+        };
+        let transparency = h.u8(0x6F).ok().filter(|&t| t <= 100).unwrap_or(0);
+        let shade = |c: [u8; 4]| match colour(&c) {
+            Colour::Rgb(c) => {
+                let alpha = u16::from(100 - transparency) * u16::from(c.3) / 100;
+                Some(Rgba(c.0, c.1, c.2, alpha as u8))
+            }
+            _ => None,
+        };
+        let dash = match dash_pattern(p.style) {
+            Some(units) => units.iter().map(|u| u * p.width.max(0.5)).collect(),
+            None => {
+                self.warn(
+                    a.header.offset,
+                    gname,
+                    format!("drawn object line style {} not known; drawn solid", p.style),
+                );
+                Vec::new()
+            }
+        };
+        let shape = |kind, ends, color, fill, points| RawShape {
+            kind,
+            ends: Some(ends),
+            rect: [0.0; 4],
+            color,
+            width: p.width,
+            dash: dash.clone(),
+            fill,
+            begin: ArrowHead::None,
+            end: ArrowHead::None,
+            on_page: attach == 1,
+            points,
+        };
+        let color = shade(p.colour);
+        // White on white draws nothing, yet `19533297__BandAlignment` Graph12 shows its three
+        // such polygons as an olive and red slab: where those colours are is not known.
+        let white = |c: Option<Rgba>| c.is_some_and(|c| (c.0, c.1, c.2) == (255, 255, 255));
+        if white(color) && p.fill.is_some_and(|f| white(shade(f))) {
+            return Err("its colours are not decoded".into());
+        }
+        Ok(match p.fill {
+            Some(fill) => vec![shape(
+                ShapeKind::Polygon,
+                (anchor, p.points[0], p.points[0]),
+                color,
+                shade(fill),
+                p.points.clone(),
+            )],
+            None => {
+                let mut lines: Vec<RawShape> = p
+                    .points
+                    .windows(2)
+                    .map(|w| {
+                        shape(
+                            ShapeKind::Line,
+                            (anchor, w[0], w[1]),
+                            color,
+                            None,
+                            Vec::new(),
+                        )
+                    })
+                    .collect();
+                let [begin, end] = p.heads.map(|(code, w, l)| {
+                    let (width, length) = (head_size(w), head_size(l));
+                    match code {
+                        0 => Ok(ArrowHead::None),
+                        1 => Ok(ArrowHead::Filled { width, length }),
+                        3 => Ok(ArrowHead::Open { width, length }),
+                        7 => Ok(ArrowHead::Bar { width }),
+                        other => Err(format!("arrow head {other} not known")),
+                    }
+                });
+                let (begin, end) = (begin?, end?);
+                if let Some(first) = lines.first_mut() {
+                    first.begin = begin;
+                }
+                if let Some(last) = lines.last_mut() {
+                    last.end = end;
+                }
+                lines
+            }
+        })
+    }
+
     /// A line or arrow (annotation kind 0x22, and 0x32 for the vertical and horizontal lines of
     /// the peak tools), or a rectangle or ellipse (0x21, and 0x31 for the integration range of
     /// the peak tools). `Ok(None)` for an object that draws nothing; `Err` says why one is not
@@ -1415,6 +1561,19 @@ impl Decoder<'_> {
                 }
                 n if matches!(kind, 0x23 | 0x33)
                     && !hidden
+                    && embedded_kind(n) == Some("polygon") =>
+                {
+                    match self.polygon(a, gname) {
+                        Ok(shapes) => out.shapes.extend(shapes),
+                        Err(why) => self.warn(
+                            a.header.offset,
+                            gname,
+                            format!("polygon {n:?} not drawn: {why}"),
+                        ),
+                    }
+                }
+                n if matches!(kind, 0x23 | 0x33)
+                    && !hidden
                     && n.trim_end_matches(|c: char| c.is_ascii_digit()) == "CVIMG" =>
                 {
                     match embedded_png(a) {
@@ -1430,6 +1589,23 @@ impl Decoder<'_> {
                     let Some(what) = embedded_kind(n) else {
                         continue;
                     };
+                    let rect =
+                        [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
+                    // An object wholly outside the page is not on the picture Origin draws.
+                    if off_page(rect, self.page_px) {
+                        continue;
+                    }
+                    if what == "table" {
+                        let grid = match &a.block2 {
+                            Block2::Data(r) => crate::graph_table::grid(&r.payload),
+                            Block2::Group { .. } => None,
+                        };
+                        if let Some(grid) = grid {
+                            out.tables
+                                .push((rect, n.to_string(), a.header.offset, grid));
+                            continue;
+                        }
+                    }
                     self.warn(
                         a.header.offset,
                         gname,
@@ -1821,6 +1997,7 @@ impl Decoder<'_> {
             return Ok(None);
         }
         let k = 72.0 / f64::from(dpi);
+        self.page_px = (wpx, hpx);
         let to_pt = |v: f64| v * k;
         self.window_connectors = self.connectors.remove(&w.header.offset).unwrap_or_default();
         let mut layers = Vec::new();
@@ -1832,6 +2009,11 @@ impl Decoder<'_> {
                     let hidden = std::mem::take(&mut self.hidden_layer);
                     if !hidden.is_empty() {
                         self.hidden_graph.push((layers.len(), hidden));
+                    }
+                    for t in self.graph_tables.iter_mut() {
+                        if t.layer == usize::MAX {
+                            t.layer = layers.len();
+                        }
                     }
                     layers.push(l);
                     maps.push(map);
@@ -1850,14 +2032,32 @@ impl Decoder<'_> {
                     emptied = true;
                 }
                 for n in lost {
+                    // A curve Origin does not draw (bit 0x40 of byte 0x26, as above).
+                    let (l_of, k) = match n.split_once('.') {
+                        Some((l, k)) => (l.parse::<usize>().ok().and_then(|l| l.checked_sub(1)), k),
+                        None => (Some(li), n.as_str()),
+                    };
+                    let hidden = k
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|k| w.layers.get(l_of?)?.curves.get(k.checked_sub(1)?))
+                        .and_then(|c| c.header.payload.get(0x26))
+                        .is_some_and(|b| b & 0x40 == 0);
                     let off = w.layers[li].header.offset;
-                    self.warn(
-                        off,
-                        name,
+                    // Origin mostly draws no entry for a hidden plot, but some files show one
+                    // (`20184819__Ashok PL ` Graph1), and what decides it is not known.
+                    let msg = if hidden {
                         format!(
-                            "layer {}: legend names plot {n}, which was not decoded; its entry is left out", li + 1
-                        ),
-                    );
+                            "layer {}: legend names hidden plot {n}; its entry is left out",
+                            li + 1
+                        )
+                    } else {
+                        format!(
+                            "layer {}: legend names plot {n}, which was not decoded; its entry is left out",
+                            li + 1
+                        )
+                    };
+                    self.warn(off, name, msg);
                 }
             }
             // An empty legend text means "every plot": a legend whose lines were all left out is
@@ -2071,8 +2271,11 @@ impl Decoder<'_> {
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
         x.label_rotation = label_rotation(&layer.axis_params[0], x.side);
-        x.line_width = line_width(&layer.axis_params[0], x.side);
-        y.line_width = line_width(&layer.axis_params[1], y.side);
+        for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
+            let (own, other) = line_widths(&layer.axis_params[k], axis.side);
+            axis.line_width = own.unwrap_or(0.0);
+            axis.opposite_width = other.filter(|&w| w > 0.0);
+        }
         y.label_rotation = label_rotation(&layer.axis_params[1], y.side);
         for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
             axis.grid_minor = grid_line(&layer.axis_params[k], 0);
@@ -2464,7 +2667,7 @@ impl Decoder<'_> {
         let first = plots.first().map_or_else(Rgba::default, |p| p.style.color);
         for (k, (axis, which)) in [(&mut x, "x"), (&mut y, "y")].into_iter().enumerate() {
             let far = matches!(axis.side, AxisSide::Top | AxisSide::Right);
-            let (line_at, label_at) = if far { (5, 4) } else { (3, 2) };
+            let (line_at, label_at, other_at) = if far { (5, 4, 3) } else { (3, 2, 5) };
             let params = &layer.axis_params[k];
             let mut resolve =
                 |index: usize, auto: Rgba, what: &str| match axis_colour(params, index) {
@@ -2485,6 +2688,12 @@ impl Decoder<'_> {
             let line = axis.color;
             axis.label_color = resolve(label_at, line, "tick label");
             axis.title_color = title_colours[k].unwrap_or(line);
+            // A code nobody knows is worth a warning only where the line is seen.
+            let known = !matches!(axis_colour(params, other_at), AxisColour::Unknown(_));
+            if known || axis.opposite.shown {
+                axis.opposite_color = Some(resolve(other_at, first, "opposite line"));
+            }
+            axis.settle_opposite();
         }
         // Text rectangles are in page units like the layer's frame; a label keeps its place
         // relative to the frame, as in Origin, whatever the axis ranges.
@@ -2589,6 +2798,17 @@ impl Decoder<'_> {
                 rgba: std::sync::Arc::new(img.rgba),
             })
             .collect();
+        for ([l, t, r, b], name, offset, grid) in std::mem::take(&mut texts.tables) {
+            self.graph_tables.push(crate::graph_table::PendingTable {
+                graph: Default::default(),
+                layer: usize::MAX,
+                offset,
+                name,
+                from: frac(l, t),
+                to: frac(r, b),
+                grid,
+            });
+        }
         // Origin's "scale elements by a fixed factor" (f64 at 0x8B, 1 in 1184 of the 1361
         // corpus layers): stored font sizes, line widths and symbol sizes are drawn times this.
         // 16144462 Fig-7 stores 60 pt titles with 0.26; its title rects are 177 page units of
@@ -2601,6 +2821,7 @@ impl Decoder<'_> {
                     a.label_size *= f;
                     a.tick_length *= f;
                     a.line_width *= f;
+                    a.opposite_width = a.opposite_width.map(|w| w * f);
                     a.grid_major.width *= f;
                     a.grid_minor.width *= f;
                 }
@@ -2656,6 +2877,7 @@ impl Decoder<'_> {
                 shapes: shapes.into_iter().map(|(s, _)| s).collect(),
                 color_scale,
                 pictures,
+                tables: Vec::new(),
                 polar,
             },
             model_index,
@@ -3367,6 +3589,10 @@ mod break_tests {
 
     #[test]
     fn legend_numbers_follow_the_model_plots() {
+        // One lost sample on a line takes its own entry only.
+        let maps1 = vec![vec![Some(0), None]];
+        let (t, lost) = renumber_legend("\\l(2) a \\l(1) b \\l(2) c\r\n\\l(2) d\r\n", 0, &maps1);
+        assert_eq!((t.as_str(), lost.len()), ("\\l(1) b \r\n", 3));
         // Layer 1: curve 2 is an error bar, so Origin's plot 3 is the model's plot 2.
         let maps = vec![vec![Some(0), None, Some(1)], vec![Some(0)]];
         let (t, lost) = renumber_legend(

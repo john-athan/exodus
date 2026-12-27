@@ -125,6 +125,9 @@ pub fn classify_warning(msg: &str) -> (Fidelity, &'static str) {
     if has("tick label") && (has("left out") || has("cannot be computed")) {
         return (Incomplete, "tick labels left out");
     }
+    if has("legend names hidden plot") {
+        return (Approximate, "legend entry of a hidden plot left out");
+    }
     if has("legend") && (has("left out") || has("not drawn")) {
         return (Incomplete, "legend entry left out");
     }
@@ -133,6 +136,9 @@ pub fn classify_warning(msg: &str) -> (Fidelity, &'static str) {
     }
     if has("embedded picture") {
         return (Incomplete, "picture not drawn");
+    }
+    if has("table \"") && has("usual cell styles") {
+        return (Approximate, "table styles approximated");
     }
     if has("table \"") {
         return (Incomplete, "table not drawn");

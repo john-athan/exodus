@@ -14,6 +14,12 @@ of an axis. Layout found in liborigin and checked on the corpus with
 | 2, 4 | tick labels, near and far side | 0x0F colour (palette index, 0xF7 automatic: the line's), 0x15 font size (u8, divided by the element factor), 0x25 format: low nibble the kind (0 plain number; other kinds are dates, text, headings), bits 4 to 6 the notation, bit 7 "decimals set"; 0x26 low nibble the decimal places |
 | 3, 5 | axis line, near and far side | 0x0F colour (palette index, 0xF7 automatic: the first plot's), 0x15 width of line and ticks, u16 in 1/500 pt before the layer's element factor, 0x25 ticks: bits 4 to 5 major, 6 to 7 minor direction (0 none, 1 in, 2 out, 3 both); 0x26 shown (0x40); 0x4A tick length u16 in tenths of Origin's unit (8 draws as 5 pt) |
 
+Record 5 holds its own colour and width: the frame's top and right lines are not black hairlines.
+In 43 of the sample graphs that store a preview the drawn top line is as wide as record 5 says
+(median 0.94 of Origin's, 0.65 while Exodus drew every one 1 pt wide), and in most graphs it equals
+record 3. The model keeps the opposite line's look only where it differs, so an edit of the axis
+takes the whole frame along (`Axis::settle_opposite`), in the window and in the file.
+
 Notation codes (bits 4 to 6 of 0x25): 0 decimal, 1 scientific, 2 engineering, 3 decimal with
 thousands separator, 4 scientific with E. Automatic is no stored value. Decimals: `Some(d)` sets
 bit 7 and the low nibble of 0x26 (0 to 15), `None` clears them.

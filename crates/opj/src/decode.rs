@@ -380,6 +380,11 @@ pub(crate) struct Decoder<'a> {
     pub hidden: Vec<HiddenPlots>,
     pub hidden_graph: Vec<(usize, Vec<HiddenPlot>)>,
     pub hidden_layer: Vec<HiddenPlot>,
+    /// Tables on graphs, filled once every window is read (see [`crate::graph_table`]), and
+    /// those of the layer and graph being decoded; the page of that graph in page units.
+    pub tables: Vec<crate::graph_table::PendingTable>,
+    pub graph_tables: Vec<crate::graph_table::PendingTable>,
+    pub page_px: (f64, f64),
     /// Which workbook column each dataset index became.
     pub col_of_ds: HashMap<usize, ColumnRef>,
     /// Dataset index of each worksheet column, for edits.
@@ -462,6 +467,9 @@ impl<'a> Decoder<'a> {
             hidden: Vec::new(),
             hidden_graph: Vec::new(),
             hidden_layer: Vec::new(),
+            tables: Vec::new(),
+            graph_tables: Vec::new(),
+            page_px: (0.0, 0.0),
             col_of_ds: HashMap::new(),
             ds_of_col: HashMap::new(),
             matrix_of_ds: HashMap::new(),
@@ -569,7 +577,14 @@ impl<'a> Decoder<'a> {
                 // project as a graph without layers, so the app can show Origin's thumbnail of
                 // it (`fidelity`); its warning says why.
                 self.hidden_graph.clear();
+                self.graph_tables.clear();
                 let decoded = self.graph(w, name)?;
+                for mut t in std::mem::take(&mut self.graph_tables) {
+                    if decoded.is_some() {
+                        t.graph = window_id(i);
+                        self.tables.push(t);
+                    }
+                }
                 for (layer, plots) in std::mem::take(&mut self.hidden_graph) {
                     if decoded.is_some() && !plots.is_empty() {
                         self.hidden.push(HiddenPlots {

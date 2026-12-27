@@ -29,6 +29,8 @@ pub mod framing;
 mod function;
 mod graph;
 mod graph_points;
+mod graph_poly;
+mod graph_table;
 mod inflate;
 pub mod kinds;
 pub mod mask;
@@ -116,6 +118,12 @@ impl Opj {
         } else {
             Default::default()
         };
+        graph_table::attach(
+            &mut project,
+            std::mem::take(&mut d.tables),
+            &mut d.warnings,
+            || self.to_bytes(),
+        );
         Ok(Decoded {
             project,
             warnings: d.warnings,

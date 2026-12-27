@@ -583,6 +583,12 @@ pub(crate) fn project_with(
     } else {
         Default::default()
     };
+    crate::graph_table::attach(
+        &mut project,
+        std::mem::take(&mut d.tables),
+        &mut warnings,
+        || o.to_bytes(),
+    );
     // graph.rs flags text with two bytes from 0xA1..=0xFE in a row as possibly East Asian;
     // in UTF-8 every non-ASCII character is such a pair, and the text decoded right.
     warnings.extend(d.warnings.into_iter().filter(|w| {

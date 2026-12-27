@@ -785,7 +785,6 @@ impl ProjectEdit {
         }
         let (_, own, opp) = record_indexes(&a);
         let mut h = self.writable_record(wi, layer, axis, own, LINE_WIDTH + 2)?;
-        let was = h[LINE_WIDTH..LINE_WIDTH + 2].to_vec();
         put(
             &mut h,
             LINE_WIDTH,
@@ -793,8 +792,8 @@ impl ProjectEdit {
             "axis width",
         )?;
         self.set_axis_record(graph, wi, layer, axis as usize, own, h);
-        if let Ok(mut o) = self.writable_record(wi, layer, axis, opp, LINE_WIDTH + 2)
-            && o[LINE_WIDTH..LINE_WIDTH + 2] == was[..]
+        if a.opposite_width.is_none()
+            && let Ok(mut o) = self.writable_record(wi, layer, axis, opp, LINE_WIDTH + 2)
         {
             put(
                 &mut o,
@@ -804,7 +803,9 @@ impl ProjectEdit {
             )?;
             self.set_axis_record(graph, wi, layer, axis as usize, opp, o);
         }
-        self.model_axis(graph, layer, axis).line_width = raw / 500.0 * f;
+        let a = self.model_axis(graph, layer, axis);
+        a.line_width = raw / 500.0 * f;
+        a.settle_opposite();
         Ok(())
     }
 
@@ -886,7 +887,6 @@ impl ProjectEdit {
         let code = Self::palette_code(color)?;
         let (label, own, opp) = record_indexes(&a);
         let mut h = self.writable_record(wi, layer, axis, own, AXIS_COLOUR + 2)?;
-        let was = h[AXIS_COLOUR..AXIS_COLOUR + 2].to_vec();
         self.pin_color(graph, (wi, layer, axis), label, a.label_color)?;
         // A title without a colour of its own follows the line too: where it may be following
         // (both have one colour), its colour is written into it. An axis whose title the
@@ -901,14 +901,16 @@ impl ProjectEdit {
         h[AXIS_COLOUR] = code;
         h[AXIS_COLOUR + 1] = 0;
         self.set_axis_record(graph, wi, layer, axis as usize, own, h);
-        if let Ok(mut o) = self.writable_record(wi, layer, axis, opp, AXIS_COLOUR + 2)
-            && o[AXIS_COLOUR..AXIS_COLOUR + 2] == was[..]
+        if a.opposite_color.is_none()
+            && let Ok(mut o) = self.writable_record(wi, layer, axis, opp, AXIS_COLOUR + 2)
         {
             o[AXIS_COLOUR] = code;
             o[AXIS_COLOUR + 1] = 0;
             self.set_axis_record(graph, wi, layer, axis as usize, opp, o);
         }
-        self.model_axis(graph, layer, axis).color = color;
+        let a = self.model_axis(graph, layer, axis);
+        a.color = color;
+        a.settle_opposite();
         Ok(())
     }
 

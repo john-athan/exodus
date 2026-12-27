@@ -156,3 +156,45 @@ than 921 of 4 445 `.opju` layers). What names a curve by place, and how the writ
 | axes' automatic colour (first plot) | when plot 0 goes, axes in automatic colour take the new first plot's colour |
 | error bars, colour scale, point styles (annotation 0x47), function plots | deleting is refused |
 | the layer's only plot | refused |
+
+## Tables
+
+A table on a graph is an annotation of kind 0x23 (0x33 alike) named `Table<n>`. Its cells are not
+in it: they are the hidden workbook window of the same name (in `20425941__MDC_fits_set2.opju`
+the window `Table78` has columns A to C of `cell://` report links). Block 2 is the grid object
+(`37 11 11 11`), in an `.opj` as it is and in an `.opju` behind a length prefix with compact
+numbers. Read from it (`graph_table.rs`):
+
+| What | Layout | Seen in |
+|---|---|---|
+| row heights | count, then pairs of row and height in 1/100 grid pixel; row 0 is the grid's own header, not shown. `.opju`: seven-bit varints. `.opj`: u16 count, u32 pairs | `20425941__MDC_fits_set2` Graph14 (row 1 26.08, the others 25.1 px), `21805010__fit calib_METAD1.opj` Graph1 |
+| column widths | the same form, right after the rows; column 0 is the row numbers, not shown. A table whose columns were never resized lists only column 0 | Graph14: 150, 167, 167 px; `8161216__Deconvolution_experiments_and_fossils` Black200Cdecon |
+| merged ranges (`.opju`) | before the rows: `<2n>`, then `top left bottom right 00` from 1, with a byte 01 before each range after the first | Graph14: the Model, Equation and statistics rows |
+
+The grid is stretched into the header rectangle (page units), each axis on its own: Graph14's
+484 by 252 grid pixels fill 7041 by 4077 page units, as its thumbnail shows. A table whose
+rectangle lies outside the page is not on Origin's picture (`14780459__Transport_Data` lnR_plot).
+
+Not read: cell fonts, colours, borders and number formats (drawn with Origin's usual look; a
+table with a title or unit row is marked approximate), which label rows are shown (taken to be
+every label some column has, but not the placeholder title `Enter title here`), merged ranges of
+an `.opj` grid. A table whose workbook is not in the file is not drawn.
+
+## Polygons and polylines
+
+Annotation kind 0x23 named `Polygon<n>` or `Polyline<n>`; block 2 is the same in `.opj` and
+`.opju` (`graph_poly.rs`). Corners are placed as header 0x28 says (0 layer frame, 1 page,
+2 axis scales).
+
+| What | Where in block 2 | Seen in |
+|---|---|---|
+| line style, width / 500 pt, colour | byte 0x19, u16 0x1A, colour field 0x1C (`fc ff ff ff` none) | `16882143__F5_A.opj` Graph2 |
+| polygon fill | record `12 11 11 11` at 0x34, colour field at 0x40 | `19114867__PL` Graph136: see-through orange and violet |
+| polyline arrow heads | record `16 11 11 11` at 0x34; at 0x54 (begin) and 0x64 (end): code byte (the next three are not set), width, length, as for lines | `19818494__Hydrogenolysis-PG_Data` Pd_Mo_160C_190C |
+| corners | after the tag `14 11 11 11`: u32 count at tag + 16, then `(x, y)` f64 pairs | `19151575__Fig4` Graph2 |
+
+A polyline is drawn as its straight pieces. A polygon white in both line and fill is not drawn
+and stays reported: `19533297__BandAlignment` Graph12 shows such polygons in colour.
+
+Figure editing does not write either kind: a change to a polyline's piece is refused, and a
+polygon cannot be picked.

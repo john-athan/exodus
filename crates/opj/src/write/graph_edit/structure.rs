@@ -878,17 +878,7 @@ impl ProjectEdit {
         if let Some(auto) = auto {
             let l = self.layer_mut(graph, layer);
             let first = l.plots[0].style.color;
-            for (a, (line, label, title)) in [&mut l.x, &mut l.y].into_iter().zip(auto) {
-                if line {
-                    a.color = first;
-                }
-                if label {
-                    a.label_color = a.color;
-                }
-                if title {
-                    a.title_color = a.color;
-                }
-            }
+            follow_first_plot(l, auto, first);
         }
         self.mark_graph(graph);
         Ok(())

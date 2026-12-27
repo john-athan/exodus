@@ -2246,6 +2246,7 @@ pub fn install(
             shapes: Vec::new(),
             color_scale: None,
             pictures: Vec::new(),
+            tables: Vec::new(),
             polar: None,
         }],
     }));
@@ -2596,6 +2597,7 @@ pub(crate) mod tests {
                 }),
                 shapes: Vec::new(),
                 pictures: Vec::new(),
+                tables: Vec::new(),
                 polar: None,
                 color_scale: None,
             }],

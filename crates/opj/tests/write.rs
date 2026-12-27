@@ -285,15 +285,21 @@ fn check(
             || s.rsplit_once('_')
                 .is_some_and(|(b, _)| edited_books.iter().any(|e| e == b))
     };
+    // What a table on a graph lacks follows the workbook it shows.
+    let of_edited_table = |m: &str| {
+        edited_books
+            .iter()
+            .any(|b| m.starts_with(&format!("table {b:?} ")))
+    };
     let mut a: Vec<_> = warnings_before
         .iter()
-        .filter(|(s, _)| !of_edited(s))
+        .filter(|(s, m)| !of_edited(s) && !of_edited_table(m))
         .cloned()
         .collect();
     let mut b: Vec<_> = got
         .warnings
         .iter()
-        .filter(|w| !of_edited(&w.subject))
+        .filter(|w| !of_edited(&w.subject) && !of_edited_table(&w.message))
         .map(|w| (w.subject.clone(), w.message.clone()))
         .collect();
     a.sort();

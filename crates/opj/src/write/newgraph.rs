@@ -160,6 +160,9 @@ fn not_written(g: &Graph) -> Option<&'static str> {
                 "only lines, and boxes placed by the layer frame, are written in a new graph",
             );
         }
+        if !l.tables.is_empty() {
+            return Some("a table on a graph is not written in a new graph");
+        }
         if !l.pictures.is_empty() {
             return Some("pictures on a graph are not written");
         }
@@ -398,8 +401,13 @@ impl ProjectEdit {
         // The axis lines and their ticks.
         for (i, l) in [(line, a.line), (other_line, a.opposite)] {
             let rec = &mut r[i];
-            if a.line_width > 0.0 {
-                let width = (a.line_width * 500.0).round().clamp(1.0, 65535.0) as u16;
+            let of_line = if i == line {
+                a.line_width
+            } else {
+                a.opposite_width.unwrap_or(a.line_width)
+            };
+            if of_line > 0.0 {
+                let width = (of_line * 500.0).round().clamp(1.0, 65535.0) as u16;
                 put_at(rec, 0x15, &width.to_le_bytes())?;
             }
             let shown = rec.get(0x26).copied().unwrap_or(0);
@@ -433,6 +441,9 @@ impl ProjectEdit {
         }
         let line_colour = axis_colour_field(a.color, first, "axis line")?;
         put_at(&mut r[line], 0x0F, &line_colour)?;
+        let across = a.opposite_color.unwrap_or(a.color);
+        let across = axis_colour_field(across, first, "axis line")?;
+        put_at(&mut r[other_line], 0x0F, &across)?;
         // Tick labels of the axis's side; none on the other side.
         let rec = &mut r[label];
         let shown = rec.get(0x26).copied().unwrap_or(0);
@@ -1467,6 +1478,13 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
                 a.line_width = b.line_width;
             }
             near(&mut a.line_width, b.line_width, 0.002);
+            if let (Some(v), Some(w)) = (&mut a.opposite_width, b.opposite_width) {
+                near(v, w, 0.002);
+            }
+            a.settle_opposite();
+            if !a.opposite.shown {
+                (a.opposite_color, a.opposite_width) = (b.opposite_color, b.opposite_width);
+            }
             near(&mut a.grid_major.width, b.grid_major.width, 0.002);
             near(&mut a.grid_minor.width, b.grid_minor.width, 0.002);
             if !a.grid_major.shown {

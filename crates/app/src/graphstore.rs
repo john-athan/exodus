@@ -16,7 +16,8 @@ use exodus_model::{
     Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
     CellGrid, ColorMap, ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch,
     Layer, Notation, NumberFormat, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle,
-    Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir, WindowId,
+    Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, Table, TableAlign, TableCell, TableText,
+    TextFrame, TextLabel, TickDir, WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ const MAX_SHAPES: usize = 100_000;
 /// keeps of a picture; written as hex, twice that on the line, inside [`MAX_BYTES`]).
 const MAX_PICTURES: usize = 256;
 const MAX_PICTURE_PIXELS: usize = 1 << 22;
+/// Most rows or columns of a table on a graph.
+const MAX_TABLE_SIDE: usize = 512;
 const MAX_BREAKS: usize = 1_000;
 const MAX_POINT_STYLES: usize = 100_000;
 const MAX_LEVELS: usize = 4_096;
@@ -373,6 +376,7 @@ fn write_layer(w: &mut W, l: &Layer) {
         shapes,
         color_scale,
         pictures,
+        tables,
         polar,
     } = l;
     w.open("layer");
@@ -469,6 +473,9 @@ fn write_layer(w: &mut W, l: &Layer) {
             if hex.is_empty() { "-" } else { &hex }
         ));
     }
+    for t in tables {
+        write_table(w, t);
+    }
     if let Some(Polar {
         clockwise_from_top,
         radius_from_x,
@@ -477,6 +484,115 @@ fn write_layer(w: &mut W, l: &Layer) {
         w.line(&format!("polar {clockwise_from_top} {radius_from_x}"));
     }
     w.close();
+}
+
+fn write_table(w: &mut W, t: &Table) {
+    let Table {
+        from,
+        to,
+        widths,
+        heights,
+        cells,
+    } = t;
+    w.line(&format!(
+        "table {} {} {} {} {} {} {}",
+        num(from.0),
+        num(from.1),
+        num(to.0),
+        num(to.1),
+        widths.len(),
+        heights.len(),
+        cells.len()
+    ));
+    for v in widths {
+        w.line(&format!("table-column {}", num(*v)));
+    }
+    for v in heights {
+        w.line(&format!("table-row {}", num(*v)));
+    }
+    for c in cells {
+        let TableCell {
+            row,
+            col,
+            rows,
+            cols,
+            text,
+            align,
+            header,
+        } = c;
+        let align = match align {
+            TableAlign::Left => "left",
+            TableAlign::Center => "center",
+            TableAlign::Right => "right",
+        };
+        let text = match text {
+            TableText::Fixed(s) => format!("text {}", quote(s)),
+            TableText::Cell(r, k) => format!("cell {k} {}", colref(r)),
+        };
+        w.line(&format!(
+            "table-cell {row} {col} {rows} {cols} {align} {header} {text}"
+        ));
+    }
+}
+
+fn read_table(p: &mut P) -> R<Table> {
+    let mut a = p.take("table")?;
+    let from = (a.num()?, a.num()?);
+    let to = (a.num()?, a.num()?);
+    let (ncols, nrows, ncells): (usize, usize, usize) = (a.int()?, a.int()?, a.int()?);
+    if ncols > MAX_TABLE_SIDE || nrows > MAX_TABLE_SIDE || ncells > ncols * nrows {
+        return a.err(&format!(
+            "a table of {nrows} x {ncols} with {ncells} cells is past the ceiling"
+        ));
+    }
+    a.done(())?;
+    let sizes = |p: &mut P, key: &str, n: usize| -> R<Vec<f64>> {
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut a = p.take(key)?;
+            let v = a.num()?;
+            out.push(a.done(v)?);
+        }
+        Ok(out)
+    };
+    let widths = sizes(p, "table-column", ncols)?;
+    let heights = sizes(p, "table-row", nrows)?;
+    let mut cells = Vec::with_capacity(ncells);
+    for _ in 0..ncells {
+        let mut a = p.take("table-cell")?;
+        let (row, col, rows, cols) = (a.int()?, a.int()?, a.int()?, a.int()?);
+        let align = match a.word()?.as_str() {
+            "left" => TableAlign::Left,
+            "center" => TableAlign::Center,
+            "right" => TableAlign::Right,
+            other => return a.err(&format!("unknown alignment {other}")),
+        };
+        let header = a.boolean()?;
+        let text = match a.word()?.as_str() {
+            "text" => TableText::Fixed(a.string()?),
+            "cell" => {
+                let k = a.int()?;
+                TableText::Cell(a.colref()?, k)
+            }
+            other => return a.err(&format!("unknown table text {other}")),
+        };
+        cells.push(a.done(TableCell {
+            row,
+            col,
+            rows,
+            cols,
+            text,
+            align,
+            header,
+        })?);
+    }
+    Ok(Table {
+        from,
+        to,
+        widths,
+        heights,
+        cells,
+    })
 }
 
 fn arrow(h: ArrowHead) -> String {
@@ -549,6 +665,8 @@ fn write_axis(w: &mut W, a: &Axis) {
         label_size,
         label_rotation,
         line_width,
+        opposite_color,
+        opposite_width,
         breaks,
         line,
         opposite,
@@ -585,6 +703,12 @@ fn write_axis(w: &mut W, a: &Axis) {
     }
     if *line_width != 0.0 {
         w.line(&format!("line-width {}", num(*line_width)));
+    }
+    if let Some(c) = opposite_color {
+        w.line(&format!("opposite-color {}", rgba(*c)));
+    }
+    if let Some(v) = opposite_width {
+        w.line(&format!("opposite-width {}", num(*v)));
     }
     for b in breaks {
         let AxisBreak {
@@ -1371,6 +1495,14 @@ fn read_layer(p: &mut P) -> R<Layer> {
         };
         pictures.push(a.done(pic)?);
     }
+    // Tables came later still.
+    let mut tables = Vec::new();
+    while p.peek() == Some("table") {
+        if tables.len() >= MAX_PICTURES {
+            return p.err(&format!("more than {MAX_PICTURES} tables in a layer"));
+        }
+        tables.push(read_table(p)?);
+    }
     // Polar axes came later still; absent is the usual.
     let polar = if p.peek() == Some("polar") {
         let mut a = p.take("polar")?;
@@ -1393,6 +1525,7 @@ fn read_layer(p: &mut P) -> R<Layer> {
         shapes,
         color_scale,
         pictures,
+        tables,
         polar,
     })
 }
@@ -1524,6 +1657,17 @@ fn read_axis(p: &mut P) -> R<Axis> {
     } else {
         0.0
     };
+    // The opposite line's own look came later; absent follows the axis.
+    let opposite_color = if p.peek() == Some("opposite-color") {
+        Some(one_rgba(p, "opposite-color")?)
+    } else {
+        None
+    };
+    let opposite_width = if p.peek() == Some("opposite-width") {
+        Some(one_num(p, "opposite-width")?)
+    } else {
+        None
+    };
     let mut breaks = Vec::new();
     while p.peek() == Some("break") {
         if breaks.len() >= MAX_BREAKS {
@@ -1652,6 +1796,8 @@ fn read_axis(p: &mut P) -> R<Axis> {
         label_size,
         label_rotation,
         line_width,
+        opposite_color,
+        opposite_width,
         breaks,
         line,
         opposite,
@@ -2163,6 +2309,7 @@ mod tests {
                         },
                     ],
                     pictures: Vec::new(),
+                    tables: Vec::new(),
                     polar: None,
                     color_scale: Some(ColorScale {
                         plot: 0,
@@ -2189,6 +2336,32 @@ mod tests {
                         width: 2,
                         height: 1,
                         rgba: std::sync::Arc::new(vec![1, 2, 3, 255, 4, 5, 6, 0]),
+                    }],
+                    tables: vec![Table {
+                        from: (0.1, 0.2),
+                        to: (0.9, 0.8),
+                        widths: vec![150.0, 167.5],
+                        heights: vec![26.0],
+                        cells: vec![
+                            TableCell {
+                                row: 0,
+                                col: 0,
+                                rows: 1,
+                                cols: 1,
+                                text: TableText::Fixed("Model \"A\"\n".into()),
+                                align: TableAlign::Left,
+                                header: true,
+                            },
+                            TableCell {
+                                row: 0,
+                                col: 1,
+                                rows: 1,
+                                cols: 1,
+                                text: TableText::Cell(r("B"), 3),
+                                align: TableAlign::Right,
+                                header: false,
+                            },
+                        ],
                     }],
                     ..Layer::default()
                 },

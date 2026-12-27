@@ -274,6 +274,34 @@ fn sizes(h: &[u8], kind: PlotKind, f: f64) -> Option<Sizes> {
     })
 }
 
+/// What of an axis is in Origin's automatic colour ([`ProjectEdit::auto_axis_colours`]).
+#[derive(Clone, Copy, Default)]
+struct AutoColours {
+    line: bool,
+    /// The line on the opposite side of the frame.
+    across: bool,
+    label: bool,
+    title: bool,
+}
+
+/// Gives the axes of `l` that take the first plot's colour the colour `first`.
+fn follow_first_plot(l: &mut exodus_model::Layer, auto: [AutoColours; 2], first: Rgba) {
+    for (a, auto) in [&mut l.x, &mut l.y].into_iter().zip(auto) {
+        let across = a.opposite_color.unwrap_or(a.color);
+        if auto.line {
+            a.color = first;
+        }
+        a.opposite_color = Some(if auto.across { first } else { across });
+        a.settle_opposite();
+        if auto.label {
+            a.label_color = a.color;
+        }
+        if auto.title {
+            a.title_color = a.color;
+        }
+    }
+}
+
 /// What the reader makes of a layer's annotations: the title of each name, the legend, the
 /// free texts, each by its place depth first.
 #[derive(Default)]
@@ -1200,39 +1228,24 @@ impl ProjectEdit {
         st.color = color;
         st.symbol_color = symbol_color;
         if let Some(auto) = auto {
-            for (a, (line, label, title)) in [&mut l.x, &mut l.y].into_iter().zip(auto) {
-                if line {
-                    a.color = color;
-                }
-                if label {
-                    a.label_color = a.color;
-                }
-                if title {
-                    a.title_color = a.color;
-                }
-            }
+            follow_first_plot(l, auto, color);
         }
         Ok(())
     }
 
-    /// Per axis (x, y): whether its line, its tick labels and its title are in Origin's
-    /// automatic colour (the line takes the first plot's, the others the line's).
-    fn auto_axis_colours(
-        &self,
-        graph: WindowId,
-        wi: usize,
-        li: usize,
-    ) -> Result<[(bool, bool, bool); 2]> {
+    /// Per axis (x, y): what is in Origin's automatic colour (both lines take the first plot's,
+    /// the labels and the title the line's).
+    fn auto_axis_colours(&self, graph: WindowId, wi: usize, li: usize) -> Result<[AutoColours; 2]> {
         let l = &self.graph.windows[wi].layers[li];
         let model = match self.after.root.window(graph) {
             Some(Window::Graph(g)) => &g.layers[li],
             _ => return Err(refuse("not a graph")),
         };
         let slots = self.graph.slots(wi, li);
-        let mut out = [(false, false, false); 2];
+        let mut out = [AutoColours::default(); 2];
         for (k, axis) in [&model.x, &model.y].into_iter().enumerate() {
             let far = matches!(axis.side, AxisSide::Top | AxisSide::Right);
-            let (line_at, label_at) = if far { (5, 4) } else { (3, 2) };
+            let (line_at, label_at, across_at) = if far { (5, 4, 3) } else { (3, 2, 5) };
             let params = &l.axis_params[k];
             let auto = |i: usize| {
                 params
@@ -1257,7 +1270,12 @@ impl ProjectEdit {
                     .is_some_and(|&b| b == 0xF7),
             };
             let line = auto(line_at);
-            out[k] = (line, auto(label_at), title_auto);
+            out[k] = AutoColours {
+                line,
+                across: auto(across_at),
+                label: auto(label_at),
+                title: title_auto,
+            };
             // Unknown codes: the reader warns and draws black; nothing follows the plot then.
             let known = |i: usize| {
                 params
@@ -1265,7 +1283,7 @@ impl ProjectEdit {
                     .and_then(|r| r.payload.get(0x0F))
                     .is_none_or(|&b| b == 0xF7 || indexed_color(b).is_some())
             };
-            if !known(line_at) || !known(label_at) {
+            if !known(line_at) || !known(label_at) || !known(across_at) {
                 return Err(refuse(
                     "an axis of this layer has a colour code the reader does not know; its colour could not be kept",
                 ));

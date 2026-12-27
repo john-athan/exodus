@@ -2348,6 +2348,15 @@ impl ProjectEdit {
         self.graph.edited_names.contains(subject)
     }
 
+    /// Whether a warning says what a table on a graph lacks, and the table shows an edited
+    /// workbook: a new unit or comment adds a row to the table.
+    fn of_edited_table(&self, message: &str) -> bool {
+        message
+            .strip_prefix("table \"")
+            .and_then(|m| m.split('"').next())
+            .is_some_and(|book| self.of_edited_book(book))
+    }
+
     fn verify_model(&self, out: &[u8], parsed: Option<Opju>) -> Result<()> {
         // A point label shows its point's values, which an edit may change (the cell, or the
         // rows before it). Its text and link are in records compared byte by byte above; here
@@ -2428,6 +2437,9 @@ impl ProjectEdit {
         }
         blank_columns(&mut want.root);
         blank_columns(&mut have.root);
+        // A table on a graph is read from its workbook, whose cells are checked above.
+        drop_tables(&mut want.root);
+        drop_tables(&mut have.root);
         graph_edit::blank_function_points(&mut want.root, &self.graph.edited);
         graph_edit::blank_function_points(&mut have.root, &self.graph.edited);
         // Matrix values are compared by their bits, not through their text below: printing
@@ -2470,12 +2482,14 @@ impl ProjectEdit {
             .warnings
             .iter()
             .filter(|w| !self.of_edited_book(&w.subject) && !self.of_edited_graph(&w.subject))
+            .filter(|w| !self.of_edited_table(&w.message))
             .map(key)
             .collect();
         let mut b: Vec<_> = got
             .warnings
             .iter()
             .filter(|w| !self.of_edited_book(&w.subject) && !self.of_edited_graph(&w.subject))
+            .filter(|w| !self.of_edited_table(&w.message))
             .map(key)
             .collect();
         a.sort();
@@ -2622,6 +2636,16 @@ fn take_picture_pixels(f: &mut Folder, out: &mut Vec<std::sync::Arc<Vec<u8>>>) {
     for s in &mut f.folders {
         take_picture_pixels(s, out);
     }
+}
+
+/// Takes the tables off every graph: they follow their workbooks.
+fn drop_tables(f: &mut Folder) {
+    for w in &mut f.windows {
+        if let Window::Graph(g) = w {
+            g.layers.iter_mut().for_each(|l| l.tables.clear());
+        }
+    }
+    f.folders.iter_mut().for_each(drop_tables);
 }
 
 fn blank_columns(f: &mut Folder) {

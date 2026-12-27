@@ -551,7 +551,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Draw rectangles, ellipses, polygons, polylines, freehand, arcs, curved and elbow arrows | partial | need | rectangle and ellipse done; the rest skip until asked |
 | Brackets, asterisk bracket with stars (2025b) | partial | need | made with the graph of a group comparison; not yet drawn by hand or onto an existing graph |
 | More shapes (triangle to dodecagon, parallelogram, rounded rectangle, 2025b) | missing | skip | |
-| Polygons and polylines: drawn | partial | file-only | `ShapeKind::Polygon` drawn; polylines and brackets warned |
+| Polygons and polylines: drawn | read-only | file-only | drawn and kept; they cannot be selected yet |
 | Move, resize, delete objects | done | have | saved |
 | Align, distribute, group, z-order | missing | need | align and group first |
 | Attach to page, layer or axis scale | read-only | file-only | `Anchor` read; keep it on edit |
@@ -561,7 +561,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Embedded PNG pictures | read-only | have | |
 | Embedded EMF, BMP, DIB, SVG pictures | missing | file-only | warned today |
 | Insert an image or SVG into a graph | missing | need | low priority |
-| Worksheet table on a graph | missing | file-only | warned today |
+| Worksheet table on a graph | read-only | file-only | drawn, and follows the cells of its workbook |
 | OLE objects (Word equation, Excel range) | missing | file-only | draw the stored preview |
 
 ### Styles, themes, templates

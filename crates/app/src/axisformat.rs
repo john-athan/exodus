@@ -971,6 +971,7 @@ impl Viewer {
                 };
                 let Some(&next) = next else { return };
                 a.line_width = next;
+                a.settle_opposite();
                 "axis width"
             }
             Ctl::Paint(part, k) => {
@@ -985,6 +986,7 @@ impl Viewer {
                 if part == Part::Line && axis.title.is_empty() && axis.title_size == 0.0 {
                     a.title_color = c;
                 }
+                a.settle_opposite();
                 what
             }
             Ctl::TitleMinus | Ctl::TitlePlus => {

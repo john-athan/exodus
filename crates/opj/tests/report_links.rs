@@ -38,8 +38,13 @@ fn an_opju_report_resolves() {
         get("cell://[taumezzi]FitLinear1!Notes.Equation"),
         Some(Resolved::Text("y = a + b*x".into()))
     );
+    // The row's first name is the data fitted, its second the parameter.
     assert_eq!(
         get("cell://[taumezzi]FitLinear1!Parameters.Intercept.row_label"),
+        Some(Resolved::Text("TmazzieMalato".into()))
+    );
+    assert_eq!(
+        get("cell://[taumezzi]FitLinear1!Parameters.Intercept.row_label2"),
         Some(Resolved::Text("Intercept".into()))
     );
     assert_eq!(

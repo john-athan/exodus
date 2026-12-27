@@ -308,7 +308,8 @@ impl ProjectEdit {
     // -- drawn objects --------------------------------------------------------------------------
 
     /// The annotation of each drawn object of the model, in the model's order. An integrated
-    /// area and a point label's leader line are shapes too and have no entry (`None`).
+    /// area, a `Polygon`, the pieces of a `Polyline` and a point label's leader line are shapes
+    /// too and have no entry (`None`).
     fn shape_places(&self, wi: usize, graph: WindowId, layer: usize) -> Result<Vec<Option<usize>>> {
         let (_, l) = self.graph_layer(graph, layer)?;
         let [fl, ft, fr, fb] = self.frame_units(wi, layer)?;
@@ -361,7 +362,7 @@ impl ProjectEdit {
             .flatten()
             .map(|k| (wi, k))
             .ok_or_else(|| {
-                refuse("this is an integrated area or a leader line, or its record is not found; it is not written")
+                refuse("this is an integrated area, a polygon, a polyline or a leader line, or its record is not found; it is not written")
             })
     }
 

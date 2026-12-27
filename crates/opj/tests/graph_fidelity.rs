@@ -1137,11 +1137,8 @@ fn text_frames() {
 fn undecoded_objects_are_named() {
     for (file, subject, what) in [
         ("15110945__XRD.opju", "Graph4", "embedded picture \"EMF\""),
-        (
-            "14016517__optical_cross_sections.opju",
-            "Graph3",
-            "table \"Table5\"",
-        ),
+        // A table whose worksheet the file no longer holds.
+        ("19114867__PL.opju", "Graph76C", "table \"Table96\""),
     ] {
         let Some(d) = corpus_file(file) else {
             return;

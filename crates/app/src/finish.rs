@@ -691,7 +691,7 @@ impl Viewer {
             Which::Shape(i) => {
                 let Some(s) = o.shapes.get(i) else { return };
                 if s.kind == ShapeKind::Polygon {
-                    caption(p, &mut y, "An integrated area is computed, not drawn.");
+                    caption(p, &mut y, "A filled area or polygon is shown, not changed.");
                     return;
                 }
                 caption(p, &mut y, "Colour");
