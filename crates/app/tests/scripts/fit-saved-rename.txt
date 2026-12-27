@@ -1,0 +1,49 @@
+# file: corpus:10779480__Figure_2_XPS.opju.opju
+# A saved fit stays live when the workbook, sheet and graph its note names are renamed, and a
+# copy of its workbook makes no second fit.
+motion off
+size 1440 900
+open corpus:10779480__Figure_2_XPS.opju.opju
+click tree:Graph2
+dclick pt:0.5
+click style:tab:fit
+click chip:0
+click fitbtn:0
+tree
+expect "FitCurve1"
+filesave
+expect "Saved"
+rclick tree:Book1
+choose "Change Short Name"
+type Spectra
+key return
+expect "Change short name"
+rclick tree:Graph2
+choose "Change Short Name"
+type Survey
+key return
+expect "Change short name"
+rclick tree:FitCurve1
+choose Duplicate
+expect "Duplicate workbook"
+filesave
+expect "Saved"
+reopen
+tree
+expect "Workbook Spectra"
+tree
+expect "Graph Survey"
+tree
+expect "Residuals"
+tree
+expectnot "Residuals 2"
+tree
+expectnot "Fit report 2"
+click tree:Survey
+dclick pt:0.5
+click style:tab:fit
+panel
+expectnot "data have changed"
+shot fit-saved-renamed
+verify
+expect "0 differences"

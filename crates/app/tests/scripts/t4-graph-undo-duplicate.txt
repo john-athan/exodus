@@ -1,0 +1,49 @@
+# file: corpus:10715905__Fig2b.opju
+# A graph made here and saved, then undone: an unsaved change that Save writes. Duplicate of a
+# graph, its Undo, Save, reopen and verify.
+size 1400 900
+view grid
+open corpus:10715905__Fig2b.opju
+click treerow:3
+rclick head:1
+choose "Plot As > Scatter"
+expect "flash: Graph2"
+filesave
+state
+expect "edited false asks false"
+menu Undo
+state
+expect "edited true asks true"
+menu Redo
+state
+expect "edited false asks false"
+menu Undo
+filesave
+expect "Saved"
+state
+expect "edited false asks false"
+reopen
+verify
+expect "0 differences"
+tree
+expectnot "Graph2"
+click tree:Graph1
+menu Duplicate
+state
+tree
+expect "Graph2"
+menu Undo
+tree
+expectnot "Graph2"
+menu Redo
+state
+filesave
+state
+expect "Saved"
+reopen
+verify
+expect "0 differences"
+tree
+expect "Graph2"
+click tree:Graph2
+shot t4-copy

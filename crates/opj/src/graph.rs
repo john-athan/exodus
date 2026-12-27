@@ -1633,6 +1633,8 @@ impl Decoder<'_> {
         let labels = self.column_ref(f.u16(0x23).ok()?);
         let at = user.and_then(|name| {
             let (book, column) = name.rsplit_once('_')?;
+            // A column of a later sheet is named `Book1_A@2`.
+            let column = column.split('@').next().unwrap_or(column);
             let l = labels.as_ref()?;
             // The annotation names the book's dataset; the labels column says which sheet.
             let same_book = l.book == book || self.ds.iter().any(|d| d.name == name);

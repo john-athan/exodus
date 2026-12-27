@@ -6,14 +6,19 @@ and no UI. The app calls it from the inspector ("In the app" below).
 ## In the app
 
 Select columns (or a column and a column of group names) in a worksheet. The switch at the top
-of the inspector has Column, Describe and Compare; the Analysis menu opens the last two. There
-are no dialogs: the panel follows the selection. The code is `crates/app/src/analysis.rs`
-(what to compute and how it reads) and `analysisview.rs` (the panel).
+of the inspector has Column, Describe, Compare and Quality; the Analysis menu opens the last
+three. There are no dialogs: the panel follows the selection. The code is
+`crates/app/src/analysis.rs` and `quality.rs` (what to compute and how it reads),
+`analysisview.rs` and `qualityview.rs` (the panel) and `statgraph.rs` (the graphs, which the
+panel previews with the same layout that draws them after Add).
 
 - **Describe**: n, missing, mean, SD, SE, 95% interval of the mean, median, quartiles, minimum
   and maximum per column, or per group when a column of names is selected; the other
   quantities behind "More statistics". "Distribution" adds the normality tests, the outlier
-  tests, a histogram (Sturges, Scott or Freedman-Diaconis) and a Q-Q plot.
+  tests, a histogram (Sturges, Scott or Freedman-Diaconis) and a Q-Q plot. "Density curve"
+  draws a Gaussian kernel density over the histogram, with bandwidth SD n^(-1/5) (Scott),
+  SD (3n/4)^(-1/5) (Silverman) or a typed one. The curve is scaled to counts (density times
+  values times bin width), and the sheet holds it as two columns.
 - **Compare**: you say what the data are (independent groups, paired rows, two factors, one
   column against a value, a relation, counts, correlations, PCA, clusters, ROC curve,
   survival). A question the selection cannot answer is off and its tooltip says why. The
@@ -25,18 +30,41 @@ are no dialogs: the panel follows the selection. The code is `crates/app/src/ana
   interval, the effect size, the values used and left out, how p was obtained and the checks.
   Three or more groups get a pairwise table that names its correction. An `Error` of the
   engine is shown as its sentence.
+- After a comparison of independent groups, **Graph of the groups** draws every value and the
+  mean of each group, with a bracket over each pair you tick, labelled with stars
+  (* p < 0.05, ** 0.01, *** 0.001, **** 0.0001) or the p value. With two groups the p value
+  is the test's, with more it is the adjusted one of the pairwise table. The brackets are
+  lines placed by the axes' values, and Save writes the graph into the file. The x axis is
+  numeric, so that points and mean bars stand beside their group; its ticks at 1, 2, 3 are
+  named by tick-indexed labels from the sheet's columns "Group at" and "Group"
+  ([format/new-graphs.md](format/new-graphs.md)). A categorical axis would not do: Origin
+  places its plots on the row numbers and ignores their x values.
+- **Correlations** also shows the matrix as colours with the coefficients. It is a picture in
+  the inspector: a colour map is not written into a new graph.
+- **Quality** draws control charts of one measured column, or of several when each row is a
+  subgroup. Subgroups are every so many rows, or named by a column. One value per subgroup
+  gives I-MR, 2 to 8 give X-bar R, more give X-bar S. Points that break Nelson's rules (all
+  eight, or the 3 sigma limits only) are marked and named. With specification limits it gives
+  Cp, Cpk, Pp and Ppk with intervals and a histogram with the limits. It warns when a rule is
+  broken and when Shapiro-Wilk (D'Agostino above 5000 values) rejects normality at 0.05.
+  Unequal or holed subgroups are refused; rows that do not fill the last subgroup are left out
+  and named. Add writes a workbook (result, capability, broken rules, chart data) and up to
+  three graphs as one step.
+- A graph of more than 5000 rows has no preview in the panel; Add draws it.
 - **Add to project** writes a workbook ("Result", one sheet per table, the data of a graph)
   with the test and the columns in the comment, and the graph where there is one, as one undo
   step. Save writes the workbook and the graph into the `.opju` or `.opj`; the crash journal
   keeps the step like any other ([recovery.md](recovery.md)). Once saved, Undo counts as an
-  unsaved change and Save refuses it, since the writer cannot remove a window from a file. The
-  sheets hold values: they do not follow later edits of the data. **Copy** puts the sentence
+  unsaved change and the next Save deletes the windows again
+  ([format/tree-edit.md](format/tree-edit.md); refused with the reason where the file does not
+  let them be deleted). The sheets hold values: they do not follow later edits of the data. **Copy** puts the sentence
   and the tables on the clipboard.
 - The confidence level is 95% and the significance level of the sentences is 0.05; neither
   can be changed yet.
 - Large selections are computed on a thread. Adding a Q-Q plot of 1,000,000 values still
   holds the window for about 0.2 s (release build).
-- Not in the app: control charts, process capability, kernel density.
+- Not in the app: attribute charts (p, np, c, u), charts with limits from earlier data,
+  capability of non-normal data.
 
 The inspector's Column view takes mean, SD, SE, sum, median, minimum and maximum from the same
 `describe`. A column with values the engine refuses keeps n, median, minimum and maximum and
@@ -163,7 +191,8 @@ The normality check inside other tests is Shapiro-Wilk, D'Agostino above 5000 va
 `i_mr_chart`, `xbar_r_chart`, `xbar_s_chart`: sigma from MRbar / d2, Rbar / d2, Sbar / c4; d2,
 d3 and c4 are computed, not tabulated. X-bar charts need equal, complete subgroups. The
 location chart is checked against the chosen `Rule`s (Nelson 1984, `check_rules`), the
-dispersion chart against its limits only.
+dispersion chart against its limits only. A "k of n" rule holds as soon as k points are
+there, also at the start of the data and after a gap.
 
 `capability`: Cp and Cpk with the within sigma (pooled SD, or MRbar / d2 for single values),
 Pp and Ppk with the overall SD. Intervals: chi-square for Cp and Pp, Bissell 1990 for Cpk and
@@ -189,6 +218,11 @@ standard error and no interval.
 - `tests/edges.rs`: undefined cases, missing values, large offsets, two values, a million
   values.
 
+The control chart constants are checked against the table in NIST/SEMATECH 6.3.2.1 and by
+integration in SciPy, the individuals chart against the example of 6.3.2.2, limits,
+capability and its intervals against the handbook's and Bissell's formulas evaluated with
+SciPy, Nelson's rules against a second implementation in NumPy, and the kernel density
+against `scipy.stats.gaussian_kde`.
+
 Not checked against an outside program: the Hodges-Lehmann intervals (checked by inverting the
-tests), Kendall's and Fieller's interval, Bonett and Wright's interval, the control chart
-rules and the Cpk intervals (no R on this machine).
+tests), Kendall's and Fieller's interval, and Bonett and Wright's interval.

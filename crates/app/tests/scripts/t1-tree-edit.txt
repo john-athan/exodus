@@ -1,0 +1,68 @@
+# file: corpus:14016517__rhodamine_diffusion1.opju
+# Structural changes in the tree (`treeedit.rs`): rename in place (Return and double click),
+# short name, folder, move by drag, duplicate, new workbook, delete with Undo, a refusal in
+# words, then Save, reopen and verify.
+size 1400 900
+open corpus:14016517__rhodamine_diffusion1.opju
+click tree:Table1
+key return
+type Lifetimes
+key return
+tree
+expect "Workbook Table1  Lifetimes"
+menu Undo
+expectnot "Lifetimes"
+menu Redo
+tree
+expect "Workbook Table1  Lifetimes"
+rclick tree:Table2
+expect "Change Short Name"
+choose "Change Short Name"
+type Decay2
+key return
+state
+expect "is named inside"
+key esc
+rclick tree:Table3
+choose Duplicate
+tree
+expect "Workbook Book1"
+menu NewFolder
+type Archive
+shot t1-naming
+key return
+tree
+drag tree:Table4 tree:Archive
+state
+expect "Move Table"
+click tree:Book1
+key backspace
+tree
+expectnot "Workbook Book1"
+menu Undo
+tree
+expect "Workbook Book1"
+# A window something refers to by name is refused with the reason.
+click tree:Graph1
+key backspace
+state
+expect "Delete Graph1 refused"
+click tree:Figure2
+menu NewWorkbook
+state
+expect "New workbook"
+tree
+rclick tree:Table5
+ctxmenu
+shot t1-menu
+key esc
+filesave
+reopen
+verify
+expect "0 differences"
+tree
+expect "Folder Archive"
+click tree:Archive
+shot t1-after
+theme dark
+shot t1-dark

@@ -71,6 +71,18 @@ fn quantity(s: &str) -> String {
     short.trim().to_owned()
 }
 
+/// The long name somebody gave a window: not its short name again, and not the chain Origin
+/// makes when a window is duplicated ("Graph1 - Copy - Copy").
+fn given_name(label: &str, name: &str) -> Option<String> {
+    let label = title_text(label);
+    let made = label
+        .split(" - Copy")
+        .skip(1)
+        .last()
+        .is_some_and(|rest| rest.is_empty() || rest.trim().starts_with('('));
+    (!label.is_empty() && label != name && !made).then_some(label)
+}
+
 impl Viewer {
     pub fn row_labels(&self, row: usize) -> (String, String) {
         let Some(window) = self.window(row) else {
@@ -78,8 +90,14 @@ impl Viewer {
         };
         let name = shown_name(&self.project, window.id(), window.name());
         let sub = match window {
-            Window::Workbook(b) => crate::draw::plural(b.sheets.len(), "sheet", "sheets"),
-            Window::Matrix(_) => "Matrix".into(),
+            Window::Workbook(b) => {
+                let sheets = crate::draw::plural(b.sheets.len(), "sheet", "sheets");
+                match given_name(&b.label, &b.name) {
+                    Some(given) => format!("{given}, {sheets}"),
+                    None => sheets,
+                }
+            }
+            Window::Matrix(m) => given_name(&m.label, &m.name).unwrap_or_else(|| "Matrix".into()),
             Window::Note(_) => if self.report_of(row).is_some() {
                 "Report"
             } else {
@@ -87,6 +105,9 @@ impl Viewer {
             }
             .into(),
             Window::Graph(g) => {
+                if let Some(given) = given_name(&g.label, &g.name) {
+                    return (name, given);
+                }
                 let (x, y) = g
                     .layers
                     .first()
@@ -144,7 +165,7 @@ impl Viewer {
                 Window::Note(n) => &n.name,
             };
             let long = label.trim();
-            if !long.is_empty() && long != window.name() && long != caption {
+            if !long.is_empty() && long != window.name() && !caption.starts_with(long) {
                 lines.push(long.chars().take(400).collect())
             }
         }
@@ -678,5 +699,28 @@ mod tests {
         let v = Viewer::from_project(project, "Large.opj");
         assert!(v.sidebar_image(v.row_of(graph.id).unwrap()).is_none());
         assert!(v.graphs.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::given_name;
+
+    #[test]
+    fn a_name_somebody_gave_is_shown_and_a_chain_of_copies_is_not() {
+        let some = |l: &str| given_name(l, "Graph1");
+        assert_eq!(some("My own name").as_deref(), Some("My own name"));
+        assert_eq!(
+            some("Doses (2 mg) - final").as_deref(),
+            Some("Doses (2 mg) - final")
+        );
+        assert_eq!(some(""), None);
+        assert_eq!(some("Graph1"), None);
+        assert_eq!(some("Graph1 - Copy - Copy"), None);
+        assert_eq!(some("Graph1 - Copy (2)"), None);
+        assert_eq!(
+            some("Dry run - Copy of March").as_deref(),
+            Some("Dry run - Copy of March")
+        );
     }
 }

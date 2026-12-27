@@ -1,0 +1,84 @@
+# file: example:
+# Significance brackets on a graph of three groups, the density curve over a histogram and
+# the correlation matrix as colours.
+motion off
+size 1440 900
+mkfile $DIR/g.csv utf8 "dose;group\r\n4.64;ctrl\r\n5.11;ctrl\r\n5.19;ctrl\r\n4.33;ctrl\r\n5.02;ctrl\r\n5.59;ctrl\r\n4.09;ctrl\r\n4.86;ctrl\r\n5.35;low\r\n5.03;low\r\n5.62;low\r\n5.37;low\r\n4.74;low\r\n5.77;low\r\n5.70;low\r\n5.83;low\r\n7.75;high\r\n7.26;high\r\n7.15;high\r\n6.52;high\r\n7.38;high\r\n6.82;high\r\n6.90;high\r\n6.53;high\r\n"
+import $DIR/g.csv
+importgo
+click head:0
+click head:1 shift
+click an:compare
+analysisinfo
+expect Welch
+click an:pair-0
+click an:pair-1
+click an:pair-2
+shot brackets
+click an:pvalues
+shot brackets-p
+theme dark
+shot brackets-dark
+theme light
+click an:groupgraph
+expect undo: Some(Add Groups ctrl, low, high)
+shot added
+theme dark
+shot added-dark
+theme light
+# The brackets are lines placed by the axes' values and the group names are tick-indexed
+# labels on the numeric axis: Save writes the graph into the file, nothing stays beside it.
+filesave
+shot save-sheet
+panel $DIR/Result.opju
+state
+expect Saved as Result.opju
+expectnot beside
+expectnot read back
+verify
+expect "0 differences"
+open $DIR/Result.opju
+tree
+expect Groups ctrl, low, high
+click tree:Graph16
+graphinfo
+expect X: 0.4 to 3.6
+shot reopened
+theme dark
+shot reopened-dark
+theme light
+open $DIR/Result.opju
+click tree:Book3
+key z cmd
+click head:0
+click an:describe
+click an:distribution
+click an:density
+analysisinfo
+expect (Scott)
+shot density
+click an:bw-silverman
+analysisinfo
+expect (Silverman)
+click an:bandwidth
+type 0.2
+key return
+analysisinfo
+expect bandwidth 0.2 (typed)
+shot density-typed
+theme dark
+shot density-dark
+theme light
+click an:histogram
+expect undo: Some(Add Histogram of dose)
+shot histogram-added
+key z cmd
+key z cmd shift
+filesave
+state
+verify
+expect "0 differences"
+open $DIR/Result.opju
+tree
+expect Histogram of dose
+state

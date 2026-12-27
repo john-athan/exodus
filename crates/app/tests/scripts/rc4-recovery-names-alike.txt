@@ -1,0 +1,32 @@
+# file: corpus:10715905__Fig2b.opju
+# RC4: two books named Book1. A step on the second is restored on the second, and a duplicated
+# graph comes back too.
+size 1400 900
+open corpus:10715905__Fig2b.opju
+recovery $DIR/journals
+click treetri:Folder1
+rclick tree:Graph1
+choose Duplicate
+expect "Duplicate graph"
+rclick treerow:3
+choose Rename
+type Second one
+key return
+tree
+expect "Book1  Second one (Book1 #1)"
+reopen
+recovery $DIR/journals
+expect "Exodus closed before"
+button Restore
+expect "Restored"
+tree
+expect "Graph Graph2"
+tree
+expect "Book1  Second one (Book1 #1)"
+filesave
+expect "Saved"
+reopen
+verify
+expect "0 differences"
+tree
+expect "Book1  Second one (Book1 #1)"

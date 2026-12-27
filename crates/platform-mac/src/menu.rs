@@ -45,8 +45,15 @@ pub fn selector(action: Action) -> &'static str {
         Action::Transpose => "exodusTranspose:\0",
         Action::Describe => "exodusDescribe:\0",
         Action::Compare => "exodusCompare:\0",
+        Action::Quality => "exodusQuality:\0",
         Action::Process => "exodusProcess:\0",
         Action::Peaks => "exodusPeaks:\0",
+        Action::NewWorkbook => "exodusNewWorkbook:\0",
+        Action::NewFolder => "exodusNewFolder:\0",
+        Action::NewNote => "exodusNewNote:\0",
+        Action::Rename => "exodusRename:\0",
+        Action::Duplicate => "exodusDuplicate:\0",
+        Action::DeleteItem => "exodusDeleteItem:\0",
     }
 }
 

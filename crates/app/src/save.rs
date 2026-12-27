@@ -1959,6 +1959,22 @@ pub struct Built {
     pub graphs: Vec<String>,
 }
 
+impl Built {
+    /// A file with nothing to write into it.
+    pub fn of(bytes: Vec<u8>) -> Built {
+        Built {
+            bytes,
+            refused: Vec::new(),
+            left_with: 0,
+            left_out: Vec::new(),
+            steps: 0,
+            shown: None,
+            kept: Vec::new(),
+            graphs: Vec::new(),
+        }
+    }
+}
+
 fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
     ProjectEdit::open(bytes).map_err(|e| plain(&edit_message(&e)))
 }
@@ -2148,6 +2164,12 @@ fn misread((_, book, sheet): &SheetKey) -> Refused {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread built a file from a window's state.
+    pub static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The file with every change of the sheets, and each change the writer refused (then
 /// nothing must be written). `Err` when the file cannot be opened for writing at all.
 ///
@@ -2155,6 +2177,56 @@ fn misread((_, book, sheet): &SheetKey) -> Refused {
 /// edit, but they are never an edit of their own (the window refuses those), so they are
 /// compared as the file holds them; the file written gives their new values.
 pub fn build(
+    bytes: Vec<u8>,
+    now: &Project,
+    computed: &crate::links::Computed,
+) -> Result<Built, String> {
+    #[cfg(test)]
+    BUILDS.set(BUILDS.get() + 1);
+    let (bytes, removed, stays) = drop_gone(bytes, now)?;
+    let mut built = build_kept(bytes, now, computed)?;
+    built.steps += removed;
+    for r in &mut built.refused {
+        if let Some((_, why)) = stays.iter().find(|(name, _)| *name == r.subject) {
+            r.why = format!("{why}; redo brings it back");
+        }
+    }
+    Ok(built)
+}
+
+/// Windows that stay in the file, each with the reason it cannot be deleted.
+type Stays = Vec<(String, String)>;
+
+/// The file without the graphs and workbooks it holds and the window no longer has (written
+/// by a save, then undone), and how many went. One that cannot be deleted stays, and [`plan`] names it.
+fn drop_gone(mut bytes: Vec<u8>, now: &Project) -> Result<(Vec<u8>, usize, Stays), String> {
+    let mut removed = 0;
+    loop {
+        let file = open(bytes.clone())?;
+        let base = &file.original().project;
+        let aligned = crate::savegraph::align(now, base);
+        let now = aligned.as_ref().unwrap_or(now);
+        let mut stays = Vec::new();
+        let next = crate::savegraph::gone(base, now)
+            .into_iter()
+            .find_map(|id| {
+                let op = exodus_opj::TreeEdit::DeleteWindow { id };
+                exodus_opj::apply_tree_edit(bytes.clone(), &op)
+                    .map_err(|e| {
+                        let name = base.root.window(id).map_or("", |w| w.name());
+                        stays.push((name.to_string(), plain(&edit_message(&e))));
+                    })
+                    .ok()
+            });
+        match next {
+            Some(a) => bytes = a.bytes,
+            None => return Ok((bytes, removed, stays)),
+        }
+        removed += 1;
+    }
+}
+
+fn build_kept(
     bytes: Vec<u8>,
     now: &Project,
     computed: &crate::links::Computed,

@@ -1216,7 +1216,7 @@ impl Viewer {
                     index: at.windows.len(),
                     folder,
                     books: Vec::new(),
-                    graph: Some(g),
+                    graphs: vec![g],
                 }));
             }
             (Place::Overlay, None) => {}
@@ -1250,6 +1250,7 @@ impl Viewer {
             sheet: Some(Box::new(change)),
             graph,
             style,
+            tree: None,
         };
         let mut store = ProjectAxes {
             project: &mut self.project,
@@ -1267,7 +1268,7 @@ impl Viewer {
             names.join(", ")
         );
         if let Some(g) = new_graph {
-            if let Some(graph) = &g.graph {
+            if let Some(graph) = g.graphs.first() {
                 said.push_str(&format!(" and {}", graph.name));
             }
             self.graph_changed(&g, true);

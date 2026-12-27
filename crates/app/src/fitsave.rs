@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The first line of the comments that mark a workbook as a fit of this app.
-const MARK: &str = "Exodus fit 1";
+pub const MARK: &str = "Exodus fit 1";
 /// The columns of the sheet after "Name".
 const COLUMNS: [(&str, &str); 8] = [
     ("Value", "Value"),

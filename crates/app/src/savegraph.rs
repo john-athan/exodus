@@ -173,6 +173,31 @@ pub fn settled(g: &Graph) -> Graph {
     g
 }
 
+fn is_fit_book(b: &exodus_model::Workbook) -> bool {
+    b.sheets
+        .iter()
+        .flat_map(|s| &s.columns)
+        .any(|c| c.comments.starts_with(crate::fitsave::MARK))
+}
+
+/// The graphs and then the workbooks of the file that the window no longer has: what Undo
+/// took out after a save wrote it.
+pub fn gone(base: &Project, now: &Project) -> Vec<WindowId> {
+    let here: BTreeSet<WindowId> = windows(now).iter().map(|(w, _)| w.id()).collect();
+    let base = windows(base);
+    let graphs = base.iter().filter(|(w, _)| matches!(w, Window::Graph(_)));
+    // A fit's workbook stays in the file when its fit is removed (`docs/saving.md`).
+    let books = base.iter().filter(|(w, _)| match w {
+        Window::Workbook(b) => !b.name.starts_with("FitBatch") && !is_fit_book(b),
+        _ => false,
+    });
+    graphs
+        .chain(books)
+        .map(|(w, _)| w.id())
+        .filter(|id| !id.is_none() && !here.contains(id))
+        .collect()
+}
+
 /// A step for each graph the file does not hold, and what cannot be written: a graph of the
 /// file that the window no longer has.
 pub fn steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refused)>) {
@@ -203,9 +228,7 @@ pub fn steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refuse
                 Refused {
                     subject: w.name().to_string(),
                     change: "graph removed".into(),
-                    why:
-                        "a graph the file holds cannot be removed from it yet; redo brings it back"
-                            .into(),
+                    why: "this file does not let the graph be deleted; redo brings it back".into(),
                 },
             )
         })

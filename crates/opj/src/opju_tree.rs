@@ -146,6 +146,14 @@ pub struct FolderNode {
     pub folders: Vec<FolderNode>,
     /// File offsets of the varint that counts the entries (`2n`), and where it ends.
     pub leaf_count: (usize, usize),
+    /// File offset and end of the name slot.
+    pub name_at: (usize, usize),
+    /// Offset and end of each entry with its empty records.
+    pub leaf_spans: Vec<(usize, usize)>,
+    /// The subfolder count.
+    pub sub_count: (usize, usize),
+    /// The whole folder, header to the end of its last subfolder.
+    pub span: (usize, usize),
     /// File offset after the last entry (where the subfolder count starts).
     pub leaves_end: usize,
 }
@@ -159,6 +167,8 @@ pub struct Tree {
     pub parameters: Vec<(Vec<u8>, [u8; 8])>,
     pub notes: Vec<NoteNode>,
     pub root: Option<FolderNode>,
+    /// File offset of the u32 before the tree that counts the tree's bytes.
+    pub size_at: usize,
     /// File offset where the walk ended (after the project tree when it finished).
     pub end: usize,
     pub stopped: Option<Error>,
@@ -579,7 +589,10 @@ impl Walker<'_> {
         }
         // `<u32> 0a` without a payload, then a token record, then the root folder.
         match self.d.get(self.p..self.p + 5) {
-            Some(h) if h[4] == b'\n' => self.p += 5,
+            Some(h) if h[4] == b'\n' => {
+                t.size_at = self.at();
+                self.p += 5;
+            }
             _ => return Err(Error::structure(self.at(), "project tree: no count record")),
         }
         self.any()?;
@@ -858,6 +871,7 @@ impl Walker<'_> {
             ));
         }
         let name_rec = self.raw()?;
+        let name_at = (name_rec.offset, name_rec.end);
         let name = name_rec.payload;
         let n = self.count("folder properties")?;
         let mut props = Vec::new();
@@ -869,6 +883,7 @@ impl Walker<'_> {
         let n = self.count("folder entries")?;
         let leaf_count = (count_at, self.at());
         let mut leaves = Vec::new();
+        let mut leaf_spans = Vec::new();
         for _ in 0..n {
             let pre = self.any()?;
             let data = self.any()?;
@@ -879,15 +894,21 @@ impl Walker<'_> {
                     "folder entry is not framed by empty records",
                 ));
             }
+            leaf_spans.push((pre.offset, end.end));
             leaves.push(data);
         }
         let leaves_end = self.at();
         let n = self.count("subfolders")?;
+        let sub_count = (leaves_end, self.at());
         let mut folders = Vec::new();
         for _ in 0..n {
             folders.push(self.folder(depth + 1)?);
         }
         Ok(FolderNode {
+            name_at,
+            leaf_spans,
+            sub_count,
+            span: (header.offset, self.at()),
             header,
             name,
             props,

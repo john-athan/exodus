@@ -1500,6 +1500,7 @@ impl Viewer {
             new_sheet: None,
         };
         let cmd = Command {
+            tree: None,
             label: label.to_string(),
             changes: Vec::new(),
             fit: None,
@@ -2183,11 +2184,8 @@ impl Viewer {
                 _ => name.clone(),
             };
             heading(
-                p,
-                x,
-                &mut y,
-                if single { "Column" } else { "Columns" },
-                &title,
+                p, x, &mut y, // The switch beside it says "Column".
+                "", &title,
             );
             let panel = column_panel(ins);
             // Designation: one cell per kind, the column's own filled.

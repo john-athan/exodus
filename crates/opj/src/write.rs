@@ -49,6 +49,11 @@ mod newgraph;
 mod newwin;
 pub use newgraph::differs as graph_differs;
 pub use newwin::{NewColumn, NewSheet};
+mod tree_edit;
+pub use tree_edit::{
+    Applied, FolderPath, TreeEdit, WindowProperties, apply_tree_edit, short_name_refusal,
+    window_properties,
+};
 
 /// Dataset header: rows, first and last row of the range Origin uses (u32 each).
 const ROWS: usize = 0x19;
@@ -598,10 +603,16 @@ impl ProjectEdit {
     /// fully know (a project tree the walk could not finish, an unknown table after it) opens
     /// for reading elsewhere but is refused here.
     pub fn open(bytes: Vec<u8>) -> Result<ProjectEdit> {
-        let before = crate::read_project(&bytes)?;
+        // The reader and the records are two walks of the same bytes: side by side.
+        let opju = is_opju(&bytes);
+        let (before, records) = exodus_model::host::beside(
+            || crate::read_project(&bytes),
+            || opju.then(|| Opju::parse(&bytes)),
+        );
+        let before = before?;
         let after = before.project.clone();
-        let (backend, rf, cp) = if is_opju(&bytes) {
-            let o = Opju::parse(&bytes)?;
+        let (backend, rf, cp) = if let Some(o) = records {
+            let o = o?;
             if let Some(e) = &o.tree().stopped {
                 return Err(refuse(format!(
                     "the record walk stopped at {} ({e}); a file not fully understood is not written",
@@ -2216,6 +2227,8 @@ impl ProjectEdit {
     /// Reads `out` back and refuses it unless it is exactly the edited project: see the module
     /// documentation. Called by [`ProjectEdit::to_bytes`] and [`ProjectEdit::save`].
     pub fn verify(&self, out: &[u8]) -> Result<()> {
+        // The written file as parsed for the record check, for the model check to use.
+        let mut parsed = None;
         match &self.backend {
             Backend::Opj(_) => {
                 let want = self.opj_records()?;
@@ -2232,12 +2245,12 @@ impl ProjectEdit {
                     return Err(refuse("the written records differ from the edited ones"));
                 }
             }
-            Backend::Opju(o, tail) => self.verify_opju(o, tail, out)?,
+            Backend::Opju(o, tail) => parsed = Some(self.verify_opju(o, tail, out)?),
         }
-        self.verify_model(out)
+        self.verify_model(out, parsed)
     }
 
-    fn verify_opju(&self, o: &Opju, tail: &Tail, out: &[u8]) -> Result<()> {
+    fn verify_opju(&self, o: &Opju, tail: &Tail, out: &[u8]) -> Result<Opju> {
         let n = Opju::parse(out)?;
         if let Some(e) = &n.tree().stopped {
             return Err(refuse(format!("the written file does not walk: {e}")));
@@ -2304,7 +2317,7 @@ impl ProjectEdit {
         if head_a != head_b || gap(t2.table, new_end) != gap(tail.table, old_end) {
             return Err(refuse("the file head changed"));
         }
-        Ok(())
+        Ok(n)
     }
 
     /// Whether an edited book has this name. Warnings name their window by name only, so the
@@ -2335,17 +2348,17 @@ impl ProjectEdit {
         self.graph.edited_names.contains(subject)
     }
 
-    fn verify_model(&self, out: &[u8]) -> Result<()> {
+    fn verify_model(&self, out: &[u8], parsed: Option<Opju>) -> Result<()> {
         // A point label shows its point's values, which an edit may change (the cell, or the
         // rows before it). Its text and link are in records compared byte by byte above; here
         // it is read with the values it showed before, so the label is compared by what it
         // says and the values by the columns.
         let got = if is_opju(out) {
-            crate::opju_project::project_with(
-                &Opju::parse(out)?,
-                Some(&self.before.point_values),
-                true,
-            )?
+            let parsed = match parsed {
+                Some(o) => o,
+                None => Opju::parse(out)?,
+            };
+            crate::opju_project::project_with(&parsed, Some(&self.before.point_values), true)?
         } else {
             crate::read_project(out)?
         };

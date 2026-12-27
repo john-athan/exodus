@@ -66,7 +66,7 @@ The 15 missing or partial items worth most, in order.
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
 | New empty project | missing | no File > New; the app only opens files |
-| New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`); no empty book, matrix or note |
+| New workbook, matrix, graph, note in a project | partial | New Workbook (Cmd-N) copies a plain worksheet of the file; New Note copies a note of the file; New Folder ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t2-tree-notes`). A new graph from columns is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`). No new matrix; refused where the file holds nothing to copy |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
 | Crash recovery: unsaved edits restored after a crash | done | every run, undo and redo is journalled, fit steps with all their settings (test `fits_survive_a_crash_to_the_same_file`, script `fit-recovery`); the next open of the same bytes asks to Restore, Discard or Keep; desktop only; [recovery.md](recovery.md), `recovery_kill`, `rc1-recovery`, `rc2-recovery-import` |
@@ -120,7 +120,7 @@ The 15 missing or partial items worth most, in order.
 | Select All in a worksheet | done | `menus.rs` `Action::SelectAll` |
 | Select All objects in a graph | missing | Cmd-A is disabled in a graph |
 | Delete key on a selected graph object | missing | Backspace / Delete do nothing in a graph (`view.rs` `key`) |
-| Duplicate a window | missing | Origin Window > Duplicate |
+| Duplicate a window | partial | Edit > Duplicate (Cmd-D) for workbooks and graphs ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t4-graph-undo-duplicate`). A graph copy holds what Exodus reads of it; refused when the reader warns about it. Matrices and notes: no |
 | Paste data onto a graph as a new plot | missing | |
 | Paste an image into a graph | missing | |
 | Find in project | partial | Cmd-F or Search covers folder, window, sheet and column names, units, comments, cells as shown, notes, graph titles, legends, texts, plot names; live filtered tree, counts, results list; matrix values and report-link cells are not searched; the index stops at 64 MB of cell text ([mac-app.md](mac-app.md) "Search"; `s1-project-search`) |
@@ -200,17 +200,17 @@ The 15 missing or partial items worth most, in order.
 | Open in this pane, Cmd-click new tab, drag into a pane | done | `view.rs` `Drag::Tree` |
 | Clicking a window of another folder switches the view to that folder (a root window is shown alone) | done | `view.rs` `open_row`; script `f1-fit-pane-and-folder-switch` |
 | Graph made in Exodus marked | done | ring, tooltip ([companion-graphs.md](companion-graphs.md)) |
-| **Rename a window or folder** | missing | short name, long name |
-| **Delete a window or folder** | missing | a graph made here only goes by Undo |
-| New folder | missing | |
-| Move windows between folders (drag) | missing | |
+| **Rename a window or folder** | partial | long name, folder name, and short name in place in the tree (Return, double click or menu). A short name the file uses inside formulas, links or stored analyses is refused ([format/tree-edit.md](format/tree-edit.md); `t1-tree-edit`) |
+| **Delete a window or folder** | partial | Backspace or menu, with Undo. When graphs plot it, "Delete with N graphs" as one step; refused with the reason when something else refers to it; only empty folders ([format/tree-edit.md](format/tree-edit.md); `t1-tree-edit`, `t2-tree-notes`) |
+| New folder | done | File > New Folder (`t2-tree-notes`) |
+| Move windows between folders (drag) | done | drag onto a folder or "Move to" (`t1-tree-edit`, `t2-tree-notes`); empty folders move in the writer, not yet by drag in the app |
 | Reorder windows | missing | |
-| Duplicate a window | missing | |
+| Duplicate a window | partial | see "Duplicate a window" above |
 | Search and filter the tree | done | Search with Cmd-F or Ctrl-F. The filter lists graphs, books and matrices, notes and reports, and graphs with warnings. See `searchview.rs`, `studio.rs` and `s1-project-search`. |
-| Sort the tree (name, kind, date) | missing | |
+| Sort the tree (name, kind, date) | done | view only, from the tree's menu (`treeedit.rs`, `t3-tree-sheets`) |
 | Show hidden windows / hide a window | partial | hidden windows are listed in the tree only; no hide or show command |
-| Window properties (created, modified, size, comments) | missing | |
-| Right-click menu in the tree | done | Open, Open in New Tab, Open in Split Right / Below, Show in Folder, Export Graph, Copy Graph; folders: Open, Expand / Collapse All Below (`ctxmenu.rs`, script `c1-tree-menus`). Rename, Duplicate, Delete, New Workbook Here and New Graph Here are left out until the file writer can create and remove windows |
+| Window properties (created, modified, size, comments) | read-only | in the inspector for the selected window |
+| Right-click menu in the tree | done | Open, Open in New Tab, Open in Split Right / Below, Show in Folder, Export Graph, Copy Graph, Rename, Change Short Name, Duplicate, Move to, Delete, Sort; folders: Open, Expand / Collapse All Below (`ctxmenu.rs`, scripts `c1-tree-menus`, `t1-tree-edit`) |
 | Keyboard navigation of the tree | done | Focus the project list with F6 or Tab. Arrows move through visible entries. Return opens a window. See `navigation.rs`. |
 
 ## Worksheet (Worksheet and Column menus)
@@ -226,7 +226,7 @@ The 15 missing or partial items worth most, in order.
 | Cell formulas and links: edit | missing | refused at edit time: the file also lists these cells in a `_Storage_Cell_Ref_Data_` node whose rules are not established, and Origin is not here to check a change |
 | Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
 | Right-click menus of the worksheet: cell, column header, row number | done | Cut, Copy, Paste (the menu bar's code), Clear, Plot, Plot As (Line, Scatter, Line + Symbol, Column in one go), Set As, Statistics and Properties; scripts `c2-worksheet-menus` |
-| Right-click menu of a sheet tab | partial | Select All Cells and Copy Sheet (`c3-sheet-tab-menu`); Rename, Insert, Duplicate and Delete Sheet missing: sheets cannot be added or removed in the model |
+| Right-click menu of a sheet tab | partial | Select All Cells, Copy Sheet, Export, Rename, Duplicate and Delete Sheet; a book of one sheet has the menu on the sheet name above the grid (`c3-sheet-tab-menu`, `t3-tree-sheets`). Insert Sheet missing |
 | Sort a column or a range from its menu | done | sheet by columns, column alone, selected rows; refused where rows are named by number (`sheetsort.rs`, script `sh2-sort`) |
 | Mask and unmask cells from the menu | done | cell, row, header and Data menus; saved (scripts `sh4-mask`, `sh5-mask-point`) |
 | Fill a range with a series or a value from the menu | partial | Fill Down and Fill Series (step from the first two cells); no typed start and step (script `sh7-fill`) |
@@ -241,7 +241,7 @@ The 15 missing or partial items worth most, in order.
 | Selection by click, drag, header, row number, keys | done | [worksheet.md](worksheet.md) "Selection" |
 | Selected rows mark their points in graphs | done | `selection.rs` |
 | Add a sheet | missing | |
-| Rename a sheet | missing | |
+| Rename a sheet | partial | refused where the file names the sheet inside formulas or stored analyses, which is common ([format/tree-edit.md](format/tree-edit.md); `t3-tree-sheets`) |
 | Delete / move / duplicate a sheet | missing | |
 | Rename a column (short name) | missing | |
 | Move a column (drag, Move Left / Right) | missing | refused at save too ([saving.md](saving.md)) |
@@ -290,7 +290,7 @@ The 15 missing or partial items worth most, in order.
 | Area / stacked area | read-only | curve types 204, 214 |
 | Floating column, grouped bar, 100 % stacked | missing | |
 | Box chart | partial | read and made; outliers beyond the whiskers are drawn as symbols, the full data points over the box are not; whisker rule fixed at 1.5 IQR ([format/opju.md](format/opju.md)) |
-| Histogram, distribution, probability plot | partial | histogram (as columns) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no distribution curve; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
+| Histogram, distribution, probability plot | partial | histogram (bins as columns, optionally a kernel density curve) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no other fitted distribution curve; scripts `st3-analysis-graphs`, `qc2-brackets` ([statistics.md](statistics.md) "In the app") |
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |
 | Heatmap / image plot of a matrix | read-only | curve types 220 and 226 as `ColorMap` |
@@ -304,7 +304,8 @@ The 15 missing or partial items worth most, in order.
 | Smith chart | missing | |
 | Waterfall, offset Y | partial | `Plot::y_offset` read; no waterfall plot type |
 | Vector XYAM / XYXY | missing | warned (`21872405` Graph2) |
-| Statistical charts (QQ, Pareto, scatter matrix) | partial | Q-Q plot made from Describe; no Pareto, no scatter matrix ([statistics.md](statistics.md) "In the app") |
+| Statistical charts (QQ, Pareto, scatter matrix) | partial | Q-Q plot made from Describe, groups with significance brackets from Compare, control charts from Quality; no Pareto, no scatter matrix ([statistics.md](statistics.md) "In the app") |
+| Significance brackets on a graph of groups | done | Compare, "Graph of the groups": ticked pairs, stars or p values; saved into the file with the group names as tick-indexed labels, checked by reading back, not in Origin; script `qc2-brackets`, `new_graphs` |
 | Function plot (`y = f(x)`) | read-only | `FunctionCurve`: formula computed and drawn; cannot be made or edited |
 | Hidden plots (Show unticked) | done | read, kept, listed in the graph inspector and shown again by its Show toggle |
 | Multi-panel / multi-layer graph from a template | missing | |
@@ -425,8 +426,8 @@ The 15 missing or partial items worth most, in order.
 | Graph themes (apply a look to many graphs) | missing | |
 | Copy Format / Paste Format | missing | Origin's Edit > Copy Format |
 | Save as template / apply template | missing | |
-| Rename a graph, edit its long name | missing | |
-| Duplicate a graph | missing | |
+| Rename a graph, edit its long name | partial | see "Rename a window or folder" |
+| Duplicate a graph | partial | Cmd-D; a copy of what Exodus reads, refused when the reader warns about the graph (`t4-graph-undo-duplicate`) |
 | **Graph edits persist for graphs made in Exodus** | done | written to the companion file ([companion-graphs.md](companion-graphs.md) "Load, merge, write") |
 | **Graph edits persist for the file's own graphs** | partial | axis range, scale, step, minor ticks and title are saved into the file, and so are fit curves ([saving.md](saving.md) "Graphs", "Saved fits") |
 
@@ -493,18 +494,18 @@ The 15 missing or partial items worth most, in order.
 | Descriptive statistics of a column or range | done | inspector ([worksheet.md](worksheet.md) "Statistics") |
 | Descriptive statistics written to a sheet | done | Describe, then Add to project; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Statistics on rows | missing | engine only, not in the app: `crates/stats` ([statistics.md](statistics.md)) |
-| Frequency counts, histogram data | partial | histogram bins and counts are written with the histogram graph; kernel density is engine only ([statistics.md](statistics.md) "In the app") |
+| Frequency counts, histogram data | partial | histogram bins and counts are written with the histogram graph, and the kernel density curve (Scott, Silverman or a typed bandwidth); no frequency table of its own; script `qc2-brackets`, `kernel_density_against_scipy` ([statistics.md](statistics.md) "In the app") |
 | t-tests (one, two sample, paired) | done | Compare, with variance tests; scripts `st1-compare-groups`, `st2-compare-values`, unit tests in `analysis.rs` ([statistics.md](statistics.md) "In the app") |
 | ANOVA (one-way, two-way, repeated) | done | Compare, also Welch ANOVA and pairwise comparisons; scripts `st1-compare-groups`, `st4-describe-sample`, unit tests in `analysis.rs` ([statistics.md](statistics.md) "In the app") |
 | Nonparametric tests | done | Compare: Mann-Whitney, Wilcoxon, sign, Kruskal-Wallis, Friedman, Dunn, two-sample KS; script `st1-compare-groups`, unit tests in `analysis.rs` ([statistics.md](statistics.md) "In the app") |
-| Correlation coefficients | done | Compare: Pearson, Spearman, Kendall, matrix as a table (no heatmap); chi-square and Fisher exact; script `st2-compare-values` ([statistics.md](statistics.md) "In the app") |
+| Correlation coefficients | done | Compare: Pearson, Spearman, Kendall; the matrix as a table and as colours in the inspector (not as a graph: a colour map is not written into a new graph); chi-square and Fisher exact; scripts `st2-compare-values`, `qc3-matrix` ([statistics.md](statistics.md) "In the app") |
 | Normality tests | done | Describe, "Distribution": four tests, Grubbs and Dixon outliers, Q-Q plot; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Linear regression with stats table | partial | the linear fit report; no ANOVA table output |
 | Linear fit with a fixed intercept (through the origin) | done | type a value for the intercept: it is locked at it |
 | Multiple linear regression (several X columns) | partial | `linear_fit` takes several columns; the app fits one X column |
 | Principal component analysis, clustering | partial | Compare: PCA with a score plot, k-means with a graph of the first two columns; no hierarchical clustering; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Survival analysis, ROC | partial | Compare: Kaplan-Meier, log-rank by a group column, ROC with DeLong; no Cox regression, no comparison of two curves; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
-| Control charts and process capability | missing | engine only, not in the app: `crates/stats`, I-MR, X-bar R, X-bar S, Nelson's rules, Cp, Cpk, Pp, Ppk ([statistics.md](statistics.md)) |
+| Control charts and process capability | partial | Quality: I-MR, X-bar R, X-bar S chosen by subgroup size, Nelson's rules, Cp, Cpk, Pp, Ppk with intervals, chart and histogram graphs saved into the file; no p, np, c, u charts, no unequal subgroups, no non-normal capability; scripts `qc1-quality`, `qc4-recovery`, unit tests in `quality.rs` ([statistics.md](statistics.md) "In the app") |
 
 ## Image, gadgets, notes
 
@@ -514,9 +515,9 @@ The 15 missing or partial items worth most, in order.
 | Gadgets: Quick Fit, Integrate, Statistics, Cluster, Rise Time | missing | a QuickFit gadget in a file is not drawn |
 | Region of interest on a graph | partial | a drag box selects points; no persistent ROI |
 | Notes windows: show text | read-only | `draw.rs` `note` |
-| **Notes: edit text** | missing | |
-| Notes: scroll a long note | missing | text past the pane bottom is cut (`draw.rs` `note`) |
-| Notes: create, rename, delete | missing | |
+| **Notes: edit text** | done | "Edit Text" or double click, Cmd-Return keeps it; saved (`t2-tree-notes`, `rc3-recovery-notes`) |
+| Notes: scroll a long note | done | wheel; the editor follows the caret (`draw.rs` `note`, `treeedit.rs`) |
+| Notes: create, rename, delete | partial | a new note copies one of the file, so a file with none gets none ([format/tree-edit.md](format/tree-edit.md)) |
 | Notes: rich text / HTML | missing | plain text, wrapped by measured width to the pane (`draw.rs` `note_wrap`; script `u5-note-wrap`) |
 | Layout pages (Origin's layout windows) | missing | warned and skipped (`crates/opj/src/graph.rs`) |
 

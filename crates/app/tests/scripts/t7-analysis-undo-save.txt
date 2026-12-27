@@ -1,0 +1,25 @@
+# file: corpus:19114867__Urbach.opju
+# A statistics result already saved comes out of the file again: Undo, then Save.
+motion off
+size 3800 1200
+open corpus:19114867__Urbach.opju
+mkfile $DIR/study.csv utf8 "dose;group;sex;before;after;ok;bad;time;event;score;disease\r\n4.1;ctrl;f;10.2;11.0;12;3;5;1;0.1;no\r\n5.0;ctrl;f;11.0;11.9;5;14;8;1;0.3;no\r\n5.6;ctrl;f;9.8;10.1;;;12;0;0.35;no\r\n4.8;ctrl;m;10.5;11.6;;;12;1;0.4;no\r\n5.2;ctrl;m;10.9;11.4;;;16;1;0.55;no\r\n4.4;ctrl;m;10.1;10.9;;;23;1;0.2;no\r\n6.3;drug;f;11.3;12.5;;;27;0;0.45;yes\r\n7.1;drug;f;9.9;10.3;;;30;1;0.7;yes\r\n6.8;drug;f;10.4;11.5;;;33;1;0.8;yes\r\n7.4;drug;m;10.8;11.2;;;43;0;0.65;yes\r\n6.0;drug;m;10.0;10.9;;;45;1;0.9;yes\r\n6.6;drug;m;11.1;12.0;;;48;1;0.6;yes\r\n"
+import $DIR/study.csv
+importgo
+click head:0
+click an:describe
+analysisinfo
+expect mean of dose is 5.775
+click an:add
+filesave
+expect "Saved 19114867__Urbach.opju"
+menu Undo
+filesave
+expect "Saved 19114867__Urbach.opju"
+reopen
+tree
+expect "Workbook Book3"
+tree
+expectnot "Descriptive statistics"
+verify
+expect "0 differences"

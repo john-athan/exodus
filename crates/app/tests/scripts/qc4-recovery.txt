@@ -1,0 +1,49 @@
+# file: example:
+# Control charts (three graphs in one step) and a histogram with its density curve come back
+# after Restore, also undone and redone, and are in the saved file.
+motion off
+size 3800 1200
+mkfile $DIR/qc.csv utf8 "wafer;thickness;flow\r\nW1;9.95;49.6\r\nW1;10.10;47.6\r\nW1;9.95;49.9\r\nW1;9.94;51.3\r\nW1;9.81;47.8\r\nW2;9.96;51.2\r\nW2;10.22;52.6\r\nW2;10.08;52.4\r\nW2;10.21;53.6\r\nW2;10.05;52.1\r\nW3;10.08;\r\nW3;10.04;\r\nW3;9.67;\r\nW3;10.17;\r\nW3;10.10;\r\nW4;10.10;\r\nW4;9.66;\r\nW4;9.65;\r\nW4;9.82;\r\nW4;9.91;\r\nW5;10.06;\r\nW5;9.99;\r\nW5;10.10;\r\nW5;9.87;\r\nW5;10.06;\r\nW6;10.68;\r\nW6;10.47;\r\nW6;10.94;\r\nW6;10.71;\r\nW6;10.84;\r\nW7;9.88;\r\nW7;9.85;\r\nW7;9.93;\r\nW7;9.98;\r\nW7;10.13;\r\nW8;10.05;\r\nW8;9.91;\r\nW8;9.81;\r\nW8;9.90;\r\nW8;10.24;\r\n"
+filesave
+panel $DIR/Base.opju
+open $DIR/Base.opju
+recovery $DIR/journals
+import $DIR/qc.csv
+importgo
+click head:0
+click head:1 shift
+click an:quality
+click an:usl
+type 11
+key return
+click an:lsl
+type 9
+key return
+click an:add
+click head:2
+click an:describe
+click an:distribution
+click an:density
+click an:histogram
+menu Undo
+menu Redo
+reopen
+recovery $DIR/journals
+expect Exodus closed before
+button Restore
+expect Restored
+tree
+expect Control chart of thickness
+tree
+expect Histogram of flow
+filesave
+expect Saved
+verify
+menu Undo
+menu Undo
+state
+expect edited true asks true
+menu Redo
+menu Redo
+state
+expect edited false asks false

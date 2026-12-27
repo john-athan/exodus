@@ -651,6 +651,35 @@ fn quality() {
     close(one.cpk.value, 2.0);
 }
 
+/// Nelson's "k of n" rules hold as soon as k points are there, also at the start of the
+/// data and after a gap, where fewer than n points have been seen.
+#[test]
+fn zone_rules_at_the_start_and_after_a_gap() {
+    let pts = [
+        Some(2.5),
+        Some(2.5),
+        None,
+        Some(-1.5),
+        Some(-1.5),
+        Some(-1.5),
+        Some(-1.5),
+    ];
+    let v = check_rules(
+        &pts,
+        0.0,
+        1.0,
+        &[Rule::TwoOfThreeBeyond2, Rule::FourOfFiveBeyond1],
+    );
+    let at = |point, rule| Violation { point, rule };
+    assert_eq!(
+        v,
+        [
+            at(1, Rule::TwoOfThreeBeyond2),
+            at(6, Rule::FourOfFiveBeyond1)
+        ]
+    );
+}
+
 /// AUC and DeLong's variance by the pairwise definition in NumPy.
 #[test]
 fn roc_curve() {
@@ -759,5 +788,172 @@ fn kolmogorov_large_n() {
         let t = kolmogorov_smirnov_normal(&x, 0.0, 1.0).unwrap();
         close_to(t.statistic, d, 1e-9);
         close_to(t.p, want, rel);
+    }
+}
+
+/// Constants of the control charts as NIST/SEMATECH e-Handbook 6.3.2.1 tables them
+/// (A2, D3, D4 for subgroups of 2 to 10), and d2, c4 by numerical integration in SciPy
+/// (`integrate.quad` of the range's distribution; `special.gammaln`).
+#[test]
+fn control_chart_constants_against_nist_and_scipy() {
+    #[rustfmt::skip]
+    let table = [
+        (2, 1.880, 0.0, 3.267, std::f64::consts::FRAC_2_SQRT_PI, 0.7978845608),
+        (3, 1.023, 0.0, 2.575, 1.6925687506, 0.8862269255),
+        (4, 0.729, 0.0, 2.282, 2.0587507460, 0.9213177319),
+        (5, 0.577, 0.0, 2.115, 2.3259289473, 0.9399856030),
+        (6, 0.483, 0.0, 2.004, 2.5344127212, 0.9515328619),
+        (7, 0.419, 0.076, 1.924, 2.7043567512, 0.9593687887),
+        (8, 0.373, 0.136, 1.864, 2.8472006121, 0.9650304561),
+        (9, 0.337, 0.184, 1.816, 2.9700263244, 0.9693106997),
+        (10, 0.308, 0.223, 1.777, 3.0775054617, 0.9726592741),
+    ];
+    for (n, a2, d3_low, d4_high, d2, c) in table {
+        let (m, s) = range_constants(n);
+        close_to(m, d2, 1e-8);
+        close_to(c4(n), c, 1e-9);
+        let got = [
+            3.0 / (m * (n as f64).sqrt()),
+            (1.0 - 3.0 * s / m).max(0.0),
+            1.0 + 3.0 * s / m,
+        ];
+        for (got, want) in got.into_iter().zip([a2, d3_low, d4_high]) {
+            // The table rounds to three decimals.
+            assert!((got - want).abs() < 6e-4, "{n}: {got} {want}");
+        }
+    }
+}
+
+/// The generator of the reference script: a linear congruential sequence, twelve of its
+/// values summed for one roughly normal value. Exact in both languages.
+fn normal_like(seed: u64, count: usize) -> Vec<f64> {
+    let mut state = seed;
+    (0..count)
+        .map(|_| {
+            let sum: u64 = (0..12)
+                .map(|_| {
+                    state = (state * 1_103_515_245 + 12_345) % (1 << 31);
+                    state
+                })
+                .sum();
+            sum as f64 / (1u64 << 31) as f64 - 6.0
+        })
+        .collect()
+}
+
+/// Limits and capability of twelve subgroups of five, computed from the handbook's formulas
+/// with NumPy and SciPy (`stats.chi2.ppf`, `stats.norm.ppf`, Bissell 1990 for Cpk).
+#[test]
+fn subgroup_charts_and_capability_against_scipy() {
+    let x: Vec<f64> = normal_like(7, 60).iter().map(|v| 10.0 + 0.2 * v).collect();
+    let groups: Vec<&[f64]> = x.chunks(5).collect();
+    let r = xbar_r_chart(&groups, &Rule::ALL).unwrap();
+    close(r.location.center, 10.004584190485378);
+    close(r.location.ucl, 10.266660870926836);
+    close(r.dispersion.center, 0.45434794736405193);
+    close(r.dispersion.ucl, 0.9607183462773612);
+    let s = xbar_s_chart(&groups, &Rule::ALL).unwrap();
+    close(s.location.ucl, 10.278877829613851);
+    close(s.dispersion.center, 0.19217667975361463);
+    close(s.dispersion.ucl, 0.40145667440574556);
+    let c = capability(&groups, Some(9.4), Some(10.5), 0.95).unwrap();
+    let check = |i: Index, value: f64, lo: f64, hi: f64| {
+        close(i.value, value);
+        close(i.ci.lo, lo);
+        close(i.ci.hi, hi);
+    };
+    close(c.sigma_within, 0.20092028348207192);
+    close(c.sigma_overall, 0.20929186195920657);
+    check(
+        c.cp.unwrap(),
+        0.9124680204310586,
+        0.7303842668649169,
+        1.0941897608707303,
+    );
+    check(
+        c.cpk,
+        0.8219110599964713,
+        0.6371258069106448,
+        1.0066963130822977,
+    );
+    check(
+        c.pp.unwrap(),
+        0.8759697181587839,
+        0.7182069812411417,
+        1.0334291275366707,
+    );
+    check(
+        c.ppk,
+        0.7890349946035106,
+        0.6235610780576851,
+        0.954508911149336,
+    );
+}
+
+/// Nelson's eight rules against a second implementation written from their wording in
+/// NumPy, on 6000 points with stretches that hug, shift, alternate and trend: the number of
+/// points each rule marks, and the sum of their positions.
+#[test]
+fn nelson_rules_against_a_second_implementation() {
+    let z: Vec<Option<f64>> = normal_like(11, 6000)
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| {
+            Some(match (i / 200) % 5 {
+                1 => v * 0.4,
+                2 => v + 1.2,
+                3 => v * 0.3 + if i % 2 == 1 { 1.6 } else { -1.6 },
+                4 => v * 0.1 + (i % 12) as f64 * 0.25 - 1.4,
+                _ => v,
+            })
+        })
+        .collect();
+    let found = check_rules(&z, 0.0, 1.0, &Rule::ALL);
+    let want = [
+        (46, 132178),
+        (342, 1065089),
+        (580, 1982265),
+        (1177, 3725332),
+        (91, 306349),
+        (272, 850186),
+        (975, 2748718),
+        (982, 3055037),
+    ];
+    for (rule, want) in Rule::ALL.into_iter().zip(want) {
+        let at = found.iter().filter(|v| v.rule == rule).map(|v| v.point);
+        assert_eq!((at.clone().count(), at.sum::<usize>()), want, "{rule:?}");
+    }
+}
+
+/// SciPy `stats.gaussian_kde` with Scott's, Silverman's and a given bandwidth, on the grid
+/// of `kernel_density`; above 20000 values the engine bins first.
+#[test]
+fn kernel_density_against_scipy() {
+    let mut x: Vec<f64> = normal_like(3, 50).iter().map(|v| 5.0 + v).collect();
+    for v in &mut x[25..] {
+        *v += 4.0;
+    }
+    #[rustfmt::skip]
+    let cases = [
+        (Bandwidth::Scott, 0.9774781648849656, [0.00010978323718657325, 0.0690776335419739, 0.13536111569028852, 0.07739409491265938, 0.0001628942418159342]),
+        (Bandwidth::Silverman, 1.0353681763507976, [0.00010666751553553955, 0.0651302250515309, 0.13636021911148588, 0.07358130600521076, 0.00016080320372556119]),
+        (Bandwidth::Given(0.3), 0.3, [0.00029573523448682567, 0.1948439283128366, 0.07979528407748195, 0.11497465566647701, 0.00030296385760318]),
+    ];
+    for (bandwidth, h, want) in cases {
+        let d = kernel_density(&x, bandwidth, 256).unwrap();
+        close(d.bandwidth, h);
+        for (i, want) in [0, 64, 128, 190, 255].into_iter().zip(want) {
+            close_to(d.y[i], want, 1e-9);
+        }
+    }
+    let big = normal_like(5, 30_000);
+    let d = kernel_density(&big, Bandwidth::Scott, 256).unwrap();
+    close(d.bandwidth, 0.1276734024097562);
+    for (i, want) in [
+        (100, 0.2207517880591639),
+        (128, 0.3796263702123516),
+        (160, 0.2510344613047966),
+    ] {
+        close_to(d.y[i], want, 1e-4);
     }
 }

@@ -1,0 +1,51 @@
+# file: corpus:10715905__Fig2b.opju
+# Structural steps while a graph made here is not yet in the file: the file's graph and the new
+# one are renamed and moved, the new one keeps plotting, Undo and Redo, Save, reopen, verify.
+size 1400 900
+view grid
+open corpus:10715905__Fig2b.opju
+click treerow:3
+rclick head:1
+choose "Plot As > Scatter"
+expect "flash: Graph2"
+click treetri:Folder1
+rclick tree:Graph1
+choose Rename
+type Published
+key return
+expect "Rename window"
+rclick tree:Graph2
+choose "Change Short Name"
+type Scan
+key return
+expect "made here:"
+menu NewFolder
+type Figures
+key return
+rclick tree:Scan
+choose "Move to > Folder1 / Figures"
+tree
+expect "Graph Scan"
+menu Undo
+menu Undo
+menu Undo
+menu Undo
+tree
+expect "Graph Graph2"
+menu Redo
+menu Redo
+menu Redo
+menu Redo
+tree
+expect "Graph Scan"
+filesave
+expect "Saved"
+reopen
+tree
+expect "Graph Scan"
+tree
+expect "Published"
+tree
+expect "Folder Figures"
+verify
+expect "0 differences"

@@ -1,0 +1,64 @@
+# file: example:
+# Quality control: single values (the NIST/SEMATECH 6.3.2.2 flow rates), subgroups named by a
+# column, specification limits, the warnings, Add to project as one step, save and reopen.
+motion off
+size 1440 900
+mkfile $DIR/qc.csv utf8 "wafer;thickness;flow\r\nW1;9.95;49.6\r\nW1;10.10;47.6\r\nW1;9.95;49.9\r\nW1;9.94;51.3\r\nW1;9.81;47.8\r\nW2;9.96;51.2\r\nW2;10.22;52.6\r\nW2;10.08;52.4\r\nW2;10.21;53.6\r\nW2;10.05;52.1\r\nW3;10.08;\r\nW3;10.04;\r\nW3;9.67;\r\nW3;10.17;\r\nW3;10.10;\r\nW4;10.10;\r\nW4;9.66;\r\nW4;9.65;\r\nW4;9.82;\r\nW4;9.91;\r\nW5;10.06;\r\nW5;9.99;\r\nW5;10.10;\r\nW5;9.87;\r\nW5;10.06;\r\nW6;10.68;\r\nW6;10.47;\r\nW6;10.94;\r\nW6;10.71;\r\nW6;10.84;\r\nW7;9.88;\r\nW7;9.85;\r\nW7;9.93;\r\nW7;9.98;\r\nW7;10.13;\r\nW8;10.05;\r\nW8;9.91;\r\nW8;9.81;\r\nW8;9.90;\r\nW8;10.24;\r\n"
+import $DIR/qc.csv
+importgo
+click head:2
+click an:quality
+analysisinfo
+expect I-MR chart, because each subgroup has one value
+analysisinfo
+expect 50.81
+analysisinfo
+expect 1.8778
+shot imr
+click head:0
+click head:1 shift
+analysisinfo
+expect X-bar R chart, because subgroups hold 5 values
+analysisinfo
+expect W6
+click an:usl
+type 11
+key return
+click an:lsl
+type 9
+key return
+analysisinfo
+expect The process is not in control
+analysisinfo
+expect Cp and Cpk assume a stable process
+analysisinfo
+expect Cpk
+shot xbar
+scroll 0 -520 1300 500
+shot xbar-capability
+scroll 0 -900 1300 500
+shot xbar-facts
+scroll 0 3000 1300 500
+theme dark
+shot xbar-dark
+scroll 0 -520 1300 500
+shot xbar-capability-dark
+theme light
+scroll 0 3000 1300 500
+click an:add
+expect undo: Some(Add Control chart of thickness)
+shot added
+key z cmd
+expect redo: Some(Add Control chart of thickness)
+key z cmd shift
+expect undo: Some(Add Control chart of thickness)
+filesave
+panel $DIR/Result.opju
+state
+expect Saved as Result.opju
+verify
+open $DIR/Result.opju
+tree
+expect Control chart of thickness
+state
+expectnot made here

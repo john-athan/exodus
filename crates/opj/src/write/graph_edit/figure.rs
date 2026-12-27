@@ -699,8 +699,11 @@ impl ProjectEdit {
     pub fn add_shape(&mut self, graph: WindowId, layer: usize, shape: &Shape) -> Result<usize> {
         let line = shape.kind == ShapeKind::Line;
         self.can_add_shape(graph, layer, line)?;
-        if shape.anchor != Anchor::Frame || shape.kind == ShapeKind::Polygon {
-            return Err(refuse("a new drawn object is placed by the layer frame"));
+        let by_values = line && shape.anchor == Anchor::Data;
+        if !(shape.anchor == Anchor::Frame || by_values) || shape.kind == ShapeKind::Polygon {
+            return Err(refuse(
+                "a new drawn object is placed by the layer frame, or a line by the axes' values",
+            ));
         }
         let (wi, l) = self.graph_layer(graph, layer)?;
         // Before the leader lines of point labels, which the reader puts last.
@@ -713,6 +716,9 @@ impl ProjectEdit {
         } = self.new_shape_records(wi, layer, line)?;
         h[2] = if line { 0x22 } else { 0x21 };
         h[ANN_ATTACH] &= !0x0F;
+        if by_values {
+            h[ANN_ATTACH] |= 2;
+        }
         if let Some(t) = h.get_mut(ANN_TRANSPARENCY) {
             *t = 0;
         }
@@ -756,8 +762,13 @@ impl ProjectEdit {
         }
         let start = Shape {
             kind: shape.kind,
-            anchor: Anchor::Frame,
-            from: (0.0, 0.0),
+            anchor: shape.anchor,
+            // The ends of a line placed by values are always written.
+            from: if by_values {
+                (f64::NAN, f64::NAN)
+            } else {
+                (0.0, 0.0)
+            },
             to: (1.0, 1.0),
             color: Some(Rgba(1, 2, 3, 255)),
             width: -1.0,

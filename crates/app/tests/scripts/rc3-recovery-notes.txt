@@ -1,0 +1,40 @@
+# file: corpus:18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju
+# RC3: a note edit and a new note are journalled and restored; a note renamed afterwards is found.
+size 1400 900
+open corpus:18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju
+recovery $DIR/journals
+click treetri:01
+rclick tree:Notes1
+choose "Edit Text"
+type kept line
+key return cmd
+expect "Edit note"
+menu NewNote
+type made in Exodus
+key return cmd
+rclick tree:Notes2
+choose Rename
+type Method
+key return
+tree
+expect "Note Method"
+reopen
+recovery $DIR/journals
+expect "Exodus closed before"
+button Restore
+expect "Restored"
+tree
+expect "Note Method"
+menu Undo
+tree
+expect "Note Notes2"
+menu Redo
+filesave
+expect "Saved"
+reopen
+recovery $DIR/journals
+expectnot "Exodus closed"
+tree
+expect "Note Method"
+verify
+expect "0 differences"

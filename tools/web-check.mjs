@@ -311,7 +311,7 @@ async function main() {
   await tap(137, 101);
   await tap(187, 97);
   await shot("web-menu-compact.png");
-  await tap(162, 266);
+  await tap(162, 400);
   if (!(await selection()).includes("Export Graph15")) problems.push("the compact File menu missed Export");
   await key("Escape", "Escape", 27, 0);
   await settle();

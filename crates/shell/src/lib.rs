@@ -313,14 +313,24 @@ pub enum Action {
     Describe,
     /// Analysis > Compare Columns: tests on the selected columns in the inspector.
     Compare,
+    /// Analysis > Quality Control: control charts and capability of the selected columns.
+    Quality,
     /// Analysis > Process: smooth, differentiate and more, on a plot or a Y column.
     Process,
     /// Analysis > Peaks: baseline, peaks and their fit on the graph.
     Peaks,
+    /// File > New Workbook, New Folder, New Note.
+    NewWorkbook,
+    NewFolder,
+    NewNote,
+    /// Edit > Rename, Duplicate, Delete: of the window or folder chosen in the tree.
+    Rename,
+    Duplicate,
+    DeleteItem,
 }
 
 impl Action {
-    pub const ALL: [Action; 40] = [
+    pub const ALL: [Action; 47] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -359,8 +369,15 @@ impl Action {
         Action::Transpose,
         Action::Describe,
         Action::Compare,
+        Action::Quality,
         Action::Process,
         Action::Peaks,
+        Action::NewWorkbook,
+        Action::NewFolder,
+        Action::NewNote,
+        Action::Rename,
+        Action::Duplicate,
+        Action::DeleteItem,
     ];
 }
 

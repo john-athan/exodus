@@ -1,0 +1,64 @@
+# file: example:
+# A graph with significance brackets, then housekeeping before anything is saved: the graph is
+# renamed and duplicated and the book its groups come from is renamed. Undo, Redo, Save, reopen.
+motion off
+size 1440 900
+mkfile $DIR/g.csv utf8 "dose;group\r\n4.64;ctrl\r\n5.11;ctrl\r\n5.19;ctrl\r\n4.33;ctrl\r\n5.02;ctrl\r\n5.59;ctrl\r\n4.09;ctrl\r\n4.86;ctrl\r\n5.35;low\r\n5.03;low\r\n5.62;low\r\n5.37;low\r\n4.74;low\r\n5.77;low\r\n5.70;low\r\n5.83;low\r\n7.75;high\r\n7.26;high\r\n7.15;high\r\n6.52;high\r\n7.38;high\r\n6.82;high\r\n6.90;high\r\n6.53;high\r\n"
+import $DIR/g.csv
+importgo
+click head:0
+click head:1 shift
+click an:compare
+analysisinfo
+expect Welch
+click an:pair-0
+click an:pair-1
+click an:pair-2
+click an:groupgraph
+settle
+rclick tree:Graph16
+choose Rename
+type Doses
+key return
+settle
+state
+expectnot refused
+tree
+expect "Graph16  Doses"
+rclick tree:Graph16
+choose Duplicate
+settle
+tree
+expect Graph17
+rclick tree:Book3
+choose Rename
+type Measured
+key return
+settle
+tree
+expect "Book3  Measured"
+menu Undo
+menu Undo
+menu Undo
+settle
+tree
+expectnot Graph17
+menu Redo
+menu Redo
+menu Redo
+settle
+filesaveas
+panel $DIR/mixed.opju
+settle
+state
+expect mixed.opju edited false asks false
+expectnot beside
+verify
+expect "0 differences"
+open $DIR/mixed.opju
+tree
+expect "Book3  Measured"
+click tree:Graph17
+graphinfo
+expect X: 0.4 to 3.6
+shot duplicate

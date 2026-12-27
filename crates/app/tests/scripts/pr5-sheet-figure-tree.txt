@@ -1,0 +1,81 @@
+# file: example:
+# Worksheet, figure and housekeeping changes in one Save: a sheet is sorted, an arrow is drawn
+# and the axis line changed, then the sheet's book is renamed and duplicated and a folder made,
+# with nothing saved in between. Undo and Redo go through all of it.
+motion off
+size 1440 900
+click tree:Book1
+click head:0
+rclick head:0
+choose "Sort Sheet Descending"
+state
+expect undo: Some("Sort
+click tree:Graph15
+key a
+drag page:0.30,0.30 page:0.45,0.42
+click obj:color:2
+objects
+expect "colour 0,255,0"
+click axis:x
+click axfmt:width+
+click axfmt:line:1
+rclick tree:Book1
+choose Rename
+type Spectra
+key return
+settle
+tree
+expect "Workbook Book1  Spectra"
+rclick tree:Book1
+choose Duplicate
+settle
+menu NewFolder
+type Results
+key return
+settle
+shot changed
+menu Undo
+menu Undo
+menu Undo
+settle
+tree
+expectnot "Workbook Book1  Spectra"
+menu Undo
+menu Undo
+menu Undo
+menu Undo
+menu Undo
+menu Undo
+settle
+state
+expect edited false asks false
+menu Redo
+menu Redo
+menu Redo
+menu Redo
+menu Redo
+menu Redo
+menu Redo
+menu Redo
+menu Redo
+settle
+tree
+expect "Workbook Book1  Spectra"
+tree
+expect Folder Results
+filesaveas
+panel $DIR/mixed.opju
+settle
+state
+expect mixed.opju edited false asks false
+verify
+expect 0 differences
+open $DIR/mixed.opju
+tree
+expect "Workbook Book1  Spectra"
+click tree:Graph15
+objects
+expect "colour 0,255,0"
+verify
+expect 0 differences
+shot reopened

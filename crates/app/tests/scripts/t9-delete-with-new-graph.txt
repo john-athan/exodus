@@ -1,0 +1,28 @@
+# file: corpus:8350600__Fig_11.opj
+# A graph made here and not yet written goes with the book it plots, and comes back with Undo.
+size 1440 900
+motion off
+view grid
+open corpus:8350600__Fig_11.opj
+click treetri:Folder1
+click tree:Book1
+rclick head:1
+choose "Plot As > Scatter"
+expect "made here:"
+rclick tree:Book1
+choose Delete
+expect "DeleteWith(2)"
+button DeleteWith(2)
+tree
+expectnot "Graph Graph3"
+menu Undo
+tree
+expect "Graph Graph3"
+menu Redo
+filesave
+expect "Saved"
+reopen
+tree
+expectnot "Workbook Book1"
+verify
+expect "0 differences"

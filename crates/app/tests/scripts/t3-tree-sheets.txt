@@ -1,0 +1,36 @@
+# file: corpus:14016517__rhodamine_diffusion1.opju
+# Sheets: rename a sheet of a new workbook, duplicate a sheet, the reasons a rename or delete is
+# refused, sort the tree, Save, reopen and verify.
+size 1400 900
+open corpus:14016517__rhodamine_diffusion1.opju
+menu NewWorkbook
+expect "New workbook"
+rclick sheetcaption
+choose "Rename Sheet"
+type Raw
+key return
+state
+expect "Rename sheet refused"
+key esc
+click tree:Digitize1Digi
+rclick sheettab:1
+choose "Duplicate Sheet"
+state
+expect "Duplicate sheet"
+rclick sheettab:13
+choose "Rename Sheet"
+type Zz
+key return
+state
+expect "Rename sheet refused"
+key esc
+rclick sheettab:13
+choose "Delete Sheet"
+state
+expect "Delete sheet Sheet1 refused"
+rclick tree:Digitize1Digi
+choose "Sort Tree by > Name"
+filesave
+reopen
+verify
+expect "0 differences"

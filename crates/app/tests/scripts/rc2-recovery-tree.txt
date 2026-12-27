@@ -1,0 +1,63 @@
+# file: corpus:14016517__rhodamine_diffusion1.opju
+# RC2: structural steps are journalled. Long name, new folder, move, duplicate, rename of the
+# duplicate, delete, new workbook, with Undo and Redo between them; the window goes away, Restore
+# carries the steps out again (windows found by kind, name and place), Undo works across them.
+size 1400 900
+open corpus:14016517__rhodamine_diffusion1.opju
+recovery $DIR/journals
+click treetri:Figure2
+rclick tree:Table1
+choose Rename
+type Lifetimes
+key return
+menu NewFolder
+type Archive
+key return
+rclick tree:Table4
+choose "Move to > Figure2 / Archive"
+expect "Move Table4"
+rclick tree:Table1
+choose Duplicate
+expect "Duplicate workbook"
+rclick tree:Book1
+choose Rename
+type Copy of lifetimes
+key return
+click tree:Book1
+key backspace
+expect "Delete Book1"
+menu Undo
+menu NewWorkbook
+expect "New workbook"
+menu Undo
+menu Redo
+tree
+expect "Folder Archive"
+reopen
+recovery $DIR/journals
+expect "Exodus closed before"
+button Restore
+expect "Restored"
+tree
+expect "Folder Archive"
+tree
+expect "Lifetimes"
+tree
+expect "Copy of lifetimes"
+tree
+expect "Workbook Book2"
+menu Undo
+tree
+expectnot "Workbook Book2"
+menu Redo
+filesave
+expect "Saved"
+reopen
+recovery $DIR/journals
+expectnot "Exodus closed"
+tree
+expect "Folder Archive"
+tree
+expect "Copy of lifetimes"
+verify
+expect "0 differences"

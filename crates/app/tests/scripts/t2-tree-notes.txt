@@ -1,0 +1,59 @@
+# file: corpus:18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju
+# Notes and folders: edit a note in place, new note copied from it, folder rename and
+# new folder, move a note, Undo, the reason a window is not deleted, Save, reopen and verify.
+size 1400 900
+open corpus:18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju
+rclick tree:Notes1
+choose "Edit Text"
+type first line
+key return
+type second line
+shot t2-note-editing
+key return cmd
+state
+expect "Edit note"
+menu NewNote
+type made in Exodus
+key return cmd
+tree
+expect "Note Notes2"
+rclick tree:Fig
+choose Rename
+type Heat
+key return
+tree
+expect "Folder Heat"
+menu NewFolder
+type Old
+key return
+tree
+expect "Folder Old"
+rclick tree:Notes2
+choose "Move to > 01 K-PHI"
+state
+expect "Move Notes2"
+menu Undo
+state
+expect "redo: Some(Move Notes2)"
+menu Redo
+click tree:Notes2
+key backspace
+state
+expect "Delete Notes2"
+menu Undo
+rclick tree:Old
+ctxmenu
+shot t2-folder-menu
+key esc
+filesave
+reopen
+verify
+expect "0 differences"
+tree
+expect "Folder Old"
+rclick tree:Notes2
+choose "Edit Text"
+shot t2-after
+key esc
+theme dark
+shot t2-dark

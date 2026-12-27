@@ -428,7 +428,7 @@ plot columns the same save adds (`crates/app/src/savegraph.rs`, `Step::NewGraph`
 |---|---|
 | A graph the file cannot take does not stop the save | it is safe in the companion file; the save sheet and the message after Save name it and the reason |
 | A written graph leaves the companion file and is shown as the file holds it | one place holds each graph |
-| Undoing the creation of a graph after it was saved refuses the next save until it is redone | removing a window from a file is not written |
+| Undoing the creation of a graph after it was saved deletes the graph at the next save | [format/tree-edit.md](format/tree-edit.md); where the file does not let it be deleted, the save is refused with the reason |
 | The window keeps its window ids; they are renamed into the file's for every comparison with the file | the file numbers windows, then notes, then books without a window |
 | An automatic major step is sent as the step the window draws; automatic labels beyond 1e6 or below 1e-3 are sent as scientific | the file has no automatic for them here |
 

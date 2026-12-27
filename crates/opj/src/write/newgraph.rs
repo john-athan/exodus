@@ -22,6 +22,9 @@ use exodus_model::{
     Scale, ShapeKind, Symbol, TextLabel, TickDir, indexed_color,
 };
 
+/// Byte 0x1F of a tick label record whose labels are tick-indexed.
+const TICK_INDEXED: u8 = 0x16;
+
 /// How many windows of the file are tried as the copy before the graph is refused.
 const TRIES: usize = 8;
 
@@ -148,12 +151,13 @@ fn not_written(g: &Graph) -> Option<&'static str> {
         if l.plots.is_empty() {
             return Some("a layer without plots is not written");
         }
-        if l.shapes
-            .iter()
-            .any(|s| s.anchor != Anchor::Frame || s.kind == ShapeKind::Polygon)
-        {
+        if l.shapes.iter().any(|s| match s.anchor {
+            Anchor::Frame => s.kind == ShapeKind::Polygon,
+            Anchor::Data => s.kind != ShapeKind::Line,
+            Anchor::Page => true,
+        }) {
             return Some(
-                "only lines and boxes placed by the layer frame are written in a new graph",
+                "only lines, and boxes placed by the layer frame, are written in a new graph",
             );
         }
         if !l.pictures.is_empty() {
@@ -173,10 +177,7 @@ fn not_written(g: &Graph) -> Option<&'static str> {
             if a.opposite_labels.is_some() || a.label_formula.is_some() {
                 return Some("tick labels computed by a formula are not written in a new graph");
             }
-            if matches!(
-                a.categories,
-                Some(Categories::Names(_) | Categories::AtValues { .. } | Categories::Cells)
-            ) {
+            if matches!(a.categories, Some(Categories::Names(_) | Categories::Cells)) {
                 return Some("an axis labelled with these names is not written in a new graph");
             }
             if matches!(
@@ -441,11 +442,23 @@ impl ProjectEdit {
             shown | 0x40
         };
         let mut kind = 0;
-        if let Some(Categories::Column(c)) = &a.categories {
-            let id = self.dataset_of(c)?;
-            put_at(rec, 0x23, &id.to_le_bytes())?;
-            put_at(rec, 0x1F, &[0xFF, 0xFF])?;
-            kind = 1;
+        match &a.categories {
+            Some(Categories::Column(c)) => {
+                let id = self.dataset_of(c)?;
+                put_at(rec, 0x23, &id.to_le_bytes())?;
+                put_at(rec, 0x1F, &[0xFF, 0xFF])?;
+                kind = 1;
+            }
+            // Tick-indexed labels; where the ticks stand is named by an object of the layer.
+            Some(Categories::AtValues { labels, .. }) => {
+                let id = self.dataset_of(labels)?;
+                put_at(rec, 0x23, &id.to_le_bytes())?;
+                put_at(rec, 0x1F, &[TICK_INDEXED, 0])?;
+                kind = 1;
+            }
+            // A copied record's tick-indexed mark would ask for an object that is not there.
+            _ if rec.get(0x1F) == Some(&TICK_INDEXED) => put_at(rec, 0x1F, &[0, 0])?,
+            _ => {}
         }
         let notation = match a.format.notation {
             Notation::Auto | Notation::Decimal => 0,
@@ -902,6 +915,58 @@ impl ProjectEdit {
         Ok(a)
     }
 
+    /// `_XBUserTicks` or `_YLUserTicks`: the hidden object naming the column at whose values
+    /// the ticks of a tick-indexed axis stand. Laid out as the one of 19055200's Graph1, on
+    /// a copied text object's framing.
+    fn user_ticks(
+        &self,
+        w: usize,
+        l: usize,
+        name: &str,
+        at: &ColumnRef,
+        labels: &ColumnRef,
+    ) -> Result<Ann> {
+        if (at.book.as_str(), at.sheet.as_str()) != (labels.book.as_str(), labels.sheet.as_str()) {
+            return Err(no(
+                "tick places and tick names must be columns of one sheet",
+            ));
+        }
+        let ds = usize::from(self.dataset_of(at)?) - 1;
+        let records = crate::read_records(&self.bytes)?;
+        let dataset = records
+            .datasets
+            .get(ds)
+            .ok_or_else(|| no("the tick places have no dataset"))?;
+        let dataset = crate::decode::ds_info(dataset, self.graph.cp)?.name;
+        let template = ["XB", "YL", "Legend", "legend"]
+            .iter()
+            .find_map(|n| self.title_object(w, l, n))
+            .ok_or_else(|| no("the file holds no text object to copy the tick places from"))?;
+        let mut a = self.ann_from(template)?;
+        self.set_ann_text(&mut a, "")?;
+        a.block2.clear();
+        if matches!(self.backend, Backend::Opj(_)) {
+            put_at(&mut a.header, 0x25, &0u16.to_le_bytes())?;
+        }
+        let end = a.header.len();
+        a.header[0x03..end].fill(0);
+        a.header[0x02] = 6;
+        a.header[0x23] = 0x14;
+        // Not shown.
+        a.header[0x28] = 0x10;
+        a.header[0x29] = 1;
+        put_at(&mut a.header, 0x2A, &[62, 0, 62, 0, 0xC2, 0xFF, 0xC2, 0xFF])?;
+        put_at(&mut a.header, 0x46, name.as_bytes())?;
+        a.header[0x67] = 0x28;
+        a.block1 = self
+            .graph
+            .cp
+            .encode(&dataset)
+            .ok_or_else(|| no("a column name the file cannot hold"))?;
+        a.block1.resize((a.block1.len() + 1).max(20), 0);
+        Ok(a)
+    }
+
     /// The annotations of a new layer: the copied layer's page state, then the titles, legend
     /// and texts of the wanted layer.
     fn graph_annotations(
@@ -989,6 +1054,19 @@ impl ProjectEdit {
             };
             Self::set_ann_box(&mut a, rect, frame)?;
             out.push(a);
+        }
+        for (axis, name, far) in [
+            (&want.x, "_XBUserTicks", AxisSide::Top),
+            (&want.y, "_YLUserTicks", AxisSide::Right),
+        ] {
+            if let Some(Categories::AtValues { at, labels }) = &axis.categories {
+                if axis.side == far {
+                    return Err(no(
+                        "names at values are written on the bottom and left axis",
+                    ));
+                }
+                out.push(self.user_ticks(w, l, name, at, labels)?);
+            }
         }
         if let Some(t) = &want.legend {
             out.push(self.label(w, l, t, "Legend", frame, unit)?);
@@ -1081,6 +1159,7 @@ impl ProjectEdit {
                 return Ok(());
             }
             match r.frame {
+                Frame::Token if payload.is_empty() => g.bytes.extend(encode::raw_record(payload)),
                 Frame::Token => g.bytes.extend(encode::token_record(payload)),
                 Frame::Raw | Frame::Empty => g.bytes.extend(encode::raw_record(payload)),
                 Frame::Lz4 => g.bytes.extend(lz4_record(payload)),
@@ -1396,10 +1475,21 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
             if !a.grid_minor.shown {
                 a.grid_minor.color = b.grid_minor.color;
             }
-            if let (Some(Categories::Column(c)), Some(Categories::Column(d))) =
-                (&mut a.categories, &b.categories)
-            {
-                c.book_id = d.book_id;
+            match (&mut a.categories, &b.categories) {
+                (Some(Categories::Column(c)), Some(Categories::Column(d))) => {
+                    c.book_id = d.book_id;
+                }
+                (
+                    Some(Categories::AtValues { at, labels }),
+                    Some(Categories::AtValues {
+                        at: got_at,
+                        labels: got_labels,
+                    }),
+                ) => {
+                    at.book_id = got_at.book_id;
+                    labels.book_id = got_labels.book_id;
+                }
+                _ => {}
             }
         }
         // A box is kept in whole page units; widths and dashes in 1/500 pt.

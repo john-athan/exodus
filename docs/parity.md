@@ -93,10 +93,10 @@ lines and XYZ contours, the digitizer.
 | Unchanged project written back byte for byte | done | have | Origin itself rewrites the whole file on every save |
 | Save worksheet edits into the file | done | have | cells, rows, columns, labels, designations; read back and compared before replacing |
 | Save graph value edits (axes) into the file | partial | need | axis range, scale, step, minor ticks, title saved; writer can do colour, width, dash, symbol, texts but the app cannot edit them yet |
-| Save new and deleted graph objects (plots, texts, layers) | missing | need | refused today; blocks every structural graph edit ([saving.md](saving.md) "Structural edits") |
+| Save new and deleted graph objects (plots, texts, layers) | partial | need | plots, texts, lines, arrows and boxes are added and removed; no new layers |
 | Save new graphs into the `.opju` itself | missing | need | kept in `<file>.exodus-graphs` beside the project; Origin users never see them |
 | Save fits (curve, report, parameters) into the project | partial | need | curve, bands and parameters are saved and come back as a live fit; the report note and the residual graph are made again |
-| Save note, matrix edits | missing | need | notes and matrices are not editable yet |
+| Save note, matrix edits | partial | need | note texts are edited and saved; matrices are not editable yet |
 | Save verification (read back, refusal sheet with reasons) | done | have | Origin has nothing like it; a core reason to trust Exodus |
 | Refuse to overwrite a file changed on disk | done | have | Origin overwrites silently |
 | Backup before first overwrite | done | have | `<file>.exodus-backup` |
@@ -108,14 +108,14 @@ lines and XYZ contours, the digitizer.
 | Save a copy without the refused changes | done | have | `saveview.rs` |
 | Revert to Saved | missing | need | cheap: reopen and drop history; the system's File > Revert fits |
 | New empty project | missing | need | File > New; today the app only opens files |
-| New workbook, matrix, graph, note inside a project | partial | need | a new workbook and a new sheet are saved ([format/new-windows.md](format/new-windows.md)); a new graph from columns is kept beside the file |
+| New workbook, matrix, graph, note inside a project | partial | need | workbook, note, folder and a graph from columns are saved; no new matrix; refused where the file holds nothing of the kind to copy ([format/tree-edit.md](format/tree-edit.md)) |
 | Append project (File > Append) | missing | rethink | open both projects side by side and drag windows from one to the other |
 | Several projects open at once | done | have | one window per file; Origin holds one project at a time |
 | Open Recent | done | have | system list |
 | Open by drop on window, Finder, Dock | done | have | |
-| Project Explorer folders and subfolders | read-only | need | shown, folded, used as workspaces; no new, rename, move, delete |
+| Project Explorer folders and subfolders | done | have | new, rename, move by drag, duplicate, delete, each one undo step and saved |
 | Folder as workspace (show a folder's windows) | done | have | each folder keeps its own panes, tabs, zoom ([folders.md](folders.md)) |
-| Window short name and long name | read-only | need | shown in the tree; rename missing |
+| Window short name and long name | done | have | both renamed in place; a short name that something in the file spells out is refused with the reason |
 | Window comments, creation and modification time | missing | file-only | Origin's Window Properties; show in the inspector, keep on save |
 | Project description / properties (author, title) | missing | file-only | `Project::description` is read but not shown |
 | Hidden windows | read-only | file-only | listed, never shown or toggled; keep the state |
@@ -191,7 +191,7 @@ lines and XYZ contours, the digitizer.
 | Report links into analysis report trees | done | have | 150,094 of 174,177 corpus links resolve |
 | Insert / delete rows and columns | done | have | context menu; graphs that lose data are named |
 | Rename a column's short name | missing | need | |
-| Move columns, swap columns (Move to First/Last, Left/Right) | missing | need | drag the header; refused by the writer today |
+| Move columns, swap columns (Move to First/Last, Left/Right) | done | have | header menu; refused with the reason where something names a column by its place |
 | Resize column width | partial | need | dates widen; no drag |
 | Hide / show columns | missing | file-only | read and keep; offering it is low value |
 | Freeze panes | missing | rethink | pin the X and Label columns automatically when the sheet scrolls sideways |
@@ -200,8 +200,8 @@ lines and XYZ contours, the digitizer.
 | Numeric storage types (double, real, int, short, byte, complex) | partial | file-only | keep the stored type; complex columns from FFT must at least show |
 | Display format: decimals, scientific, engineering, thousands, custom | missing | need | seven significant digits fixed today |
 | Categorical columns (order of categories) | missing | need | box and bar charts take their order from it |
-| Add, rename, delete, duplicate, move sheets | missing | need | |
-| Duplicate a book | missing | need | |
+| Add, rename, delete, duplicate, move sheets | partial | need | rename, duplicate, delete from the tab's menu, saved; no Insert Sheet, no reordering |
+| Duplicate a book | done | have | also graphs and notes |
 | Cell styles: colour, font, bold, merge cells (Origin 2018+ "Format Cells") | missing | file-only | show them; editing them is spreadsheet decoration |
 | Conditional formatting, heat map cells, data bars | missing | file-only | show the colours; do not build a rule editor |
 | Graphs and images embedded in cells | missing | file-only | draw the stored thumbnail |
@@ -345,16 +345,16 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Histogram (auto bins, bin options) | partial | need | from Describe, with four bin rules; a column graph, not a plot type of its own |
 | Stacked, grouped, overlaid histograms; histogram + distribution curve | missing | need | low priority after the plain histogram |
 | Marginal histograms / marginal box | missing | skip | composition of two charts on the figure canvas |
-| Kernel density, 2D kernel density | missing | need | low priority |
+| Kernel density, 2D kernel density | partial | have | over a histogram, three bandwidth choices; no 2D density |
 | Probability plot, Q-Q plot, P-P plot, CDF plot | partial | need | Q-Q against the normal distribution |
 | Interval plot, means plot, statistics bars | missing | rethink | a column + error bar plot made from a group column with mean and SD/SE/CI chosen in the inspector |
 | Pareto chart (binned, raw, grouped) | missing | skip | quality engineering |
-| Control charts, run chart, multi-vari, variability, main effects, interaction plots | missing | skip | SPC and DOE; outside the audience |
+| Control charts, run chart, multi-vari, variability, main effects, interaction plots | partial | have | individuals and moving range, mean with range or standard deviation, with Nelson's rules; no attribute charts, no unequal subgroups |
 | Cause-and-effect, decision tree, stem-and-leaf | missing | skip | |
 | Bland-Altman | missing | skip | a scatter of differences; reachable through formulas |
 | Dendrogram, cluster plot, biplot | missing | skip | multivariate statistics output; see Statistics |
 | Venn, UpSet, volcano, Manhattan | missing | skip | life-science genomics |
-| Multiple comparisons plot, significance plot with brackets and stars (2027) | missing | need | bracket objects with p-value stars are in every biology figure; a bracket object first |
+| Multiple comparisons plot, significance plot with brackets and stars (2027) | done | have | a comparison of groups makes the graph with brackets, with stars or p values |
 | Forest plot, Taylor diagram, Youden, Gardner-Altman, Poincare | missing | skip | niche Apps |
 
 ### Contour, heatmap, image
@@ -372,7 +372,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Polar contour, polar heatmap, ternary contour | missing | file-only | |
 | Profile plots (contour profile, image profile) | missing | need | low priority; see matrix profiles |
 | Streamlines, vector overlay on contour | missing | skip | fluid dynamics niche |
-| Heatmap with dendrogram, correlation plot | missing | skip | Pro Apps for statistics |
+| Heatmap with dendrogram, correlation plot | partial | rethink | correlation matrix as colours in the inspector; not yet a graph of the project |
 
 ### Specialized, polar, ternary, flow, maps
 
@@ -549,7 +549,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Lines, arrows, rectangles, ellipses: drawn | done | have |  |
 | Draw lines and arrows | done | have | keys and menu; saved, also in files that hold no line yet; refused for the program versions whose record was never seen |
 | Draw rectangles, ellipses, polygons, polylines, freehand, arcs, curved and elbow arrows | partial | need | rectangle and ellipse done; the rest skip until asked |
-| Brackets, asterisk bracket with stars (2025b) | missing | need | significance marks |
+| Brackets, asterisk bracket with stars (2025b) | partial | need | made with the graph of a group comparison; not yet drawn by hand or onto an existing graph |
 | More shapes (triangle to dodecagon, parallelogram, rounded rectangle, 2025b) | missing | skip | |
 | Polygons and polylines: drawn | partial | file-only | `ShapeKind::Polygon` drawn; polylines and brackets warned |
 | Move, resize, delete objects | done | have | saved |
@@ -735,9 +735,9 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | One-way ANOVA (with Welch) | done | need |  |
 | Two-way ANOVA | done | need | type III, unbalanced data |
 | Three-way, repeated measures, MANOVA, ANCOVA, linear mixed effects (Pro) | partial | need | one-way repeated measures; the others need a linear model engine |
-| Means comparison: Tukey, Bonferroni, Holm, Dunnett, Games-Howell, Scheffe, Fisher LSD | done | need | does not feed significance brackets yet |
+| Means comparison: Tukey, Bonferroni, Holm, Dunnett, Games-Howell, Scheffe, Fisher LSD | done | have | feeds the significance brackets |
 | Nonparametric: Mann-Whitney, Wilcoxon signed rank, Kruskal-Wallis, Friedman, sign test, 2-sample KS, Mood's median (Pro) | partial | need | all but Mood's median; exact p with ties |
-| Significance plot from test results (2027) | missing | rethink | a test run on groups offers to put brackets with stars on the selected chart in one click |
+| Significance plot from test results (2027) | partial | have | makes a new graph; not yet onto a selected chart |
 | General linear regression, best subset, logistic, Poisson, probit regression (Pro) | missing | skip | |
 | PCA (Pro) | partial | need | loadings, scores and a graph; no biplot |
 | Cluster analysis (k-means, hierarchical), discriminant analysis, PLS, factor analysis (Pro) | missing | skip | |
@@ -745,7 +745,7 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | Survival: Kaplan-Meier, Cox, Weibull, life data, reliability (Pro) | partial | need | Kaplan-Meier and log-rank; no Cox, Weibull or reliability |
 | ROC curve (Pro) | done | need | with DeLong interval |
 | Power and sample size (Pro) | missing | skip | |
-| SPC, control charts, process capability, Gage R&R, acceptance sampling (Pro) | missing | skip | quality engineering |
+| SPC, control charts, process capability, Gage R&R, acceptance sampling (Pro) | partial | have | control charts and process capability with confidence intervals; no gauge study, no acceptance sampling |
 | Design of experiments, Taguchi, Monte Carlo (Pro) | missing | skip | |
 | Stats Advisor, Stats GUI mode, Life Science GUI mode (Western blot, qPCR) | missing | skip | different products in one installer |
 | Analysis reports as hierarchical report sheets | partial | file-only | trees read for link cells; draw them as tables, write them for fits (Fitting) |

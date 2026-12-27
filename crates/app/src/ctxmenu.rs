@@ -88,6 +88,8 @@ pub enum MenuCmd {
     /// A worksheet command of `sheettools.rs`.
     Tool(crate::sheettools::ToolCmd),
     // -- the tree --
+    /// A change of the project's structure or of the tree's order (`treeedit.rs`).
+    Tree(crate::treeedit::TreeCmd),
     OpenRow(usize),
     OpenRowTab(usize),
     OpenRowSplit(usize, Edge),
@@ -459,7 +461,9 @@ impl Viewer {
         }
         if v.grid.is_some() {
             if let Some((key, sheet, g)) = &v.grid
-                && g.sheet_bar.is_some_and(|b| layout::contains(b, pos))
+                && g.sheet_bar
+                    .or(g.caption)
+                    .is_some_and(|b| layout::contains(b, pos))
             {
                 return self.sheet_tab_menu(&v, key.book, *sheet, g, pos);
             }
@@ -554,6 +558,7 @@ impl Viewer {
                     .key(K_COPY_GRAPH),
             );
         }
+        self.tree_items(&mut it, row);
         let mut m = ContextMenu::new(pos, it.finish());
         m.row = Some(row);
         self.context_menu = Some(m);
@@ -591,6 +596,7 @@ impl Viewer {
         it.sep();
         it.add(MenuItem::new("Expand All Below", MenuCmd::FoldBelow(row, false)).when(any_shut));
         it.add(MenuItem::new("Collapse All Below", MenuCmd::FoldBelow(row, true)).when(any_open));
+        self.tree_items(&mut it, row);
         let mut m = ContextMenu::new(pos, it.finish());
         m.row = Some(row);
         self.context_menu = Some(m);
@@ -672,10 +678,18 @@ impl Viewer {
         g: &layout::Grid,
         pos: Point,
     ) -> bool {
-        let Some(bar) = g.sheet_bar else {
-            return false;
+        let k = match g.sheet_bar {
+            Some(bar) => self.sheet_tabs(book, shown, bar).hit(pos),
+            // A book of one sheet has no tabs: the sheet's name above the grid stands for it.
+            None => g
+                .caption
+                .filter(|c| {
+                    layout::contains(*c, pos)
+                        && matches!(self.window(book), Some(exodus_model::Window::Workbook(_)))
+                })
+                .map(|_| shown),
         };
-        let Some(k) = self.sheet_tabs(book, shown, bar).hit(pos) else {
+        let Some(k) = k else {
             return false;
         };
         // Selected as a click on the tab does.
@@ -692,6 +706,7 @@ impl Viewer {
             it.sep();
             self.export_items(&mut it);
         }
+        self.sheet_items(&mut it, book, k);
         self.source_items(&mut it, book, Some(k));
         let items = it.finish();
         if items.is_empty() {
@@ -1071,6 +1086,7 @@ impl Viewer {
         self.context_menu = None;
         match c {
             MenuCmd::Act(a) => self.save.requests.push(Request::Perform(a)),
+            MenuCmd::Tree(c) => self.tree_command(c),
             MenuCmd::ShowSheet(book, k) => self.show_sheet(book, k),
             MenuCmd::SheetList(book, start, at) => self.sheet_list(book, start, at),
             MenuCmd::Connection(c) => self.change_connection(c),

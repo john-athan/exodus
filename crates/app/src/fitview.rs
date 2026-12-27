@@ -406,6 +406,7 @@ impl Viewer {
     pub(crate) fn record_fit(&mut self, swap: fitting::Swap, label: String) {
         self.fit_refusal = None;
         self.history.record(Command {
+            tree: None,
             label: label.clone(),
             changes: Vec::new(),
             fit: Some(Box::new(swap)),
@@ -542,6 +543,7 @@ impl Viewer {
         if let Some(swap) = fitting::remove(&mut self.project, &mut self.fits, target) {
             let label = format!("Removed {name} fit");
             self.history.record(Command {
+                tree: None,
                 label: label.clone(),
                 changes: Vec::new(),
                 fit: Some(Box::new(swap)),

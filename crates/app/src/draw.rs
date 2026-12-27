@@ -148,6 +148,7 @@ impl Viewer {
             },
             None => Look::Fade,
         };
+        self.paint_tree_edit(&mut p);
         self.overlay(&mut p, Overlay::Menu, menu, |v, p| v.draw_context_menu(p));
         if self.newgraph.strip.is_none() {
             self.marker_tooltip(&mut p);
@@ -1526,7 +1527,18 @@ impl Viewer {
             // The style tab of a plot; its fit tab is the card above.
             Selection::Plot { .. } => self.draw_plot_style(p, a),
             Selection::None => match self.ws.focused().current() {
-                Some(t) => self.inspect_window(p, x, &mut y, w, t),
+                Some(t) => {
+                    let properties = self.property_lines(t);
+                    self.inspect_window(p, x, &mut y, w, t);
+                    if !properties.is_empty() {
+                        y += 8.0;
+                        p.hline(x, x + w, y, p.th.line);
+                        y += 14.0;
+                        for (name, value) in properties {
+                            kv_wrap(p, x, &mut y, w, 92.0, name, &value);
+                        }
+                    }
+                }
                 None => self.inspect_project(p, x, y, w),
             },
         }

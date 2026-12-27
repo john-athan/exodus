@@ -1,0 +1,20 @@
+# file: example:
+# The correlation matrix as a picture in the inspector, and its table added to the project.
+motion off
+size 1440 900
+mkfile $DIR/m.csv utf8 "alpha;beta;gamma;delta\r\n1;2;9;4\r\n2;3;7;1\r\n3;5;8;3\r\n4;4;4;2\r\n5;7;3;5\r\n6;6;2;2\r\n7;9;1;4\r\n"
+import $DIR/m.csv
+importgo
+click head:0
+click head:3 shift
+click an:compare
+click an:q-matrix
+analysisinfo
+expect Pearson r correlations
+scroll 0 -420 1300 500
+shot matrix
+theme dark
+shot matrix-dark
+theme light
+click an:add
+expect undo: Some(Add Correlation matrix)

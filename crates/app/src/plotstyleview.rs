@@ -994,6 +994,7 @@ impl Viewer {
             return false;
         }
         let cmd = Command {
+            tree: None,
             label: label.to_string(),
             changes: Vec::new(),
             fit: None,

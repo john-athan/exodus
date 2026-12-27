@@ -1,0 +1,37 @@
+# file: corpus:8350600__Fig_11.opj
+# Deleting a workbook that a graph plots asks, names the graph, takes both as one step; Cancel
+# keeps everything, Undo brings both back; Save, reopen, verify.
+size 1440 900
+motion off
+open corpus:8350600__Fig_11.opj
+click treetri:Folder1
+rclick tree:Book1
+choose Delete
+state
+expect "Delete Book1?"
+expect "DeleteWith(1)"
+shot question
+button Cancel
+tree
+expect "Workbook Book1"
+rclick tree:Book1
+choose Delete
+key return
+tree
+expect "Workbook Book1"
+rclick tree:Book1
+choose Delete
+button DeleteWith(1)
+tree
+expectnot "Workbook Book1"
+menu Undo
+tree
+expect "Workbook Book1"
+menu Redo
+filesave
+expect "Saved"
+reopen
+tree
+expectnot "Workbook Book1"
+verify
+expect "0 differences"

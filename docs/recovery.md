@@ -31,7 +31,9 @@ reading. Fit steps are kept as the action (plot, or plots of a global fit or of 
 every setting) and computed again, which gives the same numbers: a restored session saves the
 same bytes as one that was not interrupted, apart from creation times. A save writes fits, so
 nothing of them is carried over it. An import
-keeps the workbook or columns it made, so the source file is not read again.
+keeps the workbook or columns it made, so the source file is not read again. A
+structural step (rename, move, delete, note text) is kept as the edit and applied again; see
+[format/tree-edit.md](format/tree-edit.md).
 
 If the file's bytes are no longer the ones the journal was made for, nothing is replayed.
 The sheet says so and offers Keep or Discard.
@@ -44,6 +46,7 @@ compile until it is handled.
 ## Not covered
 
 - Text typed into a cell or field and not yet committed.
+- Undo of a structural step that was saved before the journal started: named as not kept.
 - The window layout, which has its own file ([layout-file.md](layout-file.md)).
 - The undo history after a normal close and reopen.
 
@@ -65,5 +68,5 @@ Measured on an M series Mac, release build:
 `crates/app/src/recovery_tests.rs` (random edits over corpus files restore to an equal
 project with equal undo states; damaged tails; two windows; a step that cannot be kept),
 `crates/app/tests/recovery_kill.rs` (SIGKILL, then restore), the scripts
-`rc1-recovery.txt` and `rc2-recovery-import.txt`. In a script, `recovery DIR` turns the
+`rc1-recovery.txt`, `rc2-recovery-import.txt`, `rc2-recovery-tree.txt`, `rc3` and `rc4`. In a script, `recovery DIR` turns the
 journal on (scripts keep none by default) and `crash` kills the process.

@@ -79,8 +79,11 @@ pub fn check_rules(
         .map(|p| p.map_or(f64::NAN, |v| (v - center) / sigma))
         .collect();
     let mut out = Vec::new();
+    // Where the points after the last gap start.
+    let mut since = 0;
     for i in 0..z.len() {
         if z[i].is_nan() {
+            since = i + 1;
             continue;
         }
         // The last `n` points, if there are that many and none is missing.
@@ -89,12 +92,14 @@ pub fn check_rules(
                 .then(|| &z[i + 1 - n..=i])
                 .filter(|w| w.iter().all(|v| !v.is_nan()))
         };
+        // "k of n" holds as soon as k points are there: two of the first two points beyond
+        // 2 sigma are two of three whatever the third is. The window starts after a gap.
         let of = |n: usize, need: usize, limit: f64| {
-            last(n).is_some_and(|w| {
-                [1.0, -1.0].iter().any(|s| {
-                    z[i] * s > limit && w.iter().filter(|&&v| v * s > limit).count() >= need
-                })
-            })
+            let from = since.max((i + 1).saturating_sub(n));
+            let w = &z[from..=i];
+            [1.0, -1.0]
+                .iter()
+                .any(|s| z[i] * s > limit && w.iter().filter(|&&v| v * s > limit).count() >= need)
         };
         for &rule in rules {
             let broken = match rule {

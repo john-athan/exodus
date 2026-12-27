@@ -635,9 +635,10 @@ impl Viewer {
             folder,
             index: f.windows.len(),
             books: Vec::new(),
-            graph: Some(s.graph),
+            graphs: vec![s.graph],
         };
         let cmd = Command {
+            tree: None,
             label: format!("New {name}"),
             changes: Vec::new(),
             fit: None,
@@ -718,31 +719,39 @@ impl Viewer {
         }
         // A result shows beside its data, which keep the focus and the selection.
         if !change.books.is_empty() {
-            let name = change.graph.as_ref().map(|g| g.name.clone());
+            let names = change.graphs.iter().map(|g| &g.name);
             if !forward {
-                self.newgraph.created.retain(|n| Some(n) != name.as_ref());
+                self.newgraph
+                    .created
+                    .retain(|n| !change.graphs.iter().any(|g| g.name == *n));
                 return;
             }
-            let row = index.get(&(change.path(), true)).copied();
-            if let Some(name) = name {
-                if !self.newgraph.created.contains(&name) && !self.newgraph.in_file.contains(&name)
-                {
-                    self.newgraph.created.push(name);
+            let first = index.get(&(change.path(), true)).copied();
+            let ranges = crate::bandzoom::file_ranges(&self.project, &self.rows);
+            for (k, name) in names.enumerate() {
+                if !self.newgraph.created.contains(name) && !self.newgraph.in_file.contains(name) {
+                    self.newgraph.created.push(name.clone());
                 }
-                for (id, v) in crate::bandzoom::file_ranges(&self.project, &self.rows) {
-                    if Some(id.graph) == row {
-                        self.file_ranges.insert(id, v);
-                    }
+                let Some(row) = first.map(|r| r + k) else {
+                    continue;
+                };
+                for (id, v) in ranges.iter().filter(|(id, _)| id.graph == row) {
+                    self.file_ranges.insert(*id, *v);
+                }
+                if change.folder == self.folder {
+                    self.show_result(row);
                 }
             }
-            if change.folder == self.folder
-                && let Some(row) = row
+            // With several graphs the first one stays on top.
+            if let Some(row) = first
+                && change.graphs.len() > 1
+                && change.folder == self.folder
             {
                 self.show_result(row);
             }
             return;
         }
-        let Some(name) = change.graph.as_ref().map(|g| g.name.clone()) else {
+        let Some(name) = change.graphs.first().map(|g| g.name.clone()) else {
             return;
         };
         if forward {

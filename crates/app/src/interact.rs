@@ -447,6 +447,9 @@ impl Viewer {
     /// What follows a step carried out on the project by the history: the tree, selections,
     /// computed cells and layouts catch up (`forward`: run or redone, else undone).
     pub(crate) fn after_command(&mut self, cmd: &Command, forward: bool) {
+        if let Some(t) = &cmd.tree {
+            self.tree_undone(t, forward);
+        }
         if cmd.fit.is_some() {
             self.fits_changed();
         }
@@ -765,6 +768,9 @@ impl Viewer {
         }
         if self.page_mode() == crate::studio::Page::Compare && layout::contains(ch.center, p) {
             return Cursor::Arrow;
+        }
+        if let Some(c) = self.tree_cursor(p) {
+            return c;
         }
         if layout::contains(ch.search, p) {
             return Cursor::IBeam;

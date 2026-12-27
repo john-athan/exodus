@@ -297,6 +297,18 @@ pub fn unique_name(project: &Project) -> String {
         .expect("an unused name exists")
 }
 
+/// `n` graph names no window of the project has, in order.
+pub fn unique_names(project: &Project, n: usize) -> Vec<String> {
+    let mut taken = Vec::new();
+    names_in(&project.root, &mut taken);
+    taken.sort_unstable();
+    (1..)
+        .map(|n| format!("Graph{n}"))
+        .filter(|n| taken.binary_search(&n.to_ascii_lowercase()).is_err())
+        .take(n)
+        .collect()
+}
+
 /// Clears float noise: the value with 12 significant digits (`0.15000000000000002` is `0.15`).
 fn clean(v: f64) -> f64 {
     format!("{v:.11e}").parse().unwrap_or(v)
@@ -357,7 +369,7 @@ pub struct Source<'a> {
 }
 
 impl Source<'_> {
-    fn colref(&self, c: usize) -> ColumnRef {
+    pub(crate) fn colref(&self, c: usize) -> ColumnRef {
         ColumnRef {
             book: self.book.to_string(),
             book_id: self.book_id,
@@ -438,7 +450,7 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
     }
 }
 
-fn axis(from_to: (f64, f64), title: String) -> Axis {
+pub(crate) fn axis(from_to: (f64, f64), title: String) -> Axis {
     Axis {
         from: from_to.0,
         to: from_to.1,
@@ -589,7 +601,8 @@ pub struct GraphChange {
     pub folder: Vec<usize>,
     pub index: usize,
     pub books: Vec<Workbook>,
-    pub graph: Option<Graph>,
+    /// The graphs, after the books.
+    pub graphs: Vec<Graph>,
 }
 
 fn folder_mut<'a>(project: &'a mut Project, path: &[usize]) -> Option<&'a mut Folder> {
@@ -604,7 +617,9 @@ impl GraphChange {
     /// The windows the step adds, in order.
     fn windows(&self) -> Vec<Window> {
         let books = self.books.iter().cloned().map(Window::Workbook);
-        books.chain(self.graph.clone().map(Window::Graph)).collect()
+        books
+            .chain(self.graphs.iter().cloned().map(Window::Graph))
+            .collect()
     }
 
     /// Adds the windows (`forward`) or removes them. A removal checks that the windows at
@@ -646,7 +661,7 @@ impl GraphChange {
         if !window || dir != self.folder.as_slice() || last < self.index {
             return Some(path.to_vec());
         }
-        let n = self.books.len() + usize::from(self.graph.is_some());
+        let n = self.books.len() + self.graphs.len();
         let mut p = path.to_vec();
         if forward {
             p[dir.len()] = last + n;
@@ -658,15 +673,15 @@ impl GraphChange {
         Some(p)
     }
 
-    /// The tree path of the graph's own row, or of the first workbook's when there is none.
+    /// The tree path of the first graph's row, or of the first workbook's when there is none.
     pub fn path(&self) -> Vec<usize> {
         let mut p = self.folder.clone();
         p.push(
             self.index
-                + if self.graph.is_some() {
-                    self.books.len()
-                } else {
+                + if self.graphs.is_empty() {
                     0
+                } else {
+                    self.books.len()
                 },
         );
         p
@@ -1057,10 +1072,10 @@ mod tests {
             books: Vec::new(),
             folder: vec![0],
             index: 1,
-            graph: Some(Graph {
+            graphs: vec![Graph {
                 name: "Graph1".into(),
                 ..Graph::default()
-            }),
+            }],
         };
         ch.apply(&mut p, true).unwrap();
         assert!(matches!(&p.root.folders[0].windows[1], Window::Graph(g) if g.name == "Graph1"));
@@ -1088,7 +1103,7 @@ mod tests {
             books: Vec::new(),
             folder: vec![0],
             index: 1,
-            graph: Some(Graph::default()),
+            graphs: vec![Graph::default()],
         };
         // Folders and windows elsewhere stay; windows after it in its folder move.
         assert_eq!(ch.moved_path(&[0], false, true), Some(vec![0]));

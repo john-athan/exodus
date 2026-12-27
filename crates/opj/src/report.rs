@@ -202,25 +202,52 @@ pub fn read_reports(bytes: &[u8]) -> Reports {
         return Reports::default();
     }
     let layers = sheet_ranges(&rf, rf.tail_offset.min(bytes.len()));
-    let mut out = Reports::default();
-    for (label, tree) in calcs {
-        let key = label.as_bytes();
-        let mut owners: Vec<&(String, String)> = Vec::new();
-        let mut from = 0;
-        while let Some(p) = find(bytes, key, from) {
-            from = p + 1;
-            // A sheet's byte range holds the label in its own records.
-            if let Some(l) = layers.iter().find(|l| l.0 <= p && p < l.1)
-                && !owners.contains(&&l.2)
-            {
-                owners.push(&l.2);
-            }
+    let keys: Vec<&[u8]> = calcs.iter().map(|c| c.0.as_bytes()).collect();
+    // A sheet's byte range holds the label in its own records.
+    let mut owners: Vec<Vec<&(String, String)>> = vec![Vec::new(); calcs.len()];
+    each_occurrence(bytes, &keys, |k, p| {
+        let i = layers.partition_point(|l| l.0 <= p);
+        if let Some(l) = i.checked_sub(1).map(|i| &layers[i])
+            && p < l.1
+            && !owners[k].contains(&&l.2)
+        {
+            owners[k].push(&l.2);
         }
+    });
+    let mut out = Reports::default();
+    for ((_, tree), owners) in calcs.into_iter().zip(owners) {
         if let [owner] = owners.as_slice() {
             out.sheets.entry((*owner).clone()).or_insert(tree);
         }
     }
     out
+}
+
+/// Calls `found` with each key and place where it stands in `bytes`, in one pass: a file
+/// holds hundreds of reports, too many to search for one after the other.
+fn each_occurrence(bytes: &[u8], keys: &[&[u8]], mut found: impl FnMut(usize, usize)) {
+    let pair = |a: u8, b: u8| usize::from(a) << 8 | usize::from(b);
+    // The keys by their first two bytes; a key of one byte goes under every second byte.
+    let mut first = vec![false; 1 << 16];
+    let mut by: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for (k, key) in keys.iter().enumerate() {
+        let Some(&a) = key.first() else { continue };
+        let seconds = key.get(1).map_or(0..=255, |&b| b..=b);
+        for b in seconds {
+            first[pair(a, b)] = true;
+            by.entry(pair(a, b)).or_default().push(k);
+        }
+    }
+    for p in 0..bytes.len() {
+        let at = pair(bytes[p], bytes.get(p + 1).copied().unwrap_or(0));
+        if first[at] {
+            for &k in &by[&at] {
+                if bytes[p..].starts_with(keys[k]) {
+                    found(k, p);
+                }
+            }
+        }
+    }
 }
 
 /// `(from, to, (book, sheet))` for every sheet layer of every window, by file offset, names in
@@ -262,14 +289,16 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || from >= hay.len() {
         return None;
     }
-    hay[from..]
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .map(|p| p + from)
+    let mut at = from;
+    while let Some(p) = hay.get(at..)?.iter().position(|&b| b == needle[0]) {
+        if hay[at + p..].starts_with(needle) {
+            return Some(at + p);
+        }
+        at += p + 1;
+    }
+    None
 }
 
-/// Every analysis tree of the file as `(label, tree)`, in file order; a label that two
-/// different trees carry is left out.
 pub(crate) fn calculations(bytes: &[u8]) -> Vec<(String, Node)> {
     const OPEN: &[u8] = b"<OriginStorage";
     let mut found: Vec<(String, Node)> = Vec::new();

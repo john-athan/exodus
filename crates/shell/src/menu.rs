@@ -121,6 +121,22 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                 Item::Import,
                 Item::Separator,
                 Item::App {
+                    title: "New Workbook",
+                    action: Action::NewWorkbook,
+                    key: cmd("n"),
+                },
+                Item::App {
+                    title: "New Folder",
+                    action: Action::NewFolder,
+                    key: cmd_shift("n"),
+                },
+                Item::App {
+                    title: "New Note",
+                    action: Action::NewNote,
+                    key: None,
+                },
+                Item::Separator,
+                Item::App {
                     title: "Save",
                     action: Action::Save,
                     key: cmd("s"),
@@ -193,6 +209,22 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     title: "Select All",
                     action: Action::SelectAll,
                     key: cmd("a"),
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Rename",
+                    action: Action::Rename,
+                    key: None,
+                },
+                Item::App {
+                    title: "Duplicate",
+                    action: Action::Duplicate,
+                    key: cmd("d"),
+                },
+                Item::App {
+                    title: "Delete",
+                    action: Action::DeleteItem,
+                    key: None,
                 },
                 Item::Separator,
                 Item::App {
@@ -314,6 +346,11 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                 Item::App {
                     title: "Compare Columns",
                     action: Action::Compare,
+                    key: None,
+                },
+                Item::App {
+                    title: "Quality Control",
+                    action: Action::Quality,
                     key: None,
                 },
                 Item::Separator,

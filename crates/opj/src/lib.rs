@@ -56,7 +56,9 @@ pub use opju_placement::{PixelRect, PlacedKind, TitleMode, WindowPlacement, Wind
 pub use opju_thumbs::MAX_THUMBNAILS;
 pub use records::RecordFile;
 pub use write::{
-    AxisSupport, GraphAxis, NewColumn, NewSheet, ProjectEdit, graph_differs, has_fill_field,
+    Applied, AxisSupport, FolderPath, GraphAxis, NewColumn, NewSheet, ProjectEdit, TreeEdit,
+    WindowProperties, apply_tree_edit, graph_differs, has_fill_field, short_name_refusal,
+    window_properties,
 };
 
 /// Inflates a raw DEFLATE stream (RFC 1951, the form a zip entry holds); output above `max_out`

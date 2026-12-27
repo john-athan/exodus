@@ -72,6 +72,9 @@ pub struct Command {
     pub graph: Option<Box<crate::newgraph::GraphChange>>,
     /// Plot styles of one layer, or plots hidden (`plotstyle.rs`).
     pub style: Option<Box<crate::plotstyle::StyleChange>>,
+    /// A change of the project's structure (`treeedit.rs`): the view reads the file's bytes
+    /// before or after it again.
+    pub tree: Option<Box<crate::treeedit::TreeChange>>,
 }
 
 impl Command {
@@ -247,6 +250,7 @@ impl History {
             && fit_same
             && sheet_same
             && cmd.graph.is_none()
+            && cmd.tree.is_none()
             && cmd.style.as_ref().is_none_or(|s| s.edits.is_empty())
         {
             return;
@@ -296,6 +300,7 @@ impl History {
                     || !e.cmd.changes.is_empty()
                     || e.cmd.style.is_some()
                     || e.cmd.graph.as_ref().is_some_and(|g| !g.books.is_empty())
+                    || e.cmd.tree.is_some()
             }) {
                 Saved::Lost
             } else {
@@ -609,6 +614,7 @@ pub fn command(
         }
     }
     let mut cmd = Command {
+        tree: None,
         label: label.to_string(),
         changes,
         fit: None,
@@ -639,6 +645,7 @@ pub fn command_xy(
     let cx = command(store, x.0, x.1, linked, names, label)?;
     let cy = command(store, y.0, y.1, &BTreeSet::new(), names, label)?;
     let mut cmd = Command {
+        tree: None,
         label: label.to_string(),
         changes: cx
             .changes
@@ -856,6 +863,7 @@ mod tests {
     fn sheet_step(label: &str) -> Command {
         use crate::sheetedit::{Meta, Op, SheetChange};
         Command {
+            tree: None,
             label: label.into(),
             changes: Vec::new(),
             fit: None,

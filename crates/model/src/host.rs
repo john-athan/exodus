@@ -101,6 +101,24 @@ pub fn join<A: Send + Default, B: Send + Default>(
     }
 }
 
+/// Runs `a` on a thread of its own beside `b` on this one, where there are threads; a panic of
+/// either reaches the caller. For work whose result has no harmless default, or (`b`) cannot
+/// move between threads.
+pub fn beside<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    if threads() < 2 {
+        let ra = a();
+        return (ra, b());
+    }
+    std::thread::scope(|s| {
+        let ha = s.spawn(a);
+        let rb = b();
+        match ha.join() {
+            Ok(ra) => (ra, rb),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 /// Runs `work` on `n` threads (`n` calls, each looping on shared state until none is left),
 /// or once on the calling thread where there are none.
 pub fn workers(n: usize, work: impl Fn() + Sync) {

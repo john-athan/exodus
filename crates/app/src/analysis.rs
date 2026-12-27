@@ -3,6 +3,7 @@
 //! text, tables and columns to add. `analysisview.rs` draws it in the inspector.
 
 use crate::numfmt;
+use crate::statgraph::{self, Figure};
 use exodus_model::{Cell, Column, ColumnData, Designation, MISSING, is_missing};
 use exodus_stats as st;
 use exodus_stats::{Alternative, CheckKind, Df, Posthoc, Test};
@@ -23,6 +24,8 @@ pub struct Var {
     pub name: String,
     /// Long name, else the short one.
     pub title: String,
+    /// The title with its unit, for an axis.
+    pub axis: String,
     /// Per row: the number, or [`MISSING`] for anything that is none (and masked rows).
     pub num: Vec<f64>,
     /// Per row the text of a label, filled only for a column that holds text.
@@ -48,6 +51,7 @@ impl Var {
                 c.long_name.clone()
             },
             masked: c.mask.count_in(rows.clone()),
+            axis: crate::newgraph::title(c),
             ..Var::default()
         };
         let keep = |r: usize| v.masked == 0 || !c.mask.contains(r);
@@ -100,7 +104,7 @@ impl Var {
     }
 
     /// The label of a row; empty when the cell is empty, missing or masked.
-    fn label(&self, row: usize) -> String {
+    pub(crate) fn label(&self, row: usize) -> String {
         if let Some(s) = self.text.get(row)
             && !s.is_empty()
         {
@@ -323,6 +327,14 @@ pub struct Options {
     /// The column whose distribution is shown.
     pub column: usize,
     pub bins: Bins,
+    /// The kernel density curve over the histogram, and its bandwidth rule.
+    pub density: bool,
+    pub bandwidth: st::Bandwidth,
+    /// Which pairs of groups get a bracket (bit `i` is pair `i` of [`Compared::pairs`]).
+    pub ticked: u64,
+    /// Brackets say stars, else p values.
+    pub stars: bool,
+    pub quality: crate::quality::Settings,
 }
 
 /// The rule a histogram takes its bins from.
@@ -356,6 +368,11 @@ impl Default for Options {
             swap: false,
             column: 0,
             bins: Bins::Sturges,
+            density: false,
+            bandwidth: st::Bandwidth::Scott,
+            ticked: 0,
+            stars: true,
+            quality: crate::quality::Settings::default(),
         }
     }
 }
@@ -668,10 +685,31 @@ pub struct Data {
     pub columns: Vec<(String, Designation, ColumnData)>,
 }
 
+/// The groups of a comparison and the p value of each compared pair, for brackets.
+#[derive(Clone, Debug, Default)]
+pub struct Compared {
+    pub names: Vec<String>,
+    pub values: Vec<Vec<f64>>,
+    /// Group indices and the p value (adjusted where there are more than two groups).
+    pub pairs: Vec<(usize, usize, f64)>,
+    /// The test the p values come from.
+    pub method: String,
+    /// What the values are, for the y axis.
+    pub title: String,
+}
+
+/// A correlation matrix, for the picture in the inspector.
+#[derive(Clone, Debug)]
+pub struct Matrix {
+    pub names: Vec<String>,
+    /// `None` where a pair has no coefficient.
+    pub r: Vec<Vec<Option<f64>>>,
+    pub symbol: &'static str,
+}
+
 /// The graph a result can make from its data sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Plot {
-    Histogram,
     Qq,
     Scores,
     Clusters,
@@ -691,6 +729,10 @@ pub struct Report {
     pub advice: Vec<String>,
     pub data: Option<Data>,
     pub plot: Option<(Plot, String, String)>,
+    /// Graphs with data sheets of their own.
+    pub figures: Vec<Figure>,
+    pub compared: Option<Compared>,
+    pub matrix: Option<Matrix>,
 }
 
 impl Report {
@@ -742,10 +784,7 @@ impl Report {
         first.comments = about.to_string();
         let mut out = vec![(
             "Result".to_string(),
-            vec![
-                first,
-                col(1, "Value", Designation::Y, ColumnData::Mixed(value)),
-            ],
+            vec![first, col(1, "Value", Designation::Y, data_of(value))],
         )];
         for t in &self.tables {
             let columns = t
@@ -782,6 +821,9 @@ impl Report {
                 .collect();
             out.push((d.name.to_string(), columns));
         }
+        for f in &self.figures {
+            out.push((f.sheet.clone(), statgraph::sheet_columns(f, about)));
+        }
         out
     }
 }
@@ -794,7 +836,7 @@ fn designation(i: usize) -> Designation {
     }
 }
 
-fn letters(mut i: usize) -> String {
+pub(crate) fn letters(mut i: usize) -> String {
     let mut s = Vec::new();
     loop {
         s.push(b'A' + (i % 26) as u8);
@@ -1435,14 +1477,39 @@ impl Request {
         };
         r.tables.push(group_table(&g.names, &g.values));
         r.tables.extend(table);
+        let mut compared = Compared {
+            title: self.value_title(),
+            ..Compared::default()
+        };
         if g.len() >= 3 && !spread {
-            r.tables.push(self.pairwise(&g));
+            let (table, pairs, method) = self.pairwise(&g);
+            r.tables.push(table);
+            (compared.pairs, compared.method) = (pairs, method);
+        } else if g.len() == 2 && !spread {
+            compared.pairs = vec![(0, 1, test.p)];
+            compared.method = test.name.to_string();
+        }
+        if !compared.pairs.is_empty() {
+            (compared.names, compared.values) = (g.names, g.values);
+            r.compared = Some(compared);
         }
         Ok(r)
     }
 
-    /// The pairwise comparisons of three or more groups, or why there are none.
-    fn pairwise(&self, g: &Groups) -> Table {
+    /// What the measured values of a comparison of groups are called.
+    fn value_title(&self) -> String {
+        match &self.vars[..] {
+            [a, b] if long_form(&self.vars, &self.options) => {
+                let value = if a.is_label() { b } else { a };
+                value.axis.clone()
+            }
+            _ => "Value".into(),
+        }
+    }
+
+    /// The pairwise comparisons of three or more groups, or why there are none; the p value
+    /// of each pair and the method.
+    fn pairwise(&self, g: &Groups) -> (Table, Vec<(usize, usize, f64)>, String) {
         let refs = g.refs();
         let made = if self.test == TestId::Kruskal {
             st::dunn(&refs, st::Adjust::Holm)
@@ -1463,14 +1530,22 @@ impl Request {
             st::compare_means(&refs, method, LEVEL).map(|c| (c, name, "Mean difference"))
         };
         match made {
-            Ok((c, name, diff)) => pairs_table(&c, &g.names, format!("Pairs: {name}"), diff),
-            Err(err) => Table {
-                name: "Pairwise",
-                title: "Pairs".into(),
-                head: vec!["Not computed".into()],
-                rows: vec![vec![t(e(err))]],
-                show: vec![],
-            },
+            Ok((c, name, diff)) => (
+                pairs_table(&c, &g.names, format!("Pairs: {name}"), diff),
+                c.pairs.iter().map(|p| (p.a, p.b, p.p)).collect(),
+                name.to_string(),
+            ),
+            Err(err) => (
+                Table {
+                    name: "Pairwise",
+                    title: "Pairs".into(),
+                    head: vec!["Not computed".into()],
+                    rows: vec![vec![t(e(err))]],
+                    show: vec![],
+                },
+                Vec::new(),
+                String::new(),
+            ),
         }
     }
 
@@ -1877,8 +1952,24 @@ impl Request {
             ),
             None => "No pair of columns has a correlation.".into(),
         };
+        let picture = Matrix {
+            names: names.clone(),
+            r: (0..names.len())
+                .map(|i| {
+                    (0..names.len())
+                        .map(|j| match &m[i][j] {
+                            None => Some(1.0),
+                            Some(Ok(test)) => test.estimate.as_ref().map(|v| v.value),
+                            Some(Err(_)) => None,
+                        })
+                        .collect()
+                })
+                .collect(),
+            symbol,
+        };
         Ok(Report {
             sentence,
+            matrix: Some(picture),
             tables: vec![
                 make(
                     "Correlation",
@@ -2583,49 +2674,112 @@ pub fn distribution(v: &Var) -> Report {
     }
 }
 
-/// A histogram of one column: its bins as columns, to be drawn.
-pub fn histogram(v: &Var, bins: Bins) -> Result<Report, String> {
+/// The kernel density of a column: the engine's curve, and the rule of its bandwidth.
+pub fn density(v: &Var, bandwidth: st::Bandwidth) -> Result<(st::Density, &'static str), String> {
+    let rule = match bandwidth {
+        st::Bandwidth::Scott => "Scott",
+        st::Bandwidth::Silverman => "Silverman",
+        st::Bandwidth::Given(_) => "typed",
+    };
+    let d = st::kernel_density(&v.num, bandwidth, DENSITY_POINTS).map_err(e)?;
+    Ok((d, rule))
+}
+
+const DENSITY_POINTS: usize = 256;
+
+/// A histogram of one column: its bins as columns, and the graph of them. With `bandwidth`
+/// the kernel density is drawn over it, scaled to counts (density times values times bin
+/// width), so that both share the count axis.
+pub fn histogram(v: &Var, bins: Bins, bandwidth: Option<st::Bandwidth>) -> Result<Report, String> {
     let (rule, name) = match bins {
         Bins::Sturges => (st::Binning::Sturges, "Sturges"),
         Bins::Scott => (st::Binning::Scott, "Scott"),
         Bins::FreedmanDiaconis => (st::Binning::FreedmanDiaconis, "Freedman-Diaconis"),
     };
     let h = st::histogram(&v.num, rule).map_err(e)?;
-    let lower = h.edges[..h.counts.len()].to_vec();
+    let n = h.counts.len();
+    let lower = h.edges[..n].to_vec();
     let upper = h.edges[1..].to_vec();
-    let centre = lower
+    let centre: Vec<f64> = lower
         .iter()
         .zip(&upper)
         .map(|(a, b)| a + (b - a) / 2.0)
         .collect();
     let used: usize = h.counts.iter().sum();
+    let counts: Vec<f64> = h.counts.iter().map(|&c| c as f64).collect();
+    let mut facts = vec![
+        ("Bin rule".into(), t(name)),
+        ("n used".into(), Val::N(used as f64)),
+        ("Left out".into(), Val::N(h.missing as f64)),
+    ];
+    let mut sentence = format!(
+        "{used} values of {} in {n} bins by the {name} rule.",
+        v.title
+    );
+    let mut top = counts.iter().copied().fold(0.0, f64::max);
+    let mut curve = None;
+    if let Some(bandwidth) = bandwidth {
+        let (d, by) = density(v, bandwidth)?;
+        let width = (h.edges[n] - h.edges[0]) / n as f64;
+        let y: Vec<f64> = d.y.iter().map(|y| y * used as f64 * width).collect();
+        top = y.iter().copied().fold(top, f64::max);
+        facts.push(("Bandwidth rule".into(), t(by)));
+        facts.push(("Bandwidth".into(), Val::N(d.bandwidth)));
+        sentence.push_str(&format!(
+            " The curve is the Gaussian kernel density with bandwidth {} ({by}), times {used} values and the bin width {}.",
+            numfmt::sig(d.bandwidth, 4),
+            numfmt::sig(width, 4)
+        ));
+        curve = Some((d.x, y));
+    }
+    let rows = n.max(curve.as_ref().map_or(0, |c| c.0.len())).max(2);
+    let column =
+        |name: &str, d: Designation, v: Vec<f64>| (name.to_string(), d, statgraph::padded(v, rows));
+    let x = statgraph::range(
+        h.edges
+            .iter()
+            .chain(curve.iter().flat_map(|c| &c.0))
+            .copied(),
+        false,
+    );
+    let mut columns = vec![
+        column("Bin centre", Designation::X, centre),
+        column("Count", Designation::Y, counts),
+        column("From", Designation::Disregard, lower),
+        column("To", Designation::Disregard, upper),
+    ];
+    let mut series = vec![statgraph::Series {
+        x: 0,
+        y: 1,
+        look: statgraph::Look::Bars,
+        color: statgraph::CURVE,
+    }];
+    if let Some((cx, cy)) = curve {
+        columns.push(column("Density at", Designation::X, cx));
+        columns.push(column("Density as counts", Designation::Y, cy));
+        series.push(statgraph::Series {
+            x: 4,
+            y: 5,
+            look: statgraph::Look::Line,
+            color: statgraph::LIMIT,
+        });
+    }
+    let title = format!("Histogram of {}", v.title);
     Ok(Report {
-        title: format!("Histogram of {}", v.title),
-        sentence: format!(
-            "{} values of {} in {} bins by the {name} rule.",
-            used,
-            v.title,
-            h.counts.len()
-        ),
-        facts: vec![
-            ("Bin rule".into(), t(name)),
-            ("n used".into(), Val::N(used as f64)),
-            ("Left out".into(), Val::N(h.missing as f64)),
-        ],
-        data: Some(Data {
-            name: "Bins",
-            columns: vec![
-                ("Bin centre".into(), Designation::X, numbers(centre)),
-                (
-                    "Count".into(),
-                    Designation::Y,
-                    numbers(h.counts.iter().map(|&c| c as f64).collect()),
-                ),
-                ("From".into(), Designation::Disregard, numbers(lower)),
-                ("To".into(), Designation::Disregard, numbers(upper)),
-            ],
-        }),
-        plot: Some((Plot::Histogram, v.title.clone(), "Count".into())),
+        title: title.clone(),
+        sentence,
+        facts,
+        figures: vec![Figure {
+            sheet: "Bins".into(),
+            columns,
+            label: title,
+            x_title: v.axis.clone(),
+            y_title: "Count".into(),
+            series,
+            x,
+            y: statgraph::range([0.0, top], true),
+            ..Figure::default()
+        }],
         ..Report::default()
     })
 }
@@ -2886,7 +3040,7 @@ mod tests {
             shown.extend(describe(&vars).map(|r| r.text()));
             for v in &vars {
                 shown.push(distribution(v).text());
-                shown.extend(histogram(v, Options::default().bins).map(|r| r.text()));
+                shown.extend(histogram(v, Options::default().bins, None).map(|r| r.text()));
                 shown.extend(qq(v).map(|r| r.text()));
             }
             for question in Question::ALL {

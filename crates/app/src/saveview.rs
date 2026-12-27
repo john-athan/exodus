@@ -77,6 +77,14 @@ pub enum SaveSheet {
     },
     /// Changes a crashed window left, or what became of restoring them (`recovery.rs`).
     Recovery(crate::recovery::Ask),
+    /// Deleting `what` takes the graphs that plot it (`treeedit.rs`).
+    DeleteGraphs {
+        what: String,
+        graphs: String,
+        count: usize,
+        /// What stays behind.
+        kept: Option<String>,
+    },
 }
 
 /// The buttons of the sheets.
@@ -104,6 +112,8 @@ pub enum Button {
     Forget,
     /// Leave the crash journal for the next time.
     Later,
+    /// Delete what was asked about and this many graphs.
+    DeleteWith(usize),
 }
 
 impl Button {
@@ -113,12 +123,17 @@ impl Button {
             Button::Restore => Some("Carry out the unsaved steps again; nothing is saved yet"),
             Button::Forget => Some("Remove the journal; the unsaved steps are gone for good"),
             Button::Later => Some("Leave the journal and ask again the next time"),
+            Button::DeleteWith(_) => Some("Delete the graphs and what they plot, as one undo step"),
             _ => None,
         }
     }
 
-    pub(crate) fn title(self) -> &'static str {
-        match self {
+    pub(crate) fn title(self) -> std::borrow::Cow<'static, str> {
+        if let Button::DeleteWith(n) = self {
+            return format!("Delete with {}", crate::draw::plural(n, "Graph", "Graphs")).into();
+        }
+        std::borrow::Cow::Borrowed(match self {
+            Button::DeleteWith(_) => unreachable!(),
             Button::ConfirmCopy => "I Kept the Copy",
             Button::Download => "Download a Copy",
             Button::Retry => "Retry",
@@ -135,7 +150,7 @@ impl Button {
             Button::Discard => "Close",
             Button::KeepEditing => "Keep Editing",
             Button::DropTyped => "Close Without It",
-        }
+        })
     }
 }
 
@@ -173,6 +188,9 @@ struct Pending {
 /// The saving state of a window.
 #[derive(Debug, Default)]
 pub struct SaveState {
+    /// The file's bytes with the structural changes made since it was read or saved
+    /// (`treeedit.rs`); what the next save builds on.
+    pub staged: Option<std::rc::Rc<Vec<u8>>>,
     pub focus: Option<Button>,
     pub over: Option<Button>,
     pub scroll: f64,
@@ -229,7 +247,10 @@ impl SaveState {
         let doc = self.doc.as_ref()?;
         let pe = self
             .axis_pe
-            .get_or_insert_with(|| exodus_opj::ProjectEdit::open(doc.bytes.clone()).ok())
+            .get_or_insert_with(|| {
+                let base = self.staged.as_deref().unwrap_or(&doc.bytes);
+                exodus_opj::ProjectEdit::open(base.clone()).ok()
+            })
             .as_mut()?;
         // A graph or note written this session has another id in the file.
         let in_file = crate::savegraph::file_id(&pe.original().project, project, graph);
@@ -242,7 +263,10 @@ impl SaveState {
     pub fn writer(&mut self) -> Option<&mut exodus_opj::ProjectEdit> {
         let doc = self.doc.as_ref()?;
         self.axis_pe
-            .get_or_insert_with(|| exodus_opj::ProjectEdit::open(doc.bytes.clone()).ok())
+            .get_or_insert_with(|| {
+                let base = self.staged.as_deref().unwrap_or(&doc.bytes);
+                exodus_opj::ProjectEdit::open(base.clone()).ok()
+            })
             .as_mut()
     }
 
@@ -251,7 +275,8 @@ impl SaveState {
     pub fn new_column_numeric(&mut self, book: exodus_model::WindowId, sheet: &str) -> bool {
         let Some(doc) = &self.doc else { return true };
         let map = self.new_numeric.get_or_insert_with(|| {
-            let Ok(pe) = exodus_opj::ProjectEdit::open(doc.bytes.clone()) else {
+            let base = self.staged.as_deref().unwrap_or(&doc.bytes);
+            let Ok(pe) = exodus_opj::ProjectEdit::open(base.clone()) else {
                 return Default::default();
             };
             save::sheet_names(&pe.original().project)
@@ -297,11 +322,15 @@ impl Viewer {
                 // A graph a save wrote into the file: taking it back leaves the file behind.
                 || c.graph.as_ref().is_some_and(|g| {
                     !g.books.is_empty()
-                        || g.graph
-                            .as_ref()
-                            .is_some_and(|g| self.newgraph.in_file.contains(&g.name))
+                        || g.graphs
+                            .iter()
+                            .any(|g| self.newgraph.in_file.contains(&g.name))
                 })
                 || c.fit.is_some()
+                // By the step, not by comparing `staged` with the file: a structural step
+                // carries the edits made before it, and its bytes stay the base after both
+                // are undone.
+                || c.tree.is_some()
         };
         self.save.doc.is_some()
             && (self.history.dirty_with(&file_axes)
@@ -547,6 +576,7 @@ impl Viewer {
             self.history.top() == pending.mark && !self.import.created_since(pending.imports);
         if let Some(doc) = self.save.doc.as_mut() {
             doc.bytes = pending.bytes;
+            self.save.staged = None;
             doc.path = PathBuf::from(&name);
             self.file = name.clone();
         }
@@ -994,10 +1024,12 @@ impl Viewer {
                 file_name(target)
             )));
         }
+        let base: &[u8] = self.save.staged.as_deref().unwrap_or(&doc.bytes);
+        let restructured = base != doc.bytes.as_slice();
         let mut built = if without {
-            save::build_without(&doc.bytes, &self.project, &self.computed)
+            save::build_without(base, &self.project, &self.computed)
         } else {
-            save::build(doc.bytes.clone(), &self.project, &self.computed)
+            save::build(base.to_vec(), &self.project, &self.computed)
         }
         .map_err(|e| {
             failed(format!(
@@ -1017,7 +1049,7 @@ impl Viewer {
             .iter()
             .map(|r| format!("{}: {}", r.subject, r.why))
             .collect();
-        if own && built.steps == 0 {
+        if own && built.steps == 0 && !restructured {
             return Ok(Some((0, 0)));
         }
         if let Some(id) =
@@ -1079,12 +1111,14 @@ impl Viewer {
                 }
             })
             .collect();
-        let steps = built.steps;
+        // A change of structure alone is written too.
+        let steps = built.steps.max(usize::from(restructured));
         // The document's file (or, after Save As, its new one) now holds exactly these bytes;
         // a copy without some changes is not the document.
         if !without && let Some(doc) = self.save.doc.as_mut() {
             self.save.written_imports = self.import.made.len();
             doc.bytes = built.bytes;
+            self.save.staged = None;
             self.save.new_numeric = None;
             self.save.axis_pe = None;
             self.save.axis_support.clear();
@@ -1214,6 +1248,32 @@ impl Viewer {
             }
         };
         let (buttons, default, hint): (Vec<Button>, Button, &str) = match sheet {
+            SaveSheet::DeleteGraphs {
+                what,
+                graphs,
+                count,
+                kept,
+            } => {
+                para(&format!("Delete {what}?"), true, false, &mut text);
+                para(
+                    &format!(
+                        "{graphs} {} it and would be deleted with it.",
+                        if *count == 1 { "plots" } else { "plot" }
+                    ),
+                    false,
+                    false,
+                    &mut text,
+                );
+                if let Some(k) = kept {
+                    para(k, false, false, &mut text);
+                }
+                para("Undo brings all of them back.", false, true, &mut text);
+                (
+                    vec![Button::Cancel, Button::DeleteWith(*count)],
+                    Button::Cancel,
+                    "Return or Esc keeps everything",
+                )
+            }
             SaveSheet::Recovery(ask) => {
                 let (lines, buttons, default, hint) = ask.sheet(&name);
                 for (i, l) in lines.iter().enumerate() {
@@ -1514,7 +1574,7 @@ impl Viewer {
             }
         };
         let measure =
-            |b: Button| (self.ui.width(&sans(b.title(), 13., true, Color::BLACK)) + 34.).max(82.);
+            |b: Button| (self.ui.width(&sans(&b.title(), 13., true, Color::BLACK)) + 34.).max(82.);
         let required = buttons.iter().copied().map(measure).sum::<f64>()
             + 9. * buttons.len().saturating_sub(1) as f64;
         let stack = required > room;
@@ -1700,7 +1760,7 @@ impl Viewer {
             if self.save.focus == Some(cmd) {
                 p.round(inset(b, -3.), b.height * 0.5 + 3., None, Some(th.focus))
             }
-            short(p, b, cmd.title(), 13., primary, ink, HAlign::Center)
+            short(p, b, &cmd.title(), 13., primary, ink, HAlign::Center)
         }
         if !g.hint.is_empty() {
             p.text(
@@ -1742,7 +1802,8 @@ impl Viewer {
                 let dont = g.buttons.iter().any(|(b, _)| *b == Button::DontSave);
                 let later = g.buttons.iter().any(|(b, _)| *b == Button::Restore)
                     || g.buttons.iter().any(|(b, _)| *b == Button::Later);
-                let esc = if close {
+                let delete = matches!(self.save.sheet, Some(SaveSheet::DeleteGraphs { .. }));
+                let esc = if close || delete {
                     Button::Cancel
                 } else if later {
                     Button::Later
@@ -1862,6 +1923,10 @@ impl Viewer {
                 self.save.close_ok = true;
                 self.save.requests.push(Request::Close);
             }
+            Button::Cancel if matches!(sheet, Some(SaveSheet::DeleteGraphs { .. })) => {
+                self.answer_delete(false)
+            }
+            Button::DeleteWith(_) => self.answer_delete(true),
             Button::Cancel | Button::KeepEditing => self.save.requests.push(Request::KeepOpen),
             Button::DropTyped => {
                 if let Some((what, typed)) = self.pending_cell() {
@@ -2559,6 +2624,7 @@ mod tests {
         assert!(built.refused.is_empty(), "{:?}", built.refused);
         let row = v.row_of(id).unwrap();
         v.history.record(crate::edit::Command {
+            tree: None,
             label: "Delete Row".into(),
             changes: Vec::new(),
             fit: None,

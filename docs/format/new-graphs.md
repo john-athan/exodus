@@ -37,6 +37,16 @@ copied layer's first. Old `.opj` files store these with a 26 byte first block; t
 size, colour and place are all the writer sets there. A legend or free text is copied from a
 plain text, legend or title of the file.
 
+A numeric axis with names at chosen values (`Categories::AtValues`, Origin's tick-indexed
+labels) is written as the reader found it: byte 0x1F of the tick label record is 0x16, u16
+0x23 the dataset of the names, the type in 0x25 is 1, and a hidden object of kind 6 named
+`_XBUserTicks` (`_YLUserTicks`) holds in its first block the dataset whose values are the
+tick places. The writer builds that object on a copied text object's framing. Both columns must
+be on one sheet. Proof of the layout: `19055200__SEC_Data_Figure_6_.opju` Graph1, the only
+file of the corpus whose tick places the reader resolves (four graphs, each on the top axis of
+an empty layer). On a bottom axis with plots it is read back here and not yet seen in Origin.
+The far side is refused. `tests/new_graphs.rs`: 44 written, 8 refused for want of a copy, 0 wrong.
+
 ## Refused
 
 Before anything is written, with the reason:
@@ -48,7 +58,7 @@ Before anything is written, with the reason:
 - no axis title object of the wanted side;
 - function plots, colour maps and heatmaps, polar axes, pictures, colour scales, single point
   styles, text at an angle other than a quarter turn, formula tick labels, date axes, names
-  given as axis labels, transparency;
+  given directly or by matrix cells as axis labels, transparency;
 - a drawn line or box when the file holds none of its kind to copy (33 of 157 corpus files
   refuse for a line, 7 for a box);
 - an axis or grid colour outside Origin's 24 (the first plot's colour is the automatic one);

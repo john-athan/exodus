@@ -1,0 +1,48 @@
+# file: corpus:10715905__Fig2b.opju
+# A fit not yet saved goes through a rename and a new folder: it is written into the file with
+# the step, keeps its card, and is live after Save and reopen.
+size 1400 900
+open corpus:10715905__Fig2b.opju
+click pane:1,0.5,0.5
+dclick pt:0.5
+click style:tab:fit
+click chip:8
+click fitformula
+key a cmd
+type y = a + b*x
+key return
+click fitbtn:0
+tree
+expect "Folder Fits"
+click treetri:Folder1
+rclick tree:Graph1
+choose Rename
+type Fitted
+key return
+expect "Rename window"
+menu NewFolder
+type Extra
+key return
+tree
+expect "Folder Fits"
+tree
+expect "Folder Extra"
+tree
+expect "Fit report"
+menu Undo
+menu Undo
+tree
+expect "Folder Fits"
+menu Redo
+menu Redo
+filesave
+expect "Saved"
+reopen
+verify
+expect "0 differences"
+tree
+expect "Fitted"
+tree
+expect "Workbook FitCurve1"
+tree
+expect "Note Fit report"

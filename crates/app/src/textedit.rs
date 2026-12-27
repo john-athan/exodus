@@ -45,6 +45,8 @@ pub struct TextEdit {
     /// converted), not yet part of `text`, and the part of it the input method marks, in
     /// characters.
     pub marked: Option<(String, Range<usize>)>,
+    /// Line breaks are kept (a note's text).
+    pub multi: bool,
 }
 
 impl TextEdit {
@@ -57,6 +59,7 @@ impl TextEdit {
             anchor: (n > 0).then_some(0),
             original: text.to_string(),
             marked: None,
+            multi: false,
         }
     }
 
@@ -91,8 +94,12 @@ impl TextEdit {
 
     pub fn insert(&mut self, s: &str) {
         self.delete_selection();
-        // One line: a pasted newline or a control character never enters the field.
-        let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+        // One line unless `multi`: a pasted newline or a control character never enters.
+        let multi = self.multi;
+        let clean: String = s
+            .chars()
+            .filter(|&c| !c.is_control() || multi && c == '\n')
+            .collect();
         let b = self.byte(self.caret);
         self.text.insert_str(b, &clean);
         self.caret += clean.chars().count();

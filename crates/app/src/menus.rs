@@ -8,6 +8,7 @@ use crate::rows::Kind;
 use crate::selection::Selection;
 use crate::table;
 use crate::textedit::TextEdit;
+use crate::treeedit::TreeCmd;
 use crate::view::Viewer;
 use exodus_model::Window;
 use exodus_scene::{Color, Rect, TextMetrics};
@@ -48,6 +49,12 @@ impl Viewer {
         if let Some(e) = self.find_field() {
             return Some(e);
         }
+        if let Some(f) = &self.tree.rename {
+            return Some(&f.edit);
+        }
+        if let Some(f) = &self.tree.note {
+            return Some(&f.edit);
+        }
         if let Some(e) = &self.style.edit {
             return Some(&e.edit);
         }
@@ -74,6 +81,12 @@ impl Viewer {
         }
         if self.find_field().is_some() {
             return self.find_field_mut();
+        }
+        if let Some(f) = self.tree.rename.as_mut() {
+            return Some(&mut f.edit);
+        }
+        if let Some(f) = self.tree.note.as_mut() {
+            return Some(&mut f.edit);
         }
         if let Some(e) = self.style.edit.as_mut() {
             return Some(&mut e.edit);
@@ -257,9 +270,22 @@ impl Viewer {
             | Action::FillSeries
             | Action::RemoveDuplicates
             | Action::Transpose => self.tool_menu_item(action),
-            Action::Describe | Action::Compare => on(self.cells_in_focus().is_some()),
+            Action::Describe | Action::Compare | Action::Quality => {
+                on(self.cells_in_focus().is_some())
+            }
             Action::Process => on(self.can_open_curves(false)),
             Action::Peaks => on(self.can_open_curves(true)),
+            Action::NewWorkbook | Action::NewFolder | Action::NewNote => {
+                on(field.is_none() && self.save.doc.is_some())
+            }
+            Action::Rename | Action::DeleteItem => {
+                on(field.is_none() && self.save.doc.is_some() && self.tree_subject().is_some())
+            }
+            Action::Duplicate => on(field.is_none()
+                && self.save.doc.is_some()
+                && self
+                    .tree_subject()
+                    .is_some_and(|r| matches!(self.rows[r].kind, Kind::Workbook | Kind::Graph))),
             Action::Save | Action::SaveAs => on(self.save.doc.is_some()),
         }
     }
@@ -298,6 +324,13 @@ impl Viewer {
         // As with a key: what the last worksheet command said is stale now (a menu Undo of a
         // column delete must not keep saying "Cmd-Z brings it back").
         self.sheet_warning = None;
+        // What is typed into a name or a note is kept before the file is written.
+        if matches!(action, Action::Save | Action::SaveAs) {
+            self.commit_name();
+            self.commit_note();
+            // The file is written with what the fields held.
+            self.tree_wait();
+        }
         let mut done = Performed::redraw();
         // Another menu command closes the plot strip: the strip shows the data as they are.
         if action != Action::Plot {
@@ -448,8 +481,21 @@ impl Viewer {
             Action::SortDescending => self.sort_selection(true),
             Action::Describe => self.open_analysis(crate::analysisview::Tab::Describe),
             Action::Compare => self.open_analysis(crate::analysisview::Tab::Compare),
+            Action::Quality => self.open_analysis(crate::analysisview::Tab::Quality),
             Action::Process => self.open_curves(false),
             Action::Peaks => self.open_curves(true),
+            Action::NewWorkbook => self.tree_command(TreeCmd::NewBook(self.new_in())),
+            Action::NewFolder => self.tree_command(TreeCmd::NewFolder(self.new_in())),
+            Action::NewNote => self.tree_command(TreeCmd::NewNote(self.new_in())),
+            Action::Rename | Action::Duplicate | Action::DeleteItem => {
+                if let Some(row) = self.tree_subject() {
+                    self.tree_command(match action {
+                        Action::Rename => TreeCmd::Rename(row),
+                        Action::Duplicate => TreeCmd::Duplicate(row),
+                        _ => TreeCmd::Delete(row),
+                    });
+                }
+            }
             Action::Save => self.save_document(false),
             Action::SaveAs => self.save_as(false),
         }

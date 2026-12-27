@@ -204,6 +204,15 @@ fn turned(mut g: Graph) -> Graph {
     g
 }
 
+/// `g` with ticks at the values of one column, named by the cells of another.
+fn named(mut g: Graph, at: &ColumnRef, labels: &ColumnRef) -> Graph {
+    g.layers[0].x.categories = Some(exodus_model::Categories::AtValues {
+        at: at.clone(),
+        labels: labels.clone(),
+    });
+    g
+}
+
 /// Every window but the new graph, as text, notes without their ids (they follow the windows).
 fn others(f: &Folder, skip: &str, out: &mut Vec<String>) {
     for w in &f.windows {
@@ -245,6 +254,7 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
     let mut tallies: BTreeMap<&str, Tally> = BTreeMap::new();
     let (mut taken, mut bars) = (BTreeMap::new(), Tally::default());
     let (mut drawn, mut turns) = (Tally::default(), Tally::default());
+    let mut ticks = Tally::default();
     // Every third file first, so both formats and many authors are met.
     let order = (0..3).flat_map(|k| files.iter().skip(k).step_by(3));
     for path in order {
@@ -294,11 +304,16 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
             with_shapes(graph(PlotKind::Line, &x, &y, None)),
         ));
         wanted.push(("turned text", turned(graph(PlotKind::Line, &x, &y, None))));
+        wanted.push((
+            "tick-indexed names",
+            named(graph(PlotKind::Scatter, &x, &y, None), &x, &y),
+        ));
         for (kind, g) in wanted {
             let t = match kind {
                 "error bars" => &mut bars,
                 "drawn objects" => &mut drawn,
                 "turned text" => &mut turns,
+                "tick-indexed names" => &mut ticks,
                 _ => tallies.entry(format).or_default(),
             };
             let mut edit = ProjectEdit::open(bytes.clone()).expect("opened before");
@@ -357,6 +372,7 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
         ("error bars", &bars),
         ("drawn objects", &drawn),
         ("turned text", &turns),
+        ("tick-indexed names", &ticks),
     ]) {
         println!(
             "{name}: files {}, written {}, refused {}, wrong {}",
@@ -373,6 +389,7 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
         wrong += t.wrong;
     }
     assert_eq!(wrong, 0, "wrong graphs");
+    assert!(ticks.written > 0, "no tick-indexed axis written");
     let written: usize = tallies.values().map(|t| t.written).sum();
     assert!(written > 100, "only {written} graphs written");
 }

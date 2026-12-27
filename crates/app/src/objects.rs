@@ -361,6 +361,7 @@ impl Viewer {
             mark_touched(self.window_id(row), *layer);
         }
         let cmd = Command {
+            tree: None,
             label: label.to_string(),
             changes: Vec::new(),
             fit: None,

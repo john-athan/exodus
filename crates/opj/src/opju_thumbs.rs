@@ -128,6 +128,7 @@ mod tests {
             tail: rec(tail),
         };
         let t = Tree {
+            size_at: 0,
             windows: vec![w; MAX_THUMBNAILS + 3],
             ..Tree::default()
         };

@@ -119,6 +119,7 @@ fn add(pe: &mut ProjectEdit, g: &Graph, l: usize, s: Shape) -> exodus_opj::Resul
         got.len() == n
             && got.get(i).is_some_and(|x| {
                 x.kind == s.kind
+                    && x.anchor == s.anchor
                     && close(x.from.0, s.from.0)
                     && close(x.to.1, s.to.1)
                     && x.color == s.color
@@ -226,6 +227,16 @@ fn cases() -> Vec<(&'static str, Edit)> {
         }),
         ("line added", |pe, g, l| {
             Some(add(pe, g, l, line((0.2, 0.3), (0.6, 0.7))))
+        }),
+        ("line by values added", |pe, g, l| {
+            let (x, y) = (&g.layers[l].x, &g.layers[l].y);
+            let at = |a: &exodus_model::Axis, k: f64| match a.scale {
+                exodus_model::Scale::Linear => a.from + k * (a.to - a.from),
+                _ => a.from * (a.to / a.from).powf(k),
+            };
+            let mut s = line((at(x, 0.2), at(y, 0.3)), (at(x, 0.6), at(y, 0.3)));
+            s.anchor = exodus_model::Anchor::Data;
+            Some(add(pe, g, l, s))
         }),
         ("arrow added", |pe, g, l| {
             let mut s = line((0.7, 0.2), (0.3, 0.5));

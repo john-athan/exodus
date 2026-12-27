@@ -22,6 +22,7 @@ use exodus_model::{
     Axis, Cell, Column, ColumnData, Designation, Folder, Graph, Layer, Mask, Plot, Project,
     SetFormula, Window, WindowId, Workbook, Worksheet,
 };
+use exodus_opj::TreeEdit;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -640,6 +641,190 @@ fn get_row(d: &mut Dec<'_>, v: &Viewer) -> R<usize> {
         .ok_or_else(|| "its window is not listed".into())
 }
 
+// -- structure: the edit, carried out again ---------------------------------------------------
+
+fn put_path(e: &mut Enc, p: &[usize]) {
+    e.size(p.len());
+    for &i in p {
+        e.size(i);
+    }
+}
+
+fn get_path(d: &mut Dec<'_>) -> R<Vec<usize>> {
+    (0..d.count(8)?).map(|_| d.size()).collect()
+}
+
+/// A structural edit, its windows named as `project` has them before it runs.
+pub(crate) fn tree_record(project: &Project, op: &TreeEdit) -> R<Vec<u8>> {
+    let mut e = Enc::default();
+    match op {
+        TreeEdit::LongName { id, long } => {
+            e.u8(0);
+            put_window(&mut e, project, *id)?;
+            e.str(long);
+        }
+        TreeEdit::ShortName { id, name } => {
+            e.u8(1);
+            put_window(&mut e, project, *id)?;
+            e.str(name);
+        }
+        TreeEdit::SheetName { book, sheet, name } => {
+            e.u8(2);
+            put_window(&mut e, project, *book)?;
+            e.size(*sheet);
+            e.str(name);
+        }
+        TreeEdit::FolderName { path, name } => {
+            e.u8(3);
+            put_path(&mut e, path);
+            e.str(name);
+        }
+        TreeEdit::NewFolder { parent, name } => {
+            e.u8(4);
+            put_path(&mut e, parent);
+            e.str(name);
+        }
+        TreeEdit::MoveFolder { path, to } => {
+            e.u8(5);
+            put_path(&mut e, path);
+            put_path(&mut e, to);
+        }
+        TreeEdit::DeleteFolder { path } => {
+            e.u8(6);
+            put_path(&mut e, path);
+        }
+        TreeEdit::MoveWindow { id, to } => {
+            e.u8(7);
+            put_window(&mut e, project, *id)?;
+            put_path(&mut e, to);
+        }
+        TreeEdit::NoteText { id, text } => {
+            e.u8(8);
+            put_window(&mut e, project, *id)?;
+            e.str(text);
+        }
+        TreeEdit::NewNote { folder, name, text } => {
+            e.u8(9);
+            put_path(&mut e, folder);
+            e.str(name);
+            e.str(text);
+        }
+        TreeEdit::DeleteWindow { id } => {
+            e.u8(10);
+            put_window(&mut e, project, *id)?;
+        }
+        TreeEdit::DeleteSheet { book, sheet } => {
+            e.u8(11);
+            put_window(&mut e, project, *book)?;
+            e.size(*sheet);
+        }
+        TreeEdit::DuplicateBook { id } => {
+            e.u8(12);
+            put_window(&mut e, project, *id)?;
+        }
+        TreeEdit::DuplicateSheet { book, sheet } => {
+            e.u8(13);
+            put_window(&mut e, project, *book)?;
+            e.size(*sheet);
+        }
+        TreeEdit::NewBook { folder } => {
+            e.u8(14);
+            put_path(&mut e, folder);
+        }
+        TreeEdit::DuplicateGraph { id } => {
+            e.u8(15);
+            put_window(&mut e, project, *id)?;
+        }
+        TreeEdit::DeleteWithGraphs { graphs, target } => {
+            e.u8(16);
+            e.size(graphs.len());
+            for &g in graphs {
+                put_window(&mut e, project, g)?;
+            }
+            e.0.extend(tree_record(project, target)?);
+        }
+    }
+    Ok(e.0)
+}
+
+fn get_tree(d: &mut Dec<'_>, project: &Project) -> R<TreeEdit> {
+    Ok(match d.u8()? {
+        0 => TreeEdit::LongName {
+            id: get_window(d, project)?,
+            long: d.str()?,
+        },
+        1 => TreeEdit::ShortName {
+            id: get_window(d, project)?,
+            name: d.str()?,
+        },
+        2 => TreeEdit::SheetName {
+            book: get_window(d, project)?,
+            sheet: d.size()?,
+            name: d.str()?,
+        },
+        3 => TreeEdit::FolderName {
+            path: get_path(d)?,
+            name: d.str()?,
+        },
+        4 => TreeEdit::NewFolder {
+            parent: get_path(d)?,
+            name: d.str()?,
+        },
+        5 => TreeEdit::MoveFolder {
+            path: get_path(d)?,
+            to: get_path(d)?,
+        },
+        6 => TreeEdit::DeleteFolder { path: get_path(d)? },
+        7 => TreeEdit::MoveWindow {
+            id: get_window(d, project)?,
+            to: get_path(d)?,
+        },
+        8 => TreeEdit::NoteText {
+            id: get_window(d, project)?,
+            text: d.str()?,
+        },
+        9 => TreeEdit::NewNote {
+            folder: get_path(d)?,
+            name: d.str()?,
+            text: d.str()?,
+        },
+        10 => TreeEdit::DeleteWindow {
+            id: get_window(d, project)?,
+        },
+        11 => TreeEdit::DeleteSheet {
+            book: get_window(d, project)?,
+            sheet: d.size()?,
+        },
+        12 => TreeEdit::DuplicateBook {
+            id: get_window(d, project)?,
+        },
+        13 => TreeEdit::DuplicateSheet {
+            book: get_window(d, project)?,
+            sheet: d.size()?,
+        },
+        14 => TreeEdit::NewBook {
+            folder: get_path(d)?,
+        },
+        15 => TreeEdit::DuplicateGraph {
+            id: get_window(d, project)?,
+        },
+        16 => {
+            let graphs = (0..d.count(8)?)
+                .map(|_| get_window(d, project))
+                .collect::<R<Vec<_>>>()?;
+            // Only a deletion follows, so a damaged record cannot nest without end.
+            if !matches!(d.0.first(), Some(10 | 11)) {
+                return Err("not a deletion".into());
+            }
+            TreeEdit::DeleteWithGraphs {
+                graphs,
+                target: Box::new(get_tree(d, project)?),
+            }
+        }
+        _ => return Err("unknown structural change".into()),
+    })
+}
+
 // -- fits: the action, carried out again -----------------------------------------------------
 
 /// Writes the actions of a fit step. A fit is deterministic, so it is carried out again from
@@ -910,7 +1095,31 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
         sheet,
         graph,
         style,
+        tree,
     } = cmd;
+    if let Some(t) = tree {
+        // A structural step is nothing else.
+        let crate::treeedit::TreeChange {
+            before: _,
+            after: _,
+            ids: _,
+            back: _,
+            record,
+            session: _,
+            created: _,
+        } = &**t;
+        if !changes.is_empty()
+            || fit.is_some()
+            || sheet.is_some()
+            || graph.is_some()
+            || style.is_some()
+        {
+            return Err("a structural step with other changes".into());
+        }
+        e.u8(2);
+        e.0.extend_from_slice(record.as_ref()?);
+        return Ok(());
+    }
     e.u8(u8::from(fit.is_some()));
     if let Some(swap) = fit {
         // A fit step is nothing else.
@@ -967,21 +1176,25 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
         }
     }
     // 1: a graph. 2: new workbooks (an analysis result), with or without one.
-    e.u8(graph
-        .as_ref()
-        .map_or(0, |g| if g.books.is_empty() { 1 } else { 2 }));
+    e.u8(graph.as_ref().map_or(0, |g| {
+        if g.books.is_empty() && g.graphs.len() == 1 {
+            1
+        } else {
+            2
+        }
+    }));
     if let Some(g) = graph {
         let GraphChange {
             folder,
             index: _,
             books,
-            graph,
+            graphs,
         } = &**g;
         e.size(folder.len());
         for &i in folder {
             e.size(i);
         }
-        if !books.is_empty() {
+        if !books.is_empty() || graphs.len() != 1 {
             e.size(books.len());
             for Workbook {
                 id: _,
@@ -997,9 +1210,10 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
                     put_sheet(e, sheet);
                 }
             }
-            e.u8(u8::from(graph.is_some()));
+            // How many graphs follow: 0 or 1 for one result, more for a control chart.
+            e.u8(graphs.len() as u8);
         }
-        if let Some(graph) = graph {
+        for graph in graphs {
             e.str(&crate::graphstore::print(&[crate::graphstore::Stored {
                 folder: Vec::new(),
                 graph: graph.clone(),
@@ -1186,6 +1400,7 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
 enum Decoded {
     Command(Box<Command>),
     Fit(Vec<Action>),
+    Tree(TreeEdit),
 }
 
 /// The windows a step added to a folder: `with_books` when it made workbooks. Forward they are
@@ -1193,7 +1408,7 @@ enum Decoded {
 fn get_added(d: &mut Dec<'_>, v: &Viewer, with_books: bool, forward: bool) -> R<GraphChange> {
     let folder = (0..d.count(8)?).map(|_| d.size()).collect::<R<Vec<_>>>()?;
     let mut books = Vec::new();
-    let mut has_graph = true;
+    let mut graphs_len = 1;
     if with_books {
         for _ in 0..d.count(8)? {
             let (name, label) = (d.str()?, d.str()?);
@@ -1207,11 +1422,11 @@ fn get_added(d: &mut Dec<'_>, v: &Viewer, with_books: bool, forward: bool) -> R<
                 sheets,
             });
         }
-        has_graph = d.u8()? != 0;
+        graphs_len = usize::from(d.u8()?);
     }
-    let mut graph = None;
-    if has_graph {
-        graph = Some(
+    let mut graphs = Vec::new();
+    for _ in 0..graphs_len {
+        graphs.push(
             crate::graphstore::parse(&d.str()?)
                 .map_err(|e| e.to_string())?
                 .pop()
@@ -1222,7 +1437,7 @@ fn get_added(d: &mut Dec<'_>, v: &Viewer, with_books: bool, forward: bool) -> R<
     let names: Vec<String> = books
         .iter()
         .map(|b| b.name.clone())
-        .chain(graph.iter().map(|g| g.name.clone()))
+        .chain(graphs.iter().map(|g| g.name.clone()))
         .collect();
     let first = names.first().ok_or("the step adds no window")?;
     let windows = &folder_at(&v.project, &folder)?.windows;
@@ -1255,8 +1470,8 @@ fn get_added(d: &mut Dec<'_>, v: &Viewer, with_books: bool, forward: bool) -> R<
     for (book, id) in books.iter_mut().zip(&ids) {
         book.id = *id;
     }
-    if let Some(g) = &mut graph {
-        g.id = ids[books.len()];
+    for (k, g) in graphs.iter_mut().enumerate() {
+        g.id = ids[books.len() + k];
         // The new workbooks are not in the project yet: their references first.
         g.refs_mut(&mut |r| {
             if let Some(b) = books.iter().find(|b| b.name == r.book) {
@@ -1271,7 +1486,7 @@ fn get_added(d: &mut Dec<'_>, v: &Viewer, with_books: bool, forward: bool) -> R<
         folder,
         index,
         books,
-        graph,
+        graphs,
     })
 }
 
@@ -1284,8 +1499,11 @@ fn folder_at<'a>(project: &'a Project, path: &[usize]) -> R<&'a Folder> {
 /// Reads a command against the project as it is now. `forward`: it is about to be run;
 /// otherwise the project holds its result and it is about to be taken back.
 fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Decoded> {
-    if d.u8()? != 0 {
-        return Ok(Decoded::Fit(get_fit(d, &v.project)?));
+    match d.u8()? {
+        0 => {}
+        1 => return Ok(Decoded::Fit(get_fit(d, &v.project)?)),
+        2 => return Ok(Decoded::Tree(get_tree(d, &v.project)?)),
+        _ => return Err("unknown step".into()),
     }
     let mut cmd = Command {
         label: label.to_string(),
@@ -1294,6 +1512,7 @@ fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Dec
         sheet: None,
         graph: None,
         style: None,
+        tree: None,
     };
     for _ in 0..d.count(1)? {
         let graph = get_row(d, v)?;
@@ -1827,7 +2046,10 @@ impl Viewer {
                 e.u8(u8::from(body));
             }
             if body {
+                // Taking back a structural step needs the file as it was before it,
+                // which a journal begun after a save does not have.
                 let done = match (tag, &cmd.fit) {
+                    (UNDO | REDO, _) if cmd.tree.is_some() => Err("no earlier file".into()),
                     // Taking back a fit step that is not in the journal is the opposite fit.
                     (UNDO, Some(swap)) => {
                         j.known.remove(&id);
@@ -2041,6 +2263,7 @@ impl Viewer {
             sheet: None,
             graph: None,
             style: None,
+            tree: None,
         });
         self.fits_changed();
         Ok(())
@@ -2071,6 +2294,12 @@ impl Viewer {
         match tag {
             RUN => match get_command(d, self, label, true)? {
                 Decoded::Fit(a) => self.replay_fit(a, label)?,
+                Decoded::Tree(op) => {
+                    if !self.restructure(op, label) {
+                        let why = self.sheet_warning.take();
+                        return Err(why.unwrap_or_else(|| "the file cannot take it now".into()));
+                    }
+                }
                 Decoded::Command(cmd) => {
                     self.track_added_sheet(&cmd);
                     let done = (*cmd).clone();
@@ -2092,13 +2321,14 @@ impl Viewer {
                     match decoded {
                         Decoded::Command(cmd) if back => {
                             // Done before the journal started: the file holds the graph it made.
-                            if let Some(g) = cmd.graph.as_ref().and_then(|g| g.graph.as_ref()) {
+                            for g in cmd.graph.iter().flat_map(|g| &g.graphs) {
                                 self.newgraph.in_file.insert(g.name.clone());
                             }
                             self.history.preload_done(*cmd);
                         }
                         Decoded::Command(cmd) => self.history.preload_undone(*cmd),
                         Decoded::Fit(a) => return self.replay_fit(a, label),
+                        Decoded::Tree(_) => return Err("the steps are out of order".into()),
                     }
                 }
                 let done = self

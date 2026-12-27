@@ -192,7 +192,7 @@ pub(super) fn lz4_record(data: &[u8]) -> Vec<u8> {
 
 /// The second block of `_LGS2` with the sheet's name `from` replaced by `to`: the name stands
 /// once, after `e0 12 <len>`.
-fn rename_lgs(b2: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
+pub(super) fn rename_lgs(b2: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
     let mut pat = LGS_NAME_PREFIX.to_vec();
     pat.push(u8::try_from(from.len()).ok()?);
     pat.extend_from_slice(from.as_bytes());
@@ -272,7 +272,7 @@ fn patch_name(b: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
 }
 
 /// Julian day number of now, as the window header stores its dates.
-fn julian_now() -> f64 {
+pub(super) fn julian_now() -> f64 {
     let secs = exodus_model::host::unix_secs();
     2_440_587.5 + secs / 86_400.0
 }
@@ -1048,6 +1048,16 @@ impl ProjectEdit {
             let m = self.model_for(c)?;
             let t = self.cols[m].clone();
             let dsname = format!("{book}_{}{suffix}", c.name);
+            if self
+                .graph
+                .ds_names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&dsname))
+            {
+                return Err(refuse(format!(
+                    "the file holds data named {dsname:?} already (a sheet was removed from this book before)"
+                )));
+            }
             let new_ds = self.n_datasets + self.cols.iter().filter(|x| x.new).count();
             let did = u16::try_from(new_ds + 1).map_err(|_| refuse("more than 65535 datasets"))?;
             let mut header = t.header.clone();
@@ -1449,7 +1459,14 @@ impl ProjectEdit {
             }
             target.push(layer);
         }
-        // Tree entries.
+        // Tree entries. The number before the tree counts its bytes: an entry takes 24.
+        if let Some(t) = rf.tree.as_mut()
+            && t.pre1.payload.len() == 4
+            && let Some(v) = u32_at(&t.pre1.payload, 0)
+        {
+            let v = v + 24 * self.news.wins.len() as u32;
+            t.pre1.payload = v.to_le_bytes().to_vec();
+        }
         for nw in &self.news.wins {
             let Some(t) = rf.tree.as_mut() else {
                 continue;
@@ -1627,6 +1644,8 @@ impl ProjectEdit {
             .root
             .as_ref()
             .ok_or_else(|| refuse("the file has no project tree"))?;
+        // The number before the tree counts its bytes.
+        let mut grown = 0;
         for (path, wins) in per {
             let mut f = root;
             let mut dfs = 0usize;
@@ -1670,9 +1689,21 @@ impl ProjectEdit {
                 let mut bytes = vec![0u8];
                 bytes.extend(encode::token_record(&data));
                 bytes.push(0);
+                grown += bytes.len();
                 ch.insert(f.leaves_end, vec![Item::Blob(bytes)]);
                 ch.leaves.push((dfs, data));
             }
+            grown += varint(2 * n as u64).len() - (f.leaf_count.1 - f.leaf_count.0);
+        }
+        if grown > 0 {
+            let v = u32_at(&self.bytes, t.size_at)
+                .ok_or_else(|| refuse("the project tree does not state its size"))?;
+            let v = v + grown as u32;
+            ch.put(
+                t.size_at,
+                t.size_at + 4,
+                Item::Blob(v.to_le_bytes().to_vec()),
+            );
         }
         Ok(())
     }

@@ -216,6 +216,8 @@ pub struct PaneView {
 
 pub struct Viewer {
     pub studio: crate::studio::Studio,
+    /// Names and notes being typed into the tree, and its order (`treeedit.rs`).
+    pub tree: crate::treeedit::TreeState,
     pub file: String,
     pub project: Project,
     pub rows: Vec<Row>,
@@ -504,6 +506,7 @@ impl Viewer {
         project.link_refs();
         let rows = rows::flatten(&project);
         let mut v = Viewer {
+            tree: Default::default(),
             studio: crate::studio::Studio {
                 reveal: true,
                 ..Default::default()
@@ -664,7 +667,7 @@ impl Viewer {
     /// What opening a project besides reading it needs: the values Origin computed, the date
     /// columns and the report sheets (each read from the bytes again, side by side), and the
     /// document the window saves into.
-    fn finish_open(&mut self, path: std::path::PathBuf, bytes: Vec<u8>) {
+    pub(crate) fn finish_open(&mut self, path: std::path::PathBuf, bytes: Vec<u8>) {
         let project = &self.project;
         let ((computed, reports), dates) = exodus_model::host::join(
             || {
@@ -711,6 +714,7 @@ impl Viewer {
                 });
             }
         }
+        self.sort_rows(&mut rows);
         self.filter_rows(rows)
     }
 
@@ -1315,6 +1319,9 @@ impl Viewer {
             return;
         }
         let ch = self.chrome();
+        if self.tree_press(pos, clicks) {
+            return;
+        }
         // The axis panel as the person saw it when the button went down: applying an open
         // field below can take its refusal note away and move every field under it up.
         let seen = self.refusal.clone();
@@ -1810,6 +1817,10 @@ impl Viewer {
             Drag::Moving {
                 src: DragSrc::Tree { row },
                 ..
+            } if self.tree_drop(row, pos) => {}
+            Drag::Moving {
+                src: DragSrc::Tree { row },
+                ..
             } if self.ws.desk_on() => self.drop_on_desk(row, pos),
             Drag::Moving { src, .. } => {
                 let Some((pane, edge, _)) = self.drop_target(src, pos) else {
@@ -2196,6 +2207,7 @@ impl Viewer {
             || self.find_key(text, key, mods)
             || self.search_key(text, key, mods)
             || (!mods.cmd && !mods.ctrl && self.report_key(text, key, mods.shift))
+            || self.tree_key(text, key, mods)
             || self.strip_key(text, key, mods)
             || self.analysis_key(text, key, mods)
             || self.style_key(text, key, mods)
@@ -2284,6 +2296,19 @@ impl Viewer {
         if matches!(event, Event::PointerCancelled) {
             self.cancel_drag();
             return Redraw::Yes;
+        }
+        // What a step under way was made from stays as it is until it is in.
+        if self.tree_running().is_some()
+            && matches!(
+                event,
+                Event::MouseDown { .. }
+                    | Event::KeyDown { .. }
+                    | Event::Text(_)
+                    | Event::Compose { .. }
+                    | Event::Files(_)
+            )
+        {
+            return Redraw::No;
         }
         if let Event::Files(paths) = &event
             && !self.import_open()
@@ -2573,6 +2598,14 @@ impl App for Viewer {
     }
 
     fn perform(&mut self, action: Action, pasted: Option<&str>) -> Performed {
+        if self.tree_running().is_some() {
+            return Performed {
+                redraw: Redraw::No,
+                copied: None,
+                copied_data: Vec::new(),
+                close_window: false,
+            };
+        }
         let before = self.motion_before_action();
         let done = self.act(action, pasted);
         self.search_sync();
@@ -2586,12 +2619,23 @@ impl App for Viewer {
         // Source files are looked at on events and when the application is activated, never
         // by a clock: an idle window does not wake.
         // A preview computed in the background is picked up by the frame clock.
-        self.motion.animating() || self.analysis_pending() || self.curves.pending()
+        self.motion.animating()
+            || self.analysis_pending()
+            || self.curves.pending()
+            || self.tree_running().is_some()
     }
 
     fn advance(&mut self, now: f64) -> Redraw {
         let moved = self.motion.tick(now);
-        let arrived = self.curves_poll();
+        let stepped = self.tree_poll();
+        // What a key press does once the step it asked for is in.
+        if stepped {
+            self.recovery_flush();
+            self.ws.settle();
+            self.search_sync();
+            self.persist_layout();
+        }
+        let arrived = self.curves_poll() || stepped;
         let moved = self.analysis_poll() || moved;
         if moved || arrived {
             Redraw::Yes
@@ -2613,6 +2657,7 @@ impl App for Viewer {
     }
 
     fn should_close(&mut self) -> bool {
+        self.tree_wait();
         self.request_close()
     }
 

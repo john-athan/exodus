@@ -20,6 +20,9 @@ All notable changes to this project are documented here. Format loosely follows
 - More on the fit card: bounds, an X range, confidence and prediction bands, statistical and direct weights, twelve more functions such as Voigt, Hill and log-normal, one fit for every plot of a layer, and global fits with shared parameters.
 - Process, a new tab for a selected curve: smooth, differentiate, integrate, interpolate, normalize, average, subtract, divide, take the spectrum or remove a baseline. The result is previewed on the graph while you change the settings, and Apply writes it into new columns that say how they were made.
 - Peaks, a new tab: a baseline, the peaks found and a fit of all of them, live on the graph. Drag baseline points and peaks, click to add a peak, mix peak shapes, hold values or set bounds.
+- Quality control: control charts with Nelson's rules, and process capability with confidence intervals.
+- A comparison of groups makes a graph with significance brackets, with stars or p values. A histogram can carry its density curve, and correlations are shown as colours.
+- Keep a project tidy in the sidebar: rename, move, duplicate and delete windows and folders, rename, duplicate and delete sheets, make workbooks, folders and notes, and edit notes. Every step can be undone and is saved into the project file. In large files the step works beside the window.
 - Draw lines, arrows, rectangles and ellipses on a graph, with snapping, and change their colour, width, dashes, arrow heads and fill.
 - More of a figure in the inspector: axis line colour and width, colours of numbers and titles, tick label angle, text colour, box and turn, layer position and size, page size with journal widths, fill of columns, edges of open symbols, colour, width and caps of error bars.
 - Change which columns a plot draws, and the order in which plots are drawn. Save writes all of it into the project file.
@@ -31,6 +34,7 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Fixed
 
+- Projects with many analysis reports open much faster: 0.4 instead of 9 seconds for one of 41 MB.
 - Axis lines and error bars are drawn with the width and colour stored in the file.
 - A saved fit keeps its entry in the legend of the graph.
 - Shaded regions keep the transparency set in Origin instead of covering the graph in solid colour.

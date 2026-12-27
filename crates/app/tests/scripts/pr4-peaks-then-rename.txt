@@ -1,0 +1,59 @@
+# file: example:
+# Results of Process and Peaks and structural changes in one Save: the workbook the curves
+# come from is renamed after Apply, and after Undo and Redo of the rename.
+motion off
+size 1440 900
+click tree:Graph15
+click trace:0,4
+click panel:process
+click cu:op:0
+settle
+click cu:apply
+settle
+state
+expect undo: Some("Savitzky-Golay of column AC")
+key esc
+click tree:Graph15
+click trace:0,4
+click panel:peaks
+settle
+click cu:apply
+settle
+state
+expect undo: Some("Peaks of column AC")
+rclick tree:Book1
+choose Rename
+type Spectra
+key return
+tree
+expect "Workbook Book1  Spectra"
+rclick tree:Book1
+choose "Change Short Name"
+type Raw
+key return
+state
+expect Change short name refused: Book1 is named inside a dataset's attributes
+menu Undo
+tree
+expectnot "Workbook Book1  Spectra"
+menu Redo
+menu NewFolder
+type Results
+key return
+filesaveas
+panel $DIR/mixed.opju
+state
+expect mixed.opju edited false asks false
+verify
+expect 0 differences
+open $DIR/mixed.opju
+tree
+expect "Workbook Book1  Spectra"
+tree
+expect Folder Results
+verify
+expect 0 differences
+click tree:Graph15
+graphinfo
+expect points drawn
+shot reopened

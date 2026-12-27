@@ -66,6 +66,10 @@ asynchronous saves.
 | `st3-analysis-graphs` | PCA, k-means, survival, ROC, histogram and Q-Q plot with their graphs, save and reopen. |
 | `st4-describe-sample` | Welch ANOVA and Describe on the sample's photoluminescence columns. |
 | `st5-analysis-recovery` | Added results come back after Restore; Undo after a save counts as unsaved and Redo does not. |
+| `qc1-quality` | individuals chart of the NIST flow rates, subgroups named by a column, specification limits, the warnings, Add as one step with three graphs, save into the file and reopen; screenshots light and dark |
+| `qc2-brackets` | brackets on a graph of three groups, saved into the file and reopened with brackets and group names, the density curve with each bandwidth, the histogram added and saved |
+| `qc3-matrix` | the correlation matrix as colours, light and dark |
+| `qc4-recovery` | control charts and a histogram come back after Restore, save and verify; Undo after that save counts as unsaved |
 | `ui6-fit-and-copy` | A style edit and a fit of a stacked plot save together and read back. |
 | `fit-saved` | Fits with bounds, x range, bands, a further function, a global fit and a fit of all plots, each saved, reopened and verified; screenshots light and dark. |
 | `fit-saved-legend` | A saved fit keeps its line in the legend, in a graph whose stored legend text is not the one shown. |
@@ -119,6 +123,10 @@ asynchronous saves.
 | `pr1-process` | every operation of Process previews on a PL spectrum of the example, Escape writes nothing, Apply is one undo step; even grid then spectrum into a new graph; a worksheet column; Save and reopen; Undo after Save is an unsaved change |
 | `pr2-peaks` | the peak workspace: anchors dragged and removed, a peak added and removed, a fit that does not converge cannot be applied, a held position, the threshold, a peak outside the shown range, Apply, undo, Save and reopen, Undo after Save |
 | `pr3-process-formulas` | a live formula column is smoothed; a formula that reads the result follows an edit of it, Undo and Redo |
+| `t1-tree-edit`, `t2-tree-notes`, `t3-tree-sheets` | [structural changes](format/tree-edit.md): rename in place, new folder, move by menu and drag, duplicate, delete and Undo, note editing, sheet menu, refusals with reasons, Save, reopen, verify |
+| `t4-graph-undo-duplicate` | a saved graph undone is an unsaved change Save writes; duplicate of a graph |
+| `t5-graph-then-rename`, `t6-fit-then-rename`, `t7-analysis-undo-save`, `t8-delete-with-graphs`, `t9-delete-with-new-graph`, `fit-saved-rename` | structural steps beside a graph not yet written and a fit of the session, a saved analysis result undone and saved, deleting a workbook with its graphs |
+| `rc2-recovery-tree`, `rc3-recovery-notes`, `rc4-recovery-names-alike` | structural steps restored from the crash journal, windows of one name told apart |
 | `x1-plot-style` | a plot's colour, width, symbol and size change from the inspector, one undo, Save and reopen read them back (`plotstyle` logs the styles) |
 | `m1-masked-points` | masked points: the graph inspector counts them (`graphinfo`), a fit leaves them out and its report says "N points masked, excluded" (`noteinfo` logs `note line:` each), cells of masked rows are red (`shown`) |
 | `z1-plot-edit-opju`, `z1-plot-edit-opj` | plot type (scatter, line + symbol, step), hollow symbols, no line, a hidden plot shown (Undo and Redo), a plot hidden, a column header dragged onto a graph pane (`dragcol`, `hidden`, `hiddenrow:L,K`, `style:type:K`); one undo step each, Save and reopen read them back |

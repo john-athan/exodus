@@ -10,7 +10,15 @@ use std::collections::HashSet;
 /// axis it labels with dates (`24531040__10_haikui.opju` Book2 and Book3 A, whose blobs hold
 /// plain numbers; the file's column format is not decoded).
 pub fn columns(bytes: &[u8], project: &Project) -> HashSet<(WindowId, String, String)> {
-    let mut out: HashSet<(WindowId, String, String)> = exodus_opj::write::date_columns(bytes)
+    columns_of(exodus_opj::write::date_columns(bytes), project)
+}
+
+/// [`columns`] with the file's own date columns already read.
+pub fn columns_of(
+    stored: Vec<exodus_model::ColumnRef>,
+    project: &Project,
+) -> HashSet<(WindowId, String, String)> {
+    let mut out: HashSet<(WindowId, String, String)> = stored
         .into_iter()
         .map(|c| (c.book_id, c.sheet, c.column))
         .collect();

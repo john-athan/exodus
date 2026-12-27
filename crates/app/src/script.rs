@@ -78,7 +78,7 @@
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `an:ID` (a control of Describe or Compare: `column`, `describe`, `compare`, `q-groups`, `welcht`, `add`, `copy`, ..., scrolled into view), `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`, `xfrom`, `xto`, `toggle:K` (bounds, confidence band, prediction band), `min:K`, `max:K`, `share:K`, `scope:K` (fit all plots, global fit),
-//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `width-`, `width+`, `line:K`, `numbers:K`, `titlecolor:K` (palette colour K), `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
+//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `width-`, `width+`, `line:K`, `numbers:K`, `titlecolor:K` (palette colour K), `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `sheetcaption` (the sheet's name above the grid), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -277,6 +277,7 @@ fn action_of(name: &str) -> Option<Action> {
         "DrawRectangle" => Action::DrawRectangle,
         "DrawEllipse" => Action::DrawEllipse,
         "LayerAndPage" => Action::LayerAndPage,
+        "Quality" => Action::Quality,
         "Find" => Action::Find,
         "Process" => Action::Process,
         "Peaks" => Action::Peaks,
@@ -293,6 +294,12 @@ fn action_of(name: &str) -> Option<Action> {
         "Unmask" => Action::Unmask,
         "SortAscending" => Action::SortAscending,
         "SortDescending" => Action::SortDescending,
+        "NewWorkbook" => Action::NewWorkbook,
+        "NewFolder" => Action::NewFolder,
+        "NewNote" => Action::NewNote,
+        "Rename" => Action::Rename,
+        "Duplicate" => Action::Duplicate,
+        "DeleteItem" => Action::DeleteItem,
         _ => return None,
     })
 }
@@ -375,11 +382,21 @@ impl Run {
         let t0 = Instant::now();
         let what = format!("{e:?}");
         self.v.handle(e);
+        self.wait_step(t0);
         self.perform_requests();
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         if ms > SLOW_MS {
             let short: String = what.chars().take(90).collect();
             self.note(&format!("  SLOW handle {ms:.1} ms: {short}"));
+        }
+    }
+
+    /// A step that runs beside the window: says how long the window was blocked, then waits.
+    fn wait_step(&mut self, since: Instant) {
+        if self.v.tree_running().is_some() {
+            let ms = since.elapsed().as_secs_f64() * 1e3;
+            self.note(&format!("  beside the window, blocked {ms:.1} ms"));
+            self.v.tree_wait();
         }
     }
 
@@ -675,6 +692,10 @@ impl Run {
                     x: g.body.x + 20.0,
                     y: c.y + c.height / 2.0,
                 })
+            }
+            "sheetcaption" => {
+                let (_, _, g) = self.focused()?.grid?;
+                Some(mid(g.caption?))
             }
             "sheettab" => {
                 let pv = self.focused()?;
@@ -3336,6 +3357,7 @@ fn exec(run: &mut Run, lines: &[Vec<String>], errors: &mut usize) {
         }
         let t0 = Instant::now();
         let r = run.line(toks);
+        run.wait_step(t0);
         run.v.recovery_flush();
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         let shown = toks.join(" ");

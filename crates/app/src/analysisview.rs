@@ -9,15 +9,18 @@ use crate::layout::{INSPECTOR_PAD, contains};
 use crate::newgraph::{self, GraphChange};
 use crate::numfmt;
 use crate::paint::{Painter, sans, wrap_width};
+use crate::quality::{self, Grouping};
+use crate::qualityview::{self, Field};
 use crate::sheetedit;
 use crate::split::{Edge, PaneId};
 use crate::studio::rect;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::{Hover, Viewer, shown_name};
 use exodus_model::{Column, Connect, Designation, PlotKind, Window, Workbook, Worksheet};
-use exodus_scene::{HAlign, Point, Rect};
+use exodus_scene::{HAlign, Point, Rect, Scene};
 use exodus_shell::{Modifiers, Request};
-use exodus_stats::{Alternative, Correlation, Posthoc};
+use exodus_stats::{Alternative, Bandwidth, Correlation, Posthoc};
+use std::sync::Arc;
 
 /// Above this many cells the work goes to a thread.
 const THREAD_CELLS: usize = 4_000;
@@ -32,6 +35,7 @@ pub enum Tab {
     Column,
     Describe,
     Compare,
+    Quality,
 }
 
 /// What a press on a control of the panel does.
@@ -41,7 +45,7 @@ pub enum Cmd {
     Question(Question),
     Test(TestId),
     Long(bool),
-    Mu,
+    Field(Field),
     Alternative(Alternative),
     Posthoc,
     Fewer,
@@ -58,6 +62,15 @@ pub enum Cmd {
     Copy,
     Histogram,
     Qq,
+    Grouping(Grouping),
+    /// Only the limits (`true`) or all of Nelson's rules.
+    Rules(bool),
+    Tick(usize),
+    Stars(bool),
+    GroupGraph,
+    Density,
+    /// Silverman (`true`) or Scott.
+    Bandwidth(bool),
 }
 
 impl Cmd {
@@ -72,6 +85,16 @@ impl Cmd {
             Cmd::Alternative(a) => format!("{a:?}").to_ascii_lowercase(),
             Cmd::Column(i) => format!("column-{i}"),
             Cmd::Bins(b) => format!("{b:?}").to_ascii_lowercase(),
+            Cmd::Field(f) => format!("{f:?}").to_ascii_lowercase(),
+            Cmd::Grouping(Grouping::Column(i)) => format!("by-column-{i}"),
+            Cmd::Grouping(g) => format!("by-{g:?}").to_ascii_lowercase(),
+            Cmd::Rules(false) => "allrules".into(),
+            Cmd::Rules(true) => "limitsonly".into(),
+            Cmd::Tick(i) => format!("pair-{i}"),
+            Cmd::Stars(true) => "stars".into(),
+            Cmd::Stars(false) => "pvalues".into(),
+            Cmd::Bandwidth(false) => "bw-scott".into(),
+            Cmd::Bandwidth(true) => "bw-silverman".into(),
             c => format!("{c:?}").to_ascii_lowercase(),
         }
     }
@@ -100,7 +123,7 @@ struct Key {
 
 /// A computed panel.
 #[derive(Clone, Default)]
-struct Out {
+pub(crate) struct Out {
     question: Question,
     refusals: Vec<Option<&'static str>>,
     tests: Vec<TestId>,
@@ -108,12 +131,24 @@ struct Out {
     test: Option<TestId>,
     shape: Shape,
     long: bool,
-    names: Vec<String>,
+    pub names: Vec<String>,
     /// Columns that hold numbers: index among the selected and title.
-    number_columns: Vec<(usize, String)>,
-    report: Option<Result<Report, String>>,
+    pub number_columns: Vec<(usize, String)>,
+    pub report: Option<Result<Report, String>>,
     distribution: Option<Report>,
     about: String,
+    pub quality: Option<quality::Quality>,
+    pub default_grouping: Option<Grouping>,
+    /// Columns that could name the subgroups.
+    pub group_columns: Vec<usize>,
+    /// The graph of the groups with its brackets.
+    brackets: Option<Report>,
+    /// The graphs of the report on screen, drawn.
+    pub pictures: Vec<Scene>,
+    /// The histogram of the distribution, or why there is none.
+    pub histogram: Option<Report>,
+    pub histogram_picture: Option<Scene>,
+    pub histogram_refused: Option<String>,
 }
 
 #[derive(Default)]
@@ -128,8 +163,10 @@ pub struct AnalysisUi {
     /// The value being typed for "Against a value", and where.
     pub edit: Option<TextEdit>,
     pub edit_at: Option<Rect>,
-    refused: Option<&'static str>,
-    job: Job<Key, Out>,
+    /// The field `edit` is for.
+    pub(crate) editing: Field,
+    pub(crate) refused: Option<&'static str>,
+    job: Job<Key, Arc<Out>>,
     /// The live statistics of the column view.
     pub stats: Job<crate::sheetview::StatsKey, Vec<(String, crate::stats::Stats)>>,
     /// The panel on screen is older than the selection.
@@ -181,7 +218,40 @@ fn compute(input: Input) -> Out {
         if k.distribution {
             let i = column_of(&out.number_columns, o.column);
             out.distribution = i.map(|i| analysis::distribution(&vars[i]));
+            if let Some(i) = i {
+                let bandwidth = o.density.then_some(o.bandwidth);
+                match analysis::histogram(&vars[i], o.bins, bandwidth) {
+                    Ok(r) => {
+                        out.histogram_picture = r.figures.first().and_then(|f| f.preview());
+                        out.histogram = Some(r);
+                    }
+                    Err(why) => out.histogram_refused = Some(why),
+                }
+            }
         }
+        return out;
+    }
+    if k.tab == Tab::Quality {
+        let s = o.quality;
+        out.default_grouping = Some(quality::default_grouping(&vars, &input.designations));
+        out.group_columns = quality::group_columns(&vars, &input.designations);
+        let limit = |v: Option<f64>| v.map_or("none".to_string(), numfmt::value);
+        out.about = format!(
+            "Quality control; columns {}; specification limits {} and {}; {}",
+            out.names.join(", "),
+            limit(s.lsl),
+            limit(s.usl),
+            if s.limits_only {
+                "points outside 3 sigma marked"
+            } else {
+                "Nelson's rules 1 to 8"
+            }
+        );
+        out.report = Some(quality::run(&vars, &input.designations, &s).map(|(q, r)| {
+            out.quality = Some(q);
+            out.pictures = r.figures.iter().filter_map(|f| f.preview()).collect();
+            r
+        }));
         return out;
     }
     out.refusals = Question::ALL
@@ -217,6 +287,13 @@ fn compute(input: Input) -> Out {
     };
     out.about = request.about();
     out.report = Some(request.run());
+    if let Some(Ok(r)) = &out.report
+        && let Some(c) = &r.compared
+    {
+        let b = qualityview::bracket_report(c, o.ticked, o.stars, &r.sentence);
+        out.pictures = b.figures.iter().filter_map(|f| f.preview()).collect();
+        out.brackets = Some(b);
+    }
     out
 }
 
@@ -242,18 +319,18 @@ fn posthoc_name(p: Option<Posthoc>, test: TestId) -> &'static str {
 }
 
 /// Draws downward, recording the controls.
-struct Draw<'a, 'p> {
-    p: &'a mut Painter<'p>,
-    x: f64,
-    w: f64,
-    y: f64,
+pub(crate) struct Draw<'a, 'p> {
+    pub p: &'a mut Painter<'p>,
+    pub x: f64,
+    pub w: f64,
+    pub y: f64,
     /// The hovered control, counted as `hits` is.
     hover: Option<usize>,
     hits: Vec<Hit>,
 }
 
 impl Draw<'_, '_> {
-    fn text(&mut self, s: &str, size: f64, bold: bool, muted: bool) {
+    pub(crate) fn text(&mut self, s: &str, size: f64, bold: bool, muted: bool) {
         let th = self.p.th;
         let color = if muted { th.muted } else { th.text };
         let lines = wrap_width(s, self.w, &|t| self.p.text_width(t, size, bold));
@@ -265,14 +342,22 @@ impl Draw<'_, '_> {
         }
     }
 
-    fn rule(&mut self) {
+    pub(crate) fn rule(&mut self) {
         self.y += 6.0;
         let c = self.p.th.line;
         self.p.hline(self.x, self.x + self.w, self.y, c);
         self.y += 10.0;
     }
 
-    fn control(&mut self, cmd: Cmd, b: Rect, label: &str, on: bool, off: Option<&str>, tip: &str) {
+    pub(crate) fn control(
+        &mut self,
+        cmd: Cmd,
+        b: Rect,
+        label: &str,
+        on: bool,
+        off: Option<&str>,
+        tip: &str,
+    ) {
         let th = self.p.th;
         let hover = off.is_none() && self.hover == Some(self.hits.len());
         let fill = if on {
@@ -308,7 +393,7 @@ impl Draw<'_, '_> {
     }
 
     /// Controls side by side, wrapping to the next line.
-    fn chips(&mut self, items: &[(Cmd, String, bool, Option<&str>, String)]) {
+    pub(crate) fn chips(&mut self, items: &[(Cmd, String, bool, Option<&str>, String)]) {
         let mut at = self.x;
         for (cmd, label, on, off, tip) in items {
             let width = (self.p.text_width(label, 11.5, *on) + 18.0).min(self.w);
@@ -325,7 +410,7 @@ impl Draw<'_, '_> {
         }
     }
 
-    fn pair(&mut self, label: &str, value: &str) {
+    pub(crate) fn pair(&mut self, label: &str, value: &str) {
         let th = self.p.th;
         let lw = self.p.text_width(label, 11.5, false) + 10.0;
         let vw = self.p.text_width(value, 11.5, true);
@@ -356,7 +441,7 @@ impl Draw<'_, '_> {
     }
 
     /// The first column and the columns the table says to show.
-    fn table(&mut self, t: &analysis::Table) {
+    pub(crate) fn table(&mut self, t: &analysis::Table) {
         let th = self.p.th;
         self.text(&t.title, 12.0, true, true);
         self.y += 2.0;
@@ -447,6 +532,11 @@ impl Viewer {
         let tab = self.analysis.tab;
         let items = [
             (
+                Tab::Quality,
+                "Quality",
+                "Control charts and process capability",
+            ),
+            (
                 Tab::Compare,
                 "Compare",
                 "Test whether the columns differ or are related",
@@ -463,7 +553,7 @@ impl Viewer {
             _ => None,
         };
         for (t, label, tip) in items {
-            let w = p.text_width(label, 11.0, true) + 12.0;
+            let w = p.text_width(label, 11.0, true) + 9.0;
             at -= w;
             let b = rect(at, ins.y + INSPECTOR_PAD - 4.0, w, 20.0);
             crate::inspector::segment(p, b, t == tab, hover == Some(self.analysis.hits.len()));
@@ -500,7 +590,7 @@ impl Viewer {
     }
 
     /// The computed panel for the selection, started if it is new.
-    fn analysis_out(&mut self) -> Option<Out> {
+    fn analysis_out(&mut self) -> Option<Arc<Out>> {
         let (book, sheet, cols, rows) = self.analysis_block()?;
         let ui = &self.analysis;
         let key = Key {
@@ -533,7 +623,7 @@ impl Viewer {
                     rows,
                     key: key.clone(),
                 };
-                move || compute(input)
+                move || Arc::new(compute(input))
             })
             .cloned();
         self.analysis.stale = have.is_none();
@@ -549,7 +639,8 @@ impl Viewer {
         let x = ins.x + INSPECTOR_PAD;
         let w = ins.width - 2.0 * INSPECTOR_PAD;
         let mut y = ins.y + INSPECTOR_PAD;
-        let compare = self.analysis.tab == Tab::Compare;
+        let tab = self.analysis.tab;
+        let compare = tab == Tab::Compare;
         let title = out.as_ref().map_or(String::new(), |o| {
             format!(
                 "Column{} {}",
@@ -557,13 +648,8 @@ impl Viewer {
                 o.names.join(", ")
             )
         });
-        crate::draw::heading(
-            p,
-            x,
-            &mut y,
-            if compare { "Compare" } else { "Describe" },
-            &title,
-        );
+        // No caption: the switch beside it already says which view this is.
+        crate::draw::heading(p, x, &mut y, "", &title);
         self.draw_analysis_tabs(p, ins);
         let mut d = Draw {
             p,
@@ -596,22 +682,31 @@ impl Viewer {
             return;
         };
         let mut edit_at = None;
-        if compare {
-            self.draw_questions(&mut d, &out, &mut edit_at);
-        }
-        match &out.report {
-            Some(Err(why)) => {
-                let lines = wrap_width(why, w, &|t| d.p.text_width(t, 12.5, false));
-                for l in lines {
-                    d.p.text(x, d.y + 8.0, &l, 12.5, false, th.warn, HAlign::Left);
-                    d.y += 18.0;
-                }
+        if tab == Tab::Quality {
+            self.draw_quality(&mut d, &out, &mut edit_at);
+        } else {
+            if compare {
+                self.draw_questions(&mut d, &out, &mut edit_at);
             }
-            Some(Ok(report)) => self.draw_result(&mut d, report, compare),
-            None => {}
-        }
-        if !compare {
-            self.draw_distribution(&mut d, &out);
+            match &out.report {
+                Some(Err(why)) => {
+                    let lines = wrap_width(why, w, &|t| d.p.text_width(t, 12.5, false));
+                    for l in lines {
+                        d.p.text(x, d.y + 8.0, &l, 12.5, false, th.warn, HAlign::Left);
+                        d.y += 18.0;
+                    }
+                }
+                Some(Ok(report)) => {
+                    self.draw_result(&mut d, report, compare);
+                    if let Some(c) = &report.compared {
+                        self.draw_brackets(&mut d, &out, c);
+                    }
+                }
+                None => {}
+            }
+            if !compare {
+                self.draw_distribution(&mut d, &out, &mut edit_at);
+            }
         }
         self.analysis.hits.append(&mut d.hits);
         self.analysis.edit_at = edit_at;
@@ -665,28 +760,15 @@ impl Viewer {
             ]);
         }
         if out.question == Question::Value {
-            let b = rect(d.x + 60.0, d.y, d.w - 60.0, 23.0);
-            let th = d.p.th;
-            d.p.text(
-                d.x,
-                d.y + 11.5,
+            self.draw_field(
+                d,
+                Field::Mu,
                 "Value",
-                12.0,
-                false,
-                th.muted,
-                HAlign::Left,
-            );
-            let shown = numfmt::value(o.mu);
-            d.control(
-                Cmd::Mu,
-                b,
-                &shown,
-                false,
-                None,
+                &numfmt::value(o.mu),
                 "The value to compare with; click to type",
+                edit_at,
             );
-            *edit_at = Some(b);
-            d.y += 29.0;
+            d.y += 2.0;
             if let Some(why) = self.analysis.refused {
                 d.text(why, 11.0, false, false);
             }
@@ -823,6 +905,9 @@ impl Viewer {
         if !r.facts.is_empty() {
             d.y += 6.0;
         }
+        if let Some(m) = &r.matrix {
+            d.matrix(m);
+        }
         for t in &r.tables {
             match t.name {
                 "More" => {
@@ -858,7 +943,7 @@ impl Viewer {
         }
     }
 
-    fn draw_distribution(&self, d: &mut Draw<'_, '_>, out: &Out) {
+    fn draw_distribution(&self, d: &mut Draw<'_, '_>, out: &Out, edit_at: &mut Option<Rect>) {
         if out.number_columns.is_empty() {
             return;
         }
@@ -916,6 +1001,7 @@ impl Viewer {
             })
             .collect();
         d.chips(&bins);
+        self.draw_density(d, out, edit_at);
         d.chips(&[
             (
                 Cmd::Histogram,
@@ -1014,6 +1100,7 @@ impl Viewer {
             Cmd::Tab(t) => {
                 ui.tab = t;
                 ui.edit = None;
+                ui.refused = None;
                 self.studio.details.offset = 0.0;
                 if t != Tab::Column {
                     self.set_values = None;
@@ -1024,13 +1111,49 @@ impl Viewer {
                 ui.test = None;
                 o.posthoc = None;
                 o.alternative = Alternative::TwoSided;
+                o.ticked = 0;
             }
-            Cmd::Test(t) => ui.test = Some(t),
-            Cmd::Long(long) => o.long = Some(long),
-            Cmd::Mu => {
-                ui.edit = Some(TextEdit::new(&numfmt::value(o.mu)));
+            Cmd::Test(t) => {
+                ui.test = Some(t);
+                o.ticked = 0;
+            }
+            Cmd::Long(long) => {
+                o.long = Some(long);
+                o.ticked = 0;
+            }
+            Cmd::Field(field) => {
+                let q = o.quality;
+                let now = match field {
+                    Field::Mu => numfmt::value(o.mu),
+                    Field::Size => q.size.to_string(),
+                    Field::Lsl => q.lsl.map_or(String::new(), numfmt::value),
+                    Field::Usl => q.usl.map_or(String::new(), numfmt::value),
+                    Field::Bandwidth => match o.bandwidth {
+                        Bandwidth::Given(h) => numfmt::value(h),
+                        _ => String::new(),
+                    },
+                };
+                ui.editing = field;
+                ui.edit = Some(TextEdit::new(&now));
                 ui.refused = None;
             }
+            Cmd::Grouping(g) => o.quality.grouping = Some(g),
+            Cmd::Rules(limits_only) => o.quality.limits_only = limits_only,
+            Cmd::Tick(i) => o.ticked ^= 1 << i,
+            Cmd::Stars(stars) => o.stars = stars,
+            Cmd::Density => {
+                o.density = !o.density;
+                ui.refused = None;
+            }
+            Cmd::Bandwidth(silverman) => {
+                o.bandwidth = if silverman {
+                    Bandwidth::Silverman
+                } else {
+                    Bandwidth::Scott
+                };
+                ui.refused = None;
+            }
+            Cmd::GroupGraph => self.add_bracket_graph(),
             Cmd::Alternative(a) => o.alternative = a,
             Cmd::Posthoc => {
                 let now = ui
@@ -1038,6 +1161,7 @@ impl Viewer {
                     .last()
                     .and_then(|out| out.test)
                     .map_or("", |t| posthoc_name(o.posthoc, t));
+                o.ticked = 0;
                 let all = analysis::POSTHOCS;
                 let i = all.iter().position(|m| m.1 == now).unwrap_or(0);
                 o.posthoc = Some(all[(i + 1) % all.len()].0);
@@ -1069,15 +1193,37 @@ impl Viewer {
         let Some(e) = self.analysis.edit.take() else {
             return;
         };
-        match e.text.trim().parse::<f64>() {
-            Ok(v) if v.is_finite() => {
-                self.analysis.options.mu = v;
-                self.analysis.refused = None;
+        let text = e.text.trim();
+        let number = text.parse::<f64>().ok().filter(|v| v.is_finite());
+        let field = self.analysis.editing;
+        let o = &mut self.analysis.options;
+        let refused = match (field, number) {
+            (Field::Mu, Some(v)) => {
+                o.mu = v;
+                None
             }
-            _ => {
-                self.analysis.refused = Some("That is not a number; the value was not changed.");
+            (Field::Size, Some(v)) if (1.0..=100.0).contains(&v) && v.fract() == 0.0 => {
+                o.quality.size = v as usize;
+                None
             }
-        }
+            (Field::Size, _) => Some("A subgroup holds a whole number of values from 1 to 100."),
+            (Field::Lsl, v) if v.is_some() || text.is_empty() => {
+                o.quality.lsl = v;
+                None
+            }
+            (Field::Usl, v) if v.is_some() || text.is_empty() => {
+                o.quality.usl = v;
+                None
+            }
+            (Field::Bandwidth, Some(v)) if v > 0.0 => {
+                o.bandwidth = Bandwidth::Given(v);
+                None
+            }
+            (Field::Bandwidth, _) if text.is_empty() => None,
+            (Field::Bandwidth, _) => Some("A bandwidth is a number above 0."),
+            _ => Some("That is not a number; the value was not changed."),
+        };
+        self.analysis.refused = refused;
     }
 
     pub fn analysis_key(&mut self, text: &str, key: u16, mods: Modifiers) -> bool {
@@ -1099,7 +1245,7 @@ impl Viewer {
     }
 
     /// The result on screen, only when it belongs to the selection as it is now.
-    fn current_out(&mut self) -> Option<Out> {
+    fn current_out(&mut self) -> Option<Arc<Out>> {
         let out = self.analysis_out();
         if self.analysis.stale {
             self.flash = Some("Still computing".into());
@@ -1109,11 +1255,10 @@ impl Viewer {
     }
 
     fn copy_result(&mut self) {
-        let Some(Out {
-            report: Some(Ok(r)),
-            ..
-        }) = self.current_out()
-        else {
+        let Some(out) = self.current_out() else {
+            return;
+        };
+        let Some(Ok(r)) = &out.report else {
             return;
         };
         self.save.requests.push(Request::CopyText(r.text()));
@@ -1121,15 +1266,12 @@ impl Viewer {
     }
 
     fn add_result(&mut self) {
-        let Some(Out {
-            report: Some(Ok(r)),
-            about,
-            ..
-        }) = self.current_out()
-        else {
+        let Some(out) = self.current_out() else {
             return;
         };
-        self.add_report(&r, &about);
+        if let Some(Ok(r)) = &out.report {
+            self.add_report(r, &out.about);
+        }
     }
 
     fn add_distribution_graph(&mut self, qq: bool) {
@@ -1150,10 +1292,11 @@ impl Viewer {
             return;
         };
         let v = Var::of(c, rows);
+        let o = self.analysis.options;
         let report = if qq {
             analysis::qq(&v)
         } else {
-            analysis::histogram(&v, bins)
+            analysis::histogram(&v, bins, o.density.then_some(o.bandwidth))
         };
         match report {
             Ok(r) => {
@@ -1164,7 +1307,16 @@ impl Viewer {
         }
     }
 
-    /// Adds the result as a workbook, with its graph where it has one, as one undo step.
+    fn add_bracket_graph(&mut self) {
+        let Some(out) = self.current_out() else {
+            return;
+        };
+        if let Some(r) = &out.brackets {
+            self.add_report(r, &out.about);
+        }
+    }
+
+    /// Adds the result as a workbook, with its graphs where it has them, as one undo step.
     fn add_report(&mut self, r: &Report, about: &str) {
         let mut folder = self.folder.clone();
         // The fits' folder is rebuilt whole by their steps.
@@ -1188,26 +1340,46 @@ impl Viewer {
             .into_iter()
             .map(|(name, columns)| Worksheet { name, columns })
             .collect();
-        let graph = r.plot.as_ref().and_then(|(plot, x_title, y_title)| {
-            let data = sheets.last()?;
-            let mut g = result_graph(
-                plot,
-                &newgraph::Source {
-                    book: &name,
-                    book_id: id,
-                    sheet: &data.name,
-                    columns: &data.columns,
-                },
-                &newgraph::unique_name(&self.project),
-            )?;
-            g.id = exodus_model::WindowId(id.0 + 1);
-            g.label = r.title.clone();
-            if let Some(layer) = g.layers.first_mut() {
-                layer.x.title = x_title.clone();
-                layer.y.title = y_title.clone();
+        let count = usize::from(r.plot.is_some()) + r.figures.len();
+        let mut free = newgraph::unique_names(&self.project, count).into_iter();
+        let mut graphs = Vec::new();
+        if let Some((plot, x_title, y_title)) = &r.plot
+            && let Some(data) = sheets.iter().rev().nth(r.figures.len())
+            && let Some(graph_name) = free.next()
+        {
+            let src = newgraph::Source {
+                book: &name,
+                book_id: id,
+                sheet: &data.name,
+                columns: &data.columns,
+            };
+            if let Some(mut g) = result_graph(plot, &src, &graph_name) {
+                g.label = r.title.clone();
+                if let Some(layer) = g.layers.first_mut() {
+                    layer.x.title = x_title.clone();
+                    layer.y.title = y_title.clone();
+                }
+                graphs.push(g);
             }
-            Some(g)
-        });
+        }
+        for f in &r.figures {
+            let Some(data) = sheets.iter().find(|s| s.name == f.sheet) else {
+                continue;
+            };
+            let Some(graph_name) = free.next() else {
+                break;
+            };
+            let src = newgraph::Source {
+                book: &name,
+                book_id: id,
+                sheet: &data.name,
+                columns: &data.columns,
+            };
+            graphs.push(f.graph(&src, &graph_name, false));
+        }
+        for (k, g) in graphs.iter_mut().enumerate() {
+            g.id = exodus_model::WindowId(id.0 + 1 + k as u32);
+        }
         let change = GraphChange {
             folder,
             index,
@@ -1217,9 +1389,14 @@ impl Viewer {
                 label: r.title.clone(),
                 sheets,
             }],
-            graph,
+            graphs,
         };
-        let drawn = change.graph.as_ref().map(|g| g.name.clone());
+        let drawn = change
+            .graphs
+            .iter()
+            .map(|g| g.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         let from = self
             .analysis_block()
             .and_then(|(b, ..)| match self.window(b) {
@@ -1234,6 +1411,7 @@ impl Viewer {
             sheet: None,
             graph: Some(Box::new(change.clone())),
             style: None,
+            tree: None,
         };
         let mut store = crate::interact::ProjectAxes {
             project: &mut self.project,
@@ -1242,9 +1420,10 @@ impl Viewer {
         };
         self.history.run(&mut store, cmd);
         self.graph_changed(&change, true);
-        self.flash = Some(match drawn {
-            Some(g) => format!("{name} and {g}: {} from {from}", r.title),
-            None => format!("{name}: {} from {from}", r.title),
+        self.flash = Some(if drawn.is_empty() {
+            format!("{name}: {} from {from}", r.title)
+        } else {
+            format!("{name} and {drawn}: {} from {from}", r.title)
         });
     }
 
@@ -1278,7 +1457,7 @@ impl Viewer {
                     Some(Err(e)) => s.push_str(e),
                     None => {}
                 }
-                if let Some(d) = &o.distribution {
+                for d in o.distribution.iter().chain(&o.histogram) {
                     s.push('\n');
                     s.push_str(&d.text());
                 }
@@ -1296,7 +1475,6 @@ fn result_graph(
     name: &str,
 ) -> Option<exodus_model::Graph> {
     let kind = match plot {
-        Plot::Histogram => PlotKind::Column,
         Plot::Qq | Plot::Scores | Plot::Clusters => PlotKind::Scatter,
         Plot::Roc | Plot::Survival => PlotKind::Line,
     };
@@ -1306,7 +1484,6 @@ fn result_graph(
         .iter()
         .position(|c| c.designation == Designation::X)?;
     let end = match plot {
-        Plot::Histogram => first + 2,
         Plot::Scores => (first + 2).min(src.columns.len()),
         _ => src.columns.len(),
     };
@@ -1340,7 +1517,7 @@ fn result_graph(
             }
             layer.legend = None;
         }
-        Plot::Histogram | Plot::Scores => layer.legend = None,
+        Plot::Scores => layer.legend = None,
         Plot::Clusters => {}
     }
     Some(g)
