@@ -13,6 +13,8 @@ analysisinfo
 expect Welch t-test
 analysisinfo
 expect p = 0.000123
+analysisinfo
+expect t distribution
 click an:mannwhitney
 analysisinfo
 expect p = 0.00216

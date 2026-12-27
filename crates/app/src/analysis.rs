@@ -864,11 +864,15 @@ fn interval(facts: &mut Vec<(String, Val)>, of: &str, ci: Option<st::Interval>) 
     }
 }
 
-fn method(m: st::Method) -> &'static str {
-    match m {
+fn method(test: &Test) -> &'static str {
+    match test.method {
         st::Method::Exact => "exact distribution",
         st::Method::NormalApproximation => "normal approximation",
-        st::Method::Distribution => "t, F or chi-square distribution",
+        st::Method::Distribution => match test.statistic_name {
+            "t" => "t distribution",
+            "F" => "F distribution",
+            _ => "chi-square distribution",
+        },
         st::Method::Approximation => "published approximation",
     }
 }
@@ -923,7 +927,7 @@ fn facts_of(test: &Test, names: &[String]) -> Vec<(String, Val)> {
         },
     ));
     f.push(("Left out".into(), Val::N(test.missing as f64)));
-    f.push(("p from".into(), t(method(test.method))));
+    f.push(("p from".into(), t(method(test))));
     f
 }
 
