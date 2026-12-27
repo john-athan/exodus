@@ -1203,7 +1203,12 @@ fn draw_box_values(
 ) {
     let at = |x: f64, y: f64| cell.place(pd.swap, x, y);
     let form = plot.style.box_form;
-    let ink = color(plot.style.color);
+    // White lines are not seen on the page: a white column has a black outline and whisker.
+    let ink = if plot.style.color == m::Rgba(255, 255, 255, 255) {
+        color(m::Rgba(0, 0, 0, 255))
+    } else {
+        color(plot.style.color)
+    };
     let width = plot.style.line_width.max(0.5);
     let radius = if plot.style.symbol_size > 0.0 {
         plot.style.symbol_size / 2.0
@@ -1228,7 +1233,7 @@ fn draw_box_values(
         return;
     }
     let column = form == m::BoxForm::Column;
-    if column && let (Some(a), Some(b)) = (at(pos - 0.25, mean), at(pos + 0.25, mean)) {
+    if column && let (Some(a), Some(b)) = (at(pos - 0.35, mean), at(pos + 0.35, mean)) {
         let (mut x0, mut x1, mut y0, mut y1) =
             (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
         if pd.swap {
@@ -1238,7 +1243,13 @@ fn draw_box_values(
         }
         items.push(Item::Path {
             commands: rect_commands(x0, y0, x1 - x0, y1 - y0),
-            stroke: plot.style.fill.is_none().then(|| stroke(ink, width)),
+            // A white column is a hatched one in Origin (`15300633` Figure5a, hatching not
+            // read): without an outline it would not be seen.
+            stroke: plot
+                .style
+                .fill
+                .is_none_or(|f| f == m::Rgba(255, 255, 255, 255))
+                .then(|| stroke(ink, width)),
             fill: plot.style.fill.map(color),
         });
     }

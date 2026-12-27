@@ -1,0 +1,11 @@
+# file: corpus:15300633__Carbon_Trends_Paper_Data.opju
+# A box chart stored as a column type shows columns with standard deviation whiskers, in light
+# and dark.
+view grid
+size 1400 900
+open "corpus:15300633__Carbon_Trends_Paper_Data.opju"
+click tree:Figure5a
+theme light
+shot bx1-light
+theme dark
+shot bx1-dark
