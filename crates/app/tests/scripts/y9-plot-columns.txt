@@ -1,0 +1,29 @@
+# file: corpus:22871430__6.opju
+# A plot's columns and its place in the draw order from the plot inspector: each one undo step,
+# written by Save and there after reopening.
+view grid
+size 1440 900
+open corpus:22871430__6.opju
+click tree:Graph1
+click 1277 319
+plotstyle
+shot y9-before
+click style:col+:1
+plotstyle
+click style:back
+plotstyle
+menu Undo
+menu Redo
+shot y9-changed
+filesaveas
+panel $DIR/y9.opju
+expect "Saved"
+verify
+menu Undo
+expect edited true asks true
+menu Redo
+expect edited false asks false
+reopen
+click tree:Graph1
+plotstyle
+shot y9-reopened

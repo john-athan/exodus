@@ -35,6 +35,12 @@ pub enum Ctl {
     FactorPlus,
     LabelMinus,
     LabelPlus,
+    AngleMinus,
+    AnglePlus,
+    WidthMinus,
+    WidthPlus,
+    /// A palette swatch for the line, the tick labels or the title.
+    Paint(Part, u8),
     TitleMinus,
     TitlePlus,
     Major(TickDir),
@@ -42,9 +48,15 @@ pub enum Ctl {
     LengthMinus,
     LengthPlus,
     Opposite(bool),
-    GridShown { major: bool },
-    GridStyle { major: bool },
-    GridColor { major: bool },
+    GridShown {
+        major: bool,
+    },
+    GridStyle {
+        major: bool,
+    },
+    GridColor {
+        major: bool,
+    },
     Reverse,
     Rescale,
     AddBreak,
@@ -52,6 +64,24 @@ pub enum Ctl {
     BreakFrom,
     BreakTo,
     BreakApply,
+}
+
+/// What a colour swatch of an axis colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Line,
+    Labels,
+    Title,
+}
+
+/// Origin's palette colours offered for an axis, as for texts and drawn objects.
+const PAINTS: u8 = 12;
+/// Widths offered by the stepper, in points.
+const WIDTHS: [f64; 8] = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0];
+
+/// An angle in degrees as one from -180 up to 180.
+fn signed_angle(degrees: f64) -> f64 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
 }
 
 impl Ctl {
@@ -75,6 +105,10 @@ impl Ctl {
             "factor+" => Ctl::FactorPlus,
             "label-" => Ctl::LabelMinus,
             "label+" => Ctl::LabelPlus,
+            "angle-" => Ctl::AngleMinus,
+            "angle+" => Ctl::AnglePlus,
+            "width-" => Ctl::WidthMinus,
+            "width+" => Ctl::WidthPlus,
             "title-" => Ctl::TitleMinus,
             "title+" => Ctl::TitlePlus,
             "len-" => Ctl::LengthMinus,
@@ -96,6 +130,15 @@ impl Ctl {
             _ => {
                 if let Some(i) = s.strip_prefix("rmbreak") {
                     return Some(Ctl::RemoveBreak(i.parse().ok()?));
+                }
+                for (name, part) in [
+                    ("line:", Part::Line),
+                    ("numbers:", Part::Labels),
+                    ("titlecolor:", Part::Title),
+                ] {
+                    if let Some(k) = s.strip_prefix(name) {
+                        return Some(Ctl::Paint(part, k.parse().ok()?));
+                    }
                 }
                 let (side, d) = s.split_once('-')?;
                 return match side {
@@ -129,6 +172,8 @@ enum Kind {
     Button,
     Value,
     Swatch(Rgba),
+    /// One colour of a row of swatches.
+    Paint(Rgba),
     Remove,
     Field,
 }
@@ -365,6 +410,45 @@ impl Viewer {
                 format!("{} (auto)", pt(DEFAULT_LABEL))
             },
         );
+        let t = row(&mut lay, &mut y, "Label angle");
+        stepper(
+            &mut lay,
+            t,
+            Ctl::AngleMinus,
+            Ctl::AnglePlus,
+            format!("{}\u{b0}", signed_angle(axis.label_rotation)),
+        );
+        let t = row(&mut lay, &mut y, "Line width");
+        stepper(
+            &mut lay,
+            t,
+            Ctl::WidthMinus,
+            Ctl::WidthPlus,
+            if axis.line_width > 0.0 {
+                pt((axis.line_width * 100.0).round() / 100.0)
+            } else {
+                "1 pt (auto)".to_string()
+            },
+        );
+        for (part, name, now) in [
+            (Part::Line, "Line colour", axis.color),
+            (Part::Labels, "Numbers", axis.label_color),
+            (Part::Title, "Title colour", axis.title_color),
+        ] {
+            let t = row(&mut lay, &mut y, name);
+            let step = ((cw + 2.0) / f64::from(PAINTS)).floor();
+            for k in 0..PAINTS {
+                let c = exodus_model::indexed_color(k).unwrap_or_default();
+                add(
+                    &mut lay,
+                    Ctl::Paint(part, k),
+                    rect(x0 + f64::from(k) * step, t + 2.0, step - 2.0, BOX_H - 4.0),
+                    "",
+                    c == now,
+                    Kind::Paint(c),
+                );
+            }
+        }
         let t = row(&mut lay, &mut y, "Title size");
         stepper(
             &mut lay,
@@ -556,6 +640,12 @@ impl Viewer {
             Ctl::DecMinus | Ctl::DecPlus => s.decimals.clone(),
             Ctl::FactorMinus | Ctl::FactorPlus => s.factor.clone(),
             Ctl::LabelMinus | Ctl::LabelPlus => s.label_size.clone(),
+            // The same record as the size.
+            Ctl::AngleMinus | Ctl::AnglePlus => s.label_size.clone(),
+            Ctl::WidthMinus | Ctl::WidthPlus => s.line_width.clone(),
+            Ctl::Paint(Part::Line, _) => s.line_color.clone(),
+            Ctl::Paint(Part::Labels, _) => s.label_color.clone(),
+            Ctl::Paint(Part::Title, _) => s.title_color.clone(),
             Ctl::TitleMinus | Ctl::TitlePlus => s.title_size.clone(),
             Ctl::Major(_) | Ctl::Minor(_) => s.ticks.clone(),
             Ctl::LengthMinus | Ctl::LengthPlus => s.tick_length.clone(),
@@ -589,6 +679,13 @@ impl Viewer {
             Ctl::FactorPlus => "Divide the tick labels by a ten times larger factor (1e-9 labels seconds as ns by dividing by 1e-9; the file needs the axis's factor text).".into(),
             Ctl::LabelMinus => "Tick label font 1 pt smaller.".into(),
             Ctl::LabelPlus => "Tick label font 1 pt larger.".into(),
+            Ctl::AngleMinus => "Turn the tick labels 15 degrees clockwise.".into(),
+            Ctl::AnglePlus => "Turn the tick labels 15 degrees counter-clockwise.".into(),
+            Ctl::WidthMinus => "Thinner axis line and ticks.".into(),
+            Ctl::WidthPlus => "Thicker axis line and ticks.".into(),
+            Ctl::Paint(Part::Line, _) => "Colour of the axis line and its ticks.".into(),
+            Ctl::Paint(Part::Labels, _) => "Colour of the numbers along the axis.".into(),
+            Ctl::Paint(Part::Title, _) => "Colour of the axis title.".into(),
             Ctl::TitleMinus => "Axis title font 1 pt smaller.".into(),
             Ctl::TitlePlus => "Axis title font 1 pt larger.".into(),
             Ctl::Major(d) => format!("Major tick marks: {}.", dir_name(d).to_lowercase()),
@@ -676,6 +773,13 @@ impl Viewer {
                         }
                     }
                     continue;
+                }
+                Kind::Paint(rgba) => {
+                    let ring = if c.on { th.accent } else { th.line };
+                    p.round(b, 3.0, Some(col(rgba)), Some(ring));
+                    if c.on {
+                        p.round(inset(b, -2.0), 4.0, None, Some(th.accent));
+                    }
                 }
                 Kind::Swatch(rgba) => {
                     p.round(b, 5.0, Some(th.field), Some(th.line));
@@ -846,6 +950,42 @@ impl Viewer {
                 a.label_size =
                     (base + if ctl == Ctl::LabelPlus { 1.0 } else { -1.0 }).clamp(4.0, 72.0);
                 "tick label size"
+            }
+            Ctl::AngleMinus | Ctl::AnglePlus => {
+                let by = if ctl == Ctl::AnglePlus { 15.0 } else { -15.0 };
+                // Stored as Origin does, from 0 up to 360; stepped between -90 and 90.
+                let now = signed_angle(axis.label_rotation);
+                a.label_rotation = (now + by).clamp(-90.0, 90.0).rem_euclid(360.0);
+                "tick label angle"
+            }
+            Ctl::WidthMinus | Ctl::WidthPlus => {
+                let now = if axis.line_width > 0.0 {
+                    axis.line_width
+                } else {
+                    1.0
+                };
+                let next = if ctl == Ctl::WidthPlus {
+                    WIDTHS.iter().find(|&&w| w > now + 0.01)
+                } else {
+                    WIDTHS.iter().rev().find(|&&w| w < now - 0.01)
+                };
+                let Some(&next) = next else { return };
+                a.line_width = next;
+                "axis width"
+            }
+            Ctl::Paint(part, k) => {
+                let c = exodus_model::indexed_color(k).unwrap_or_default();
+                let (to, what) = match part {
+                    Part::Line => (&mut a.color, "axis colour"),
+                    Part::Labels => (&mut a.label_color, "number colour"),
+                    Part::Title => (&mut a.title_color, "title colour"),
+                };
+                *to = c;
+                // An axis without a title has its line's colour for one.
+                if part == Part::Line && axis.title.is_empty() && axis.title_size == 0.0 {
+                    a.title_color = c;
+                }
+                what
             }
             Ctl::TitleMinus | Ctl::TitlePlus => {
                 let base = if axis.title_size > 0.0 {

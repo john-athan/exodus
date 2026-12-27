@@ -44,7 +44,7 @@ use std::path::Path;
 mod colformula;
 mod colorder;
 mod graph_edit;
-pub use graph_edit::{AxisSupport, GraphAxis};
+pub use graph_edit::{AxisSupport, GraphAxis, has_fill_field};
 mod newgraph;
 mod newwin;
 pub use newgraph::differs as graph_differs;

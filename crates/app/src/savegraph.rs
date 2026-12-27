@@ -165,6 +165,10 @@ pub fn settled(g: &Graph) -> Graph {
         if a.format.notation == Notation::Auto {
             a.format.notation = Notation::Decimal;
         }
+        if a.line_width == 0.0 {
+            // As an automatic axis line is drawn.
+            a.line_width = exodus_plot::AXIS_WIDTH;
+        }
     }
     g
 }

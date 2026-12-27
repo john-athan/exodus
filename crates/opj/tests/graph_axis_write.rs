@@ -269,6 +269,42 @@ fn battery() -> Vec<(&'static str, Battery)> {
                 |r, _| r.tick_length > 0.0 && close(r.tick_length, 12.0, 8.0),
             )
         }),
+        ("line width", |e, g, out| {
+            each(
+                e,
+                g,
+                out,
+                |e, l, a, _| e.set_axis_line_width(g.id, l, a, 3.0),
+                |r, _| r.line_width > 0.0 && close(r.line_width, 3.0, 1.0),
+            )
+        }),
+        ("line colour", |e, g, out| {
+            each(
+                e,
+                g,
+                out,
+                |e, l, a, _| e.set_axis_line_color(g.id, l, a, Rgba(255, 0, 0, 255)),
+                |r, _| r.color == Rgba(255, 0, 0, 255),
+            )
+        }),
+        ("number colour", |e, g, out| {
+            each(
+                e,
+                g,
+                out,
+                |e, l, a, _| e.set_axis_label_color(g.id, l, a, Rgba(0, 0, 255, 255)),
+                |r, _| r.label_color == Rgba(0, 0, 255, 255),
+            )
+        }),
+        ("title colour", |e, g, out| {
+            each(
+                e,
+                g,
+                out,
+                |e, l, a, _| e.set_axis_title_color(g.id, l, a, Rgba(0, 128, 0, 255)),
+                |r, _| r.title_color == Rgba(0, 128, 0, 255),
+            )
+        }),
         ("major grid", |e, g, out| {
             each(
                 e,
@@ -370,9 +406,21 @@ fn only_axis_records(x: &WindowRec, y: &WindowRec) -> Result<usize, String> {
             return Err("the annotations changed".into());
         }
         for (p, q) in a.annotations.iter().zip(&b.annotations) {
-            if p.header != q.header || p.block2 != q.block2 || p.block3 != q.block3 {
+            // A title's colour is in its header; nothing else there may change.
+            let apart = |h: &[u8]| {
+                let mut h = h.to_vec();
+                if let Some(c) = h.get_mut(0x33..0x37) {
+                    c.fill(0);
+                }
+                h
+            };
+            if apart(&p.header.payload) != apart(&q.header.payload)
+                || p.block2 != q.block2
+                || p.block3 != q.block3
+            {
                 return Err("an annotation other than its block 1 changed".into());
             }
+            changed += usize::from(p.header != q.header);
             changed += usize::from(p.block1 != q.block1);
         }
         for k in 0..3 {

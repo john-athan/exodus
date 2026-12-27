@@ -18,8 +18,8 @@ use crate::graph::{connect_of, dash_pattern, derive_plot_style, scale_of};
 use crate::opju_tree::{AnnotationNode, Frame, Rec, WindowNode};
 use crate::records::{AnnotationRec, Block2, CurveRec, LayerRec, WindowRec};
 use exodus_model::{
-    Axis, AxisPosition, AxisSide, Categories, Graph, Layer, Notation, Plot, PlotKind, Rgba, Scale,
-    Symbol, TextLabel, TickDir, indexed_color,
+    Anchor, Axis, AxisPosition, AxisSide, Categories, Graph, Layer, Notation, Plot, PlotKind, Rgba,
+    Scale, ShapeKind, Symbol, TextLabel, TickDir, indexed_color,
 };
 
 /// How many windows of the file are tried as the copy before the graph is refused.
@@ -148,8 +148,13 @@ fn not_written(g: &Graph) -> Option<&'static str> {
         if l.plots.is_empty() {
             return Some("a layer without plots is not written");
         }
-        if !l.shapes.is_empty() {
-            return Some("lines, arrows and boxes drawn on a new graph are not written yet");
+        if l.shapes
+            .iter()
+            .any(|s| s.anchor != Anchor::Frame || s.kind == ShapeKind::Polygon)
+        {
+            return Some(
+                "only lines and boxes placed by the layer frame are written in a new graph",
+            );
         }
         if !l.pictures.is_empty() {
             return Some("pictures on a graph are not written");
@@ -192,8 +197,8 @@ fn not_written(g: &Graph) -> Option<&'static str> {
             }
         }
         for t in l.texts.iter().chain(&l.legend) {
-            if t.rotation != 0.0 {
-                return Some("rotated text is not written in a new graph");
+            if t.rotation.rem_euclid(90.0) != 0.0 {
+                return Some("only quarter turns of a text are written");
             }
         }
     }
@@ -392,6 +397,10 @@ impl ProjectEdit {
         // The axis lines and their ticks.
         for (i, l) in [(line, a.line), (other_line, a.opposite)] {
             let rec = &mut r[i];
+            if a.line_width > 0.0 {
+                let width = (a.line_width * 500.0).round().clamp(1.0, 65535.0) as u16;
+                put_at(rec, 0x15, &width.to_le_bytes())?;
+            }
             let shown = rec.get(0x26).copied().unwrap_or(0);
             put_at(rec, 0x26, &[if l.shown { shown.max(1) } else { 0 }])?;
             let code = rec.get(0x25).copied().unwrap_or(0);
@@ -458,6 +467,16 @@ impl ProjectEdit {
         put_at(rec, 0x26, &[show])?;
         let size = a.label_size.round().clamp(0.0, 500.0) as i16;
         put_at(rec, 0x15, &size.to_le_bytes())?;
+        // Tenths of a degree; a copied record that says "automatic" already reads as level.
+        let turn = (a.label_rotation.rem_euclid(360.0) * 10.0).round() as i16;
+        let held = rec
+            .get(0x13..0x15)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .filter(|v| (-3600..=3600).contains(v))
+            .unwrap_or(0);
+        if held != turn {
+            put_at(rec, 0x13, &turn.to_le_bytes())?;
+        }
         let label_colour = axis_colour_field(a.label_color, a.color, "tick label")?;
         put_at(rec, 0x0F, &label_colour)?;
         let rec = &mut r[other_label];
@@ -538,7 +557,15 @@ impl ProjectEdit {
                 put_at(&mut h, 0x23, &y.to_le_bytes())?;
                 put_at(&mut h, 0x07, &begin.to_le_bytes())?;
                 put_at(&mut h, 0x0B, &end.to_le_bytes())?;
-                put_at(&mut h, 0x16A, &rgb(p.style.color)?)?;
+                let style = p.style.error_bar;
+                let colour = style.and_then(|e| e.color).unwrap_or(p.style.color);
+                put_at(&mut h, 0x16A, &rgb(colour)?)?;
+                if let Some(e) = style {
+                    for (at, v) in [(0x15, e.width), (0x19, e.cap)] {
+                        let raw = (v * 500.0).round().clamp(0.0, 65535.0) as u16;
+                        put_at(&mut h, at, &raw.to_le_bytes())?;
+                    }
+                }
                 errors.push(Curve { src, header: h });
             }
         }
@@ -1215,6 +1242,58 @@ impl ProjectEdit {
 
 /// `bytes` with `graph` added as a new window in `folder`, and its window id.
 pub(super) fn apply(bytes: &[u8], graph: &Graph, folder: &[String]) -> Result<(Vec<u8>, WindowId)> {
+    // Drawn objects and turned texts go in as they do into a graph the file held: the window
+    // first, then each as an edit of it, read back with the rest.
+    let turned = |t: &TextLabel| t.rotation != 0.0;
+    if graph
+        .layers
+        .iter()
+        .any(|l| !l.shapes.is_empty() || l.texts.iter().chain(&l.legend).any(turned))
+    {
+        if let Some(why) = not_written(graph) {
+            return Err(no(why));
+        }
+        let mut bare = graph.clone();
+        for l in &mut bare.layers {
+            l.shapes.clear();
+            for t in l.texts.iter_mut().chain(&mut l.legend) {
+                t.rotation = 0.0;
+            }
+        }
+        let (out, id) = apply(bytes, &bare, folder)?;
+        let mut pe = ProjectEdit::open(out)?;
+        for (li, l) in graph.layers.iter().enumerate() {
+            for s in &l.shapes {
+                pe.add_shape(id, li, s)?;
+            }
+            let texts = l.texts.iter().enumerate().map(|(i, t)| (Some(i), t));
+            for (i, t) in texts.chain(l.legend.iter().map(|t| (None, t))) {
+                if turned(t) {
+                    pe.set_text_place(id, li, i, t.x, t.y, t.rotation)?;
+                }
+            }
+        }
+        let out = pe.to_bytes()?;
+        let back = crate::read_project(&out)?.project;
+        let Some(Window::Graph(got)) = back.root.window(id) else {
+            return Err(no("the new graph does not read back"));
+        };
+        // The page's resolution in the window that was copied, else Origin's usual one.
+        let dpi = pe.graph.windows[pe.graph_window(id)?]
+            .header
+            .payload
+            .get(0x57..0x59)
+            .map(|d| u16::from_le_bytes([d[0], d[1]]))
+            .filter(|&d| d > 0)
+            .unwrap_or(300);
+        let unit = 72.0 / f64::from(dpi);
+        if let Some(what) = differs(graph, got, unit) {
+            return Err(no(format!(
+                "read back, the new graph is not the one wanted: {what}"
+            )));
+        }
+        return Ok((out, id));
+    }
     let pe = ProjectEdit::open(bytes.to_vec())?;
     pe.check_text_allowed("a new graph")?;
     pe.check_new_window()?;
@@ -1305,6 +1384,10 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
             near(&mut a.title_size, b.title_size, 0.5);
             near(&mut a.label_size, b.label_size, 0.5);
             near(&mut a.tick_length, b.tick_length, 0.05);
+            if a.line_width == 0.0 {
+                a.line_width = b.line_width;
+            }
+            near(&mut a.line_width, b.line_width, 0.002);
             near(&mut a.grid_major.width, b.grid_major.width, 0.002);
             near(&mut a.grid_minor.width, b.grid_minor.width, 0.002);
             if !a.grid_major.shown {
@@ -1317,6 +1400,21 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
                 (&mut a.categories, &b.categories)
             {
                 c.book_id = d.book_id;
+            }
+        }
+        // A box is kept in whole page units; widths and dashes in 1/500 pt.
+        for (s, t) in w.shapes.iter_mut().zip(&g.shapes) {
+            if s.kind != ShapeKind::Line {
+                near(&mut s.from.0, t.from.0, 1.5 / fw.max(1.0));
+                near(&mut s.from.1, t.from.1, 1.5 / fh.max(1.0));
+                near(&mut s.to.0, t.to.0, 1.5 / fw.max(1.0));
+                near(&mut s.to.1, t.to.1, 1.5 / fh.max(1.0));
+            }
+            near(&mut s.width, t.width, 0.002);
+            if s.dash.len() == t.dash.len() {
+                for (a, b) in s.dash.iter_mut().zip(&t.dash) {
+                    near(a, *b, 0.02);
+                }
             }
         }
         for (p, q) in w.plots.iter_mut().zip(&g.plots) {
@@ -1344,6 +1442,19 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
             }
             if let (Some(a), Some(b)) = (&mut s.symbol_edge, t.symbol_edge) {
                 near(a, b, s.symbol_size / 200.0 + 0.002);
+            }
+            // Error bars without a style of their own keep the copied record's; bars in the
+            // plot's colour are stored with it.
+            match (&mut s.error_bar, t.error_bar) {
+                (None, got) => s.error_bar = got,
+                (Some(a), Some(b)) => {
+                    near(&mut a.width, b.width, 0.002);
+                    near(&mut a.cap, b.cap, 0.002);
+                    if a.color.is_none() && b.color == Some(s.color) {
+                        a.color = b.color;
+                    }
+                }
+                (Some(_), None) => {}
             }
             // What is not drawn is not stored as wanted.
             if !matches!(p.kind, PlotKind::Scatter | PlotKind::LineSymbol) {

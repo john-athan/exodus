@@ -9,13 +9,13 @@
 //! setter without keeping the edit, so a window can disable what the writer would refuse.
 
 use super::super::{Backend, Changes, Item, ProjectEdit, refuse};
-use super::{GRec, GraphAxis, f64_at, flat, layer_factor, nth_mut, put};
+use super::{GRec, GraphAxis, f64_at, flat, layer_factor, nth_mut, put, rgb_field};
 use crate::error::Result;
 use crate::graph::{axis_side, derive_breaks, eval_factor};
 use crate::opju_tree::{Frame, Tree};
 use crate::records::{Block2, RecordFile};
 use exodus_model::{
-    Axis, AxisBreak, AxisLine, AxisSide, GridLine, Notation, TickDir, WindowId, indexed_color,
+    Axis, AxisBreak, AxisLine, AxisSide, GridLine, Notation, Rgba, TickDir, WindowId, indexed_color,
 };
 use std::collections::BTreeMap;
 
@@ -25,6 +25,7 @@ const MINOR_GRID: usize = 0;
 const MAJOR_GRID: usize = 1;
 
 /// Tick label record fields.
+const LABEL_ROTATION: usize = 0x13;
 const LABEL_SIZE: usize = 0x15;
 const LABEL_FORMAT: usize = 0x25;
 const LABEL_FLAGS: usize = 0x26;
@@ -32,6 +33,12 @@ const LABEL_FLAGS: usize = 0x26;
 const LINE_TICKS: usize = 0x25;
 const LINE_SHOWN: usize = 0x26;
 const TICK_LENGTH: usize = 0x4A;
+/// Colour of a tick label or axis line record: an index into Origin's 24 colours, `f7`
+/// automatic.
+const AXIS_COLOUR: usize = 0x0F;
+const LINE_WIDTH: usize = 0x15;
+/// A title object's header: its colour, `r g b 01` or an index.
+const TITLE_COLOUR: usize = 0x33;
 /// Grid record fields (as the axis line's: shown at 0x26).
 const GRID_COLOUR: usize = 0x0F;
 const GRID_STYLE: usize = 0x12;
@@ -82,6 +89,10 @@ pub struct AxisSupport {
     pub break_add: Option<String>,
     /// `None` also when the axis has no break to remove (nothing to ask).
     pub break_remove: Option<String>,
+    pub line_color: Option<String>,
+    pub line_width: Option<String>,
+    pub label_color: Option<String>,
+    pub title_color: Option<String>,
 }
 
 fn dir_code(d: TickDir) -> u8 {
@@ -313,15 +324,7 @@ impl ProjectEdit {
         if !size.is_finite() || !(1.0..=255.0).contains(&raw) {
             return Err(refuse("a title size must be between 1 and 255 pt"));
         }
-        let (near, far) = match (axis, a.side) {
-            (GraphAxis::X, AxisSide::Top) => ("XT", "XB"),
-            (GraphAxis::X, _) => ("XB", "XT"),
-            (GraphAxis::Y, AxisSide::Right) => ("YR", "YL"),
-            (GraphAxis::Y, _) => ("YL", "YR"),
-        };
-        let slots = self.graph.slots(wi, layer);
-        let find = |n: &str| slots.titles.iter().find(|(t, _)| t == n).map(|t| t.1);
-        let k = find(near).or_else(|| find(far)).ok_or_else(|| {
+        let k = self.title_slot(wi, layer, axis, &a).ok_or_else(|| {
             refuse("the file stores no title object for this axis; adding one is not written yet")
         })?;
         let mut b = self.block1_of(wi, layer, k)?;
@@ -737,6 +740,214 @@ impl ProjectEdit {
 
     // -- what the writer takes -----------------------------------------------------------------
 
+    /// Sets the angle of an axis's tick labels in degrees, counter-clockwise (stored in tenths).
+    pub fn set_axis_label_rotation(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        degrees: f64,
+    ) -> Result<()> {
+        let (wi, a) = self.axis_of(graph, layer, axis)?;
+        let raw = (degrees * 10.0).round();
+        if !(0.0..=3600.0).contains(&raw) {
+            return Err(refuse(
+                "a tick label angle must be between 0 and 360 degrees",
+            ));
+        }
+        let idx = record_indexes(&a).0;
+        let mut h = self.writable_record(wi, layer, axis, idx, LABEL_SIZE + 2)?;
+        put(
+            &mut h,
+            LABEL_ROTATION,
+            &(raw as i16).to_le_bytes(),
+            "label rotation",
+        )?;
+        self.set_axis_record(graph, wi, layer, axis as usize, idx, h);
+        self.model_axis(graph, layer, axis).label_rotation = raw / 10.0;
+        Ok(())
+    }
+
+    /// Sets the width in points of an axis's line and its ticks; the line across the frame
+    /// follows where it had the same width.
+    pub fn set_axis_line_width(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        points: f64,
+    ) -> Result<()> {
+        let (wi, a) = self.axis_of(graph, layer, axis)?;
+        let f = self.layer_scale(wi, layer);
+        let raw = (points / f * 500.0).round();
+        if !(1.0..=65535.0).contains(&raw) {
+            return Err(refuse("an axis width must be between 0.002 and 131 pt"));
+        }
+        let (_, own, opp) = record_indexes(&a);
+        let mut h = self.writable_record(wi, layer, axis, own, LINE_WIDTH + 2)?;
+        let was = h[LINE_WIDTH..LINE_WIDTH + 2].to_vec();
+        put(
+            &mut h,
+            LINE_WIDTH,
+            &(raw as u16).to_le_bytes(),
+            "axis width",
+        )?;
+        self.set_axis_record(graph, wi, layer, axis as usize, own, h);
+        if let Ok(mut o) = self.writable_record(wi, layer, axis, opp, LINE_WIDTH + 2)
+            && o[LINE_WIDTH..LINE_WIDTH + 2] == was[..]
+        {
+            put(
+                &mut o,
+                LINE_WIDTH,
+                &(raw as u16).to_le_bytes(),
+                "axis width",
+            )?;
+            self.set_axis_record(graph, wi, layer, axis as usize, opp, o);
+        }
+        self.model_axis(graph, layer, axis).line_width = raw / 500.0 * f;
+        Ok(())
+    }
+
+    /// The annotation holding the title of the axis on the side it is drawn on.
+    fn title_slot(&self, wi: usize, layer: usize, axis: GraphAxis, a: &Axis) -> Option<usize> {
+        let (near, far) = match (axis, a.side) {
+            (GraphAxis::X, AxisSide::Top) => ("XT", "XB"),
+            (GraphAxis::X, _) => ("XB", "XT"),
+            (GraphAxis::Y, AxisSide::Right) => ("YR", "YL"),
+            (GraphAxis::Y, _) => ("YL", "YR"),
+        };
+        let slots = self.graph.slots(wi, layer);
+        let find = |n: &str| slots.titles.iter().find(|(t, _)| t == n).map(|t| t.1);
+        find(near).or_else(|| find(far))
+    }
+
+    fn set_title_header(
+        &mut self,
+        graph: WindowId,
+        wi: usize,
+        layer: usize,
+        k: usize,
+        at: usize,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let loc = GRec::AnnHeader(wi, layer, k);
+        self.check_frame(loc)?;
+        let mut h = self
+            .graph
+            .payload(loc)
+            .ok_or_else(|| refuse("the title object has no header"))?
+            .to_vec();
+        put(&mut h, at, bytes, "title colour")?;
+        self.patch(graph, loc, h);
+        Ok(())
+    }
+
+    /// The colour as an axis record stores it: one of Origin's 24.
+    fn palette_code(color: Rgba) -> Result<u8> {
+        (0..24u8)
+            .find(|&i| indexed_color(i) == Some(color))
+            .ok_or_else(|| {
+                refuse(
+                    "Origin stores an axis colour as one of its 24 colours; another is not written",
+                )
+            })
+    }
+
+    /// Writes into record `idx` the colour `color` where it says "automatic" and would follow a
+    /// change of the axis line's colour: what is on screen stays.
+    fn pin_color(
+        &mut self,
+        graph: WindowId,
+        (wi, layer, axis): (usize, usize, GraphAxis),
+        idx: usize,
+        color: Rgba,
+    ) -> Result<()> {
+        let mut h = self.writable_record(wi, layer, axis, idx, AXIS_COLOUR + 2)?;
+        if h[AXIS_COLOUR] == 0xF7 {
+            h[AXIS_COLOUR] = Self::palette_code(color).map_err(|_| {
+                refuse("the tick labels follow the line's colour automatically in a colour the file cannot name")
+            })?;
+            h[AXIS_COLOUR + 1] = 0;
+            self.set_axis_record(graph, wi, layer, axis as usize, idx, h);
+        }
+        Ok(())
+    }
+
+    /// Sets the colour of an axis's line and ticks. Tick labels and a title that follow the line
+    /// automatically keep the colour they have.
+    pub fn set_axis_line_color(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        color: Rgba,
+    ) -> Result<()> {
+        let (wi, a) = self.axis_of(graph, layer, axis)?;
+        let code = Self::palette_code(color)?;
+        let (label, own, opp) = record_indexes(&a);
+        let mut h = self.writable_record(wi, layer, axis, own, AXIS_COLOUR + 2)?;
+        let was = h[AXIS_COLOUR..AXIS_COLOUR + 2].to_vec();
+        self.pin_color(graph, (wi, layer, axis), label, a.label_color)?;
+        // A title without a colour of its own follows the line too: where it may be following
+        // (both have one colour), its colour is written into it. An axis whose title the
+        // reader does not see takes the line's colour as its title colour.
+        let seen = !a.title.is_empty() || a.title_size > 0.0;
+        if seen && a.title_color == a.color {
+            self.set_axis_title_color(graph, layer, axis, a.title_color)?;
+        }
+        if !seen {
+            self.model_axis(graph, layer, axis).title_color = color;
+        }
+        h[AXIS_COLOUR] = code;
+        h[AXIS_COLOUR + 1] = 0;
+        self.set_axis_record(graph, wi, layer, axis as usize, own, h);
+        if let Ok(mut o) = self.writable_record(wi, layer, axis, opp, AXIS_COLOUR + 2)
+            && o[AXIS_COLOUR..AXIS_COLOUR + 2] == was[..]
+        {
+            o[AXIS_COLOUR] = code;
+            o[AXIS_COLOUR + 1] = 0;
+            self.set_axis_record(graph, wi, layer, axis as usize, opp, o);
+        }
+        self.model_axis(graph, layer, axis).color = color;
+        Ok(())
+    }
+
+    /// Sets the colour of an axis's tick labels.
+    pub fn set_axis_label_color(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        color: Rgba,
+    ) -> Result<()> {
+        let (wi, a) = self.axis_of(graph, layer, axis)?;
+        let code = Self::palette_code(color)?;
+        let idx = record_indexes(&a).0;
+        let mut h = self.writable_record(wi, layer, axis, idx, AXIS_COLOUR + 2)?;
+        h[AXIS_COLOUR] = code;
+        h[AXIS_COLOUR + 1] = 0;
+        self.set_axis_record(graph, wi, layer, axis as usize, idx, h);
+        self.model_axis(graph, layer, axis).label_color = color;
+        Ok(())
+    }
+
+    /// Sets the colour of an axis's title, held by its title object.
+    pub fn set_axis_title_color(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        color: Rgba,
+    ) -> Result<()> {
+        let (wi, a) = self.axis_of(graph, layer, axis)?;
+        let k = self.title_slot(wi, layer, axis, &a).ok_or_else(|| {
+            refuse("the file stores no title object for this axis; adding one is not written yet")
+        })?;
+        self.set_title_header(graph, wi, layer, k, TITLE_COLOUR, &rgb_field(color)?)?;
+        self.model_axis(graph, layer, axis).title_color = color;
+        Ok(())
+    }
+
     /// What the writer would take of an axis's settings, each tried with the axis's current
     /// value and then dropped: nothing is kept. For a window to disable what the file cannot
     /// hold, with the reason.
@@ -755,7 +966,11 @@ impl ProjectEdit {
                 grid_major: why.clone(),
                 grid_minor: why.clone(),
                 break_add: why.clone(),
-                break_remove: why,
+                break_remove: why.clone(),
+                line_color: why.clone(),
+                line_width: why.clone(),
+                label_color: why.clone(),
+                title_color: why,
             };
         };
         let snapshot = (
@@ -786,6 +1001,10 @@ impl ProjectEdit {
             a.format.notation
         };
         AxisSupport {
+            line_color: ask(&mut |e| e.set_axis_line_color(g, layer, axis, Rgba(0, 0, 0, 255))),
+            line_width: ask(&mut |e| e.set_axis_line_width(g, layer, axis, a.line_width.max(0.5))),
+            label_color: ask(&mut |e| e.set_axis_label_color(g, layer, axis, Rgba(0, 0, 0, 255))),
+            title_color: ask(&mut |e| e.set_axis_title_color(g, layer, axis, a.title_color)),
             label_size: ask(&mut |e| {
                 e.set_axis_label_size(
                     g,

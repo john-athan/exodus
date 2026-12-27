@@ -1,0 +1,60 @@
+# file: corpus:22871430__6.opju
+# Finishing a figure: drawn objects are selected, recoloured, moved, deleted and drawn (L, A, R,
+# O), a text gets a colour, a box and a quarter turn, the layer is moved and the page takes a
+# journal width. Each is one undo step, and Save writes them: a reopened file has them.
+view grid
+open corpus:22871430__6.opju
+click tree:merge_graph
+shot y3-before
+click shape:0
+shot y3-box-selected
+click obj:color:1
+click obj:width:+
+click obj:fill:3
+click obj:dash:1
+shot y3-box-styled
+# An arrow, drawn with A, and a box with R. This file holds no box whose record the new one
+# could copy, so it is built from the corpus layout of its program version.
+key a
+drag page:0.30,0.30 page:0.45,0.42
+click obj:color:2
+objects
+expect "colour 0,255,0"
+key r
+drag page:0.55,0.30 page:0.66,0.40
+objects
+expect "Rectangle Frame"
+# Delete it, take that back.
+click page:0.375,0.36
+key backspace
+menu Undo
+shot y3-undone-delete
+# A text: colour, box, quarter turn.
+click text:0
+click obj:color:1
+click obj:outline
+click obj:rotate
+shot y3-text
+theme dark
+shot y3-dark
+theme light
+# The layer: typed width, then a journal page width.
+menu LayerAndPage
+click obj:field:w
+type 120
+key return
+shot y3-frame
+click obj:page:174
+shot y3-page
+menu Undo
+menu Redo
+filesaveas
+panel $DIR/y3.opju
+verify
+reopen
+click tree:merge_graph
+objects
+expect "colour 0,255,0"
+objects
+expect "on 493 x 432"
+shot y3-reopened

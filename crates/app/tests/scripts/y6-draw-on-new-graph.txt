@@ -1,0 +1,29 @@
+# file: corpus:22871430__6.opju
+# A graph made here takes a drawn arrow too: Save writes the graph and the arrow into the file,
+# and a reopened file has both.
+view grid
+open corpus:22871430__6.opju
+tree
+click tree:Book1
+click head:1
+menu Plot
+key 3
+key return
+expect made here: ["Graph
+key a
+drag page:0.30,0.30 page:0.45,0.42
+objects
+expect "Line Frame"
+shot y6-drawn
+filesaveas
+panel $DIR/y6.opju
+expect "Saved"
+state
+expectnot cannot take
+expectnot made here
+verify
+reopen
+tree
+objects
+expect "Line Frame"
+shot y6-reopened

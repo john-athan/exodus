@@ -679,6 +679,7 @@ impl Viewer {
         crate::colcalc::verify(&mut self.project.root);
         self.reports = reports;
         self.date_cols = dates;
+        crate::objects::forget_touched();
         self.save.doc = Some(crate::saveview::Document { path, bytes });
         self.history
             .set_file_sheets(crate::save::sheet_names(&self.project));
@@ -2388,8 +2389,9 @@ impl Viewer {
             Event::MouseDrag {
                 pos,
                 button: MouseButton::Left,
-                ..
+                mods,
             } => {
+                self.objs.shift = mods.shift;
                 self.drag_to(pos);
                 Redraw::Yes
             }
@@ -2831,7 +2833,8 @@ impl Viewer {
             }
             let ins = self.detail_contents(ins);
             return self
-                .style_tooltip(ins, pos)
+                .finish_tooltip(pos)
+                .or_else(|| self.style_tooltip(ins, pos))
                 .or_else(|| self.fmt_tooltip(ins, pos))
                 .or_else(|| self.formula_tip(pos));
         }
@@ -2840,6 +2843,9 @@ impl Viewer {
         }
         if let Some(d) = self.dock_at(pos) {
             return self.dock_tip(&d, pos);
+        }
+        if let Some(tip) = self.finish_tooltip(pos) {
+            return Some(tip);
         }
         if let Some(tip) = self.find_tooltip(pos) {
             return Some(tip);

@@ -17,10 +17,11 @@ use crate::platform::Modifiers;
 use crate::plotstyle::{PlotEdit, StyleChange};
 use crate::save::{Step, TextOp};
 use crate::selection::Selection;
+use crate::shapes::{self, Handle, Tool};
 use crate::split::PaneId;
 use crate::textedit::{self, Outcome, TextEdit};
 use crate::view::{Drag, Viewer};
-use exodus_model::{Graph, Layer, Rgba, TextLabel, Window};
+use exodus_model::{ColorScale, Graph, Layer, Picture, Rgba, Shape, ShapeKind, TextLabel, Window};
 use exodus_scene::{Point, Rect};
 
 /// The pilcrow stands for a line break in the one-line field.
@@ -35,6 +36,10 @@ const KEY_I: u16 = 34;
 pub enum Which {
     Legend,
     Text(usize),
+    /// A drawn object (`shapes.rs`).
+    Shape(usize),
+    /// The layer's frame.
+    Frame,
 }
 
 // The layers (by graph id) whose texts the person changed. Save compares texts only there: a
@@ -46,6 +51,11 @@ thread_local! {
         const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
 }
 
+/// A new document starts with none touched.
+pub fn forget_touched() {
+    TOUCHED.with_borrow_mut(std::collections::BTreeSet::clear);
+}
+
 fn touched(id: exodus_model::WindowId, layer: usize) -> bool {
     TOUCHED.with_borrow(|t| t.contains(&(id, layer)))
 }
@@ -55,11 +65,16 @@ pub(crate) fn mark_touched(id: exodus_model::WindowId, layer: usize) {
     TOUCHED.with_borrow_mut(|t| t.insert((id, layer)));
 }
 
-/// The texts and the legend of one layer: what an undo step swaps.
+/// What of one layer is edited on the page (texts, legend, drawn objects, the frame and what
+/// moves with it): what an undo step swaps.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Objects {
     pub texts: Vec<TextLabel>,
     pub legend: Option<TextLabel>,
+    pub shapes: Vec<Shape>,
+    pub frame: exodus_model::Rect,
+    pub color_scale: Option<ColorScale>,
+    pub pictures: Vec<Picture>,
 }
 
 impl Objects {
@@ -67,25 +82,35 @@ impl Objects {
         Objects {
             texts: l.texts.clone(),
             legend: l.legend.clone(),
+            shapes: l.shapes.clone(),
+            frame: l.frame,
+            color_scale: l.color_scale.clone(),
+            pictures: l.pictures.clone(),
         }
     }
 
     pub fn put(&self, l: &mut Layer) {
         l.texts = self.texts.clone();
         l.legend = self.legend.clone();
+        l.shapes = self.shapes.clone();
+        l.frame = self.frame;
+        l.color_scale = self.color_scale.clone();
+        l.pictures = self.pictures.clone();
     }
 
-    fn label(&self, w: Which) -> Option<&TextLabel> {
+    pub fn label(&self, w: Which) -> Option<&TextLabel> {
         match w {
             Which::Legend => self.legend.as_ref(),
             Which::Text(i) => self.texts.get(i),
+            Which::Shape(_) | Which::Frame => None,
         }
     }
 
-    fn label_mut(&mut self, w: Which) -> Option<&mut TextLabel> {
+    pub fn label_mut(&mut self, w: Which) -> Option<&mut TextLabel> {
         match w {
             Which::Legend => self.legend.as_mut(),
             Which::Text(i) => self.texts.get_mut(i),
+            Which::Shape(_) | Which::Frame => None,
         }
     }
 }
@@ -118,6 +143,10 @@ pub struct ObjDrag {
     pub moved: bool,
     /// The press also selected a plot (a legend entry): a move selects the legend instead.
     pub from_entry: bool,
+    /// What of the object is dragged.
+    pub handle: Handle,
+    /// A new object is being drawn: the layer's objects without it.
+    pub drawn: Option<Objects>,
 }
 
 /// A button of the object inspector.
@@ -128,6 +157,8 @@ pub enum Btn {
     Edit,
     Delete,
     Regenerate,
+    /// A control of `finish.rs`.
+    Set(crate::finish::Ctl),
 }
 
 impl Btn {
@@ -140,7 +171,7 @@ impl Btn {
             "edit" => Btn::Edit,
             "delete" => Btn::Delete,
             "regenerate" => Btn::Regenerate,
-            _ => return None,
+            _ => Btn::Set(crate::finish::Ctl::named(s)?),
         })
     }
 }
@@ -153,11 +184,32 @@ pub struct ObjState {
     pub adding: bool,
     pub edit: Option<ObjEdit>,
     pub drag: Option<ObjDrag>,
+    /// The next drag on a graph page draws an object.
+    pub tool: Option<Tool>,
+    /// Objects selected besides the selection's: the graph, layer and object they go with.
+    pub also: Option<(usize, usize, Which, Vec<Which>)>,
+    /// The guide lines the running drag snapped to: a vertical one's x, a horizontal one's y.
+    pub guides: (Option<f64>, Option<f64>),
+    /// A number of the frame or page being typed.
+    pub field: Option<(crate::finish::Field, TextEdit)>,
+    /// The next character typed replaces the number shown.
+    pub replace: bool,
+    /// Shift is held during a drag.
+    pub shift: bool,
 }
 
 /// The text the field shows: line breaks as pilcrows.
 fn field_text(t: &str) -> String {
     t.replace("\r\n", BREAK).replace('\n', BREAK)
+}
+
+fn scene_rect(r: exodus_model::Rect) -> Rect {
+    Rect {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    }
 }
 
 /// A rough size of a text, for where to look for it and for a box when the page has none.
@@ -211,6 +263,7 @@ impl Viewer {
         let t = match w {
             Which::Legend => l.legend.as_ref()?,
             Which::Text(i) => l.texts.get(i)?,
+            Which::Shape(_) | Which::Frame => return shapes::page_box(g, layer, w).map(scene_rect),
         };
         if w == Which::Legend {
             let gv = self.graphs.get(&row)?;
@@ -294,7 +347,19 @@ impl Viewer {
         if before == after {
             return false;
         }
-        mark_touched(self.window_id(row), layer);
+        let edit = PlotEdit::Objects {
+            before: Box::new(before),
+            after: Box::new(after),
+        };
+        self.commit_layers(row, vec![(layer, edit)], label);
+        true
+    }
+
+    /// Runs edits of several layers of graph `row` as one undo step.
+    pub fn commit_layers(&mut self, row: usize, edits: Vec<(usize, PlotEdit)>, label: &str) {
+        for (layer, _) in &edits {
+            mark_touched(self.window_id(row), *layer);
+        }
         let cmd = Command {
             label: label.to_string(),
             changes: Vec::new(),
@@ -303,11 +368,8 @@ impl Viewer {
             graph: None,
             style: Some(Box::new(StyleChange {
                 graph: row,
-                layer,
-                edits: vec![PlotEdit::Objects {
-                    before: Box::new(before),
-                    after: Box::new(after),
-                }],
+                layer: 0,
+                edits: vec![PlotEdit::Layers(edits)],
             })),
         };
         let mut store = ProjectAxes {
@@ -318,17 +380,16 @@ impl Viewer {
         self.history.run(&mut store, cmd);
         self.relayout(&[row]);
         self.flash = Some(label.to_string());
-        true
     }
 
-    fn layer_objects(&self, row: usize, layer: usize) -> Option<Objects> {
+    pub fn layer_objects(&self, row: usize, layer: usize) -> Option<Objects> {
         match self.window(row) {
             Some(Window::Graph(g)) => g.layers.get(layer).map(Objects::of),
             _ => None,
         }
     }
 
-    fn set_layer_objects(&mut self, row: usize, layer: usize, o: &Objects) {
+    pub fn set_layer_objects(&mut self, row: usize, layer: usize, o: &Objects) {
         if let Some(Window::Graph(g)) = self
             .rows
             .get(row)
@@ -359,6 +420,11 @@ impl Viewer {
             return false;
         };
         let q = pl.to_page(pos);
+        self.objs.field = None;
+        if let Some(tool) = self.objs.tool.take() {
+            self.draw_press(pane, row, q, tool);
+            return true;
+        }
         if self.objs.adding {
             self.objs.adding = false;
             let Some(Window::Graph(g)) = self.window(row) else {
@@ -386,22 +452,59 @@ impl Viewer {
             self.sel = Selection::None;
             return true;
         }
-        if mods.shift || mods.cmd || mods.alt {
+        if mods.cmd {
             return false;
         }
-        // Points and axis titles of the page win over a text lying on them.
-        let hit = self
-            .graphs
-            .get(&row)
-            .map(|gv| gv.geom.hit(q, 6.0 / pl.scale, 26.0));
-        let Some((layer, which)) = self.object_at(row, q) else {
+        let (reach, _) = Self::reach(&pl);
+        // A handle of what is selected wins over what lies under it.
+        if !mods.shift
+            && let Some((layer, which, k)) = self.shape_handle_at(row, q, reach)
+        {
+            return self.start_drag(pane, row, layer, which, q, Handle::At(k), false);
+        }
+        // Points and axis titles of the page win over a text or drawn object lying on them.
+        let hit = self.graphs.get(&row).map(|gv| gv.geom.hit(q, reach, 26.0));
+        let on_point = matches!(hit, Some(figure::Hit::Point(_)));
+        let found = self.object_at(row, q).filter(|_| !on_point).or_else(|| {
+            let Some(Window::Graph(g)) = self.window(row) else {
+                return None;
+            };
+            if on_point {
+                return None;
+            }
+            shapes::shape_at(g, q, reach).map(|(l, i)| (l, Which::Shape(i)))
+        });
+        // Alt takes the layer's frame; a drag inside a selected frame moves it.
+        let found = if mods.alt {
+            let Some(Window::Graph(g)) = self.window(row) else {
+                return false;
+            };
+            Some((Self::layer_at(g, q), Which::Frame))
+        } else {
+            found.or_else(|| {
+                let Selection::Object {
+                    graph,
+                    layer,
+                    which: Which::Frame,
+                } = self.sel
+                else {
+                    return None;
+                };
+                let inside = self
+                    .object_box(row, layer, Which::Frame)
+                    .is_some_and(|r| layout::contains(r, q));
+                (graph == row && inside && hit.is_none_or(|h| h == figure::Hit::Nothing))
+                    .then_some((layer, Which::Frame))
+            })
+        };
+        let Some((layer, which)) = found else {
             return false;
         };
-        if matches!(hit, Some(figure::Hit::Point(_))) {
-            return false;
+        if mods.shift {
+            return self.toggle_selected(row, layer, which);
         }
         let from_entry = matches!(hit, Some(figure::Hit::Plot(..))) && which == Which::Legend;
-        if clicks >= 2 {
+        if clicks >= 2 && matches!(which, Which::Text(_) | Which::Legend) {
             self.sel = Selection::Object {
                 graph: row,
                 layer,
@@ -410,6 +513,21 @@ impl Viewer {
             self.begin_obj_edit(pane, row, layer, which);
             return true;
         }
+        self.start_drag(pane, row, layer, which, q, Handle::Move, from_entry)
+    }
+
+    /// Selects `which` and begins a drag of it.
+    #[allow(clippy::too_many_arguments)]
+    fn start_drag(
+        &mut self,
+        pane: PaneId,
+        row: usize,
+        layer: usize,
+        which: Which,
+        q: Point,
+        handle: Handle,
+        from_entry: bool,
+    ) -> bool {
         let Some(start) = self.layer_objects(row, layer) else {
             return false;
         };
@@ -421,17 +539,68 @@ impl Viewer {
             start,
             moved: false,
             from_entry,
+            handle,
+            drawn: None,
         });
         self.drag = Drag::Object { pane, graph: row };
         if from_entry {
             // A click on a legend entry still selects its plot; only a drag takes the legend.
             return false;
         }
+        // Another object of a group selected together keeps the group.
+        let also = self.also_selected();
+        let primary = match self.sel {
+            Selection::Object {
+                graph,
+                layer: l,
+                which,
+            } if graph == row && l == layer => Some(which),
+            _ => None,
+        };
+        if let Some(p) = primary
+            && also.contains(&which)
+        {
+            let mut more: Vec<Which> = also.into_iter().filter(|&w| w != which).collect();
+            more.push(p);
+            self.objs.also = Some((row, layer, which, more));
+        } else if primary != Some(which) {
+            self.objs.also = None;
+        }
         self.sel = Selection::Object {
             graph: row,
             layer,
             which,
         };
+        true
+    }
+
+    /// Shift-click: adds an object of the selection's kind and layer to it, or takes it out.
+    fn toggle_selected(&mut self, row: usize, layer: usize, which: Which) -> bool {
+        let kind = |w: Which| std::mem::discriminant(&w);
+        match self.sel {
+            Selection::Object {
+                graph,
+                layer: l,
+                which: first,
+            } if graph == row && l == layer && kind(first) == kind(which) && first != which => {
+                let mut more = self.also_selected();
+                match more.iter().position(|&w| w == which) {
+                    Some(i) => {
+                        more.remove(i);
+                    }
+                    None => more.push(which),
+                }
+                self.objs.also = Some((row, layer, first, more));
+            }
+            _ => {
+                self.objs.also = None;
+                self.sel = Selection::Object {
+                    graph: row,
+                    layer,
+                    which,
+                };
+            }
+        }
         true
     }
 
@@ -455,20 +624,44 @@ impl Viewer {
             return;
         }
         d.moved = true;
-        let frame = match self.window(row) {
-            Some(Window::Graph(g)) => g.layers.get(d.layer).map(|l| l.frame),
-            _ => None,
-        };
-        let (Some(f), Some(t0)) = (frame, d.start.label(d.which)) else {
+        let boxed = self.object_box(row, d.layer, d.which);
+        let also = self.also_selected();
+        let Some(Window::Graph(g)) = self.window(row) else {
             self.objs.drag = Some(d);
             return;
         };
-        if f.width > 0.0 && f.height > 0.0 {
-            let mut now = d.start.clone();
-            if let Some(t) = now.label_mut(d.which) {
-                t.x = t0.x + dx / f.width;
-                t.y = t0.y + dy / f.height;
-            }
+        if g.layers
+            .get(d.layer)
+            .is_some_and(|l| l.frame.width > 0.0 && l.frame.height > 0.0)
+        {
+            // The box of the object as it was pressed.
+            let start_box = {
+                let mut then = g.clone();
+                d.start.put(&mut then.layers[d.layer]);
+                shapes::page_box(&then, d.layer, d.which).or_else(|| {
+                    let t = d.start.label(d.which)?;
+                    let (b, l) = (boxed?, g.layers[d.layer].frame);
+                    let now = Objects::of(&g.layers[d.layer]);
+                    let n = now.label(d.which)?;
+                    Some(exodus_model::Rect {
+                        x: b.x + (t.x - n.x) * l.width,
+                        y: b.y + (t.y - n.y) * l.height,
+                        width: b.width,
+                        height: b.height,
+                    })
+                })
+            };
+            let drag = shapes::Drag {
+                layer: d.layer,
+                which: d.which,
+                also: &also,
+                handle: d.handle,
+                start: &d.start,
+                boxed: start_box.unwrap_or_default(),
+            };
+            let shift = self.objs.shift;
+            let (now, gx, gy) = shapes::dragged(g, &drag, (dx, dy), Self::reach(&pl).1, shift);
+            self.objs.guides = (gx, gy);
             self.set_layer_objects(row, d.layer, &now);
             self.relayout(&[row]);
             self.sel = Selection::Object {
@@ -482,9 +675,10 @@ impl Viewer {
 
     pub fn cancel_object_drag(&mut self) {
         if let Some(d) = self.objs.drag.take()
-            && d.moved
+            && (d.moved || d.drawn.is_some())
         {
-            self.set_layer_objects(d.row, d.layer, &d.start);
+            let was = d.drawn.as_ref().unwrap_or(&d.start);
+            self.set_layer_objects(d.row, d.layer, was);
             self.relayout(&[d.row]);
         }
     }
@@ -493,21 +687,34 @@ impl Viewer {
         let Some(d) = self.objs.drag.take() else {
             return;
         };
+        self.objs.guides = (None, None);
+        let row = d.row;
         if !d.moved {
+            // A click while drawing draws nothing.
+            if let Some(was) = d.drawn {
+                self.set_layer_objects(row, d.layer, &was);
+                self.sel = Selection::None;
+                self.relayout(&[row]);
+            }
             return;
         }
-        let row = d.row;
         let Some(after) = self.layer_objects(row, d.layer) else {
             return;
         };
         // The live move already changed the project: put the start back so the command's
         // before is true, then run it.
-        self.set_layer_objects(row, d.layer, &d.start);
-        let what = match d.which {
-            Which::Legend => "Move legend",
-            Which::Text(_) => "Move text",
+        let before = d.drawn.clone().unwrap_or(d.start);
+        self.set_layer_objects(row, d.layer, &before);
+        let what = match (d.which, d.handle, d.drawn.is_some()) {
+            (_, _, true) => "Draw",
+            (Which::Legend, ..) => "Move legend",
+            (Which::Text(_), ..) => "Move text",
+            (Which::Shape(_), Handle::Move, _) => "Move object",
+            (Which::Shape(_), ..) => "Resize object",
+            (Which::Frame, Handle::Move, _) => "Move layer",
+            (Which::Frame, ..) => "Resize layer",
         };
-        self.objects_commit(row, d.layer, d.start, after, what);
+        self.objects_commit(row, d.layer, before, after, what);
     }
 
     // -- edit in place ------------------------------------------------------------------------
@@ -565,7 +772,7 @@ impl Viewer {
                 t.text = text;
                 match w {
                     Which::Legend => "Edit legend",
-                    Which::Text(_) => "Edit text",
+                    _ => "Edit text",
                 }
             }
         };
@@ -618,13 +825,27 @@ impl Viewer {
         if self.objs.edit.is_some() {
             return self.obj_edit_key(text, key, mods);
         }
+        if self.finish_field_key(text, key, mods.shift, mods.cmd) {
+            return true;
+        }
         let on_graph = self
             .ws
             .focused()
             .current()
             .is_some_and(|t| matches!(self.window(t), Some(Window::Graph(_))));
-        if self.objs.adding && key == textedit::KEY_ESC {
+        if (self.objs.adding || self.objs.tool.is_some()) && key == textedit::KEY_ESC {
             self.objs.adding = false;
+            self.objs.tool = None;
+            return true;
+        }
+        if !mods.cmd
+            && !mods.alt
+            && !mods.ctrl
+            && on_graph
+            && self.is_idle_for_keys()
+            && let Some(tool) = Tool::of_key(text)
+        {
+            self.draw_tool(tool);
             return true;
         }
         if text == "t"
@@ -647,7 +868,9 @@ impl Viewer {
                     self.delete_object(graph, layer, which);
                     true
                 }
-                textedit::KEY_RETURN | textedit::KEY_ENTER => {
+                textedit::KEY_RETURN | textedit::KEY_ENTER
+                    if matches!(which, Which::Text(_) | Which::Legend) =>
+                {
                     if let Some(pane) = self.pane_of(graph) {
                         self.begin_obj_edit(pane, graph, layer, which);
                     }
@@ -720,6 +943,7 @@ impl Viewer {
     /// No other field or sheet is being typed into, so a plain letter is a command.
     /// The T key and Graph > Add Text: the next click on the page puts a text there.
     pub fn begin_add_text(&mut self) {
+        self.objs.tool = None;
         self.objs.adding = true;
     }
 
@@ -727,22 +951,39 @@ impl Viewer {
         self.cell_edit.is_none() && self.editing.is_none() && self.field().is_none()
     }
 
+    /// Deletes the selected object and those selected with it. A layer is not deleted.
     pub fn delete_object(&mut self, row: usize, layer: usize, which: Which) {
         let Some(before) = self.layer_objects(row, layer) else {
             return;
         };
         let mut after = before.clone();
-        let what = match which {
-            Which::Legend => {
-                after.legend = None;
-                "Delete legend"
-            }
-            Which::Text(i) => {
-                if i < after.texts.len() {
+        let mut all = vec![which];
+        all.extend(self.also_selected());
+        // From the highest place down, so the places of the others stay.
+        all.sort_by_key(|w| match w {
+            Which::Text(i) | Which::Shape(i) => std::cmp::Reverse(*i),
+            _ => std::cmp::Reverse(0),
+        });
+        for w in all {
+            match w {
+                Which::Legend => after.legend = None,
+                Which::Text(i) if i < after.texts.len() => {
                     after.texts.remove(i);
                 }
-                "Delete text"
+                Which::Shape(i) if i < after.shapes.len() => {
+                    after.shapes.remove(i);
+                }
+                _ => {}
             }
+        }
+        if which == Which::Frame {
+            self.flash = Some("Layers are not added or deleted yet".into());
+            return;
+        }
+        let what = match which {
+            Which::Legend => "Delete legend",
+            Which::Text(_) => "Delete text",
+            _ => "Delete object",
         };
         if self.objects_commit(row, layer, before, after, what) {
             self.sel = Selection::None;
@@ -761,7 +1002,7 @@ impl Viewer {
         t.size = (now + by).clamp(4.0, 72.0);
         let what = match which {
             Which::Legend => "Legend size",
-            Which::Text(_) => "Text size",
+            _ => "Text size",
         };
         self.objects_commit(row, layer, before, after, what);
     }
@@ -802,58 +1043,76 @@ impl Viewer {
     ) {
         self.objs.buttons.borrow_mut().clear();
         let th = p.th;
-        let Some(t) = self
-            .layer_objects(row, layer)
-            .and_then(|o| o.label(which).cloned())
-        else {
+        let Some(o) = self.layer_objects(row, layer) else {
             return;
         };
         let x = ins.x + layout::INSPECTOR_PAD;
         let w = ins.width - 2.0 * layout::INSPECTOR_PAD;
         let mut y = ins.y + layout::INSPECTOR_PAD;
-        let (cap, shown) = match which {
-            Which::Legend => ("Object", "Legend".to_string()),
-            Which::Text(i) => ("Object", format!("Text {}", i + 1)),
-        };
-        crate::draw::heading(p, x, &mut y, cap, &shown);
-        let one_line: String = field_text(&t.text).chars().take(60).collect();
-        crate::draw::kv(p, x, &mut y, w, "Text", &one_line);
-        let size = if t.size > 0.0 { t.size } else { NEW_SIZE };
-        crate::draw::kv(p, x, &mut y, w, "Size", &format!("{size:.0} pt"));
-        y += 6.0;
-        let row_of = |p: &mut crate::paint::Painter<'_>, y: &mut f64, items: &[(&str, Btn)]| {
-            let n = items.len() as f64;
-            let bw = (w - 6.0 * (n - 1.0)) / n;
-            for (k, (label, b)) in items.iter().enumerate() {
-                let r = Rect {
-                    x: x + k as f64 * (bw + 6.0),
-                    y: *y,
-                    width: bw,
-                    height: 26.0,
+        let more = self.also_selected().len();
+        let shown = match which {
+            Which::Legend => "Legend".to_string(),
+            Which::Text(i) => format!("Text {}", i + 1),
+            Which::Shape(i) => {
+                let Some(s) = o.shapes.get(i) else { return };
+                let name = match s.kind {
+                    ShapeKind::Line if s.begin == s.end && s.end == Default::default() => "Line",
+                    ShapeKind::Line => "Arrow",
+                    ShapeKind::Rectangle => "Rectangle",
+                    ShapeKind::Ellipse => "Ellipse",
+                    ShapeKind::Polygon => "Area",
                 };
-                p.round(r, 5.0, Some(th.field), Some(th.line));
-                p.text(
-                    r.x + r.width / 2.0,
-                    r.y + 17.0,
-                    label,
-                    12.0,
-                    false,
-                    th.text,
-                    exodus_scene::HAlign::Center,
-                );
-                self.objs.buttons.borrow_mut().push((r, *b));
+                format!("{name} {}", i + 1)
             }
-            *y += 32.0;
+            Which::Frame => format!("Layer {}", layer + 1),
         };
-        row_of(
-            p,
-            &mut y,
-            &[("Smaller", Btn::Smaller), ("Larger", Btn::Larger)],
-        );
-        row_of(p, &mut y, &[("Edit", Btn::Edit), ("Delete", Btn::Delete)]);
-        if which == Which::Legend {
-            row_of(p, &mut y, &[("Regenerate from plots", Btn::Regenerate)]);
+        let shown = if more > 0 {
+            format!("{shown} and {more} more")
+        } else {
+            shown
+        };
+        crate::draw::heading(p, x, &mut y, "Object", &shown);
+        if let Some(t) = o.label(which) {
+            let one_line: String = field_text(&t.text).chars().take(60).collect();
+            crate::draw::kv(p, x, &mut y, w, "Text", &one_line);
+            let size = if t.size > 0.0 { t.size } else { NEW_SIZE };
+            crate::draw::kv(p, x, &mut y, w, "Size", &format!("{size:.0} pt"));
+            y += 6.0;
+            let row_of = |p: &mut crate::paint::Painter<'_>, y: &mut f64, items: &[(&str, Btn)]| {
+                let n = items.len() as f64;
+                let bw = (w - 6.0 * (n - 1.0)) / n;
+                for (k, (label, b)) in items.iter().enumerate() {
+                    let r = Rect {
+                        x: x + k as f64 * (bw + 6.0),
+                        y: *y,
+                        width: bw,
+                        height: 26.0,
+                    };
+                    p.round(r, 5.0, Some(th.field), Some(th.line));
+                    p.text(
+                        r.x + r.width / 2.0,
+                        r.y + 17.0,
+                        label,
+                        12.0,
+                        false,
+                        th.text,
+                        exodus_scene::HAlign::Center,
+                    );
+                    self.objs.buttons.borrow_mut().push((r, *b));
+                }
+                *y += 32.0;
+            };
+            row_of(
+                p,
+                &mut y,
+                &[("Smaller", Btn::Smaller), ("Larger", Btn::Larger)],
+            );
+            row_of(p, &mut y, &[("Edit", Btn::Edit), ("Delete", Btn::Delete)]);
+            if which == Which::Legend {
+                row_of(p, &mut y, &[("Regenerate from plots", Btn::Regenerate)]);
+            }
         }
+        self.finish_controls(p, ins, row, layer, which, y);
     }
 
     /// A click on a button of the object inspector.
@@ -884,6 +1143,7 @@ impl Viewer {
             Btn::Larger => self.resize_object(graph, layer, which, 1.0),
             Btn::Delete => self.delete_object(graph, layer, which),
             Btn::Regenerate => self.regenerate_legend(graph, layer),
+            Btn::Set(c) => self.finish_control(c),
             Btn::Edit => {
                 if let Some(pane) = self.pane_of(graph) {
                     self.begin_obj_edit(pane, graph, layer, which);
@@ -906,9 +1166,11 @@ impl Viewer {
             which,
         } = self.sel
         else {
+            self.draw_shape_selection(p, pl, row, accent);
             return;
         };
-        if graph != row {
+        if graph != row || !matches!(which, Which::Text(_) | Which::Legend) {
+            self.draw_shape_selection(p, pl, row, accent);
             return;
         }
         let Some(b) = self.object_box(row, layer, which) else {
@@ -923,6 +1185,19 @@ impl Viewer {
             height: b.height * z + 6.0,
         };
         p.round(r, 2.0, None, Some(accent));
+        for w in self.also_selected() {
+            if let Some(b) = self.object_box(row, layer, w) {
+                let a = pl.to_screen(Point { x: b.x, y: b.y });
+                let r = Rect {
+                    x: a.x - 3.0,
+                    y: a.y - 3.0,
+                    width: b.width * z + 6.0,
+                    height: b.height * z + 6.0,
+                };
+                p.round(r, 2.0, None, Some(accent));
+            }
+        }
+        self.draw_shape_selection(p, pl, row, accent);
     }
 }
 
@@ -980,6 +1255,7 @@ impl Objects {
         Objects {
             texts: self.texts.iter().map(fix).collect(),
             legend: self.legend.as_ref().map(fix),
+            ..self.clone()
         }
     }
 }
@@ -1000,6 +1276,34 @@ fn same_place(a: &TextLabel, b: &TextLabel) -> bool {
     near(a.x, b.x) && near(a.y, b.y)
 }
 
+/// What [`TextOp::Add`] gives a new text before its box and angle are set.
+fn added_as(t: &TextLabel) -> TextLabel {
+    TextLabel {
+        rotation: 0.0,
+        frame: None,
+        ..t.clone()
+    }
+}
+
+/// The colour, box and angle steps of one text (`None`: the legend).
+fn look_steps(g: &Graph, li: usize, at: Option<usize>, o: &TextLabel, n: &TextLabel) -> Vec<Step> {
+    use crate::figsave::{FigureOp, step};
+    let mut out = Vec::new();
+    if o.color != n.color {
+        out.push(step(g, li, FigureOp::TextColor(at, n.color)));
+    }
+    if o.frame != n.frame
+        && let Some(f) = n.frame
+        && (o.frame.is_some() || f.fill.is_some() || f.border.is_some())
+    {
+        out.push(step(g, li, FigureOp::TextBox(at, f)));
+    }
+    if o.rotation != n.rotation {
+        out.push(step(g, li, FigureOp::TextTurn(at, n.x, n.y, n.rotation)));
+    }
+    out
+}
+
 /// The steps that take the file's texts and legend of layer `li` to the window's.
 pub fn text_steps(g: &Graph, li: usize, old: &Layer, new: &Layer) -> Vec<Step> {
     let step = |op| Step::Text {
@@ -1010,7 +1314,7 @@ pub fn text_steps(g: &Graph, li: usize, old: &Layer, new: &Layer) -> Vec<Step> {
     };
     let by_hand = touched(g.id, li);
     let mut out = if by_hand {
-        label_steps(&step, old, new)
+        label_steps(g, li, &step, old, new)
     } else {
         Vec::new()
     };
@@ -1024,12 +1328,13 @@ pub fn text_steps(g: &Graph, li: usize, old: &Layer, new: &Layer) -> Vec<Step> {
             if o.text != n.text && (by_hand || !blanks_only) {
                 out.push(step(TextOp::LegendText(n.text.clone())));
             }
-            if !same_place(o, n) {
+            if !same_place(o, n) && o.rotation == n.rotation {
                 out.push(step(TextOp::LegendMove(n.x, n.y)));
             }
             if !same_size(o.size, n.size) {
                 out.push(step(TextOp::LegendSize(n.size)));
             }
+            out.extend(look_steps(g, li, None, o, n));
         }
         (None, None) => {}
     }
@@ -1037,7 +1342,13 @@ pub fn text_steps(g: &Graph, li: usize, old: &Layer, new: &Layer) -> Vec<Step> {
 }
 
 /// The steps for the free texts of a layer.
-fn label_steps(step: &dyn Fn(TextOp) -> Step, old: &Layer, new: &Layer) -> Vec<Step> {
+fn label_steps(
+    g: &Graph,
+    li: usize,
+    step: &dyn Fn(TextOp) -> Step,
+    old: &Layer,
+    new: &Layer,
+) -> Vec<Step> {
     let mut deletes = Vec::new();
     let mut changes = Vec::new();
     let mut adds = Vec::new();
@@ -1057,7 +1368,10 @@ fn label_steps(step: &dyn Fn(TextOp) -> Step, old: &Layer, new: &Layer) -> Vec<S
         }
     }
     for n in new.texts.iter().skip(j) {
-        adds.push(step(TextOp::Add(n.clone())));
+        adds.push(step(TextOp::Add(TextLabel {
+            rotation: 0.0,
+            ..n.clone()
+        })));
     }
     // Deletions highest first, so each place is the file's own; the changes then count the
     // texts that stay.
@@ -1071,12 +1385,18 @@ fn label_steps(step: &dyn Fn(TextOp) -> Step, old: &Layer, new: &Layer) -> Vec<S
         if o.text != n.text {
             changes.push(step(TextOp::Text(k, n.text.clone())));
         }
-        if !same_place(o, n) {
+        if !same_place(o, n) && o.rotation == n.rotation {
             changes.push(step(TextOp::Move(k, n.x, n.y)));
         }
         if !same_size(o.size, n.size) {
             changes.push(step(TextOp::Size(k, n.size)));
         }
+        changes.extend(look_steps(g, li, Some(k), o, n));
+    }
+    // A new text is added upright and plain; its box and angle follow.
+    let kept = pairs.len();
+    for (k, n) in new.texts.iter().skip(j).enumerate() {
+        adds.extend(look_steps(g, li, Some(kept + k), &added_as(n), n));
     }
     out.extend(changes);
     out.extend(adds);

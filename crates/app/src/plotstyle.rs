@@ -289,6 +289,11 @@ pub enum Prop {
     Hollow,
     Hide,
     Kind,
+    Fill,
+    Edge,
+    ErrorBars,
+    Data,
+    Order,
 }
 
 impl Prop {
@@ -296,6 +301,11 @@ impl Prop {
         match self {
             Prop::Color => "colour",
             Prop::SymbolColor => "symbol colour",
+            Prop::Fill => "fill colour",
+            Prop::Edge => "symbol edge width",
+            Prop::ErrorBars => "error bar style",
+            Prop::Data => "columns",
+            Prop::Order => "draw order",
             Prop::Width => "line width",
             Prop::Line => "line style",
             Prop::Symbol => "symbol",
@@ -334,6 +344,34 @@ pub fn refusal(prop: Prop, at: &Where<'_>, plot: &Plot) -> Option<String> {
     let symbols_only =
         "Only scatter and line + symbol plots draw symbols; change the plot type first.";
     match prop {
+        Prop::Data => {
+            if plot.function.is_some() || plot.cells.is_some() {
+                Some("This plot does not draw worksheet columns.".into())
+            } else if plot.x_error.is_some() {
+                Some("A plot with x error bars keeps its columns; not written yet.".into())
+            } else if at.fits {
+                Some("A fit of this graph belongs to the columns it was made from.".into())
+            } else {
+                None
+            }
+        }
+        Prop::Order => (at.layer.plots.len() < 2).then(|| "The layer has only one plot.".into()),
+        Prop::Fill => {
+            if !exodus_opj::has_fill_field(kind) {
+                Some("Only columns, bars and box charts have a fill colour of their own.".into())
+            } else if at.file && !plot.style.points.is_empty() {
+                Some("Points of this plot have fills of their own; not written yet.".into())
+            } else {
+                None
+            }
+        }
+        Prop::Edge => (!draws_symbols || !plot.style.symbol_hollow)
+            .then(|| "Only open symbols have an edge width.".into()),
+        Prop::ErrorBars => plot
+            .style
+            .error_bar
+            .is_none()
+            .then(|| "This plot has no error bars.".into()),
         Prop::Color => None,
         Prop::SymbolColor => {
             if kind != PlotKind::LineSymbol {
@@ -466,6 +504,10 @@ pub fn same(prop: Prop, a: &PlotStyle, b: &PlotStyle) -> bool {
         Prop::Symbol => a.symbol == b.symbol,
         Prop::Size => near(a.symbol_size, b.symbol_size),
         Prop::Hollow => a.symbol_hollow == b.symbol_hollow,
+        Prop::Fill => a.fill == b.fill,
+        Prop::Edge => a.symbol_edge == b.symbol_edge,
+        Prop::ErrorBars => a.error_bar == b.error_bar,
+        Prop::Data | Prop::Order => true,
         Prop::Hide | Prop::Kind => true,
     }
 }
@@ -494,6 +536,10 @@ pub fn copy(prop: Prop, kind: PlotKind, from: &PlotStyle, to: &mut PlotStyle) {
         Prop::Symbol => to.symbol = from.symbol,
         Prop::Size => to.symbol_size = from.symbol_size,
         Prop::Hollow => set_hollow(to, from.symbol_hollow),
+        Prop::Fill => to.fill = from.fill,
+        Prop::Edge => to.symbol_edge = from.symbol_edge,
+        Prop::ErrorBars => to.error_bar = from.error_bar,
+        Prop::Data | Prop::Order => {}
         Prop::Hide | Prop::Kind => {}
     }
 }
@@ -519,7 +565,22 @@ pub enum PlotEdit {
     Show { at: usize, plot: Box<Plot> },
     /// A plot is added at place `at` (dropped from a worksheet column), or taken out again.
     Add { at: usize, plot: Box<Plot> },
-    /// The layer's texts and legend (`objects.rs`).
+    /// Two neighbouring plots swap their places in the drawing order.
+    Move { from: usize, to: usize },
+    /// The plot at `plot` draws other columns: its name and references change.
+    Data {
+        plot: usize,
+        before: Box<Plot>,
+        after: Box<Plot>,
+    },
+    /// The page size in points.
+    Page {
+        before: (f64, f64),
+        after: (f64, f64),
+    },
+    /// Edits of several layers as one step (`objects.rs`).
+    Layers(Vec<(usize, PlotEdit)>),
+    /// The layer's texts, legend, drawn objects and frame (`objects.rs`).
     Objects {
         before: Box<crate::objects::Objects>,
         after: Box<crate::objects::Objects>,
@@ -538,6 +599,26 @@ pub struct StyleChange {
 
 /// Carries out `change` on the graph, or takes it back.
 pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
+    // A step over the page and several layers.
+    if let [PlotEdit::Layers(all)] = change.edits.as_slice() {
+        for (layer, e) in all {
+            match e {
+                PlotEdit::Page { before, after } => {
+                    (g.width, g.height) = if forward { *after } else { *before };
+                }
+                e => apply(
+                    g,
+                    &StyleChange {
+                        graph: change.graph,
+                        layer: *layer,
+                        edits: vec![e.clone()],
+                    },
+                    forward,
+                ),
+            }
+        }
+        return;
+    }
     let Some(layer) = g.layers.get_mut(change.layer) else {
         return;
     };
@@ -580,6 +661,26 @@ pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
             PlotEdit::Objects { before, after } => {
                 (**if forward { after } else { before }).put(layer);
             }
+            PlotEdit::Move { from, to } => {
+                if *from.max(to) < layer.plots.len() {
+                    layer.plots.swap(*from, *to);
+                }
+            }
+            PlotEdit::Data {
+                plot,
+                before,
+                after,
+            } => {
+                if let Some(p) = layer.plots.get_mut(*plot) {
+                    let to = if forward { after } else { before };
+                    p.name = to.name.clone();
+                    p.x = to.x.clone();
+                    p.y = to.y.clone();
+                    p.y_error = to.y_error.clone();
+                }
+            }
+            // Handled above: they are not one layer's.
+            PlotEdit::Page { .. } | PlotEdit::Layers(_) => {}
             PlotEdit::Hide { plot, was } => {
                 if forward {
                     if *plot < layer.plots.len() {
@@ -597,9 +698,14 @@ pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
 pub fn used_colors(g: &Graph) -> Vec<Rgba> {
     let mut out: Vec<Rgba> = Vec::new();
     for p in g.layers.iter().flat_map(|l| &l.plots) {
-        for c in [Some(p.style.color), p.style.symbol_color]
-            .into_iter()
-            .flatten()
+        for c in [
+            Some(p.style.color),
+            p.style.symbol_color,
+            p.style.fill,
+            p.style.error_bar.and_then(|e| e.color),
+        ]
+        .into_iter()
+        .flatten()
         {
             if !out.contains(&c) {
                 out.push(c);

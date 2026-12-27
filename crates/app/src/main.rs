@@ -49,7 +49,9 @@ mod edit;
 mod export;
 mod exportview;
 mod figexport;
+mod figsave;
 mod figure;
+mod finish;
 mod fitcustom;
 mod fitlib;
 mod fitmodel;
@@ -109,6 +111,7 @@ mod searchview;
 mod selection;
 #[cfg(windows)]
 mod selftest;
+mod shapes;
 mod sheetedit;
 mod sheetexport;
 mod sheetfill;

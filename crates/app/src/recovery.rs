@@ -1083,11 +1083,53 @@ fn put_edit(e: &mut Enc, edit: &PlotEdit) {
                 put_layer(e, &l);
             }
         }
+        PlotEdit::Page { before, after } => {
+            e.u8(6);
+            for v in [before.0, before.1, after.0, after.1] {
+                e.u64(v.to_bits());
+            }
+        }
+        PlotEdit::Move { from, to } => {
+            e.u8(8);
+            e.size(*from);
+            e.size(*to);
+        }
+        PlotEdit::Data {
+            plot,
+            before,
+            after,
+        } => {
+            e.u8(9);
+            e.size(*plot);
+            put_plot(e, before);
+            put_plot(e, after);
+        }
+        PlotEdit::Layers(all) => {
+            e.u8(7);
+            e.size(all.len());
+            for (layer, edit) in all {
+                e.size(*layer);
+                put_edit(e, edit);
+            }
+        }
     }
 }
 
 fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
-    Ok(match d.u8()? {
+    let tag = d.u8()?;
+    if tag == 7 {
+        let mut all = Vec::new();
+        for _ in 0..d.count(9)? {
+            let layer = d.size()?;
+            let edit = get_edit(d, project)?;
+            if matches!(edit, PlotEdit::Layers(_)) {
+                return Err("a step of layers inside another".into());
+            }
+            all.push((layer, edit));
+        }
+        return Ok(PlotEdit::Layers(all));
+    }
+    Ok(match tag {
         0 => PlotEdit::Style {
             plot: d.size()?,
             before: Box::new(get_plot(d, project)?.style),
@@ -1117,6 +1159,25 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
         5 => PlotEdit::Objects {
             before: Box::new(crate::objects::Objects::of(&get_layer(d, project)?)),
             after: Box::new(crate::objects::Objects::of(&get_layer(d, project)?)),
+        },
+        6 => {
+            let mut v = [0.0; 4];
+            for v in &mut v {
+                *v = f64::from_bits(d.u64()?);
+            }
+            PlotEdit::Page {
+                before: (v[0], v[1]),
+                after: (v[2], v[3]),
+            }
+        }
+        8 => PlotEdit::Move {
+            from: d.size()?,
+            to: d.size()?,
+        },
+        9 => PlotEdit::Data {
+            plot: d.size()?,
+            before: Box::new(get_plot(d, project)?),
+            after: Box::new(get_plot(d, project)?),
         },
         _ => return Err("unknown plot change".into()),
     })
@@ -1327,10 +1388,34 @@ fn check_style(v: &Viewer, change: &StyleChange, forward: bool) -> R<()> {
         edits.reverse();
     }
     for e in edits {
-        let l = g.layers.get(change.layer).ok_or("its layer is not there")?;
+        check_edit(&mut g, change, change.layer, e, forward)?;
+    }
+    Ok(())
+}
+
+/// One edit finds what it recorded on layer `layer` of `g`, and is carried out there for the
+/// edits after it.
+fn check_edit(
+    g: &mut Graph,
+    change: &StyleChange,
+    layer: usize,
+    e: &PlotEdit,
+    forward: bool,
+) -> R<()> {
+    if let PlotEdit::Layers(all) = e {
+        for (layer, e) in all {
+            check_edit(g, change, *layer, e, forward)?;
+        }
+        return Ok(());
+    }
+    let same_page = |a: (f64, f64)| (g.width, g.height) == a;
+    let ok = if let PlotEdit::Page { before, after } = e {
+        same_page(if forward { *before } else { *after })
+    } else {
+        let l = g.layers.get(layer).ok_or("its layer is not there")?;
         let plot = |i: &usize| l.plots.get(*i);
         let same = |a: Option<&Plot>, b: &Plot| a.is_some_and(|a| a.name == b.name && a.y == b.y);
-        let ok = match e {
+        match e {
             PlotEdit::Style {
                 plot: i,
                 before,
@@ -1364,17 +1449,29 @@ fn check_style(v: &Viewer, change: &StyleChange, forward: bool) -> R<()> {
             PlotEdit::Objects { before, after } => {
                 crate::objects::Objects::of(l) == **if forward { before } else { after }
             }
-        };
-        if !ok {
-            return Err("the graph is not as this step found it".into());
+            PlotEdit::Move { from, to } => *from.max(to) < l.plots.len(),
+            PlotEdit::Data {
+                plot: i,
+                before,
+                after,
+            } => same(plot(i), if forward { before } else { after }),
+            PlotEdit::Page { .. } | PlotEdit::Layers(_) => false,
         }
-        let one = StyleChange {
-            graph: change.graph,
-            layer: change.layer,
-            edits: vec![e.clone()],
-        };
-        crate::plotstyle::apply(&mut g, &one, forward);
+    };
+    if !ok {
+        return Err("the graph is not as this step found it".into());
     }
+    // A page step alone would be taken for the whole step.
+    let edits = match e {
+        PlotEdit::Page { .. } => vec![PlotEdit::Layers(vec![(layer, e.clone())])],
+        e => vec![e.clone()],
+    };
+    let one = StyleChange {
+        graph: change.graph,
+        layer,
+        edits,
+    };
+    crate::plotstyle::apply(g, &one, forward);
     Ok(())
 }
 

@@ -19,7 +19,7 @@ use crate::plotstyle::{
 use crate::selection::Selection;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::Viewer;
-use exodus_model::{Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
+use exodus_model::{ColumnRef, Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
 use exodus_scene::{Color, HAlign, Point, Rect, Stroke, TextMetrics};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -58,6 +58,46 @@ pub enum ColorOf {
     #[default]
     Line,
     Symbols,
+    /// The inside of columns, bars and boxes.
+    Fill,
+    /// The error bars.
+    Errors,
+}
+
+impl ColorOf {
+    fn label(self) -> &'static str {
+        match self {
+            ColorOf::Line => "Line",
+            ColorOf::Symbols => "Symbols",
+            ColorOf::Fill => "Fill",
+            ColorOf::Errors => "Errors",
+        }
+    }
+
+    /// The parts of a plot that take a colour of their own.
+    fn of(kind: PlotKind, style: &PlotStyle) -> Vec<ColorOf> {
+        let mut v = vec![ColorOf::Line];
+        if kind == PlotKind::LineSymbol {
+            v.push(ColorOf::Symbols);
+        }
+        if exodus_opj::has_fill_field(kind) {
+            v.push(ColorOf::Fill);
+        }
+        if style.error_bar.is_some() {
+            v.push(ColorOf::Errors);
+        }
+        v
+    }
+
+    /// What the swatches show for this part.
+    fn shown(self, st: &PlotStyle) -> Rgba {
+        match self {
+            ColorOf::Line => st.color,
+            ColorOf::Symbols => st.symbol_color.unwrap_or(st.color),
+            ColorOf::Fill => st.fill.unwrap_or(st.color),
+            ColorOf::Errors => st.error_bar.and_then(|e| e.color).unwrap_or(st.color),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +169,20 @@ pub enum Ctl {
     Hollow,
     Hide,
     Match,
+    /// Edge width of open symbols: thinner, thicker.
+    EdgeMinus,
+    EdgePlus,
+    /// Error bar line width and cap length.
+    ErrMinus,
+    ErrPlus,
+    CapMinus,
+    CapPlus,
+    /// The column before or after for X (0), Y (1) or the error bars (2).
+    ColumnPrev(u8),
+    ColumnNext(u8),
+    /// Draw this plot earlier (behind) or later (in front).
+    Backward,
+    Forward,
 }
 
 impl Ctl {
@@ -143,6 +197,18 @@ impl Ctl {
             "tab" => Ctl::TabStyle,
             "type" => Ctl::Kind(i),
             "colorof" if n == "symbols" => Ctl::ColorOf(ColorOf::Symbols),
+            "colorof" if n == "fill" => Ctl::ColorOf(ColorOf::Fill),
+            "colorof" if n == "errors" => Ctl::ColorOf(ColorOf::Errors),
+            "edge-" => Ctl::EdgeMinus,
+            "edge+" => Ctl::EdgePlus,
+            "err-" => Ctl::ErrMinus,
+            "err+" => Ctl::ErrPlus,
+            "cap-" => Ctl::CapMinus,
+            "cap+" => Ctl::CapPlus,
+            "col-" => Ctl::ColumnPrev(i.min(2) as u8),
+            "col+" => Ctl::ColumnNext(i.min(2) as u8),
+            "back" => Ctl::Backward,
+            "front" => Ctl::Forward,
             "colorof" => Ctl::ColorOf(ColorOf::Line),
             "swatch" => Ctl::Swatch(i),
             "used" => Ctl::Used(i),
@@ -170,7 +236,16 @@ pub struct Panel {
     pub type_label: f64,
     pub types: Vec<Rect>,
     pub color_label: f64,
-    pub color_of: Option<[Rect; 2]>,
+    /// The segments that choose what the swatches colour; empty when there is only the line.
+    pub color_of: Vec<(ColorOf, Rect)>,
+    /// The edge width of open symbols: label position, minus, value, plus.
+    pub edge: Option<(f64, [Rect; 3])>,
+    /// Error bars: label position, the width stepper and the cap stepper.
+    pub errors: Option<(f64, [Rect; 3], [Rect; 3])>,
+    /// Columns: label position and a stepper each for X, Y and, with error bars, the error.
+    pub data: (f64, Vec<[Rect; 3]>),
+    /// Draw order: label position, the plot earlier and later.
+    pub order: (f64, [Rect; 2]),
     pub palette: Vec<Rect>,
     pub used: Vec<Rect>,
     pub hex: Rect,
@@ -188,6 +263,8 @@ pub struct Panel {
 
 const GAP: f64 = 4.0;
 
+const COLUMN_ROLES: [&str; 3] = ["X", "Y", "the error bars"];
+
 /// Top of the tab row of the plot inspector, under the PLOT heading and its two rows.
 fn tabs_top(y0: f64) -> f64 {
     y0 + HEADING_H + 2.0 * 21.0 + 2.0
@@ -198,9 +275,9 @@ pub fn content_top(y0: f64) -> f64 {
     tabs_top(y0) + 24.0 + 14.0
 }
 
-/// The panel for inspector `ins`: `used` colours beyond the palette (at most 12), and whether
-/// the colour has a line and a symbols part.
-pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
+/// The panel for inspector `ins`: `used` colours beyond the palette (at most 12), the parts
+/// that take a colour, and whether symbol edge and error bar rows are shown.
+pub fn panel(ins: Rect, used: usize, parts: &[ColorOf], edge: bool, errors: bool) -> Panel {
     let x = ins.x + INSPECTOR_PAD;
     let w = ins.width - 2.0 * INSPECTOR_PAD;
     let ty = tabs_top(ins.y + INSPECTOR_PAD);
@@ -217,11 +294,19 @@ pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
     y += 26.0 + 14.0;
     let color_label = y;
     y += 18.0;
-    let color_of = two.then(|| {
-        let b = [r(x, y, half, 24.0), r(x + half + GAP, y, half, 24.0)];
+    let color_of: Vec<(ColorOf, Rect)> = if parts.len() > 1 {
+        let n = parts.len() as f64;
+        let sw = ((w - (n - 1.0) * GAP) / n).floor();
+        let v = parts
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| (c, r(x + i as f64 * (sw + GAP), y, sw, 24.0)))
+            .collect();
         y += 30.0;
-        b
-    });
+        v
+    } else {
+        Vec::new()
+    };
     let cell = ((w - 11.0 * GAP) / 12.0).floor();
     let row = |y: f64, n: usize| -> Vec<Rect> {
         (0..n)
@@ -279,6 +364,48 @@ pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
         r(x + 118.0, y, fw, 26.0),
         r(x + 118.0 + fw + GAP, y, fw, 26.0),
     ];
+    y += 26.0;
+    let step = |x: f64, y: f64| {
+        [
+            r(x, y, 26.0, 26.0),
+            r(x + 28.0, y, 54.0, 26.0),
+            r(x + 84.0, y, 26.0, 26.0),
+        ]
+    };
+    let edge = edge.then(|| {
+        y += 12.0;
+        let at = y;
+        y += 18.0;
+        let b = step(x, y);
+        y += 26.0;
+        (at, b)
+    });
+    let errors = errors.then(|| {
+        y += 12.0;
+        let at = y;
+        y += 18.0;
+        let b = (step(x, y), step(x + w - 110.0, y));
+        y += 26.0;
+        (at, b.0, b.1)
+    });
+    y += 12.0;
+    let data_at = y;
+    y += 18.0;
+    let rows = if errors.is_some() { 3 } else { 2 };
+    let data: Vec<[Rect; 3]> = (0..rows)
+        .map(|i| {
+            let y = y + i as f64 * 29.0;
+            [
+                r(x + 44.0, y, 26.0, 26.0),
+                r(x + 72.0, y, w - 100.0, 26.0),
+                r(x + w - 26.0, y, 26.0, 26.0),
+            ]
+        })
+        .collect();
+    y += rows as f64 * 29.0 + 9.0;
+    let order_at = y;
+    y += 18.0;
+    let order = [r(x, y, half, 26.0), r(x + half + GAP, y, half, 26.0)];
     y += 26.0 + 18.0;
     let hide = r(x, y, half, 28.0);
     let matchb = r(x + half + GAP, y, half, 28.0);
@@ -300,6 +427,10 @@ pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
         symbols,
         s,
         fills,
+        edge,
+        errors,
+        data: (data_at, data),
+        order: (order_at, order),
         hide,
         matchb,
         note,
@@ -482,8 +613,15 @@ impl Viewer {
     /// The panel of the inspector `ins` for the selected plot.
     pub fn style_panel(&self, ins: Rect) -> Option<Panel> {
         let t = self.style_targets()?;
-        let two = t.primary().kind == PlotKind::LineSymbol;
-        Some(panel(ins, self.style_used(t.graph).len(), two))
+        let primary = t.primary();
+        let st = &primary.style;
+        Some(panel(
+            ins,
+            self.style_used(t.graph).len(),
+            &ColorOf::of(primary.kind, st),
+            st.symbol_hollow && exodus_model::plotkind::draws_symbols(primary.kind),
+            st.error_bar.is_some(),
+        ))
     }
 
     /// The control under `p`.
@@ -508,9 +646,17 @@ impl Viewer {
             .into_iter()
             .zip(pn.tabs)
             .collect();
-        if let Some([a, b]) = pn.color_of {
-            v.push((Ctl::ColorOf(ColorOf::Line), a));
-            v.push((Ctl::ColorOf(ColorOf::Symbols), b));
+        v.extend(pn.color_of.iter().map(|&(c, b)| (Ctl::ColorOf(c), b)));
+        if let Some((_, b)) = pn.edge {
+            v.extend([(Ctl::EdgeMinus, b[0]), (Ctl::EdgePlus, b[2])]);
+        }
+        if let Some((_, a, b)) = pn.errors {
+            v.extend([
+                (Ctl::ErrMinus, a[0]),
+                (Ctl::ErrPlus, a[2]),
+                (Ctl::CapMinus, b[0]),
+                (Ctl::CapPlus, b[2]),
+            ]);
         }
         v.extend(pn.types.iter().enumerate().map(|(i, b)| (Ctl::Kind(i), *b)));
         v.extend(
@@ -547,14 +693,23 @@ impl Viewer {
             (Ctl::Hide, pn.hide),
             (Ctl::Match, pn.matchb),
         ]);
+        for (i, b) in pn.data.1.iter().enumerate() {
+            v.push((Ctl::ColumnPrev(i as u8), b[0]));
+            v.push((Ctl::ColumnNext(i as u8), b[2]));
+        }
+        v.extend([
+            (Ctl::Backward, pn.order.1[0]),
+            (Ctl::Forward, pn.order.1[1]),
+        ]);
         v
     }
 
-    fn colors_symbols(&self) -> bool {
-        self.style.color_of == ColorOf::Symbols
-            && self
-                .style_targets()
-                .is_some_and(|t| t.primary().kind == PlotKind::LineSymbol)
+    /// What the swatches colour: the chosen part, or the line where the plot has no such part.
+    fn color_part(&self) -> ColorOf {
+        let chosen = self.style.color_of;
+        self.style_targets()
+            .filter(|t| ColorOf::of(t.primary().kind, &t.primary().style).contains(&chosen))
+            .map_or(ColorOf::Line, |_| chosen)
     }
 
     // -- refusals -------------------------------------------------------------------------------
@@ -567,19 +722,34 @@ impl Viewer {
                 return None;
             }
             Ctl::Kind(_) => Prop::Kind,
-            Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => {
-                if self.colors_symbols() {
-                    Prop::SymbolColor
-                } else {
-                    Prop::Color
-                }
-            }
+            Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => match self.color_part() {
+                ColorOf::Line => Prop::Color,
+                ColorOf::Symbols => Prop::SymbolColor,
+                ColorOf::Fill => Prop::Fill,
+                ColorOf::Errors => Prop::ErrorBars,
+            },
+            Ctl::EdgeMinus | Ctl::EdgePlus => Prop::Edge,
+            Ctl::ErrMinus | Ctl::ErrPlus | Ctl::CapMinus | Ctl::CapPlus => Prop::ErrorBars,
             Ctl::WMinus | Ctl::WField | Ctl::WPlus => Prop::Width,
             Ctl::Dash(_) => Prop::Line,
             Ctl::Sym(_) => Prop::Symbol,
             Ctl::SMinus | Ctl::SField | Ctl::SPlus => Prop::Size,
             Ctl::Filled | Ctl::Hollow => Prop::Hollow,
             Ctl::Hide => Prop::Hide,
+            Ctl::ColumnPrev(_) | Ctl::ColumnNext(_) => Prop::Data,
+            Ctl::Backward | Ctl::Forward => {
+                let first = t.plots[0] == 0 && ctl == Ctl::Backward;
+                let last =
+                    t.plots[0] + 1 == t.graph.layers[t.layer].plots.len() && ctl == Ctl::Forward;
+                if first || last {
+                    return Some(if first {
+                        "This plot is drawn first already.".into()
+                    } else {
+                        "This plot is drawn last already.".into()
+                    });
+                }
+                Prop::Order
+            }
             Ctl::Match => {
                 let others = self.match_targets(&t);
                 return others
@@ -630,6 +800,18 @@ impl Viewer {
                 if n > 1 { "the plots" } else { "the plot" }
             ),
             Ctl::ColorOf(ColorOf::Line) => "The swatches colour the line.".into(),
+            Ctl::ColorOf(ColorOf::Fill) => "The swatches colour the inside of the columns.".into(),
+            Ctl::ColorOf(ColorOf::Errors) => "The swatches colour the error bars.".into(),
+            Ctl::EdgeMinus => format!("Thinner symbol edge by 0.25 pt.{many}"),
+            Ctl::EdgePlus => format!("Thicker symbol edge by 0.25 pt.{many}"),
+            Ctl::ErrMinus => format!("Thinner error bars by 0.25 pt.{many}"),
+            Ctl::ErrPlus => format!("Thicker error bars by 0.25 pt.{many}"),
+            Ctl::CapMinus => format!("Shorter caps by 1 pt.{many}"),
+            Ctl::CapPlus => format!("Longer caps by 1 pt.{many}"),
+            Ctl::ColumnPrev(k) => format!("Draw the column before as {}.", COLUMN_ROLES[usize::from(k)]),
+            Ctl::ColumnNext(k) => format!("Draw the column after as {}.", COLUMN_ROLES[usize::from(k)]),
+            Ctl::Backward => "Draw this plot one place earlier, behind its neighbour.".into(),
+            Ctl::Forward => "Draw this plot one place later, in front of its neighbour.".into(),
             Ctl::ColorOf(ColorOf::Symbols) => {
                 "The swatches colour the symbols; the line's colour makes them follow the line again.".into()
             }
@@ -887,13 +1069,125 @@ impl Viewer {
     }
 
     fn style_color(&mut self, c: Rgba) {
-        if self.colors_symbols() {
-            self.style_run(Prop::SymbolColor, false, "Symbol colour", &|s, _| {
-                ps::set_symbol_color(s, c)
-            });
-        } else {
-            self.style_run(Prop::Color, false, "Colour", &|s, k| ps::set_color(s, k, c));
+        match self.color_part() {
+            ColorOf::Symbols => {
+                self.style_run(Prop::SymbolColor, false, "Symbol colour", &|s, _| {
+                    ps::set_symbol_color(s, c)
+                })
+            }
+            ColorOf::Fill => {
+                self.style_run(Prop::Fill, false, "Fill colour", &|s, _| s.fill = Some(c))
+            }
+            ColorOf::Errors => {
+                self.style_run(Prop::ErrorBars, false, "Error bar colour", &|s, _| {
+                    let line = s.color;
+                    if let Some(e) = &mut s.error_bar {
+                        e.color = (c != line).then_some(c);
+                    }
+                })
+            }
+            ColorOf::Line => {
+                self.style_run(Prop::Color, false, "Colour", &|s, k| ps::set_color(s, k, c))
+            }
         }
+    }
+
+    fn style_edge_by(&mut self, d: f64) {
+        self.style_run(Prop::Edge, false, "Symbol edge width", &move |s, _| {
+            // The usual thin edge is where the stepper starts.
+            let now = s.symbol_edge.unwrap_or(0.5);
+            s.symbol_edge = Some(ps::quantize((now + d).clamp(0.25, s.symbol_size / 2.0)));
+        });
+    }
+
+    /// The plot's x, y or error column moves to the column before or after in its sheet.
+    fn style_column(&mut self, role: u8, by: isize) {
+        let Some(t) = self.style_targets() else {
+            return;
+        };
+        let (row, layer, pi) = (t.row, t.layer, t.plots[0]);
+        let before = t.primary().clone();
+        let current = match role {
+            0 => before.x.clone(),
+            1 => Some(before.y.clone()),
+            _ => before.y_error.clone(),
+        };
+        let at = current.clone().unwrap_or_else(|| before.y.clone());
+        let Some(book) = self.project.root.find_workbook(&at) else {
+            return;
+        };
+        let Some(sheet) = book.sheets.iter().find(|s| s.name == at.sheet) else {
+            return;
+        };
+        // X may also be none: the row number.
+        let mut choices: Vec<Option<String>> = if role == 0 { vec![None] } else { Vec::new() };
+        choices.extend(sheet.columns.iter().map(|c| Some(c.name.clone())));
+        let now = current.as_ref().map(|c| c.column.clone());
+        let i = choices.iter().position(|c| *c == now).unwrap_or(0);
+        let n = choices.len() as isize;
+        let next = choices[(i as isize + by).rem_euclid(n) as usize].clone();
+        let to = next.map(|column| ColumnRef {
+            column,
+            ..at.clone()
+        });
+        let mut after = before.clone();
+        match role {
+            0 => after.x = to,
+            1 => {
+                let Some(y) = to else {
+                    return;
+                };
+                // Origin's name of a plot is its y dataset's: book and column, and the sheet
+                // from the second on.
+                let k = book.sheets.iter().position(|s| s.name == y.sheet);
+                after.name = match k {
+                    Some(k) if k > 0 => format!("{}_{}@{}", book.name, y.column, k + 1),
+                    _ => format!("{}_{}", book.name, y.column),
+                };
+                after.y = y;
+            }
+            _ => after.y_error = to,
+        }
+        let label = format!("Columns of {}", before.y.column);
+        self.style_commit(
+            row,
+            layer,
+            vec![PlotEdit::Data {
+                plot: pi,
+                before: Box::new(before),
+                after: Box::new(after),
+            }],
+            &label,
+            None,
+        );
+    }
+
+    fn style_move(&mut self, by: isize) {
+        let Some(t) = self.style_targets() else {
+            return;
+        };
+        let (row, layer, from) = (t.row, t.layer, t.plots[0]);
+        let Some(to) = from.checked_add_signed(by) else {
+            return;
+        };
+        if to >= t.graph.layers[layer].plots.len() {
+            return;
+        }
+        let label = format!("Draw order of {}", t.primary().y.column);
+        if self.style_commit(row, layer, vec![PlotEdit::Move { from, to }], &label, None)
+            && let Selection::Plot { plot, .. } = &mut self.sel
+        {
+            *plot = to;
+        }
+    }
+
+    fn style_errors_by(&mut self, width: f64, cap: f64) {
+        self.style_run(Prop::ErrorBars, false, "Error bar style", &move |s, _| {
+            if let Some(e) = &mut s.error_bar {
+                e.width = ps::quantize((e.width + width).clamp(0.0, ps::MAX_POINTS));
+                e.cap = ps::quantize((e.cap + cap).clamp(0.0, ps::MAX_POINTS));
+            }
+        });
     }
 
     fn style_width_by(&mut self, d: f64) {
@@ -1083,11 +1377,7 @@ impl Viewer {
                 }
             }
             Ctl::Hex => {
-                let c = if self.colors_symbols() {
-                    primary.symbol_color.unwrap_or(primary.color)
-                } else {
-                    primary.color
-                };
+                let c = self.color_part().shown(&primary);
                 self.begin_style_edit(NumField::Hex, &hex(c));
             }
             Ctl::WMinus => self.style_width_by(-0.25),
@@ -1119,6 +1409,16 @@ impl Viewer {
             }),
             Ctl::Hide => self.style_hide(),
             Ctl::Match => self.style_match(),
+            Ctl::EdgeMinus => self.style_edge_by(-0.25),
+            Ctl::EdgePlus => self.style_edge_by(0.25),
+            Ctl::ErrMinus => self.style_errors_by(-0.25, 0.0),
+            Ctl::ErrPlus => self.style_errors_by(0.25, 0.0),
+            Ctl::CapMinus => self.style_errors_by(0.0, -1.0),
+            Ctl::CapPlus => self.style_errors_by(0.0, 1.0),
+            Ctl::ColumnPrev(k) => self.style_column(k, -1),
+            Ctl::ColumnNext(k) => self.style_column(k, 1),
+            Ctl::Backward => self.style_move(-1),
+            Ctl::Forward => self.style_move(1),
         }
     }
 
@@ -1304,12 +1604,8 @@ impl Viewer {
         let w = ins.width - 2.0 * INSPECTOR_PAD;
         let primary = t.primary();
         let st = &primary.style;
-        let symbols_part = self.colors_symbols();
-        let shown_color = if symbols_part {
-            st.symbol_color.unwrap_or(st.color)
-        } else {
-            st.color
-        };
+        let part = self.color_part();
+        let shown_color = part.shown(st);
         let off = |c: Ctl| self.style_refusal(c).is_some();
         let veil = |p: &mut Painter<'_>, b: Rect, off: bool| {
             if off {
@@ -1346,17 +1642,17 @@ impl Viewer {
         }
         // Colour.
         caption(p, pn.color_label, "Color", &extra);
-        if let Some(segs) = pn.color_of {
+        if let Some(&(_, first)) = pn.color_of.first() {
             p.round(
-                r(segs[0].x, segs[0].y, w, 24.0),
+                r(first.x, first.y, w, 24.0),
                 6.0,
                 Some(th.field),
                 Some(th.line),
             );
-            for (i, (b, name)) in segs.iter().zip(["Line", "Symbols"]).enumerate() {
-                let on = (i == 1) == symbols_part;
+            for &(c, b) in &pn.color_of {
+                let (on, name) = (c == part, c.label());
                 if on {
-                    p.path(paint::round_path(*b, 6.0), Some(th.accent), None);
+                    p.path(paint::round_path(b, 6.0), Some(th.accent), None);
                 }
                 p.text(
                     b.x + b.width / 2.0,
@@ -1545,6 +1841,54 @@ impl Viewer {
             );
             veil(p, b, hollow_off);
         }
+        if let Some((at, b)) = pn.edge {
+            caption(p, at, "Symbol edge", "");
+            let value = st.symbol_edge.map_or_else(|| "Thin".to_string(), pts);
+            self.draw_steps(p, &b, &value, off(Ctl::EdgePlus));
+        }
+        if let (Some((at, a, b)), Some(e)) = (pn.errors, st.error_bar) {
+            caption(p, at, "Error bars: width, cap", "");
+            self.draw_steps(p, &a, &pts(e.width), off(Ctl::ErrPlus));
+            self.draw_steps(p, &b, &pts(e.cap), off(Ctl::CapPlus));
+        }
+        let (at, rows) = &pn.data;
+        caption(p, *at, "Columns", "");
+        let columns = [
+            primary.x.as_ref().map_or("Row number", |c| &c.column),
+            &primary.y.column,
+            primary.y_error.as_ref().map_or("", |c| &c.column),
+        ];
+        let data_off = off(Ctl::ColumnNext(0));
+        for (i, b) in rows.iter().enumerate() {
+            p.text(
+                b[0].x - 44.0,
+                b[0].y + 13.0,
+                ["X", "Y", "Error"][i],
+                12.0,
+                false,
+                th.muted,
+                HAlign::Left,
+            );
+            self.draw_steps(p, b, columns[i], data_off);
+        }
+        let (at, order) = &pn.order;
+        caption(p, *at, "Draw order", "");
+        for (b, name, c) in [
+            (order[0], "Backward", Ctl::Backward),
+            (order[1], "Forward", Ctl::Forward),
+        ] {
+            p.round(b, 5.0, Some(th.field), Some(th.line));
+            p.text(
+                b.x + b.width / 2.0,
+                b.y + 13.0,
+                name,
+                12.0,
+                false,
+                th.text,
+                HAlign::Center,
+            );
+            veil(p, b, off(c));
+        }
         // Actions.
         for (b, name, c) in [
             (pn.hide, "Hide plot", Ctl::Hide),
@@ -1593,6 +1937,31 @@ impl Viewer {
                 ink,
                 HAlign::Left,
             );
+        }
+    }
+
+    /// A stepper whose value is not typed.
+    fn draw_steps(&self, p: &mut Painter<'_>, b: &[Rect; 3], value: &str, off: bool) {
+        let th = p.th;
+        for (i, rect) in b.iter().enumerate() {
+            p.round(*rect, 5.0, Some(th.field), Some(th.line));
+            let (text, size) = match i {
+                0 => ("-", 15.0),
+                1 => (value, 13.0),
+                _ => ("+", 15.0),
+            };
+            p.text(
+                rect.x + rect.width / 2.0,
+                rect.y + 13.0,
+                text,
+                size,
+                false,
+                th.text,
+                HAlign::Center,
+            );
+            if off {
+                p.round(*rect, 5.0, Some(with_alpha(th.side, 0.55)), None);
+            }
         }
     }
 

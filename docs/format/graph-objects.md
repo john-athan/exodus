@@ -51,8 +51,98 @@ layout; the bytes that tell them apart are set: attach 0x20, block 1 0x09 = 0x40
 0x29 and the legend bytes; header 0x2A to 0x31 (i16 +a, +b, -a, -b) and block 1 0x12 to 0x15 follow
 the text's size and are copied from the template.
 
-Not written: moving a rotated text (anchored at another corner), objects in a group (`.opj`), a
+Not written: an angle that is not a quarter turn, objects in a group (`.opj`), a
 text with `$(`, deleting where point labels make the stored and shown texts differ.
+
+## Text style
+
+Colour is header 0x33. The box is block 1: fill at 0x1A, outline width (u16, points times 500)
+at 0x28, outline colour at 0x2A. A record too short for the fill refuses a box (2 of 56 sampled
+files). The angle is the i16 at block 1 0x02; the rectangle and the position fractions give the
+corner where the text starts, turned around that corner. The writer changes an angle only in
+quarter turns, because the rectangle of a text at another angle does not tell the upright size.
+A font is not a record field: the app wraps the text in Origin's `\f:Name(...)` escape.
+
+## Drawn objects
+
+Annotation kind 0x22 is a line or arrow, kind 0x21 a box (`22871430__6.opju`,
+`22932706__fig.6.opju`, `15779140__Force-Deflection-Cyclic.opju`,
+`13959907__NF_GapRadDam_Data.opju`; page-attached boxes in `19114867__Urbach.opju`). Block 2 is
+empty, in `.opju` written as the empty frame `00 00 00 00 0a`. Block 3 is empty or `01 00`; a
+box with a script there is not copied.
+
+| Block 1 of a line (120 bytes) | |
+|---|---|
+| 0x00 | flags; low five bits are the point count, 2 for a plain line |
+| 0x12 | line style code |
+| 0x13 | width, u16, points times 500 |
+| 0x20, 0x28 | x of both ends, f64 |
+| 0x40, 0x48 | y of both ends, f64 |
+| 0x60, 0x64, 0x68 | head at the start: code (0 none, 1 filled, 3 open, 7 bar), width, length |
+| 0x6C, 0x70, 0x74 | head at the end |
+
+| Block 1 of a box (130 bytes, older `.opj` 94) | |
+|---|---|
+| 0x00 | 0 rectangle, 2 ellipse |
+| 0x05 | outline width |
+| 0x08 | line style |
+| 0x0A | four f64: x, y, dx, dy as fractions of the frame (attach 0) or page (attach 1) |
+| 0x42 | fill colour |
+
+Header 0x6F is the transparency in percent; a new object is written with 0, a changed one keeps
+its own. Header 0x6B repeats the colour of a line (1 466 of 1 582 plain lines); 0x13 and 0x1B repeat the x and y of a box's place.
+Box header 0x23 is 0x88 (0x68 in the old boxes), a line's 0x90. Kinds 0x31 and 0x32 are a
+second family (quick fits, integration tools) and are not written.
+
+### A new object without one to copy
+
+A new object is a copy of one of the same kind in the file. When the file holds none, the
+record is built from what the corpus shows (`graph_edit/shape_record.rs`). Plain objects
+compared: 543 lines and 119 boxes in `.opj`, 1 039 lines and 347 boxes in `.opju` (for example
+`22871430__6.opju`, `22932706__fig.6.opju`, `19114867__Urbach.opju`).
+
+The layout follows the program version: every annotation of a file has a header of one length,
+and no version of the 72 in the corpus shows two. A layout is built only for the lengths a
+plain object of the kind was seen with:
+
+| | lines | boxes |
+|---|---|---|
+| `.opj` | 111, 115, 123, 131, 133, 138, 155 | 103, 111, 123 (block 1 of 94 bytes) |
+| `.opju` | 133, 137, 138, 154, 155, 159, 161 | 133, 137, 138, 155, 159, 161 (block 1 of 130 bytes) |
+
+Any other version keeps the refusal. In the 90 file test this leaves 5 of 84 files without
+lines and 15 without boxes.
+
+| Bytes | What the corpus shows |
+|---|---|
+| constant | header 0x23, 0x29-0x31, 0x3F, 0x71; block 1 point count, default head sizes 2500 and 5000, in boxes the factors 1.0 at 0x2A, 0x36, 0x62, 0x66 |
+| following a field | rectangle, attachment, colour and its copy, name, box place, transparency |
+| identifier | header 0x67, written 0 |
+| no known meaning | line block 1 0x01-0x11 and 0x15-0x1F (left unset or set as most records of the layout have them), box block 1 0x01-0x04, 0x07, 0x35, 0x3D-0x41; header 0x89 |
+
+Built against Origin's own, with the object's own fields taken over (`shape_record.rs` test):
+
+| | records | header equal | block 1 equal | block 1 equal but for unknown bytes | block 3 equal |
+|---|---|---|---|---|---|
+| `.opj` lines | 543 | 500 | 28 | 531 | 543 |
+| `.opj` boxes | 119 | 118 | 0 | 80 | 119 |
+| `.opju` lines | 1 039 | 776 | 398 | 998 | 784 |
+| `.opju` boxes | 347 | 317 | 0 | 102 | 280 |
+
+The remaining differences: headers at 0x89 (233 records), 0x71, 0x75-0x7A; `.opju` box block 1
+at 0x46, 0x48, 0x5A-0x5D and 0x72; block 3, which is `01 00` or empty. Origin has not opened a
+file with a built record.
+
+## Layer frame and page
+
+The frame is four i16 at layer header 0x71..0x77, the page size u16 pairs at window header 0x23
+and 0x25 in units of 72/dpi points (dpi at 0x57). Moving or sizing a frame moves the layer's
+objects that are not page-attached: inside the frame they keep their fraction, outside they keep
+their distance to the edge. Texts keep their size. Layers with grouped objects are refused. A new
+page size changes only the page; the app resizes the layer frames with it.
+
+Adding and deleting layers is not written: which counts and references a new layer record needs
+is not known (see [saving.md](../saving.md)).
 
 ## A plot (curve)
 

@@ -1,0 +1,25 @@
+# file: corpus:17948755__Data_and_Graphs.opju
+# Tick labels stored at an angle are drawn turned (Figure7a, 340 degrees), and the angle is set
+# in the axis inspector, saved and read back.
+view grid
+open corpus:17948755__Data_and_Graphs.opju
+click tree:Figure7a
+shot y5-stored
+axisinfo
+expect "angle 340"
+click axis:x
+click axfmt:angle+
+axisinfo
+expect "angle 355"
+menu Undo
+menu Redo
+shot y5-turned
+filesaveas
+panel $DIR/y5.opju
+verify
+reopen
+click tree:Figure7a
+axisinfo
+expect "angle 355"
+theme dark
+shot y5-reopened

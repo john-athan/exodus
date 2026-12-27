@@ -12,7 +12,17 @@ use exodus_scene::{
 };
 use std::borrow::Cow;
 
-const AXIS_WIDTH: f64 = 1.0;
+/// The width of an axis line whose width is automatic (0), in points.
+pub const AXIS_WIDTH: f64 = 1.0;
+
+/// The width of an axis's line and ticks: the stored one, else the usual hairline.
+fn axis_width(a: &exodus_model::Axis) -> f64 {
+    if a.line_width > 0.0 {
+        a.line_width
+    } else {
+        AXIS_WIDTH
+    }
+}
 const MAJOR_LEN: f64 = 5.0;
 const MINOR_LEN: f64 = 3.0;
 const LABEL_GAP: f64 = 3.0;
@@ -1414,10 +1424,17 @@ fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &Plot
         }
     };
     let place = |x: f64, y: f64| cell.place(pd.swap, x, y).map(mv);
+    // The bars' own style where the source stores one; a width of 0 draws nothing in Origin's
+    // dialog either, but is shown thin rather than not at all.
+    let own = plot.style.error_bar;
     let bar_stroke = stroke(
-        color(plot.style.color),
-        effective_line_width(&plot.style).min(1.0),
+        color(own.and_then(|e| e.color).unwrap_or(plot.style.color)),
+        own.map_or_else(
+            || effective_line_width(&plot.style).min(1.0),
+            |e| e.width.max(0.25),
+        ),
     );
+    let cap = own.map_or(ERROR_CAP, |e| e.cap / 2.0);
     // One path per point, as with symbols (see `push_symbols`): a single path of 10^5 bars
     // takes minutes to rasterise.
     let mut cmds = Vec::new();
@@ -1429,12 +1446,12 @@ fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &Plot
             // The error runs along the data y axis.
             let lo = place(p.x, p.y - e);
             let hi = place(p.x, p.y + e);
-            error_bar(&mut cmds, cell, center, lo, hi, pd.swap);
+            error_bar(&mut cmds, cell, center, lo, hi, pd.swap, cap);
         }
         if let Some(e) = p.xe {
             let lo = place(p.x - e, p.y);
             let hi = place(p.x + e, p.y);
-            error_bar(&mut cmds, cell, center, lo, hi, !pd.swap);
+            error_bar(&mut cmds, cell, center, lo, hi, !pd.swap, cap);
         }
         if !cmds.is_empty() {
             items.push(Item::Path {
@@ -1455,6 +1472,7 @@ fn error_bar(
     lo: Option<Point>,
     hi: Option<Point>,
     horizontal: bool,
+    half: f64,
 ) {
     let Some(hi) = hi else { return };
     let edge = |c: Point| {
@@ -1471,9 +1489,9 @@ fn error_bar(
     cmds.extend(line(a, hi));
     let cap = |p: Point| {
         if horizontal {
-            line(pt(p.x, p.y - ERROR_CAP), pt(p.x, p.y + ERROR_CAP))
+            line(pt(p.x, p.y - half), pt(p.x, p.y + half))
         } else {
-            line(pt(p.x - ERROR_CAP, p.y), pt(p.x + ERROR_CAP, p.y))
+            line(pt(p.x - half, p.y), pt(p.x + half, p.y))
         }
     };
     if a_cap {
@@ -2107,7 +2125,7 @@ impl<'a> Ctx<'a> {
         }
         self.items.push(Item::Path {
             commands: outline,
-            stroke: Some(stroke(color(layer.x.color), AXIS_WIDTH)),
+            stroke: Some(stroke(color(layer.x.color), axis_width(&layer.x))),
             fill: None,
         });
         // Angle labels outside the circle, radius labels beside the spoke at 90 degrees (or the
@@ -3234,21 +3252,26 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let runs = label_runs(axis, &t.label, label_size(axis));
-                max_w = max_w.max(runs_width(self.metrics, &runs));
-                max_h = max_h.max(runs_height(self.metrics, &runs));
-                let (h, v) = side.label_align();
-                labels.push(Item::Text {
-                    at: side.at(a, out_len + LABEL_GAP),
+                let (w, ht) = (
+                    runs_width(self.metrics, &runs),
+                    runs_height(self.metrics, &runs),
+                );
+                let (bw, bh) = turned_box(w, ht, axis.label_rotation);
+                max_w = max_w.max(bw);
+                max_h = max_h.max(bh);
+                labels.push(tick_label(
+                    side,
+                    a,
+                    out_len + LABEL_GAP,
                     runs,
-                    h,
-                    v,
-                    rotation: 0.0,
-                });
+                    (bw, bh),
+                    axis.label_rotation,
+                ));
             }
         }
         self.items.push(Item::Path {
             commands: cmds,
-            stroke: Some(stroke(color(axis.color), AXIS_WIDTH)),
+            stroke: Some(stroke(color(axis.color), axis_width(axis))),
             fill: None,
         });
         self.items.extend(labels);
@@ -3379,22 +3402,27 @@ impl<'a> Ctx<'a> {
         let size = label_size(axis);
         let c = color(axis.label_color);
         let (mut max_w, mut max_h) = (0.0_f64, 0.0_f64);
-        let (h, v) = side.label_align();
         for (&(a, _), label) in at.iter().zip(&texts) {
             let mut label = label.clone();
             if axis.format.decimal_comma {
                 label.text = label.text.replace('.', ",");
             }
             let runs = label.to_runs(size, c);
-            max_w = max_w.max(runs_width(self.metrics, &runs));
-            max_h = max_h.max(runs_height(self.metrics, &runs));
-            self.items.push(Item::Text {
-                at: side.at(a, out_len + LABEL_GAP),
+            let (bw, bh) = turned_box(
+                runs_width(self.metrics, &runs),
+                runs_height(self.metrics, &runs),
+                axis.label_rotation,
+            );
+            max_w = max_w.max(bw);
+            max_h = max_h.max(bh);
+            self.items.push(tick_label(
+                side,
+                a,
+                out_len + LABEL_GAP,
                 runs,
-                h,
-                v,
-                rotation: 0.0,
-            });
+                (bw, bh),
+                axis.label_rotation,
+            ));
         }
         if ol.title.is_empty() {
             return;
@@ -3629,11 +3657,8 @@ impl<'a> Ctx<'a> {
                     continue;
                 };
                 let runs = label_runs(axis, &t.label, label_size(axis));
-                let extent = if horizontal {
-                    runs_width(self.metrics, &runs) + margin
-                } else {
-                    runs_height(self.metrics, &runs)
-                };
+                let along = label_along(self.metrics, &runs, axis.label_rotation, horizontal);
+                let extent = along + margin;
                 seg.push((i, a, extent));
             }
             // A segment whose labels would touch shows every n-th one, the smallest n that
@@ -3680,11 +3705,8 @@ impl<'a> Ctx<'a> {
             .filter_map(|t| {
                 let a = s.along(scale, t.value)?;
                 let runs = label_runs(axis, &t.label, label_size(axis));
-                let extent = if horizontal {
-                    runs_width(self.metrics, &runs) + 6.0
-                } else {
-                    runs_height(self.metrics, &runs) + 2.0
-                };
+                let extent = label_along(self.metrics, &runs, axis.label_rotation, horizontal)
+                    + if horizontal { 6.0 } else { 2.0 };
                 Some((a, extent))
             })
             .collect();
@@ -3704,6 +3726,60 @@ fn tick(cmds: &mut Vec<PathCommand>, side: &Side, a: f64, dir: m::TickDir, len: 
         m::TickDir::None => return,
     };
     cmds.extend(line(side.at(a, from), side.at(a, to)));
+}
+
+/// The width and height of a `w` by `h` text turned by `degrees`.
+fn turned_box(w: f64, h: f64, degrees: f64) -> (f64, f64) {
+    let (s, c) = degrees.to_radians().sin_cos();
+    (w * c.abs() + h * s.abs(), w * s.abs() + h * c.abs())
+}
+
+/// The room a turned tick label takes along its axis. Turned labels run beside each other, so
+/// they need less than their box.
+fn label_along(metrics: &dyn TextMetrics, runs: &[TextRun], degrees: f64, horizontal: bool) -> f64 {
+    let (w, h) = (runs_width(metrics, runs), runs_height(metrics, runs));
+    let (s, c) = degrees.to_radians().sin_cos();
+    let (bw, bh) = turned_box(w, h, degrees);
+    let (boxed, across) = if horizontal { (bw, s) } else { (bh, c) };
+    if across.abs() > 1e-6 {
+        boxed.min(h / across.abs())
+    } else {
+        boxed
+    }
+}
+
+/// One tick label `out` points from the axis at `a`. A turned one is centred under its tick,
+/// its box touching the gap.
+fn tick_label(
+    side: &Side,
+    a: f64,
+    out: f64,
+    runs: Vec<TextRun>,
+    (bw, bh): (f64, f64),
+    degrees: f64,
+) -> Item {
+    if degrees == 0.0 {
+        let (h, v) = side.label_align();
+        return Item::Text {
+            at: side.at(a, out),
+            runs,
+            h,
+            v,
+            rotation: 0.0,
+        };
+    }
+    let away = if matches!(side.label_align().0, HAlign::Center) {
+        bh
+    } else {
+        bw
+    };
+    Item::Text {
+        at: side.at(a, out + away / 2.0),
+        runs,
+        h: HAlign::Center,
+        v: VAlign::Middle,
+        rotation: degrees,
+    }
 }
 
 /// Stands for `\l(n)` in a legend line while its text is parsed (a private-use character).

@@ -17,6 +17,7 @@ use exodus_model::{
     Axis, Cell, Column, ColumnData, ColumnRef, Connect, Designation, Folder, Graph, Plot, PlotKind,
     Project, Rgba, Scale, SetFormula, Symbol, Window, WindowId, Worksheet, is_missing,
 };
+use exodus_opj::has_fill_field;
 use exodus_opj::{ErrorKind, GraphAxis, ProjectEdit};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -126,6 +127,13 @@ pub enum Step {
         layer: usize,
         op: TextOp,
     },
+    /// The page, a layer's frame, a text's look or a drawn object (`figsave.rs`).
+    Figure {
+        graph: String,
+        graph_id: WindowId,
+        layer: usize,
+        op: crate::figsave::FigureOp,
+    },
 }
 
 /// One change of a text or the legend of a layer.
@@ -155,6 +163,15 @@ pub enum PlotChange {
     /// Symbol size in points.
     Size(f64),
     SymbolColor(Rgba),
+    /// Fill of columns, bars and boxes.
+    Fill(Rgba),
+    /// Edge width of open symbols in points.
+    SymbolEdge(f64),
+    ErrorBars(exodus_model::ErrorBar),
+    /// Swapped with the plot at this place.
+    MoveTo(usize),
+    /// Other columns: x, y, y error.
+    Data(Box<Plot>),
     Hide,
     /// The plot's type (the style that follows is compared against `restyle_for_kind`).
     Kind(PlotKind),
@@ -178,6 +195,13 @@ pub enum AxisChange {
     Title(String),
     /// Tick label and title font sizes in points.
     LabelSize(f64),
+    /// Tick label angle in degrees.
+    LabelRotation(f64),
+    /// Width of the axis line and ticks in points.
+    LineWidth(f64),
+    LineColor(exodus_model::Rgba),
+    LabelColor(exodus_model::Rgba),
+    TitleColor(exodus_model::Rgba),
     TitleSize(f64),
     Notation(exodus_model::Notation),
     Decimals(Option<u8>),
@@ -218,7 +242,8 @@ impl Step {
             | Step::Formula { col, .. } => col.book_id,
             Step::Axis { graph_id, .. }
             | Step::Plot { graph_id, .. }
-            | Step::Text { graph_id, .. } => *graph_id,
+            | Step::Text { graph_id, .. }
+            | Step::Figure { graph_id, .. } => *graph_id,
         };
         let (b, s) = self.sheet();
         (id, b.to_string(), s.to_string())
@@ -240,9 +265,10 @@ impl Step {
             | Step::Label { col, .. }
             | Step::DeleteColumn { col }
             | Step::Formula { col, .. } => (&col.book, &col.sheet),
-            Step::Axis { graph, .. } | Step::Plot { graph, .. } | Step::Text { graph, .. } => {
-                (graph, "")
-            }
+            Step::Axis { graph, .. }
+            | Step::Plot { graph, .. }
+            | Step::Text { graph, .. }
+            | Step::Figure { graph, .. } => (graph, ""),
         }
     }
 
@@ -323,6 +349,11 @@ impl Step {
                     AxisChange::Minor(_) => "minor ticks",
                     AxisChange::Title(_) => "title",
                     AxisChange::LabelSize(_) => "tick label size",
+                    AxisChange::LineWidth(_) => "axis width",
+                    AxisChange::LineColor(_) => "axis colour",
+                    AxisChange::LabelColor(_) => "number colour",
+                    AxisChange::TitleColor(_) => "title colour",
+                    AxisChange::LabelRotation(_) => "tick label angle",
                     AxisChange::TitleSize(_) => "title size",
                     AxisChange::Notation(_) => "tick label format",
                     AxisChange::Decimals(_) => "decimal places",
@@ -358,6 +389,11 @@ impl Step {
                     PlotChange::Symbol(_) => "symbol",
                     PlotChange::Size(_) => "symbol size",
                     PlotChange::SymbolColor(_) => "symbol colour",
+                    PlotChange::Fill(_) => "fill colour",
+                    PlotChange::SymbolEdge(_) => "symbol edge width",
+                    PlotChange::ErrorBars(_) => "error bar style",
+                    PlotChange::MoveTo(_) => "draw order",
+                    PlotChange::Data(..) => "columns",
                     PlotChange::Hide => "plot hidden",
                     PlotChange::Kind(_) => "plot type",
                     PlotChange::Connect(_) => "line connection",
@@ -386,6 +422,17 @@ impl Step {
                     TextOp::LegendMove(..) => ("legend moved", "Legend"),
                     TextOp::LegendSize(_) => ("legend size", "Legend"),
                 };
+                (format!("{of} of {graph}{layer}"), what.into())
+            }
+            Step::Figure {
+                graph, layer, op, ..
+            } => {
+                let layer = if *layer > 0 {
+                    format!(", layer {}", layer + 1)
+                } else {
+                    String::new()
+                };
+                let (of, what) = op.describe();
                 (format!("{of} of {graph}{layer}"), what.into())
             }
         }
@@ -491,6 +538,22 @@ fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Ax
     if fbits(old.label_size) != fbits(new.label_size) {
         changes.push(AxisChange::LabelSize(new.label_size));
     }
+    if fbits(old.label_rotation) != fbits(new.label_rotation) {
+        changes.push(AxisChange::LabelRotation(new.label_rotation));
+    }
+    if fbits(old.line_width) != fbits(new.line_width) {
+        changes.push(AxisChange::LineWidth(new.line_width));
+    }
+    // The line first: it keeps labels and a title that follow it, which the two after change.
+    if old.color != new.color {
+        changes.push(AxisChange::LineColor(new.color));
+    }
+    if old.label_color != new.label_color {
+        changes.push(AxisChange::LabelColor(new.label_color));
+    }
+    if old.title_color != new.title_color {
+        changes.push(AxisChange::TitleColor(new.title_color));
+    }
     if fbits(old.title_size) != fbits(new.title_size) {
         changes.push(AxisChange::TitleSize(new.title_size));
     }
@@ -591,7 +654,81 @@ fn style_changes(op: &Plot, np: &Plot) -> (Vec<PlotChange>, Vec<String>) {
     if a.symbol_hollow != b.symbol_hollow && !no_symbol {
         steps.push(PlotChange::Hollow(b.symbol_hollow));
     }
+    if a.fill != b.fill
+        && has_fill_field(np.kind)
+        && let Some(c) = b.fill
+    {
+        steps.push(PlotChange::Fill(c));
+    }
+    if a.symbol_edge != b.symbol_edge
+        && let Some(e) = b.symbol_edge
+    {
+        steps.push(PlotChange::SymbolEdge(e));
+    }
+    if a.error_bar != b.error_bar
+        && let Some(e) = b.error_bar
+    {
+        steps.push(PlotChange::ErrorBars(e));
+    }
     (steps, bad)
+}
+
+/// The moves and column changes between the file's plots and the window's, applied to `old`.
+/// Only where the number of plots is the same: a plot whose columns no plot of the file draws
+/// takes them in place, and a reorder becomes swaps of neighbours.
+fn order_and_data(graph: &Graph, layer: usize, old: &mut [Plot], new: &[Plot]) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if old.len() != new.len() {
+        return steps;
+    }
+    let id = |p: &Plot| (p.name.clone(), p.x.clone(), p.y.clone(), p.y_error.clone());
+    let step = |plot: usize, name: &str, change| Step::Plot {
+        graph: graph.name.clone(),
+        graph_id: graph.id,
+        layer,
+        plot,
+        name: name.to_string(),
+        change,
+    };
+    let count = |v: &[Plot], p: &Plot| v.iter().filter(|q| id(q) == id(p)).count();
+    // A plot the window has on other columns: paired with the window's plot of the same type
+    // and style that no plot of the file draws.
+    let mut fresh: Vec<&Plot> = new
+        .iter()
+        .filter(|p| count(old, p) == 0 && p.function.is_none())
+        .collect();
+    // Which plots' data the window no longer draws is decided before any is rebound.
+    let gone: Vec<bool> = old.iter().map(|p| count(new, p) == 0).collect();
+    for (i, (o, gone)) in old.iter_mut().zip(gone).enumerate() {
+        if !gone {
+            continue;
+        }
+        let Some(k) = fresh
+            .iter()
+            .position(|n| n.kind == o.kind && n.style == o.style)
+        else {
+            continue;
+        };
+        let n = fresh.remove(k);
+        let change = PlotChange::Data(Box::new(n.clone()));
+        steps.push(step(i, &o.name, change));
+        (o.name, o.x, o.y, o.y_error) =
+            (n.name.clone(), n.x.clone(), n.y.clone(), n.y_error.clone());
+    }
+    // Then the order, where the same data is drawn.
+    if old.iter().all(|p| count(old, p) == count(new, p)) {
+        for (at, want) in new.iter().enumerate() {
+            let Some(mut from) = (at..old.len()).find(|&k| id(&old[k]) == id(want)) else {
+                break;
+            };
+            while from > at {
+                steps.push(step(from, &old[from].name, PlotChange::MoveTo(from - 1)));
+                old.swap(from, from - 1);
+                from -= 1;
+            }
+        }
+    }
+    steps
 }
 
 /// The style steps of one layer: per plot the type when it changed, then the fields the plot
@@ -611,6 +748,11 @@ fn plot_steps(
 ) -> (Vec<Step>, Vec<String>) {
     let (mut steps, mut hides, mut adds, mut bad) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // Plots that changed places or columns first, so that what follows compares each plot of
+    // the file with the one it became.
+    let mut old = old.to_vec();
+    steps.extend(order_and_data(graph, layer, &mut old, new));
+    let old = &old[..];
     let mut matched = vec![false; new.len()];
     // Which plot of the window each plot of the file is: a plot that is unchanged first (two
     // plots of one dataset differ only in their style), then by name and data, then by name,
@@ -708,6 +850,7 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
         let Some(Window::Graph(ng)) = now.root.window(og.id) else {
             continue;
         };
+        out.extend(crate::figsave::layout_steps(og, ng));
         for (li, (ol, nl)) in og.layers.iter().zip(&ng.layers).enumerate() {
             out.extend(axis_steps(og, li, GraphAxis::X, &ol.x, &nl.x));
             out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
@@ -735,6 +878,7 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
                 objs.put(&mut after_hides);
             }
             out.extend(crate::objects::text_steps(og, li, &after_hides, nl));
+            out.extend(crate::figsave::shape_steps(og, li, &after_hides, nl));
             unwritable.extend(bad.into_iter().map(|what| {
                 (
                     (og.id, og.name.clone(), String::new()),
@@ -1281,7 +1425,8 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         | Step::Axis { .. }
         | Step::Plot { .. }
         | Step::Text { .. }
-        | Step::NewGraph { .. } => false,
+        | Step::NewGraph { .. }
+        | Step::Figure { .. } => false,
     });
     for s in shared {
         let (subject, change) = s.describe();
@@ -1455,6 +1600,11 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 AxisChange::Minor(n) => pe.set_axis_minor(g, l, a, *n),
                 AxisChange::Title(t) => pe.set_axis_title(g, l, a, t),
                 AxisChange::LabelSize(v) => pe.set_axis_label_size(g, l, a, *v),
+                AxisChange::LabelRotation(v) => pe.set_axis_label_rotation(g, l, a, *v),
+                AxisChange::LineWidth(v) => pe.set_axis_line_width(g, l, a, *v),
+                AxisChange::LineColor(c) => pe.set_axis_line_color(g, l, a, *c),
+                AxisChange::LabelColor(c) => pe.set_axis_label_color(g, l, a, *c),
+                AxisChange::TitleColor(c) => pe.set_axis_title_color(g, l, a, *c),
                 AxisChange::TitleSize(v) => pe.set_axis_title_size(g, l, a, *v),
                 AxisChange::Notation(n) => pe.set_axis_notation(g, l, a, *n),
                 AxisChange::Decimals(d) => pe.set_axis_decimals(g, l, a, *d),
@@ -1486,6 +1636,12 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 TextOp::LegendSize(z) => pe.set_legend_size(g, l, *z),
             }
         }
+        Step::Figure {
+            graph_id,
+            layer,
+            op,
+            ..
+        } => op.apply(pe, *graph_id, *layer),
         Step::Plot {
             graph_id,
             layer,
@@ -1573,6 +1729,11 @@ fn plot_change(
         PlotChange::Symbol(s) => pe.set_plot_symbol(g, l, p, *s),
         PlotChange::Size(z) => pe.set_plot_symbol_size(g, l, p, *z),
         PlotChange::SymbolColor(c) => pe.set_plot_symbol_color(g, l, p, *c),
+        PlotChange::Fill(c) => pe.set_plot_fill(g, l, p, *c),
+        PlotChange::SymbolEdge(w) => pe.set_plot_symbol_edge(g, l, p, *w),
+        PlotChange::ErrorBars(e) => pe.set_plot_error_bars(g, l, p, *e),
+        PlotChange::MoveTo(to) => pe.move_plot(g, l, p, *to),
+        PlotChange::Data(n) => pe.set_plot_data(g, l, p, n.x.as_ref(), &n.y, n.y_error.as_ref()),
         PlotChange::Kind(k) => pe.set_plot_kind(g, l, p, *k),
         PlotChange::Connect(c) => pe.set_plot_connect(g, l, p, *c),
         PlotChange::Hollow(h) => pe.set_plot_hollow(g, l, p, *h),

@@ -280,6 +280,13 @@ pub enum Action {
     SaveAs,
     /// Graph > Add Text: the next click on the page puts a text label there (the T key).
     AddText,
+    /// Graph > Draw Line, Arrow, Rectangle, Ellipse: the next drag draws one (L, A, R, O).
+    DrawLine,
+    DrawArrow,
+    DrawRectangle,
+    DrawEllipse,
+    /// Graph > Layer and Page: selects the layer, to move and size it and the page.
+    LayerAndPage,
     /// Edit > Find: the project search field at the top of the sidebar (Cmd-F).
     Find,
     /// File > Export Sheet as CSV...: the focused sheet or its selection.
@@ -313,7 +320,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 35] = [
+    pub const ALL: [Action; 40] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -331,6 +338,11 @@ impl Action {
         Action::Save,
         Action::SaveAs,
         Action::AddText,
+        Action::DrawLine,
+        Action::DrawArrow,
+        Action::DrawRectangle,
+        Action::DrawEllipse,
+        Action::LayerAndPage,
         Action::Find,
         Action::ExportCsv,
         Action::ExportTsv,

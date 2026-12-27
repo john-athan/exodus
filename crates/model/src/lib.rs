@@ -636,6 +636,8 @@ pub struct Axis {
     /// title beside the tick labels. The title stays centred along the axis.
     pub title_offset: Option<f64>,
     pub label_size: f64,
+    /// Angle of the tick labels in degrees, counter-clockwise.
+    pub label_rotation: f64,
     pub breaks: Vec<AxisBreak>,
     /// The axis line on the axis's own side and its tick marks.
     pub line: AxisLine,
@@ -649,6 +651,8 @@ pub struct Axis {
     pub format: NumberFormat,
     /// Colour of the axis line and its ticks on the axis's own side.
     pub color: Rgba,
+    /// Width of the axis line and its ticks in points; `0` when the file stores none.
+    pub line_width: f64,
     /// Colour of the tick labels.
     pub label_color: Rgba,
     /// Colour of the title text where its rich text sets none.
@@ -719,6 +723,8 @@ impl Default for Axis {
             title_size: 0.0,
             title_offset: None,
             label_size: 0.0,
+            label_rotation: 0.0,
+            line_width: 0.0,
             breaks: Vec::new(),
             line: AxisLine::default(),
             opposite: AxisLine {
@@ -1086,12 +1092,26 @@ pub struct PlotStyle {
     pub symbol_fill: Option<Rgba>,
     /// The edge width of a hollow symbol in points; `None` is the usual thin edge.
     pub symbol_edge: Option<f64>,
+    /// How the plot's error bars are drawn, as their records say; `None` where the plot has
+    /// none or the source stores no style.
+    pub error_bar: Option<ErrorBar>,
     /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
     pub points: Vec<PointStyle>,
     /// The levels of a [`PlotKind::ColorMap`] plot.
     pub color_map: Option<ColorMap>,
     /// Lines drawn over the fill of columns and bars; `None` for a plain fill.
     pub hatch: Option<Hatch>,
+}
+
+/// How a plot's error bars are drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ErrorBar {
+    /// Line width in points.
+    pub width: f64,
+    /// Whole length of the cap in points.
+    pub cap: f64,
+    /// `None`: the plot's colour.
+    pub color: Option<Rgba>,
 }
 
 /// A fill pattern of lines (Origin's "Pattern" of a column's fill).

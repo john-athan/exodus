@@ -28,7 +28,8 @@ pub use axis::{AxisMap, BREAK_GAP, Seg, transform};
 pub use data::{DataSource, ProjectData};
 pub use error::PlotError;
 pub use layout::{
-    Layout, PlacedSample, Warning, layout, layout_with_samples, layout_with_warnings, symbol_items,
+    AXIS_WIDTH, Layout, PlacedSample, Warning, layout, layout_with_samples, layout_with_warnings,
+    symbol_items,
 };
 pub use richtext::{RichText, Style, greek, parse as parse_rich_text, plain as plain_text};
 pub use svg::{num as svg_number, to_svg};

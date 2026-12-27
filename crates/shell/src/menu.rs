@@ -332,11 +332,39 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
         Menu {
             title: "Graph".into(),
             role: Role::Plain,
-            items: vec![Item::App {
-                title: "Add Text",
-                action: Action::AddText,
-                key: None,
-            }],
+            items: vec![
+                Item::App {
+                    title: "Add Text",
+                    action: Action::AddText,
+                    key: None,
+                },
+                Item::App {
+                    title: "Draw Line",
+                    action: Action::DrawLine,
+                    key: None,
+                },
+                Item::App {
+                    title: "Draw Arrow",
+                    action: Action::DrawArrow,
+                    key: None,
+                },
+                Item::App {
+                    title: "Draw Rectangle",
+                    action: Action::DrawRectangle,
+                    key: None,
+                },
+                Item::App {
+                    title: "Draw Ellipse",
+                    action: Action::DrawEllipse,
+                    key: None,
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Layer and Page",
+                    action: Action::LayerAndPage,
+                    key: None,
+                },
+            ],
         },
         Menu {
             title: "Window".into(),

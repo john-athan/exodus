@@ -32,7 +32,7 @@ share is checked against the rows below):
 | Enter and edit worksheet data | 12 | 75 % | 9 | typing, paste, structure, Set Column Values and stored formulas, sort, find and replace, fill, masks, dates; no number formats, no column width or rename |
 | Get data in from files | 8 | 5 % | 0 | paste only; no CSV, no Excel |
 | Make a 2D graph | 12 | 40 % | 5 | six types with live previews; not saved into the `.opju`, no multi-panel, no histogram |
-| Edit a graph's look (styles, texts, legend, axis format) | 18 | 15 % | 3 | axis range, scale, ticks, title, number format, sizes, tick direction and length, opposite axis, grid lines, reverse, rescale, breaks |
+| Edit a graph's look (styles, texts, legend, axis format) | 18 | 80 % | 14 | styles, axis format and colours, texts, legend, drawn lines and boxes, error bars, data columns and draw order, all saved; no transparency, no point labels, no tick label font, no new layers |
 | Get the figure out (export, copy) | 10 | 15 % | 1.5 | SVG and PNG from the command line only |
 | Fit curves | 10 | 80 % | 8 | solid core verified on NIST; bounds, bands, global and batch fits; no X errors, no several peaks |
 | Process data (smooth, baseline, derivative, integrate, normalize) | 7 | 75 % | 5 | smoothing, baselines, derivative, integral, spectrum, normalizing, averaging and peak fits, all with a live preview |
@@ -435,11 +435,11 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
 | Select a plot by clicking the curve or the legend | done | have | |
-| Plot colour | read-only | need | the writer saves it; the inspector has no control (features.md Next 2) |
-| Line width, dash style | read-only | need | writer ready |
-| Symbol shape, size, colour, fill, edge | read-only | need | writer ready for shape, size, colour |
+| Plot colour | done | have | Style tab, saved |
+| Line width, dash style | done | have | saved |
+| Symbol shape, size, colour, fill, edge | done | have | also the edge width of open symbols; saved |
 | Transparency of lines, symbols, fills | missing | need | the writer refuses alpha today because Origin's plot colours have none; Origin stores transparency as a separate percentage |
-| Area fill, hatch patterns | read-only | need | low priority to edit |
+| Area fill, hatch patterns | partial | need | fill of columns, bars and boxes is set and saved; the field of an area fill is not known, hatching is read only |
 | Single point styles (Edit Point) | read-only | file-only | drawn; editing single points is rare |
 | Plot group increments (colour list, symbol list, dash list) | missing | need | changing one plot of a group re-colours the rest in Origin; Exodus must keep that rule when it edits |
 | Colour lists and palettes (Color Manager) | missing | rethink | a short set of palettes (Origin's default, colour-blind safe, greys) chosen in the graph inspector; no colour manager window |
@@ -447,13 +447,13 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Change the plot type of an existing plot | done | need | Style tab "Plot type", saved; features.md Next 4 |
 | Show / hide a plot | done | need | graph inspector lists hidden plots with Show; Hide in the Style tab; saved |
 | Delete a plot | missing | need | blocked by structural save |
-| Add a plot to a layer (Layer Contents, drag a column) | missing | need | |
-| Reorder plots (draw order) | missing | need | |
-| Change a plot's data columns | missing | need | |
+| Add a plot to a layer (Layer Contents, drag a column) | done | have | drag a column onto the graph; saved |
+| Reorder plots (draw order) | done | have | saved where the two curves' own records allow it, else refused with the reason |
+| Change a plot's data columns | done | have | X, Y and error column in the inspector, saved |
 | Plot row range edit | missing | need | |
 | Group / ungroup plots | missing | rethink | grouping only matters for increments; show it as a toggle in the inspector |
 | Skip points, speed mode for huge plots | missing | rethink | draw every point fast instead (decimation per pixel column keeps the envelope); no lossy mode to remember |
-| Error bar style (caps, width, direction, colour) | read-only | need | |
+| Error bar style (caps, width, direction, colour) | partial | need | colour, width and cap set and saved; direction read-only |
 | Box chart options (percentiles, whisker rule, mean, notch, data overlay) | partial | need | rule stored in the file not decoded |
 | Histogram bin options | missing | need | with the histogram |
 | Label data points from a column (Data Labels) | read-only | need | |
@@ -478,8 +478,8 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Axis breaks (several, break symbol, scale per segment) | partial | need | drawn; added and removed in the inspector and saved; no break symbol or per-segment scale editing |
 | Axis position: frame, at a value, offset | read-only | need | |
 | Opposite axes (top, right) on / off | done | need | saved |
-| Tick direction, length, width; axis line colour and width | partial | need | direction and length done and saved; width, line colour read-only |
-| Tick label font, size, colour, rotation, offset | partial | need | size done; font, colour, rotation, offset read-only |
+| Tick direction, length, width; axis line colour and width | done | have | saved |
+| Tick label font, size, colour, rotation, offset | partial | need | size, colour and rotation done; font and offset read-only |
 | Number format: decimal, scientific, engineering, thousands, decimals, prefix / suffix, factor | partial | need | all but prefix and suffix, saved; the factor only where the file has its object |
 | Tick labels from a column, tick-indexed labels, categories | read-only | need | |
 | Tick label table (rows under the axis, 2020b) | missing | file-only | |
@@ -488,7 +488,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Grid lines major / minor, line at zero | partial | need | major and minor with style and colour, saved; line at zero missing |
 | Reference lines at values or statistics with fill between (2020+) | missing | need | a line at y = 0 or at a known value is common; one object |
 | Axis title: edit text | done | have | inspector or double-click |
-| Axis title size, colour, offset | partial | need | size done |
+| Axis title size, colour, offset | partial | need | size and colour done |
 | Axis title from column long name and units (`%(?Y)`) | done | have | new graphs; file titles keep their substitution |
 | Linked axes between layers (Origin's link by formula) | read-only | file-only | read so linked layers draw right; Exodus's own Link X spans graphs |
 | Link X across graphs | done | have | Origin cannot link axes across graph windows |
@@ -499,7 +499,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Layer frame position and size | read-only | need | drag on the page |
+| Layer frame position and size | done | have | typed in the inspector, saved |
 | Add / delete layers, add linked right Y or top X layer | missing | need | |
 | Insets (small layers) | read-only | need | make by dragging a zoom box into the page |
 | Layer Management dialog (arrange M x N, gaps, sizes) | missing | rethink | the figure canvas lays out panels on a grid with aligned frames; no numeric dialog |
@@ -508,7 +508,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Swap layers (2025) | missing | rethink | drag panels |
 | Clip data to the frame | missing | file-only | |
 | Layer background, frame colour | missing | file-only | |
-| Page size, orientation, units | read-only | need | set the page in mm for a journal column; Fit Page to Layers |
+| Page size, orientation, units | done | have | in mm, with journal widths; lines attached to the page scale with it, text keeps its size |
 | Page background colour, gradient | missing | file-only | page drawn white; draw the stored colour |
 | Dark-mode page export (2024) | missing | skip | figures for papers are on white |
 | Graph protection (2025b) | missing | skip | single-user tool; undo covers mistakes |
@@ -532,7 +532,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 |---|---|---|---|
 | Text labels drawn with rich text escapes | read-only | have | sub, super, Greek, bold, italic, symbol font |
 | Insert, edit, move, delete text labels | done | need | `objects.rs`, saved by `structure.rs`; refused where the file holds no text to copy |
-| Text font, size, colour, rotation, frame, background | read-only | need | |
+| Text font, size, colour, rotation, frame, background | done | have | saved; turned in quarter turns |
 | Rich text toolbar | missing | rethink | type `\+(2)` or use shortcut keys on a selection (Cmd-= superscript); show the escapes as their result while editing |
 | LaTeX labels (built-in since 2023b, math escape 2025) | partial | need | `\q(...)` drawn; LaTeX objects warned; a small TeX-math subset drawn by the plot crate is enough |
 | Dynamic text: `%(...)`, `$(...)`, text linked to a cell value | partial | need | some substitutions filled on read; fit values in a label are common |
@@ -546,17 +546,17 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Lines, arrows, rectangles, ellipses: drawn | read-only | have | |
-| Draw lines and arrows | missing | need | pointing at a peak is daily |
-| Draw rectangles, ellipses, polygons, polylines, freehand, arcs, curved and elbow arrows | missing | need | rectangle and ellipse first; the rest skip until asked |
+| Lines, arrows, rectangles, ellipses: drawn | done | have |  |
+| Draw lines and arrows | done | have | keys and menu; saved, also in files that hold no line yet; refused for the program versions whose record was never seen |
+| Draw rectangles, ellipses, polygons, polylines, freehand, arcs, curved and elbow arrows | partial | need | rectangle and ellipse done; the rest skip until asked |
 | Brackets, asterisk bracket with stars (2025b) | missing | need | significance marks |
 | More shapes (triangle to dodecagon, parallelogram, rounded rectangle, 2025b) | missing | skip | |
 | Polygons and polylines: drawn | partial | file-only | `ShapeKind::Polygon` drawn; polylines and brackets warned |
-| Move, resize, delete objects | missing | need | |
+| Move, resize, delete objects | done | have | saved |
 | Align, distribute, group, z-order | missing | need | align and group first |
 | Attach to page, layer or axis scale | read-only | file-only | `Anchor` read; keep it on edit |
-| Object properties dialog | missing | rethink | inspector |
-| Snap to grid, guides | missing | rethink | snap to other objects' edges and the frame, as design tools do |
+| Object properties dialog | done | have | in the inspector: colour, width, dash, arrow heads, fill |
+| Snap to grid, guides | partial | have | snaps to the frame and other objects while drawing and moving |
 | Programming control (a script on an object, buttons) | missing | skip | LabTalk; draw the object, never run the script |
 | Embedded PNG pictures | read-only | have | |
 | Embedded EMF, BMP, DIB, SVG pictures | missing | file-only | warned today |

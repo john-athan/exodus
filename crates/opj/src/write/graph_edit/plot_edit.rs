@@ -14,7 +14,7 @@ use crate::fields::Fields;
 use crate::graph::{connect_of, derive_plot_style, renumber_legend};
 use crate::records::Record;
 use exodus_model::plotkind::{CHANGEABLE, draws_fill, draws_line, draws_symbols, restyle_for_kind};
-use exodus_model::{ColumnRef, Connect, Plot, PlotStyle};
+use exodus_model::{ColumnRef, Connect, ErrorBar, Plot, PlotStyle};
 
 /// Curve header: the line connection (code of `connect_of`), the x dataset, the plot's row range
 /// (begin, end), the symbol interior, the inside colour and edge of an open symbol, the fill of a
@@ -25,6 +25,19 @@ const ROWS_BEGIN: usize = 0x07;
 const ROWS_END: usize = 0x0B;
 const SYMBOL_INSIDE: usize = 0x12E;
 const FILL_COLOUR: usize = 0xC2;
+
+/// The kinds whose fill the reader takes from [`FILL_COLOUR`] and this writer sets.
+pub fn has_fill_field(kind: PlotKind) -> bool {
+    matches!(
+        kind,
+        PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn | PlotKind::Box
+    )
+}
+
+fn rounded(e: ErrorBar) -> (i64, i64, Option<Rgba>) {
+    let r = |v: f64| (v * 1e6).round() as i64;
+    (r(e.width), r(e.cap), e.color)
+}
 const FILL_PATTERN: usize = 0xCE;
 const Y_OFFSET: usize = 0x1CA;
 /// What a column's connection byte holds when the file has no column to copy it from: the
@@ -68,6 +81,7 @@ fn scaled(mut st: PlotStyle, f: f64) -> PlotStyle {
     if f != 1.0 {
         st.line_width *= f;
         st.symbol_size *= f;
+        st.symbol_edge = st.symbol_edge.map(|e| e * f);
         for d in &mut st.dash {
             *d *= f;
         }
@@ -101,6 +115,8 @@ fn style_diff(a: &PlotStyle, b: &PlotStyle) -> Option<&'static str> {
         Some("symbol inside")
     } else if a.symbol_edge.map(|e| (e * 1e6).round()) != b.symbol_edge.map(|e| (e * 1e6).round()) {
         Some("symbol edge")
+    } else if a.error_bar.map(rounded) != b.error_bar.map(rounded) {
+        Some("error bar style")
     } else if a.hatch != b.hatch {
         Some("pattern")
     } else {
@@ -342,6 +358,303 @@ impl ProjectEdit {
         st.symbol_hollow = hollow;
         st.symbol_fill = None;
         st.symbol_edge = None;
+        Ok(())
+    }
+
+    // -- fill, symbol edge, error bars -----------------------------------------------------------
+
+    /// Sets the fill of columns, bars and boxes (curve header 0xC2).
+    pub fn set_plot_fill(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        plot: usize,
+        color: Rgba,
+    ) -> Result<()> {
+        let (wi, ci, mut h, kind, _) = self.plot_curve(graph, layer, plot)?;
+        if !has_fill_field(kind) {
+            return Err(refuse(
+                "only columns, bars and box charts have a fill colour that is written",
+            ));
+        }
+        let p = self.editable_plot(graph, layer, plot)?;
+        if !p.style.points.is_empty() {
+            return Err(refuse(
+                "points of this plot have fills of their own; not written yet",
+            ));
+        }
+        put(&mut h, FILL_COLOUR, &rgb_field(color)?, "fill colour")?;
+        // An automatic outline reads as the fill, so the plot's colour may follow.
+        let got = self.derived_style(&h, kind, 1.0)?;
+        self.patch(graph, GRec::Curve(wi, layer, ci), h);
+        let st = &mut self.layer_mut(graph, layer).plots[plot].style;
+        st.fill = got.fill;
+        st.color = got.color;
+        Ok(())
+    }
+
+    /// Sets the edge width of open symbols in points. The file stores it in percent of half
+    /// the symbol size (byte 0x136), so the project holds the nearest width that reads back.
+    pub fn set_plot_symbol_edge(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        plot: usize,
+        width: f64,
+    ) -> Result<()> {
+        let (wi, ci, mut h, kind, f) = self.plot_curve(graph, layer, plot)?;
+        let p = self.editable_plot(graph, layer, plot)?;
+        if !draws_symbols(kind) || !p.style.symbol_hollow || h.len() <= SYMBOL_EDGE {
+            return Err(refuse("only open symbols have an edge width"));
+        }
+        if p.style.symbol_size <= 0.0 || width.is_nan() || width <= 0.0 {
+            return Err(refuse(
+                "a symbol edge and its symbol must be wider than 0 pt",
+            ));
+        }
+        let drawn = f64::from(u16_at(&h, SYMBOL_SIZE).unwrap_or(0)) / 500.0 * f;
+        h[SYMBOL_EDGE] = (width * 200.0 / drawn).round().clamp(1.0, 100.0) as u8;
+        let got = self.derived_style(&h, kind, f)?.symbol_edge;
+        self.patch(graph, GRec::Curve(wi, layer, ci), h);
+        self.layer_mut(graph, layer).plots[plot].style.symbol_edge = got;
+        Ok(())
+    }
+
+    /// Sets width, cap length and colour of a plot's error bars, x and y alike.
+    pub fn set_plot_error_bars(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        plot: usize,
+        to: ErrorBar,
+    ) -> Result<()> {
+        let (wi, ci, h, _, f) = self.plot_curve(graph, layer, plot)?;
+        let yid = u16_at(&h, CURVE_Y).unwrap_or(0);
+        let raw = |v: f64| {
+            let r = (v / f * 500.0).round();
+            (0.0..=65535.0)
+                .contains(&r)
+                .then(|| (r as u16).to_le_bytes())
+                .ok_or_else(|| refuse("an error bar size must be between 0 and 131 pt"))
+        };
+        let (width, cap) = (raw(to.width)?, raw(to.cap)?);
+        let colour = match to.color {
+            Some(c) => rgb_field(c)?,
+            None => [0xF7, 0xFF, 0xFF, 0xFF],
+        };
+        let bars: Vec<usize> = (0..self.graph.windows[wi].layers[layer].curves.len())
+            .filter(|&c| {
+                c != ci
+                    && self
+                        .graph
+                        .payload(GRec::Curve(wi, layer, c))
+                        .is_some_and(|b| {
+                            b.get(CURVE_TYPE).is_some_and(|t| is_error_bar(*t))
+                                && u16_at(b, CURVE_X) == Some(yid)
+                        })
+            })
+            .collect();
+        if bars.is_empty() {
+            return Err(refuse("the plot has no error bars"));
+        }
+        let drawn = self.graph_layer(graph, layer)?.1.clone();
+        if drawn.plots.iter().enumerate().any(|(k, p)| {
+            k != plot && p.y == drawn.plots[plot].y && (p.x_error.is_some() || p.y_error.is_some())
+        }) {
+            return Err(refuse(
+                "another plot of the same data has error bars, and the file does not say which are whose",
+            ));
+        }
+        let mut patched = Vec::new();
+        for &c in &bars {
+            let loc = GRec::Curve(wi, layer, c);
+            self.check_frame(loc)?;
+            let mut b = self
+                .graph
+                .payload(loc)
+                .ok_or_else(|| refuse("an error bar's header is missing"))?
+                .to_vec();
+            put(&mut b, LINE_WIDTH, &width, "error bar width")?;
+            put(&mut b, SYMBOL_SIZE, &cap, "error bar cap")?;
+            put(&mut b, LINE_COLOUR, &colour, "error bar colour")?;
+            patched.push((loc, b));
+        }
+        for (loc, b) in patched {
+            self.patch(graph, loc, b);
+        }
+        let back = |v: [u8; 2]| f64::from(u16::from_le_bytes(v)) / 500.0 * f;
+        self.layer_mut(graph, layer).plots[plot].style.error_bar = Some(ErrorBar {
+            width: back(width),
+            cap: back(cap),
+            color: to.color,
+        });
+        Ok(())
+    }
+
+    // -- draw order and data ---------------------------------------------------------------------
+
+    /// Swaps two neighbouring plots of a layer in the drawing order: their curve headers change
+    /// places. Refused where the two curves' other records differ (they would have to move as
+    /// well), and for grouped plots, styled points and colour scales, which go by place.
+    pub fn move_plot(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        let (wi, l) = self.graph_layer(graph, layer)?;
+        let l = l.clone();
+        if from.abs_diff(to) != 1 || from.max(to) >= l.plots.len() {
+            return Err(refuse("a plot moves one place at a time"));
+        }
+        self.no_groups(wi, layer)?;
+        if let Some(why) = self.plots_by_number_refusal(wi, layer, &l) {
+            return Err(refuse(why));
+        }
+        let curves = self.plot_curves(wi, layer, &l)?;
+        let (a, b) = (curves[from], curves[to]);
+        if self.template_records(wi, layer, a)? != self.template_records(wi, layer, b)? {
+            return Err(refuse(
+                "the two plots keep further settings in records of their own, which are not moved",
+            ));
+        }
+        let header = |s: &Self, c: usize| {
+            let loc = GRec::Curve(wi, layer, c);
+            s.check_frame(loc)?;
+            s.graph
+                .payload(loc)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| refuse("a curve header is missing"))
+        };
+        let (ha, hb) = (header(self, a)?, header(self, b)?);
+        let auto = if from.min(to) == 0 {
+            Some(self.auto_axis_colours(graph, wi, layer)?)
+        } else {
+            None
+        };
+        let kept = self.graph.patches.clone();
+        self.graph.patches.insert(GRec::Curve(wi, layer, a), hb);
+        self.graph.patches.insert(GRec::Curve(wi, layer, b), ha);
+        self.layer_mut(graph, layer).plots.swap(from, to);
+        if let Err(e) = self.after_plots_changed(graph, wi, layer) {
+            self.graph.patches = kept;
+            self.layer_mut(graph, layer).plots.swap(from, to);
+            return Err(e);
+        }
+        if let Some(auto) = auto {
+            let l = self.layer_mut(graph, layer);
+            let first = l.plots[0].style.color;
+            for (a, (line, label, title)) in [&mut l.x, &mut l.y].into_iter().zip(auto) {
+                if line {
+                    a.color = first;
+                }
+                if label {
+                    a.label_color = a.color;
+                }
+                if title {
+                    a.title_color = a.color;
+                }
+            }
+        }
+        self.mark_graph(graph);
+        Ok(())
+    }
+
+    /// Points a plot at other worksheet columns: X (`None`: the row number), Y and, where the
+    /// plot has y error bars, their column. The error bars follow the plot to its new Y.
+    pub fn set_plot_data(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        plot: usize,
+        x: Option<&ColumnRef>,
+        y: &ColumnRef,
+        y_error: Option<&ColumnRef>,
+    ) -> Result<()> {
+        let (wi, ci, mut h, _, _) = self.plot_curve(graph, layer, plot)?;
+        let p = self.editable_plot(graph, layer, plot)?;
+        if p.x_error.is_some() {
+            return Err(refuse(
+                "a plot with x error bars keeps its columns; not written yet",
+            ));
+        }
+        if p.y_error.is_some() != y_error.is_some() {
+            return Err(refuse("adding and removing error bars is not written yet"));
+        }
+        let l = self.graph_layer(graph, layer)?.1.clone();
+        if let Some(why) = self.plots_by_number_refusal(wi, layer, &l) {
+            return Err(refuse(why));
+        }
+        let old = u16_at(&h, CURVE_Y).unwrap_or(0);
+        let yid = self.dataset_id(y)?;
+        let xid = match x {
+            Some(x) => self.dataset_id(x)?,
+            None => 0,
+        };
+        if yid != old
+            && l.plots
+                .iter()
+                .enumerate()
+                .any(|(k, q)| k != plot && q.y == p.y && p.y_error.is_some())
+        {
+            return Err(refuse(
+                "another plot draws the same data, and the file does not say whose error bars are whose",
+            ));
+        }
+        let y_ref = self.with_id(y)?;
+        if p.y_error.is_some()
+            && l.plots
+                .iter()
+                .enumerate()
+                .any(|(k, q)| k != plot && q.y == y_ref)
+        {
+            return Err(refuse(
+                "another plot already draws that column, and the file cannot say whose error bars are whose",
+            ));
+        }
+        put(&mut h, CURVE_Y, &yid.to_le_bytes(), "y dataset")?;
+        put(&mut h, CURVE_X, &xid.to_le_bytes(), "x dataset")?;
+        let mut patched = vec![(GRec::Curve(wi, layer, ci), h)];
+        if let Some(err) = y_error {
+            let id = self.dataset_id(err)?;
+            for c in 0..self.graph.windows[wi].layers[layer].curves.len() {
+                let loc = GRec::Curve(wi, layer, c);
+                let Some(b) = self.graph.payload(loc) else {
+                    continue;
+                };
+                if c == ci
+                    || !b.get(CURVE_TYPE).is_some_and(|t| is_error_bar(*t))
+                    || u16_at(b, CURVE_X) != Some(old)
+                {
+                    continue;
+                }
+                let mut b = b.to_vec();
+                self.check_frame(loc)?;
+                put(&mut b, CURVE_Y, &id.to_le_bytes(), "error dataset")?;
+                put(&mut b, CURVE_X, &yid.to_le_bytes(), "error bar's plot")?;
+                patched.push((loc, b));
+            }
+        }
+        let name = self
+            .graph
+            .ds_names
+            .get(usize::from(yid).wrapping_sub(1))
+            .cloned()
+            .ok_or_else(|| refuse("the y dataset has no name"))?;
+        let x = x.map(|x| self.with_id(x)).transpose()?;
+        let y = self.with_id(y)?;
+        let y_error = y_error.map(|e| self.with_id(e)).transpose()?;
+        let kept = self.graph.patches.clone();
+        self.graph.patches.extend(patched);
+        let m = &mut self.layer_mut(graph, layer).plots[plot];
+        (m.x, m.y, m.y_error, m.name) = (x, y, y_error, name);
+        if let Err(e) = self.after_plots_changed(graph, wi, layer) {
+            self.graph.patches = kept;
+            self.layer_mut(graph, layer).plots[plot] = p;
+            return Err(e);
+        }
+        self.mark_graph(graph);
         Ok(())
     }
 

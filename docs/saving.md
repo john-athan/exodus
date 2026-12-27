@@ -191,6 +191,11 @@ by its place in `Layer::texts`.
 | Plot colour | `set_plot_color` | curve header 0x16A (line), and 0x132 (symbols) for scatter plots, box charts and line and symbol plots whose symbols follow the line; `r g b 01` |
 | Line width, line style | `set_plot_line_width`, `set_plot_line_style` | curve header u16 0x15 in 1/500 pt divided by the layer's element factor (f64 0x8B); u8 0x12, codes 0 to 7 |
 | Symbol shape, size, colour | `set_plot_symbol`, `set_plot_symbol_size`, `set_plot_symbol_color` | curve header u8 0x17, u16 0x19 (as the width), 0x132 |
+| Fill of columns, bars, boxes | `set_plot_fill` | curve header 0xC2; areas are not written (no field is known) |
+| Edge width of open symbols | `set_plot_symbol_edge` | curve header u8 0x136, percent of half the symbol size |
+| Error bar colour, width, cap | `set_plot_error_bars` | the error curves of the plot: u16 0x15 width, u16 0x19 cap (both 1/500 pt before the layer's element factor), 0x16A colour (`f7`: the plot's) |
+| Draw order | `move_plot` | two neighbouring curve headers change places; refused where the curves' other records differ |
+| A plot's X, Y and y error column | `set_plot_data` | curve header u16 0x04 (y) and 0x23 (x); the error curve's 0x04 (error) and 0x23 (the plot's y) |
 | Hide a plot | `hide_plot` | curve header byte 0x26, bit 0x40 cleared (Origin's "Show" unticked) |
 | Text of a free text, of the legend | `set_text`, `set_legend_text` | the text object's block 2 |
 
@@ -270,7 +275,7 @@ lines, holding the new range and title (`7393125__Fig8.opj` Graph7: x 0 to 2000 
 | Hiding the layer's only plot, a function, in a layer with styled points or a colour map; showing a plot with error bars | the plot numbers of single points, the colour scale's place, and the error bars that would come back |
 | A record framed otherwise than Origin frames it there (an LZ4 text block) | none in the corpus; the writer writes only the frames Origin uses |
 
-**Not written:** moving rotated texts, fonts of texts, the axis
+**Not written:** turning a text to an angle other than a quarter turn, fonts of texts, the axis
 fields the inspector does not edit. Structural edits and plot edits follow.
 
 **What Origin would see.** No file written this way has been opened in Origin, and that cannot
@@ -369,7 +374,8 @@ adding a text or a legend (from a text, a legend or an axis title of the file), 
 moving (the rectangle and the stored copy by the same step) and resizing either, and deleting a plot, in
 `.opj` and `.opju`. A new object is a copy of a plain object of the same file; the records of
 everything else stay byte for byte, and the read-back check compares the record trees and the
-model. Refused with a reason: no object to copy, a layer with groups, a rotated text, stored
+model. Refused with a reason: no object to copy, a layer with groups, a text at an angle other
+than a quarter turn, stored
 positions that disagree with the model, plots with error bars, functions, colour scales or styled
 points, a layer's only plot. Test: `crates/opj/tests/graph_struct.rs` (40 files, each edit, 0
 wrong); the app script `y1-text-and-legend`. Origin itself has not opened a file with such
@@ -390,6 +396,27 @@ before and after the object was deleted):
 - whether Origin keeps a deleted curve's dataset or its book column link.
 
 The corpus holds no such pair today.
+
+For a layer the same holds, and more is open. In 9 535 graph windows of the corpus (8 047 with
+one layer, 515 with two, 350 with three) no byte of the window header equals the number of
+layers, and no byte of a layer header follows the layer's place. So the layers look closed by
+their structure alone. Adding one would need a whole layer block (header, axis lists, curves,
+objects) inserted into the window, which the writer cannot frame, and a read-back would only
+show that our reader accepts it, not that Origin does. Unknown as well: how linked axes,
+`\l(L.n)` legends and page objects name a layer. A pair of files saved by Origin before and
+after one layer was added or deleted would settle it.
+
+### Figure edits
+
+`graph_edit/figure.rs` and `graph_edit/layerframe.rs` write text colour, box, angle and place,
+drawn lines, arrows, rectangles and ellipses (changed, added, deleted), layer frames and the page
+size ([format/graph-objects.md](format/graph-objects.md)). `tests/graph_figure.rs` writes each
+kind into 90 corpus files and reads it back: nothing is read back wrong; what is refused is
+refused before writing, with a reason.
+
+Each of these steps is also kept in the recovery journal (`recovery.rs`), and a restored
+session saves the same bytes as the uninterrupted one (`tests/recovery_figure.rs`). Undoing a
+step a save has written is an unsaved change.
 
 ## New graphs
 

@@ -1,0 +1,36 @@
+# file: corpus:14707916__Figure_5b._Stability_data.opju
+# Error bar colour, width and cap from the plot inspector: each click one undo step, written
+# by Save and there after reopening.
+view grid
+size 1440 900
+open corpus:14707916__Figure_5b._Stability_data.opju
+click tree:Graph1
+click 1277 319
+click style:tab
+plotstyle
+shot y8-before
+click style:colorof:errors
+click style:swatch:2
+click style:err+
+click style:cap+
+plotstyle
+expect "errors width 1.75 cap 11.07 colour #1A6FDF"
+menu Undo
+menu Redo
+shot y8-styled
+theme dark
+shot y8-dark
+theme light
+filesaveas
+panel $DIR/y8.opju
+expect "Saved"
+verify
+menu Undo
+expect edited true asks true
+menu Redo
+expect edited false asks false
+reopen
+click tree:Graph1
+plotstyle
+expect "errors width 1.75 cap 11.07 colour #1A6FDF"
+shot y8-reopened

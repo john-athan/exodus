@@ -1,0 +1,47 @@
+# file: corpus:22932706__fig.6.opju
+# Drawn objects: R, O and L draw on the page (Shift makes a square and a straight line), two
+# boxes are selected together and recoloured in one step, a box is resized by a handle and a
+# moved one snaps to the page. Save writes them and a reopened file has them.
+view grid
+open corpus:22932706__fig.6.opju
+click tree:h
+key r
+drag page:0.20,0.20 page:0.30,0.25 shift
+key o
+drag page:0.50,0.20 page:0.62,0.30
+key l
+drag page:0.20,0.60 page:0.50,0.62 shift
+objects
+expect "Rectangle Frame"
+objects
+expect "Ellipse Frame"
+shot y4-drawn
+click page:0.30,0.215
+click page:0.56,0.30 shift
+click obj:color:3
+objects
+expect "Ellipse Frame 0.567,0.195 to 0.754,0.320 width 1.0 colour 0,0,255"
+objects
+expect "Rectangle Frame 0.100,0.195 to 0.256,0.370 width 1.0 colour 0,0,255"
+shot y4-both
+click page:0.30,0.215
+drag handle:2 page:0.36,0.34
+shot y4-resized
+# Near the middle of the page the box snaps to it, with a guide while dragging.
+dragheld page:0.36,0.25 page:0.497,0.45
+shot y4-snapping
+up page:0.497,0.45
+objects
+expectnot "Rectangle Frame 0.100,0.195"
+filesaveas
+panel $DIR/y4.opju
+verify
+reopen
+click tree:h
+objects
+expect "Ellipse Frame"
+objects
+expect "colour 0,0,255"
+shot y4-reopened
+theme dark
+shot y4-dark

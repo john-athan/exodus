@@ -455,11 +455,18 @@ impl Viewer {
         }
         if let Some(s) = &cmd.style {
             // Save compares only the texts marked as changed: a restored step marks them too.
-            if s.edits
-                .iter()
-                .any(|e| matches!(e, crate::plotstyle::PlotEdit::Objects { .. }))
-            {
-                crate::objects::mark_touched(self.window_id(s.graph), s.layer);
+            for e in &s.edits {
+                match e {
+                    crate::plotstyle::PlotEdit::Objects { .. } => {
+                        crate::objects::mark_touched(self.window_id(s.graph), s.layer);
+                    }
+                    crate::plotstyle::PlotEdit::Layers(all) => {
+                        for (layer, _) in all {
+                            crate::objects::mark_touched(self.window_id(s.graph), *layer);
+                        }
+                    }
+                    _ => {}
+                }
             }
             self.style_undone();
         }

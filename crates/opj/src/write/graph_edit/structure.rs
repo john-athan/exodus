@@ -22,19 +22,19 @@ use crate::records::{CurveRec, Record};
 use exodus_model::TextLabel;
 
 // Annotation header fields (all texts and legends of the corpus: header at least 0x6B bytes).
-const ANN_RECT: usize = 0x03;
-const ANN_FRAC: usize = 0x13;
-const ANN_COLOUR: usize = 0x33;
-const ANN_UID: usize = 0x67;
+pub(super) const ANN_RECT: usize = 0x03;
+pub(super) const ANN_FRAC: usize = 0x13;
+pub(super) const ANN_COLOUR: usize = 0x33;
+pub(super) const ANN_UID: usize = 0x67;
 const ANN_HEADER_MIN: usize = ANN_UID + 4;
 // Annotation block 1 fields of a text and a legend.
-const B1_ROTATION: usize = 0x02;
+pub(super) const B1_ROTATION: usize = 0x02;
 const B1_SIZE: usize = 0x04;
-const B1_FILL: usize = 0x1A;
-const B1_OUTLINE_WIDTH: usize = 0x28;
+pub(super) const B1_FILL: usize = 0x1A;
+pub(super) const B1_OUTLINE_WIDTH: usize = 0x28;
 const B1_MIN: usize = 0x2E;
 // Layer header: the layer frame in page units.
-const LAYER_FRAME: usize = 0x71;
+pub(super) const LAYER_FRAME: usize = 0x71;
 
 /// An annotation added to a layer: the records Origin keeps for a text or legend. Block 3,
 /// the attribute record and the extras are empty (templates are chosen so).
@@ -43,6 +43,10 @@ pub(in crate::write) struct NewAnn {
     pub header: Vec<u8>,
     pub block1: Vec<u8>,
     pub block2: Vec<u8>,
+    /// Empty, or the two bytes `01 00` a drawn object's template has.
+    pub(super) block3: Vec<u8>,
+    /// The template frames its empty block 2 the classic way (`.opju` drawn objects).
+    pub(super) classic: bool,
 }
 
 /// A curve added to a layer: a copy of the records of one the layer has, with the header's
@@ -104,7 +108,7 @@ impl GraphEdits {
             GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                 k >= self.ann_orig(w, l)
             }
-            GRec::Layer(..) => false,
+            GRec::Window(_) | GRec::Layer(..) => false,
         }
     }
 
@@ -128,12 +132,12 @@ impl GraphEdits {
                     _ => &n.block2,
                 })
             }
-            GRec::Layer(..) => None,
+            GRec::Window(_) | GRec::Layer(..) => None,
         }
     }
 
     /// The names of a layer's annotations, the deleted ones left out.
-    fn ann_names(&self, w: usize, l: usize) -> Vec<String> {
+    pub(super) fn ann_names(&self, w: usize, l: usize) -> Vec<String> {
         (0..self.ann_total(w, l))
             .filter(|&k| !self.st.ann_del.contains(&(w, l, k)))
             .filter_map(|k| self.payload(GRec::AnnHeader(w, l, k)))
@@ -149,7 +153,7 @@ pub(super) enum Obj {
     Text(usize),
 }
 
-fn i16_at(h: &[u8], at: usize) -> Option<i16> {
+pub(super) fn i16_at(h: &[u8], at: usize) -> Option<i16> {
     h.get(at..at + 2).map(|b| i16::from_le_bytes([b[0], b[1]]))
 }
 
@@ -195,7 +199,7 @@ impl ProjectEdit {
     }
 
     /// The layer frame in page units: left, top, right, bottom.
-    fn frame_units(&self, wi: usize, layer: usize) -> Result<[f64; 4]> {
+    pub(super) fn frame_units(&self, wi: usize, layer: usize) -> Result<[f64; 4]> {
         let h = self
             .graph
             .payload(GRec::Layer(wi, layer))
@@ -599,6 +603,8 @@ impl ProjectEdit {
                 header: h,
                 block1: b1,
                 block2: b2,
+                block3: Vec::new(),
+                classic: false,
             });
         let l = self.layer_mut(graph, layer);
         if legend {
@@ -647,7 +653,7 @@ impl ProjectEdit {
         Ok(())
     }
 
-    fn delete_annotation(
+    pub(super) fn delete_annotation(
         &mut self,
         graph: WindowId,
         wi: usize,
@@ -677,7 +683,7 @@ impl ProjectEdit {
 
     // -- move and resize -----------------------------------------------------------------------
 
-    /// Moves free text `index` so that its top-left corner lies at the fractions `x`, `y` of the
+    /// Moves free text `index` so that its start point lies at the fractions `x`, `y` of the
     /// layer frame.
     pub fn set_text_position(
         &mut self,
@@ -687,11 +693,9 @@ impl ProjectEdit {
         x: f64,
         y: f64,
     ) -> Result<()> {
-        let (wi, k) = self.text_place(graph, layer, Some(index))?;
-        let (nx, ny) = self.place_annotation(graph, wi, layer, k, x, y)?;
-        let t = &mut self.layer_mut(graph, layer).texts[index];
-        (t.x, t.y) = (nx, ny);
-        Ok(())
+        let l = self.graph_layer(graph, layer)?.1;
+        let rotation = l.texts.get(index).map_or(0.0, |t| t.rotation);
+        self.set_text_place(graph, layer, Some(index), x, y, rotation)
     }
 
     /// Moves the legend of a layer.
@@ -702,12 +706,9 @@ impl ProjectEdit {
         x: f64,
         y: f64,
     ) -> Result<()> {
-        let (wi, k) = self.text_place(graph, layer, None)?;
-        let (nx, ny) = self.place_annotation(graph, wi, layer, k, x, y)?;
-        if let Some(t) = &mut self.layer_mut(graph, layer).legend {
-            (t.x, t.y) = (nx, ny);
-        }
-        Ok(())
+        let l = self.graph_layer(graph, layer)?.1;
+        let rotation = l.legend.as_ref().map_or(0.0, |t| t.rotation);
+        self.set_text_place(graph, layer, None, x, y, rotation)
     }
 
     /// Sets the font size of free text `index` in points (0 is the default size).
@@ -735,7 +736,7 @@ impl ProjectEdit {
     }
 
     /// The window and annotation place of a free text (`Some(index)`) or the legend (`None`).
-    fn text_place(
+    pub(super) fn text_place(
         &self,
         graph: WindowId,
         layer: usize,
@@ -767,112 +768,6 @@ impl ProjectEdit {
             }
         };
         Ok((wi, k))
-    }
-
-    fn place_annotation(
-        &mut self,
-        graph: WindowId,
-        wi: usize,
-        layer: usize,
-        k: usize,
-        x: f64,
-        y: f64,
-    ) -> Result<(f64, f64)> {
-        if !x.is_finite() || !y.is_finite() {
-            return Err(refuse("a position must be finite numbers"));
-        }
-        let (shown_x, shown_y, rotation) = {
-            let l = self.graph_layer(graph, layer)?.1;
-            // The label this place belongs to, by its slot.
-            let slots = self.graph.slots(wi, layer);
-            let t = if slots.legend == Some(k) {
-                l.legend.as_ref()
-            } else {
-                slots
-                    .texts
-                    .iter()
-                    .position(|&s| s == k)
-                    .and_then(|i| l.texts.get(i))
-            }
-            .ok_or_else(|| refuse("the object is not one the model shows"))?;
-            (t.x, t.y, t.rotation)
-        };
-        if rotation != 0.0 {
-            return Err(refuse(
-                "a rotated text is anchored at another corner; moving it is not written",
-            ));
-        }
-        let loc = GRec::AnnHeader(wi, layer, k);
-        self.check_frame(loc)?;
-        let mut all = Vec::new();
-        flat(
-            &self.graph.windows[wi].layers[layer].annotations,
-            false,
-            &mut all,
-        );
-        if all.get(k).is_some_and(|(_, inner)| *inner) {
-            return Err(refuse(
-                "the object is a member of a group of objects; moving it is not written",
-            ));
-        }
-        let mut h = self
-            .graph
-            .payload(loc)
-            .ok_or_else(|| refuse("the object has no header"))?
-            .to_vec();
-        if h.len() < ANN_FRAC + 16 {
-            return Err(refuse("the object's header is too short for its position"));
-        }
-        let [fl, ft, fr, fb] = self.frame_units(wi, layer)?;
-        let r = |i: usize| i16_at(&h, ANN_RECT + 2 * i).map(f64::from);
-        let (Some(l0), Some(t0), Some(r0), Some(b0)) = (r(0), r(1), r(2), r(3)) else {
-            return Err(refuse("the object's header is too short for its rectangle"));
-        };
-        // The two fractions beside the rectangle are Origin's own copy of the place. They agree
-        // with the rectangle in 46 % of the corpus's texts; the others differ by a constant
-        // that is mostly a whole number of page units (`docs/format/graph-objects.md`, "Stored
-        // position fractions"), stale from an earlier layout of the text box. Which of the two
-        // Origin takes is not known, so both move by the same step: the rectangle, which the
-        // reader shows, lands where asked, and the copy keeps its own offset from it.
-        let (sx, sy) = match (f64_at(&h, ANN_FRAC), f64_at(&h, ANN_FRAC + 8)) {
-            (Some(a), Some(b)) if a.is_finite() && b.is_finite() => (a, b),
-            _ => {
-                return Err(refuse(
-                    "the object's stored position fractions are not numbers; moving it is not written",
-                ));
-            }
-        };
-        let left = (fl + x * (fr - fl)).round();
-        let top = (ft + y * (fb - ft)).round();
-        let (w, hh) = (r0 - l0, b0 - t0);
-        for v in [left, top, left + w, top + hh] {
-            if !(-32000.0..=32000.0).contains(&v) {
-                return Err(refuse("the place is off the page's range"));
-            }
-        }
-        for (i, v) in [left, top, left + w, top + hh].iter().enumerate() {
-            put(
-                &mut h,
-                ANN_RECT + 2 * i,
-                &(*v as i16).to_le_bytes(),
-                "rectangle",
-            )?;
-        }
-        let (nx, ny) = ((left - fl) / (fr - fl), (top - ft) / (fb - ft));
-        put(
-            &mut h,
-            ANN_FRAC,
-            &(sx + (nx - shown_x)).to_le_bytes(),
-            "position",
-        )?;
-        put(
-            &mut h,
-            ANN_FRAC + 8,
-            &(sy + (ny - shown_y)).to_le_bytes(),
-            "position",
-        )?;
-        self.patch(graph, loc, h);
-        Ok((nx, ny))
     }
 
     fn size_annotation(
@@ -1017,7 +912,7 @@ impl ProjectEdit {
                     header: Record::new(pick(GRec::AnnHeader(w, l, k), &n.header)),
                     block1: Record::new(pick(GRec::AnnBlock1(w, l, k), &n.block1)),
                     block2: Block2::Data(Record::new(pick(GRec::AnnText(w, l, k), &n.block2))),
-                    block3: Record::new(Vec::new()),
+                    block3: Record::new(n.block3.clone()),
                 });
             }
         }
@@ -1099,8 +994,12 @@ impl ProjectEdit {
                             Item::Token(pick(GRec::AnnHeader(w, l, k), &n.header)),
                             Item::Raw(Vec::new()),
                             Item::Token(pick(GRec::AnnBlock1(w, l, k), &n.block1)),
-                            Item::Raw(pick(GRec::AnnText(w, l, k), &n.block2)),
-                            Item::Raw(Vec::new()),
+                            if n.classic {
+                                Item::Classic(Vec::new())
+                            } else {
+                                Item::Raw(pick(GRec::AnnText(w, l, k), &n.block2))
+                            },
+                            Item::Raw(n.block3.clone()),
                             Item::Raw(Vec::new()),
                             Item::Raw(Vec::new()),
                         ],

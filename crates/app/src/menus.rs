@@ -237,7 +237,12 @@ impl Viewer {
                 }
             }
             Action::Plot => on(self.can_plot()),
-            Action::AddText => on(self.graph_in_focus() && self.is_idle_for_keys()),
+            Action::AddText
+            | Action::DrawLine
+            | Action::DrawArrow
+            | Action::DrawRectangle
+            | Action::DrawEllipse
+            | Action::LayerAndPage => on(self.graph_in_focus() && self.is_idle_for_keys()),
             Action::Find => on(true),
             Action::ExportCsv
             | Action::ExportTsv
@@ -422,6 +427,11 @@ impl Viewer {
             }
             Action::Plot => self.begin_plot(),
             Action::AddText => self.begin_add_text(),
+            Action::DrawLine => self.draw_tool(crate::shapes::Tool::Line),
+            Action::DrawArrow => self.draw_tool(crate::shapes::Tool::Arrow),
+            Action::DrawRectangle => self.draw_tool(crate::shapes::Tool::Rectangle),
+            Action::DrawEllipse => self.draw_tool(crate::shapes::Tool::Ellipse),
+            Action::LayerAndPage => self.select_layer(),
             Action::Find => self.search_open(),
             Action::ExportCsv => self.begin_export_sheet(crate::sheetexport::Sep::Comma),
             Action::ExportTsv => self.begin_export_sheet(crate::sheetexport::Sep::Tab),

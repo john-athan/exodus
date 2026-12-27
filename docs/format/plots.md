@@ -37,3 +37,19 @@ error bars out and renumbers `\l(n)` and `%(n)` in legends of the layers, so the
 legend text renumbered and refuses only where that empties a legend, where the layer styles single
 points (they name curves by number) or has a colour map, and where a plot with error bars shares
 its data with a drawn plot. Showing a plot with error bars is refused (they would come back).
+
+## Error bar curves (types 231 and 233)
+
+An error bar is a curve of its own; its x dataset (0x23) names the y dataset of its plot. Its
+own style:
+
+| Offset | Field | Seen in 988 error curves of 102 files |
+|---|---|---|
+| 0x15 | u16 line width, 1/500 pt | 250 (0.5 pt, Origin's default) in 451 |
+| 0x19 | u16 cap length, 1/500 pt | 4000 (8 pt, Origin's default) in 696 |
+| 0x16A | colour, `f7 ff ff ff`: the plot's | automatic in 829, black 42, red 22 |
+
+Both sizes are drawn times the layer's element factor. Proof of the colour:
+`20623862__Fig. 1a.opju` Figure1a stores automatic, red, black and black for the bars of its
+black, red, blue and green plots, and Origin's thumbnail shows grey bars on the blue and green
+points and red ones on the red.

@@ -238,6 +238,14 @@ impl SaveState {
         Some(s)
     }
 
+    /// The writer opened on the document's bytes, to ask what it can write.
+    pub fn writer(&mut self) -> Option<&mut exodus_opj::ProjectEdit> {
+        let doc = self.doc.as_ref()?;
+        self.axis_pe
+            .get_or_insert_with(|| exodus_opj::ProjectEdit::open(doc.bytes.clone()).ok())
+            .as_mut()
+    }
+
     /// Whether a new column of numbers on `book`/`sheet` is stored numeric in this document's
     /// file; `true` where there is no file to ask (a project made in memory, an unreadable one).
     pub fn new_column_numeric(&mut self, book: exodus_model::WindowId, sheet: &str) -> bool {

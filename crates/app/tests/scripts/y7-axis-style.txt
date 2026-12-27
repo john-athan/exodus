@@ -1,0 +1,37 @@
+# file: corpus:22871430__6.opju
+# Axis line and tick colour and width, the colour of the numbers and of the title: each a click
+# in the axis inspector, one undo step, written by Save and there after reopening. Undoing a
+# saved one is an unsaved change.
+view grid
+size 1440 900
+open corpus:22871430__6.opju
+click tree:Graph1
+click axis:x
+axisinfo
+shot y7-before
+click axfmt:line:1
+click axfmt:width+
+click axfmt:numbers:3
+click axfmt:titlecolor:2
+axisinfo
+expect "colours Rgba(255, 0, 0, 255) Rgba(0, 0, 255, 255) Rgba(0, 255, 0, 255)"
+menu Undo
+menu Redo
+shot y7-styled
+theme dark
+shot y7-dark
+theme light
+filesaveas
+panel $DIR/y7.opju
+expect "Saved"
+verify
+menu Undo
+expect edited true asks true
+menu Redo
+expect edited false asks false
+reopen
+click tree:Graph1
+click axis:x
+axisinfo
+expect "colours Rgba(255, 0, 0, 255) Rgba(0, 0, 255, 255) Rgba(0, 255, 0, 255)"
+shot y7-reopened

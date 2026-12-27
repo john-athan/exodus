@@ -547,6 +547,8 @@ fn write_axis(w: &mut W, a: &Axis) {
         title_size,
         title_offset,
         label_size,
+        label_rotation,
+        line_width,
         breaks,
         line,
         opposite,
@@ -578,6 +580,12 @@ fn write_axis(w: &mut W, a: &Axis) {
     w.line(&format!("title-size {}", num(*title_size)));
     w.line(&format!("title-offset {}", opt_num(*title_offset)));
     w.line(&format!("label-size {}", num(*label_size)));
+    if *label_rotation != 0.0 {
+        w.line(&format!("label-rotation {}", num(*label_rotation)));
+    }
+    if *line_width != 0.0 {
+        w.line(&format!("line-width {}", num(*line_width)));
+    }
     for b in breaks {
         let AxisBreak {
             from,
@@ -690,6 +698,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         symbol_color,
         symbol_fill,
         symbol_edge,
+        error_bar,
         points,
         color_map,
         hatch,
@@ -715,6 +724,14 @@ fn write_plot(w: &mut W, p: &Plot) {
     }
     if let Some(e) = symbol_edge {
         w.line(&format!("symbol-edge {}", num(*e)));
+    }
+    if let Some(e) = error_bar {
+        w.line(&format!(
+            "error-bar {} {} {}",
+            num(e.width),
+            num(e.cap),
+            opt(e.color)
+        ));
     }
     if let Some(Hatch { cross, color }) = hatch {
         w.line(&format!("hatch {cross} {}", opt(*color)));
@@ -1497,6 +1514,16 @@ fn read_axis(p: &mut P) -> R<Axis> {
     let title_size = one_num(p, "title-size")?;
     let title_offset = one_opt_num(p, "title-offset")?;
     let label_size = one_num(p, "label-size")?;
+    let label_rotation = if p.peek() == Some("label-rotation") {
+        one_num(p, "label-rotation")?
+    } else {
+        0.0
+    };
+    let line_width = if p.peek() == Some("line-width") {
+        one_num(p, "line-width")?
+    } else {
+        0.0
+    };
     let mut breaks = Vec::new();
     while p.peek() == Some("break") {
         if breaks.len() >= MAX_BREAKS {
@@ -1623,6 +1650,8 @@ fn read_axis(p: &mut P) -> R<Axis> {
         title_size,
         title_offset,
         label_size,
+        label_rotation,
+        line_width,
         breaks,
         line,
         opposite,
@@ -1689,6 +1718,20 @@ fn read_plot(p: &mut P) -> R<Plot> {
     // Written only when an open symbol has an edge of its own.
     let symbol_edge = if p.peek() == Some("symbol-edge") {
         Some(one_num(p, "symbol-edge")?)
+    } else {
+        None
+    };
+    // Written only for a plot with error bars of a known style.
+    let error_bar = if p.peek() == Some("error-bar") {
+        let mut a = p.take("error-bar")?;
+        let (width, cap) = (a.num()?, a.num()?);
+        let color = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+            a.i += 1;
+            None
+        } else {
+            Some(a.rgba()?)
+        };
+        Some(a.done(exodus_model::ErrorBar { width, cap, color })?)
     } else {
         None
     };
@@ -1844,6 +1887,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             symbol_color,
             symbol_fill,
             symbol_edge,
+            error_bar,
             points,
             color_map,
             hatch,
@@ -1943,6 +1987,8 @@ mod tests {
             title_size: 22.0,
             title_offset: Some(12.5),
             label_size: 18.0,
+            label_rotation: 30.0,
+            line_width: 1.5,
             breaks: vec![AxisBreak {
                 from: 1.0,
                 to: 2.0,
@@ -2040,6 +2086,11 @@ mod tests {
                             titles: ("Raman Shift".into(), "a \"b\"".into()),
                         }),
                         style: PlotStyle {
+                            error_bar: Some(exodus_model::ErrorBar {
+                                width: 0.75,
+                                cap: 6.0,
+                                color: None,
+                            }),
                             color: Rgba(81, 81, 81, 255),
                             line_width: 0.5,
                             symbol: Symbol::FivePointStar,

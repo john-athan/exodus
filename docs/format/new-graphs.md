@@ -46,14 +46,24 @@ Before anything is written, with the reason:
   other; a box chart needs a box chart);
 - no error bar curve of the same direction (233 is an x error, 231 a y error);
 - no axis title object of the wanted side;
-- function plots, colour maps and heatmaps, polar axes, shapes, pictures, colour scales,
-  single point styles, rotated text, formula tick labels, date axes, names given as axis
-  labels, transparency;
+- function plots, colour maps and heatmaps, polar axes, pictures, colour scales, single point
+  styles, text at an angle other than a quarter turn, formula tick labels, date axes, names
+  given as axis labels, transparency;
+- a drawn line or box when the file holds none of its kind to copy (33 of 157 corpus files
+  refuse for a line, 7 for a box);
 - an axis or grid colour outside Origin's 24 (the first plot's colour is the automatic one);
 - a plotted column of a dataset without a worksheet window;
 - the cases [new-windows.md](new-windows.md) refuses for any new window (a name search index
   and others). Books of datasets without a window are not refused: their ids are positions
   after the notes, and nothing in the file holds them.
+
+## Drawn objects and turned texts
+
+The window is written without them, then each is added as it is to a graph the file held
+(`add_shape`, `set_text_place`, [graph-objects.md](graph-objects.md)), and the result is read
+back against the wanted graph. The tick label angle is set in the copied axis record
+([axis.md](axis.md)). `tests/new_graphs.rs` over 157 corpus files: drawn objects 6 written,
+151 refused, 0 wrong; turned text and angled labels 123 written, 34 refused, 0 wrong.
 
 ## The check
 

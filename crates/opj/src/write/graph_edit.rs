@@ -35,7 +35,11 @@ use exodus_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod figure;
+mod layerframe;
 mod plot_edit;
+pub use plot_edit::has_fill_field;
+mod shape_record;
 pub(super) use plot_edit::type_code;
 mod structure;
 
@@ -104,6 +108,8 @@ fn is_error_bar(ty: u8) -> bool {
 /// in the layer's annotations read depth first (groups included, as the reader reads them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum GRec {
+    /// A window's header (the page size).
+    Window(usize),
     Layer(usize, usize),
     Curve(usize, usize, usize),
     AnnHeader(usize, usize, usize),
@@ -264,7 +270,7 @@ fn sizes(h: &[u8], kind: PlotKind, f: f64) -> Option<Sizes> {
         line_width: lw * f,
         dash,
         symbol_size: sz * f,
-        symbol_edge,
+        symbol_edge: symbol_edge.map(|e| e * f),
     })
 }
 
@@ -376,6 +382,7 @@ impl GraphEdits {
         }
         let layer = |w: usize, l: usize| self.windows.get(w)?.layers.get(l);
         match loc {
+            GRec::Window(w) => Some(&self.windows.get(w)?.header.payload),
             GRec::Layer(w, l) => Some(&layer(w, l)?.header.payload),
             GRec::Curve(w, l, c) => Some(&layer(w, l)?.curves.get(c)?.header.payload),
             GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
@@ -459,7 +466,7 @@ impl GraphEdits {
 
 impl ProjectEdit {
     /// The window index of a graph the file holds, with as many layers as the model shows.
-    fn graph_window(&self, graph: WindowId) -> Result<usize> {
+    pub(super) fn graph_window(&self, graph: WindowId) -> Result<usize> {
         let wi = (graph.0 as usize)
             .checked_sub(1)
             .filter(|&i| i < self.graph.windows.len())
@@ -516,6 +523,7 @@ impl ProjectEdit {
         let t = o.tree();
         let found = |w: usize, l: usize| t.windows.get(w).and_then(|x| x.layers.get(l));
         let (frame, want) = match loc {
+            GRec::Window(w) => (t.windows.get(w).map(|x| x.header.frame), Frame::Token),
             GRec::Layer(w, l) => (found(w, l).map(|x| x.header.frame), Frame::Token),
             GRec::Curve(w, l, c) => (
                 found(w, l)
@@ -1299,6 +1307,7 @@ impl ProjectEdit {
                 continue;
             }
             match loc {
+                GRec::Window(w) => rf.windows[w].header.payload = p.clone(),
                 GRec::Layer(w, l) => {
                     rf.windows[w].layers[l].header.payload = p.clone();
                 }
@@ -1331,6 +1340,10 @@ impl ProjectEdit {
                 continue;
             }
             match loc {
+                GRec::Window(w) => {
+                    let r = &t.windows.get(w).ok_or_else(missing)?.header;
+                    ch.put(r.offset, r.end, Item::Token(p.clone()));
+                }
                 GRec::Layer(w, l) => {
                     let r = &layer(w, l).ok_or_else(missing)?.header;
                     ch.put(r.offset, r.end, Item::Token(p.clone()));
@@ -1422,7 +1435,8 @@ mod tests {
         assert_eq!(s.line_width, 0.75);
         assert_eq!(s.dash, vec![4.0 * 1.5 * 0.5, 2.0 * 1.5 * 0.5]);
         assert_eq!(s.symbol_size, 4.0);
-        assert_eq!(s.symbol_edge, Some(8.0 * 40.0 / 200.0));
+        // A percentage of the symbol as drawn, so scaled with it.
+        assert_eq!(s.symbol_edge, Some(8.0 * 40.0 / 200.0 * 0.5));
     }
 }
 

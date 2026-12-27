@@ -633,6 +633,36 @@ fn label_size(params: &[Record], side: AxisSide) -> f64 {
         .map_or(0.0, f64::from)
 }
 
+/// The width of the axis line of the side an axis is drawn on: the u16 at 0x15 of record 3
+/// (near side) or 5 (far side) in 1/500 pt, as a grid line's; `0` for a record without it.
+fn line_width(params: &[Record], side: AxisSide) -> f64 {
+    let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+        5
+    } else {
+        3
+    };
+    params
+        .get(index)
+        .and_then(|r| Fields::new(r, "axis line").u16(0x15).ok())
+        .map_or(0.0, |v| f64::from(v) / 500.0)
+}
+
+/// Angle of the tick labels: the i16 at 0x13 of the same record, in tenths of a degree,
+/// counter-clockwise (`17948755__Data_and_Graphs.opju` 3400, drawn falling by 20 degrees;
+/// `18760052__thesis.opju` 450, rising by 45). -12345 is stored for the automatic angle.
+fn label_rotation(params: &[Record], side: AxisSide) -> f64 {
+    let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+        4
+    } else {
+        2
+    };
+    params
+        .get(index)
+        .and_then(|r| Fields::new(r, "tick labels").i16(0x13).ok())
+        .filter(|v| (-3600..=3600).contains(v))
+        .map_or(0.0, |v| f64::from(v) / 10.0)
+}
+
 /// One family of grid lines of an axis, from the axis parameter list: record 0 is the minor grid
 /// and record 1 the major grid (liborigin's `minorGrid` and `majorGrid`). Byte 0x26 is zero when
 /// the lines are hidden (`0x40` is the only other value seen: 92 of 1 946 axes in every sixth
@@ -2038,6 +2068,10 @@ impl Decoder<'_> {
         }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
+        x.label_rotation = label_rotation(&layer.axis_params[0], x.side);
+        x.line_width = line_width(&layer.axis_params[0], x.side);
+        y.line_width = line_width(&layer.axis_params[1], y.side);
+        y.label_rotation = label_rotation(&layer.axis_params[1], y.side);
         for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
             axis.grid_minor = grid_line(&layer.axis_params[k], 0);
             axis.grid_major = grid_line(&layer.axis_params[k], 1);
@@ -2172,7 +2206,7 @@ impl Decoder<'_> {
             if matches!(ty, 231 | 254 | 233) {
                 // Error bars are attached once every plot of the layer is known: they may be
                 // stored before their plot or after other plots.
-                error_bars.push((ty, yid, xid, c.header.offset));
+                error_bars.push((ty, yid, xid, c.header.offset, error_style(&c.header)));
                 continue;
             }
             // Bit 0x40 of byte 0x26 is clear for a plot Origin keeps in the layer but does not
@@ -2371,7 +2405,7 @@ impl Decoder<'_> {
         // An error bar names the y dataset of its plot in its x field (0x23): true of all 49
         // error bars in the corpus, where only 20 follow their plot directly (the 8 of
         // 4950197 come after all 8 column plots; those of 5014790 Graph3 before their plots).
-        for (ty, yid, xid, off) in error_bars {
+        for (ty, yid, xid, off, style) in error_bars {
             if hidden_yid.contains(&xid) && !plot_yid.contains(&xid) {
                 continue;
             }
@@ -2387,6 +2421,10 @@ impl Decoder<'_> {
                 self.warn(off, gname, format!("error bar not decoded: {why}"));
                 continue;
             };
+            // One style for both directions: the y bars' where there are both.
+            if ty != 233 || plots[k].style.error_bar.is_none() {
+                plots[k].style.error_bar = style;
+            }
             if ty == 233 {
                 plots[k].x_error = Some(err);
             } else {
@@ -2560,6 +2598,7 @@ impl Decoder<'_> {
                     a.title_size *= f;
                     a.label_size *= f;
                     a.tick_length *= f;
+                    a.line_width *= f;
                     a.grid_major.width *= f;
                     a.grid_minor.width *= f;
                 }
@@ -2581,8 +2620,15 @@ impl Decoder<'_> {
                 for p in hidden_plots.iter_mut().map(|h| &mut h.2).chain(&mut plots) {
                     p.style.line_width *= f;
                     p.style.symbol_size *= f;
+                    if let Some(e) = &mut p.style.symbol_edge {
+                        *e *= f;
+                    }
                     for d in &mut p.style.dash {
                         *d *= f;
+                    }
+                    if let Some(e) = &mut p.style.error_bar {
+                        e.width *= f;
+                        e.cap *= f;
                     }
                 }
             }
@@ -2939,9 +2985,30 @@ pub(crate) fn derive_plot_style(
         symbol_color,
         symbol_fill,
         symbol_edge,
+        error_bar: None,
         points: Vec::new(),
         color_map: None,
         hatch,
+    })
+}
+
+/// An error bar curve's own style: line width (0x15) and cap length (0x19) in 1/500 pt before
+/// the layer's element factor, and its colour (0x16A, `f7`: the plot's). The defaults Origin
+/// writes, 250 and 4000, are its 0.5 pt line and 8 pt cap. Scaled with the layer's other
+/// sizes.
+fn error_style(h: &crate::records::Record) -> Option<exodus_model::ErrorBar> {
+    let b = &h.payload;
+    let u16_at = |at: usize| {
+        b.get(at..at + 2)
+            .map(|v| f64::from(u16::from_le_bytes([v[0], v[1]])) / 500.0)
+    };
+    Some(exodus_model::ErrorBar {
+        width: u16_at(0x15)?,
+        cap: u16_at(0x19)?,
+        color: b.get(0x16A..0x16E).and_then(|c| match colour(c) {
+            Colour::Rgb(c) => Some(c),
+            Colour::Unresolved(_) => None,
+        }),
     })
 }
 

@@ -6,8 +6,9 @@
 //! (`EXODUS_REQUIRE_CORPUS=1` makes that a failure).
 
 use exodus_model::{
-    Axis, AxisLine, AxisSide, ColumnData, ColumnRef, Folder, Graph, Layer, Plot, PlotKind,
-    PlotStyle, Rect, Rgba, Symbol, TextLabel, TickDir, Window, WindowId, is_missing,
+    Anchor, ArrowHead, Axis, AxisLine, AxisSide, ColumnData, ColumnRef, Folder, Graph, Layer, Plot,
+    PlotKind, PlotStyle, Rect, Rgba, Shape, ShapeKind, Symbol, TextLabel, TickDir, Window,
+    WindowId, is_missing,
 };
 use exodus_opj::{ProjectEdit, graph_differs, read_project};
 use std::collections::BTreeMap;
@@ -140,6 +141,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                     symbol_color: None,
                     symbol_fill: None,
                     symbol_edge: None,
+                    error_bar: None,
                     points: Vec::new(),
                     color_map: None,
                     hatch: None,
@@ -162,6 +164,44 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
             ..Layer::default()
         }],
     }
+}
+
+/// `g` with a line, an arrow, a rectangle and an ellipse placed by the layer frame.
+fn with_shapes(mut g: Graph) -> Graph {
+    let shape = |kind, from, to| Shape {
+        kind,
+        anchor: Anchor::Frame,
+        from,
+        to,
+        color: Some(Rgba(200, 30, 30, 255)),
+        width: 1.0,
+        dash: Vec::new(),
+        fill: None,
+        begin: ArrowHead::None,
+        end: ArrowHead::None,
+        points: Vec::new(),
+    };
+    let mut arrow = shape(ShapeKind::Line, (0.2, 0.8), (0.6, 0.4));
+    arrow.end = ArrowHead::Filled {
+        width: 8.0,
+        length: 10.0,
+    };
+    g.layers[0].shapes = vec![
+        shape(ShapeKind::Line, (0.1, 0.1), (0.5, 0.3)),
+        arrow,
+        shape(ShapeKind::Rectangle, (0.25, 0.25), (0.5, 0.5)),
+        shape(ShapeKind::Ellipse, (0.5, 0.5), (0.75, 0.75)),
+    ];
+    g
+}
+
+/// `g` with a text turned a quarter and tick labels at 45 degrees.
+fn turned(mut g: Graph) -> Graph {
+    g.layers[0].x.label_rotation = 45.0;
+    let mut t = g.layers[0].legend.clone().expect("a legend");
+    (t.text, t.x, t.y, t.rotation) = ("turned".into(), 0.2, 0.6, 90.0);
+    g.layers[0].texts.push(t);
+    g
 }
 
 /// Every window but the new graph, as text, notes without their ids (they follow the windows).
@@ -204,6 +244,7 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
         .unwrap_or(90);
     let mut tallies: BTreeMap<&str, Tally> = BTreeMap::new();
     let (mut taken, mut bars) = (BTreeMap::new(), Tally::default());
+    let (mut drawn, mut turns) = (Tally::default(), Tally::default());
     // Every third file first, so both formats and many authors are met.
     let order = (0..3).flat_map(|k| files.iter().skip(k).step_by(3));
     for path in order {
@@ -248,11 +289,17 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
         if let Some(e) = &err {
             wanted.push(("error bars", graph(PlotKind::Scatter, &x, &y, Some(e))));
         }
+        wanted.push((
+            "drawn objects",
+            with_shapes(graph(PlotKind::Line, &x, &y, None)),
+        ));
+        wanted.push(("turned text", turned(graph(PlotKind::Line, &x, &y, None))));
         for (kind, g) in wanted {
-            let t = if kind == "error bars" {
-                &mut bars
-            } else {
-                tallies.entry(format).or_default()
+            let t = match kind {
+                "error bars" => &mut bars,
+                "drawn objects" => &mut drawn,
+                "turned text" => &mut turns,
+                _ => tallies.entry(format).or_default(),
             };
             let mut edit = ProjectEdit::open(bytes.clone()).expect("opened before");
             let id = match edit.add_graph(&g, &[]) {
@@ -306,11 +353,11 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
         }
     }
     let mut wrong = bars.wrong;
-    for (name, t) in tallies
-        .iter()
-        .map(|(n, t)| (*n, t))
-        .chain([("error bars", &bars)])
-    {
+    for (name, t) in tallies.iter().map(|(n, t)| (*n, t)).chain([
+        ("error bars", &bars),
+        ("drawn objects", &drawn),
+        ("turned text", &turns),
+    ]) {
         println!(
             "{name}: files {}, written {}, refused {}, wrong {}",
             taken.get(name).copied().unwrap_or(0),

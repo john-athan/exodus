@@ -25,15 +25,15 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 
 The 15 missing or partial items worth most, in order.
 
-1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Open: rotation, frame and colour editing, a file with no text to copy.
-2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, no line, symbol shape and size, hollow or filled (inspector Style tab, saved); open: the symbol edge and the fill of columns and bars.
+1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Colour, box, background, font and quarter turns are edited and saved (`finish.rs`, `y3-finish-figure`). Open: other angles, a file with no text to copy.
+2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, no line, symbol shape and size, hollow or filled (inspector Style tab, saved); symbol edge width, the fill of columns, bars and boxes and the error bars' colour, width and cap too (`y8-plot-marks`); open: area fill.
 3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends, added and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: layers, a title where there is none.
 4. **Change the plot type of an existing plot**: done (inspector Style tab).
 5. **Legend editing (entries, text, position, frame, font size)**: text, position (drag), size, delete and regenerate from the plots are done; saved where the stored position agrees with the model. Open: frame, columns, a second legend.
 6. ~~Export a graph from the window~~: done for PNG, SVG, desktop PDF and TIFF, and Copy Graph (`e1-export-graph`).
 7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
-8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); open: tick label font, axis colour and width, prefix and suffix.
-9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: dragging a column adds one, and hiding takes one off; open: Layer Contents, changing a plot's columns.
+8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); tick label angle is read, drawn, set in 15 degree steps and saved (`y5-tick-label-angle`); axis line colour and width, tick label colour and title colour are set and saved (`y7-axis-style`); open: tick label font, prefix and suffix (their storage is not established).
+9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: dragging a column adds one, and hiding takes one off; a plot's X, Y and error columns and the draw order are changed in the inspector.
 10. ~~Context menu on the graph, the tree and tabs~~: done 2026-12-07 for the tree, worksheet, sheet tabs, pane tabs, graph page, plots, axes, texts, legend and notes (`c1` to `c8` scripts, [mac-app.md](mac-app.md) "Context menus"); open: Rename, Duplicate and Delete (items 11 and the rows below), Paste on a graph page.
 11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
 12. ~~Write fit results into the project (curve, report, parameters table)~~: done 2026-12-27 for the curve, bands and parameters, which come back as a live fit ([saving.md](saving.md) "Saved fits"); open: the report note and the residual graph.
@@ -66,7 +66,7 @@ The 15 missing or partial items worth most, in order.
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
 | New empty project | missing | no File > New; the app only opens files |
-| New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is written by Save ([format/new-graphs.md](format/new-graphs.md)); no empty book, matrix or note |
+| New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`); no empty book, matrix or note |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
 | Crash recovery: unsaved edits restored after a crash | done | every run, undo and redo is journalled, fit steps with all their settings (test `fits_survive_a_crash_to_the_same_file`, script `fit-recovery`); the next open of the same bytes asks to Restore, Discard or Keep; desktop only; [recovery.md](recovery.md), `recovery_kill`, `rc1-recovery`, `rc2-recovery-import` |
@@ -273,8 +273,11 @@ The 15 missing or partial items worth most, in order.
 | Plot strip from selected columns: Line, Scatter, Line + Symbol, Column, Bar, Box | done | `plotstrip.rs`, `newgraph.rs` ([companion-graphs.md](companion-graphs.md)) |
 | Origin's default template values (page, frame, colours, symbols) | done | measured over the corpus ([companion-graphs.md](companion-graphs.md) "Defaults") |
 | Error bars from yEr / xEr | done | `newgraph.rs`, plot crate |
+| A plot's columns: X, Y, y error | done | inspector Style tab, "Columns": the column before or after in the sheet; saved through `set_plot_data` (`y9-plot-columns`); refused with x error bars and fits; error bars cannot be added or removed |
+| Draw order of plots | partial | "Backward", "Forward"; saved through `move_plot`, refused where the two curves keep different records of their own, grouped plots, styled points, colour scales |
+| Error bar style: colour, width, cap | done | drawn as the error curve stores them; inspector Style tab; saved through `set_plot_error_bars` (x and y bars together) |
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
-| **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. Column and bar colour changes touch the outline only, the fill keeps its colour (the writer has no fill edit) |
+| **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
 | Plot into an existing graph / layer | missing | every plot strip makes a new graph |
 | Plot each Y in its own layer / stacked panels | missing | |
 | Plot templates: save and apply "like this graph" | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
@@ -316,7 +319,7 @@ The 15 missing or partial items worth most, in order.
 | **Plot style: colour** | done | inspector Style tab: Origin's 12 default colours, the colours the graph uses, a hex field; line and symbol colour apart for line + symbol plots; one undo step, saved through `set_plot_color` (`plotstyleview.rs`, `plotstyle.rs`; script `x1-plot-style`) |
 | Line connection types: straight, spline, B-spline, Bezier, steps, segments | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
 | **Plot style, line width and connection** | done | A width drag previews the change and records one undo step on release. Interrupted drags restore the starting width. The advanced style editor has typed width, dash and symbol controls. See `ui2-figure-style`, `x1-plot-style` and `z1-plot-edit-opju`. |
-| **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, Filled and Hollow (saved through `set_plot_hollow`; the inside and edge go back to automatic); edge width not editable |
+| **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, Filled and Hollow (saved through `set_plot_hollow`; the inside and edge go back to automatic); edge width in whole percents of half the symbol size through `set_plot_symbol_edge` |
 | Plot style: several plots at once, match | done | Shift-click plots (page or inspector rows), one choice reaches all; "Match others" copies style fields from the selected plot; what the file cannot hold is named, not dropped |
 | Plot: delete (Delete key) | done | the plot leaves the window; Save deletes its curve (`delete_plot`, legend lines and numbers follow) or hides it; refused with error bars, colour scale, a layer's only plot |
 | Plot: hide | done | "Hide plot" saved through `hide_plot`; refused (control off with the reason) for a layer's only plot, function plots, layers with styled points or a colour scale, graphs with fits; error bars, the first plot and legends naming plots are allowed |
@@ -329,8 +332,13 @@ The 15 missing or partial items worth most, in order.
 | Show / hide a plot | done | the graph inspector lists the layer's hidden plots with a Show toggle (undoable); Hide puts a plot into the list; Save shows or hides it in the file (`show_plot`, `hide_plot`); a type change of a plot that is then hidden is not written with it |
 | **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. several added plots in one layer save (`plot_edit.rs`, three per layer), with a vertical offset |
 | Change a plot's data columns | missing | |
-| Add / remove / move / resize a layer | missing | |
-| Layer frame size and position | read-only | |
+| Move and resize a layer | done | Alt-click or Graph > Layer and Page selects it; drag, corner handles or typed millimetres; its objects follow; saved (`layerframe.rs`, `graph_figure` 84 written, 0 wrong; `y3-finish-figure`). Refused for a layer with grouped objects |
+| Add / remove a layer | missing | the counts and references a new layer record needs are not known |
+| Layer frame size and position | done | see above |
+| Page size, journal widths 85, 114, 174 mm | partial | layers scale with the page, texts keep their point size, so a large cut can crowd or clip titles. Saved; a graph with page-attached objects may be refused at Save (not covered by a test) |
+| Draw lines, arrows, rectangles, ellipses (L, A, R, O) | partial | drawn by a drag, Shift constrains; saved only where the file holds an object of that kind to copy, else the tool says so when picked (`shapes.rs`, `y4-draw-shapes`) |
+| Select, move, resize, delete and restyle drawn objects | done | colour (Origin's palette), width, dash, fill, arrow heads; Shift-click edits several; saved (`finish.rs`, `figsave.rs`; `graph_figure`) |
+| Snap dragged objects and frames to edges and centres | done | with a guide line; dragged texts snap too where their box is known (`shapes.rs`) |
 | Insets (small layers) | read-only | drawn as their layers |
 | Merge graphs, extract layers | missing | |
 | Linked layers (Origin's layer linking) | missing | only Exodus's own Link X across graphs |

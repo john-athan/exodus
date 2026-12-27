@@ -78,7 +78,7 @@
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `an:ID` (a control of Describe or Compare: `column`, `describe`, `compare`, `q-groups`, `welcht`, `add`, `copy`, ..., scrolled into view), `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`, `xfrom`, `xto`, `toggle:K` (bounds, confidence band, prediction band), `min:K`, `max:K`, `share:K`, `scope:K` (fit all plots, global fit),
-//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
+//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `width-`, `width+`, `line:K`, `numbers:K`, `titlecolor:K` (palette colour K), `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -272,6 +272,11 @@ fn action_of(name: &str) -> Option<Action> {
         "AddText" | "Add Text" => Action::AddText,
         "Describe" => Action::Describe,
         "Compare" => Action::Compare,
+        "DrawLine" => Action::DrawLine,
+        "DrawArrow" => Action::DrawArrow,
+        "DrawRectangle" => Action::DrawRectangle,
+        "DrawEllipse" => Action::DrawEllipse,
+        "LayerAndPage" => Action::LayerAndPage,
         "Find" => Action::Find,
         "Process" => Action::Process,
         "Peaks" => Action::Peaks,
@@ -978,8 +983,57 @@ impl Run {
                 let r = self.v.object_box(t, 0, which)?;
                 Some(pl.to_screen(mid(r)))
             }
+            "shape" | "handle" => {
+                // Drawn object K of the first layer (the middle of a line, else of its top
+                // edge), or handle K of the selected object.
+                let pv = self.focused()?;
+                let t = pv.tab?;
+                let pl = self.v.placement(pv.id, t, pv.parts.body)?;
+                let k: usize = arg.parse().ok()?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return None;
+                };
+                let p = if kind == "handle" {
+                    let crate::selection::Selection::Object { layer, which, .. } = self.v.sel
+                    else {
+                        return None;
+                    };
+                    *crate::shapes::handles(g, layer, which).get(k)?
+                } else {
+                    let l = g.layers.first()?;
+                    let s = l.shapes.get(k)?;
+                    let (a, b) = crate::shapes::ends(g, l, s)?;
+                    if s.kind == exodus_model::ShapeKind::Line {
+                        Point {
+                            x: (a.x + b.x) / 2.0,
+                            y: (a.y + b.y) / 2.0,
+                        }
+                    } else {
+                        Point {
+                            x: (a.x + b.x) / 2.0,
+                            y: a.y.min(b.y),
+                        }
+                    }
+                };
+                Some(pl.to_screen(p))
+            }
+            "page" => {
+                // A place on the page of the focused graph, as fractions of it.
+                let (x, y) = pair(arg)?;
+                let pv = self.focused()?;
+                let t = pv.tab?;
+                let pl = self.v.placement(pv.id, t, pv.parts.body)?;
+                let Some(Window::Graph(g)) = self.v.window(t) else {
+                    return None;
+                };
+                Some(pl.to_screen(Point {
+                    x: x * g.width,
+                    y: y * g.height,
+                }))
+            }
             "obj" => {
                 let b = crate::objects::Btn::named(arg)?;
+                self.v.paint();
                 self.v
                     .objs
                     .buttons
@@ -1796,6 +1850,30 @@ impl Run {
                             x.text, x.x, x.y, x.size
                         );
                     }
+                    for (i, x) in l.shapes.iter().enumerate() {
+                        let rgb = |c: Option<exodus_model::Rgba>| {
+                            c.map_or("none".into(), |c| format!("{},{},{}", c.0, c.1, c.2))
+                        };
+                        let _ = writeln!(
+                            self.log,
+                            "  layer {li} shape {i}: {:?} {:?} {:.3},{:.3} to {:.3},{:.3} width {:.1} colour {} fill {}",
+                            x.kind,
+                            x.anchor,
+                            x.from.0,
+                            x.from.1,
+                            x.to.0,
+                            x.to.1,
+                            x.width,
+                            rgb(x.color),
+                            rgb(x.fill)
+                        );
+                    }
+                    let f = l.frame;
+                    let _ = writeln!(
+                        self.log,
+                        "  layer {li} frame {:.0},{:.0} {:.0} x {:.0} on {:.0} x {:.0}",
+                        f.x, f.y, f.width, f.height, g.width, g.height
+                    );
                     if let Some(x) = &l.legend {
                         let _ = writeln!(
                             self.log,
@@ -1894,7 +1972,7 @@ impl Run {
                     for (name, a) in [("x", &l.x), ("y", &l.y)] {
                         let _ = writeln!(
                             self.log,
-                            "  axisinfo L{li} {name}: from {} to {} notation {:?} decimals {:?} factor {:?} label size {} title size {} major {:?} minor {:?} length {} opposite {} grid major {} {} {:?} grid minor {} {} breaks {}",
+                            "  axisinfo L{li} {name}: from {} to {} notation {:?} decimals {:?} factor {:?} label size {} title size {} major {:?} minor {:?} length {} opposite {} grid major {} {} {:?} grid minor {} {} breaks {} angle {} width {} colours {:?} {:?} {:?}",
                             a.from,
                             a.to,
                             a.format.notation,
@@ -1912,6 +1990,11 @@ impl Run {
                             if a.grid_minor.shown { "on" } else { "off" },
                             a.grid_minor.style,
                             a.breaks.len(),
+                            a.label_rotation,
+                            (a.line_width * 1000.0).round() / 1000.0,
+                            a.color,
+                            a.label_color,
+                            a.title_color,
                         );
                     }
                 }
@@ -1930,7 +2013,7 @@ impl Run {
                             .map_or("other".to_string(), |k| k.name().to_lowercase());
                         let _ = writeln!(
                             self.log,
-                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {} connect {:?} fill {}",
+                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {} connect {:?} fill {}{}{}",
                             pl.y.column,
                             pl.kind,
                             crate::plotstyle::hex(s.color),
@@ -1942,6 +2025,16 @@ impl Run {
                             if s.symbol_hollow { "yes" } else { "no" },
                             s.connect,
                             s.fill.map_or("none".to_string(), crate::plotstyle::hex),
+                            s.symbol_edge.map_or_else(String::new, |e| format!(
+                                " edge {}",
+                                crate::plotstyleview::shown_points(e)
+                            )),
+                            s.error_bar.map_or_else(String::new, |e| format!(
+                                " errors width {} cap {} colour {}",
+                                crate::plotstyleview::shown_points(e.width),
+                                crate::plotstyleview::shown_points(e.cap),
+                                e.color.map_or("follows".to_string(), crate::plotstyle::hex)
+                            )),
                         );
                     }
                 }
