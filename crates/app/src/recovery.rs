@@ -1343,7 +1343,12 @@ impl Viewer {
             };
             let (changes, last) = summary(&found);
             if changes == 0 {
-                let _ = std::fs::remove_file(&path);
+                // Bytes after the last good record are steps that cannot be read: kept aside.
+                if found.last().is_some_and(|(_, end)| *end < bytes.len()) {
+                    let _ = std::fs::rename(&path, path.with_extension("unreadable"));
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
                 continue;
             }
             let same = head.size == doc.bytes.len() as u64 && head.hash == hash(&doc.bytes);
@@ -1366,6 +1371,10 @@ impl Viewer {
         let Some(mut r) = self.recovery.take() else {
             return;
         };
+        // After a save the old journal is of no use, and a new one may have room again.
+        if noted.contains(&Noted::Saved) || !self.needs_asking() {
+            r.off = false;
+        }
         if !r.off
             && !self.save.example
             && let Err(e) = self.journal(&mut r, noted)
@@ -1791,6 +1800,15 @@ impl Viewer {
                 path.with_extension("incomplete").display()
             ));
         }
+        let mut damaged = String::new();
+        if failed.is_none() && good < bytes.len() {
+            let aside = path.with_extension("unreadable");
+            std::fs::write(&aside, &bytes).map_err(|e| e.to_string())?;
+            damaged = format!(
+                " The end of the journal is damaged; a copy is kept in {}.",
+                aside.display()
+            );
+        }
         file.set_len(good as u64)
             .and_then(|()| file.seek(SeekFrom::End(0)).map(|_| ()))
             .map_err(|e| e.to_string())?;
@@ -1800,7 +1818,7 @@ impl Viewer {
         self.history.noted.clear();
         let restored = summary(&records(&bytes[..good])).0;
         self.flash = Some(format!(
-            "Restored {}. Nothing is saved yet.",
+            "Restored {}. Nothing is saved yet.{damaged}",
             crate::draw::plural(restored, "change", "changes")
         ));
         if !notes.is_empty() {

@@ -11,12 +11,15 @@ Discard and Keep. There is no timer and no copy of the project.
 - Its head names the project path, the file's size, a hash of its bytes and the app version.
 - A run, an undo and a redo each append one record: `length, checksum, payload`. A half
   written or damaged record and everything after it is dropped, everything before is kept.
-  Every size read is checked against what the record still holds.
+  Every size read is checked against what the record still holds. When damage hid steps, a copy
+  of the journal stays as `<hash>.unreadable`, and Restore says so.
 - It exists only while closing the window would ask. Save starts it again from the saved
   file; a close, with Save or with Don't Save, removes it.
 - The record is written on the window's thread before the next event. A second thread tells
   the disk to flush it. A crash of the process loses nothing written; a power cut can lose
   what the disk had not flushed yet.
+- When it cannot be written (a full disk) the window says that recovery is off. The next Save
+  clears it and starts again.
 - Each window holds its journal with a file lock. A second window of the same file uses a
   second journal (`.1.journal` and so on, eight at most).
 

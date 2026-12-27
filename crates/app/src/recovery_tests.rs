@@ -569,3 +569,61 @@ fn a_restored_text_is_saved() {
     });
     assert!(saved.join().unwrap());
 }
+
+/// Steps behind a damaged first record cannot be read, but they are not deleted either.
+#[test]
+fn an_unreadable_journal_is_kept_aside() {
+    let Some(corpus) = corpus_file("10715905__Fig2b.opju") else {
+        eprintln!("corpus absent: skipping");
+        return;
+    };
+    let (file, journals) = scratch("aside", &corpus);
+    let mut v = open(&file, &journals);
+    type_cell(&mut v, 1.5);
+    type_cell(&mut v, 2.5);
+    drop(v);
+    let path = journal_files(&journals).remove(0);
+    let mut bad = std::fs::read(&path).unwrap();
+    let first_step = records(&bad)[0].1 + 20;
+    bad[first_step] ^= 1;
+    std::fs::write(&path, &bad).unwrap();
+    let v = open(&file, &journals);
+    assert!(v.save.sheet.is_none());
+    assert_eq!(
+        std::fs::read(path.with_extension("unreadable")).unwrap(),
+        bad
+    );
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// A journal that could not be written any more is cleared by the next save, and edits after
+/// it are kept again: the next open must not speak of changes that were saved.
+#[test]
+fn a_save_after_a_failed_journal_starts_a_new_one() {
+    let Some(corpus) = corpus_file("10715905__Fig2b.opju") else {
+        eprintln!("corpus absent: skipping");
+        return;
+    };
+    let (file, journals) = scratch("failed", &corpus);
+    let mut v = open(&file, &journals);
+    type_cell(&mut v, 1.5);
+    let path = journal_files(&journals).remove(0);
+    // Read only from here on, as a full disk would refuse it.
+    let j = v.recovery.as_mut().unwrap().journal.as_mut().unwrap();
+    j.file = File::open(&path).unwrap();
+    type_cell(&mut v, 2.5);
+    assert!(v.recovery.as_ref().unwrap().off);
+    v.history.mark_saved_at(crate::edit::Saved::Start);
+    v.recovery_flush();
+    assert!(!v.recovery.as_ref().unwrap().off);
+    type_cell(&mut v, 3.5);
+    assert!(!v.recovery.as_ref().unwrap().off);
+    drop(v);
+    assert_eq!(journal_files(&journals).len(), 1);
+    let v = open(&file, &journals);
+    assert!(matches!(
+        v.save.sheet,
+        Some(SaveSheet::Recovery(crate::recovery::Ask::Restore { .. }))
+    ));
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
