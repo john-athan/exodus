@@ -270,7 +270,7 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 
 /// Every analysis tree of the file as `(label, tree)`, in file order; a label that two
 /// different trees carry is left out.
-fn calculations(bytes: &[u8]) -> Vec<(String, Node)> {
+pub(crate) fn calculations(bytes: &[u8]) -> Vec<(String, Node)> {
     const OPEN: &[u8] = b"<OriginStorage";
     let mut found: Vec<(String, Node)> = Vec::new();
     let mut clash: Vec<String> = Vec::new();

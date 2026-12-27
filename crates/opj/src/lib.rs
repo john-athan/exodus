@@ -21,6 +21,7 @@ pub mod encode;
 pub mod error;
 pub mod fidelity;
 mod fields;
+mod filter;
 mod fontcp;
 pub mod fpc;
 pub mod framing;
@@ -237,7 +238,8 @@ pub struct ProjectFile {
 pub fn read_project_file(bytes: &[u8]) -> Result<ProjectFile> {
     if is_opju(bytes) {
         let o = Opju::parse(bytes)?;
-        let decoded = opju_project::project(&o)?;
+        let mut decoded = opju_project::project(&o)?;
+        decoded.warnings.extend(filter::warnings(bytes));
         let starts: Vec<usize> = o.tree().windows.iter().map(|w| w.header.offset).collect();
         let previews = fidelity::previews(
             &decoded.project,
@@ -253,7 +255,8 @@ pub fn read_project_file(bytes: &[u8]) -> Result<ProjectFile> {
         });
     }
     let opj = Opj::parse(bytes)?;
-    let decoded = opj.project()?;
+    let mut decoded = opj.project()?;
+    decoded.warnings.extend(filter::warnings(bytes));
     let starts: Vec<usize> = opj
         .records()
         .windows
