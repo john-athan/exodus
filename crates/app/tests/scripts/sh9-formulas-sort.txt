@@ -1,0 +1,81 @@
+# file: corpus:16936200__selectivity.opj
+# SH9: live formula columns under sort, fill, replace and paste: never moved or written,
+# computed again in the same undo step, and still live after Save and reopen. A formula column
+# that is not live and reads its row number refuses the sort.
+size 2400 900
+open "corpus:16936200__selectivity.opj"
+dclick treerow:3
+click head:10
+click setvalues
+key a cmd
+type col(J)*10
+key return
+click head:11
+click setvalues
+key a cmd
+type i*10
+key return
+rclick head:9
+choose "Sort Sheet Ascending"
+expect "Sort sheet by J, ascending"
+col 3 0 9 0
+col 3 0 10 0
+col 3 0 11 0
+shown 0 0
+expect "0,0: OBP"
+shown 0 10
+expect "0,10: -1.376553"
+shown 0 11
+expect "0,11: 10"
+shot sh9-sorted
+menu Undo
+shown 0 0
+expect "0,0: RHBM"
+shown 0 10
+expect "0,10: -0.6995342"
+menu Redo
+shown 0 10
+expect "0,10: -1.376553"
+click cell:0,10
+click cell:3,10 shift
+menu FillSeries
+expect "column K is computed from its formula"
+shown 0 10
+expect "0,10: -1.376553"
+click cell:2,11
+paste 999
+expect "column L is computed from its formula"
+shown 2 11
+expect "2,11: 30"
+menu FindInSheet
+type "30"
+key tab
+type "31"
+click find:all
+shown 2 11
+expect "2,11: 30"
+shot sh9-replace
+click find:close
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick treerow:3
+shown 0 10
+expect "0,10: -1.376553"
+# Still live: an edit of J moves K.
+click cell:0,9
+type 2\r
+shown 0 10
+expect "0,10: 20"
+menu Undo
+# A formula that reads its own column and the row number is not computed again, and does
+# not move: the sort says which column it is.
+click head:11
+click setvalues
+key a cmd
+type col(L)+i
+key return
+rclick head:9
+choose "Sort Sheet Descending"
+expect "not done, column L holds Origin's values"

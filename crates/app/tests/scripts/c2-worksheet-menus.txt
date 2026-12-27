@@ -9,7 +9,7 @@ click treerow:3
 rclick cell:2,1
 ctxmenu
 expect "Cut [⌘X] | Copy [⌘C] | Paste [⌘V]"
-expect "Clear | Plot... [⌘P] | Insert Row Above | Delete Row"
+expect "Clear | Mask | Unmask (off) | Plot... [⌘P] | Insert Row Above | Delete Row"
 shot c2-cell-menu
 # Copy then Paste through the menu: B3 goes to B5.
 choose Copy

@@ -413,6 +413,11 @@ fn put_op(e: &mut Enc, op: &Op) {
             put_formula(e, old.as_deref());
             put_formula(e, new.as_deref());
         }
+        Op::MoveColumn { from, to } => {
+            e.u8(6);
+            e.size(*from);
+            e.size(*to);
+        }
     }
 }
 
@@ -450,6 +455,10 @@ fn get_op(d: &mut Dec<'_>) -> R<Op> {
             col: d.size()?,
             old: get_formula(d)?,
             new: get_formula(d)?,
+        },
+        6 => Op::MoveColumn {
+            from: d.size()?,
+            to: d.size()?,
         },
         _ => return Err("unknown worksheet change".into()),
     })
@@ -508,6 +517,8 @@ fn check_ops(ws: &Worksheet, ops: &[Op], forward: bool) -> R<()> {
                     return differs();
                 }
             }
+            // `apply` checks that both places are there.
+            Op::MoveColumn { from: _, to: _ } => {}
             Op::Formula { col, old, new } => {
                 let want = if forward { old } else { new };
                 // Not `live`: after a save the window may compute a formula that a reading of

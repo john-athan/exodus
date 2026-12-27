@@ -20,6 +20,9 @@ All notable changes to this project are documented here. Format loosely follows
 - More on the fit card: bounds, an X range, confidence and prediction bands, statistical and direct weights, twelve more functions such as Voigt, Hill and log-normal, one fit for every plot of a layer, and global fits with shared parameters.
 - Process, a new tab for a selected curve: smooth, differentiate, integrate, interpolate, normalize, average, subtract, divide, take the spectrum or remove a baseline. The result is previewed on the graph while you change the settings, and Apply writes it into new columns that say how they were made.
 - Peaks, a new tab: a baseline, the peaks found and a fit of all of them, live on the graph. Drag baseline points and peaks, click to add a peak, mix peak shapes, hold values or set bounds.
+- Worksheets: sort by one or more columns, find and replace, go to a row, fill down and fill series, remove duplicate rows, reduce rows, transpose into a new book, move columns. Columns with a live formula are computed again instead of being shuffled, and a step that would break a link, a point label or a fit is refused with the reason.
+- Mask and unmask cells, rows and points of a graph. Save writes the masks.
+- Export a sheet or a selection as CSV or TSV with every digit, and Copy With Labels for Excel. `exodus --csv` writes every sheet of a project.
 - Selected points show their area, maximum, width at half height and centroid.
 - A warning when an analysis report says that its data had a filter, since Exodus shows all rows.
 

@@ -1,0 +1,23 @@
+# file: corpus:16936200__selectivity.opj
+# SH11: Reduce Rows adds a column in one undo step, in the file after Save and reopen.
+# A transpose the .opj cannot hold (a column name longer than its text cells) is refused
+# before the book is made.
+size 2400 900
+open "corpus:16936200__selectivity.opj"
+dclick treerow:3
+rclick head:1
+choose "Reduce Rows > Mean of every 5 rows"
+expect "Mean of every 5 rows of B"
+menu Undo
+expect "edited false asks false"
+menu Redo
+shot sh11-reduce
+menu Transpose
+expect "Not transposed, the file cannot hold it"
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick treerow:3
+shown 0 17
+expect "0,17: 1.323214"

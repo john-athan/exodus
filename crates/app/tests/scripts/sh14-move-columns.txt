@@ -1,0 +1,33 @@
+# file: corpus:16936200__selectivity.opj
+# SH14: move a column; it is one undo step, the live formulas and plots follow by name, and
+# Save writes the new order, which reopen reads.
+size 2400 900
+open "corpus:16936200__selectivity.opj"
+recovery $DIR/journals
+dclick treerow:3
+rclick head:2
+choose "Move Column > To First"
+expect "Move column C"
+shown 0 0
+expect "0,0: 1.278261"
+menu Undo
+expect "edited false asks false"
+menu Redo
+reopen
+recovery $DIR/journals
+button Restore
+expect "Restored 1 change"
+filesave
+verify
+expect ", 0 differences"
+menu Undo
+expect "edited true asks true"
+menu Redo
+expect "edited false asks false"
+reopen
+dclick treerow:3
+shown 0 0
+expect "0,0: 1.278261"
+shown 0 1
+expect "0,1: RHBM"
+shot sh14-moved

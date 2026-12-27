@@ -498,6 +498,7 @@ impl Viewer {
             };
             for op in &s.ops {
                 marks.push(match op {
+                    Op::MoveColumn { from, to } => whole(if forward { *to } else { *from }),
                     Op::Splice {
                         col,
                         start,

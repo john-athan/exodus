@@ -1,0 +1,50 @@
+# file: corpus:16936200__selectivity.opj
+# SH10: Remove Duplicate Rows over live formula columns: they do not count and are not moved,
+# they lose rows at the end and are computed again; still live after Save and reopen.
+size 3600 900
+open "corpus:16936200__selectivity.opj"
+dclick treerow:3
+click head:10
+click setvalues
+key a cmd
+type col(J)*10
+key return
+click head:11
+click setvalues
+key a cmd
+type i*10
+key return
+# Row 2 is made a copy of row 1; the live columns K and L stay out of the fill.
+click cell:0,0
+click cell:1,16 shift
+menu FillDown
+expect "left out, columns J, K, L, M, N, O, P are computed from their formulas"
+shown 1 0
+expect "1,0: RHBM"
+shown 1 11
+expect "1,11: 20"
+menu RemoveDuplicates
+expect "Remove 1 duplicate row"
+state
+# Row 3 moved up: K follows it, L stays 10, 20, 30.
+shown 1 0
+expect "1,0: RHB"
+shown 1 10
+expect "1,10: -0.5559006"
+shown 1 11
+expect "1,11: 20"
+menu Undo
+shown 1 0
+expect "1,0: RHBM"
+menu Redo
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick treerow:3
+shown 1 11
+expect "1,11: 20"
+click cell:0,9
+type 2\r
+shown 0 10
+expect "0,10: 20"

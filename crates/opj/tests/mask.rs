@@ -150,16 +150,30 @@ fn an_edit_that_keeps_the_rows_keeps_the_mask_block_and_the_mask() {
 }
 
 #[test]
-fn rows_inserted_into_a_column_with_masked_cells_are_refused_with_the_reason() {
+fn rows_inserted_into_a_column_with_masked_cells_move_the_mask_with_them() {
     let Some(b) = corpus_file(KPFM) else { return };
-    let (r, _) = masked(&b).remove(0);
+    let (r, col) = masked(&b).remove(0);
     let mut pe = ProjectEdit::open(b).unwrap();
-    pe.insert_rows(r.book_id, &r.sheet, 0, 1).unwrap();
-    let e = pe.to_bytes().unwrap_err().to_string();
-    assert!(
-        e.contains("masked points") && e.contains("row count"),
-        "{e}"
-    );
+    pe.insert_rows(r.book_id, &r.sheet, 0, 2).unwrap();
+    let out = pe.to_bytes().unwrap();
+    let after = read_project(&out).unwrap().project;
+    let moved: Vec<u32> = col.mask.rows().iter().map(|r| r + 2).collect();
+    assert_eq!(after.root.find_column(&r).unwrap().mask.rows(), moved);
+}
+
+#[test]
+fn a_mask_set_and_cleared_reads_back() {
+    for p in [KPFM, PBE] {
+        let Some(b) = corpus_file(p) else { return };
+        let (r, _) = masked(&b).remove(0);
+        for rows in [&[0u32, 1][..], &[]] {
+            let mut pe = ProjectEdit::open(b.clone()).unwrap();
+            pe.set_mask(&r, rows).unwrap();
+            let out = pe.to_bytes().unwrap();
+            let after = read_project(&out).unwrap().project;
+            assert_eq!(after.root.find_column(&r).unwrap().mask.rows(), rows);
+        }
+    }
 }
 
 #[test]
@@ -199,4 +213,101 @@ fn a_mask_block_of_a_form_not_known_is_a_warning_and_an_unreadable_mask() {
     all(&d.project.root, &mut cols);
     assert!(cols.iter().any(|c| c.mask.is_unreadable()));
     let _ = r;
+}
+
+/// Every corpus file: two rows of one column of its first and last worksheet are masked, saved
+/// and read back, then unmasked again. `to_bytes` itself compares every other record and the
+/// whole project.
+#[test]
+fn corpus_masks_set_and_cleared_read_back() {
+    let Some(dir) = std::env::var_os("EXODUS_CORPUS").map(PathBuf::from) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("opj") || x.eq_ignore_ascii_case("opju"))
+        })
+        .collect();
+    files.sort();
+    // The debug build takes every eighth file.
+    let every = if cfg!(debug_assertions) { 8 } else { 1 };
+    let (mut ok, mut wrong, mut in_files) = (0usize, Vec::new(), 0usize);
+    let mut refused: std::collections::BTreeMap<String, usize> = Default::default();
+    for p in files.iter().step_by(every) {
+        let b = std::fs::read(p).unwrap();
+        let Ok(pe) = ProjectEdit::open(b.clone()) else {
+            continue;
+        };
+        let mut cols = Vec::new();
+        fn pick(f: &Folder, out: &mut Vec<(ColumnRef, usize)>) {
+            for w in &f.windows {
+                let Window::Workbook(b) = w else { continue };
+                let Some(s) = b.sheets.first() else { continue };
+                for c in s.columns.iter().take(1) {
+                    let n = match &c.data {
+                        ColumnData::Numeric(v) => v.len(),
+                        ColumnData::Text(v) => v.len(),
+                        ColumnData::Mixed(v) => v.len(),
+                    };
+                    let r = ColumnRef {
+                        book: b.name.clone(),
+                        book_id: b.id,
+                        sheet: s.name.clone(),
+                        column: c.name.clone(),
+                    };
+                    if n >= 3 && c.mask.is_empty() {
+                        out.push((r, n));
+                    }
+                }
+            }
+            f.folders.iter().for_each(|s| pick(s, out));
+        }
+        pick(&pe.project().root, &mut cols);
+        let mut any = false;
+        let ends = [cols.first(), cols.last().filter(|_| cols.len() > 1)];
+        for (r, n) in ends.into_iter().flatten() {
+            let rows = [0u32, *n as u32 - 1];
+            let mut pe = ProjectEdit::open(b.clone()).unwrap();
+            let done = pe.set_mask(r, &rows).and_then(|()| pe.to_bytes());
+            let out = match done {
+                Ok(out) => out,
+                Err(e) => {
+                    let why = e.to_string();
+                    let why = why.rsplit("} ").next().unwrap_or("").to_string();
+                    *refused.entry(why).or_default() += 1;
+                    continue;
+                }
+            };
+            let after = read_project(&out).unwrap().project;
+            let got = after.root.find_column(r).map(|c| c.mask.rows().to_vec());
+            if got.as_deref() != Some(&rows) {
+                wrong.push(format!("{}: masked {got:?}", p.display()));
+                continue;
+            }
+            let mut pe = ProjectEdit::open(out).unwrap();
+            match pe.set_mask(r, &[]).and_then(|()| pe.to_bytes()) {
+                Ok(back) => {
+                    let after = read_project(&back).unwrap().project;
+                    let clear = after.root.find_column(r).is_some_and(|c| c.mask.is_empty());
+                    if !clear {
+                        wrong.push(format!("{}: still masked", p.display()));
+                        continue;
+                    }
+                }
+                Err(e) => {
+                    wrong.push(format!("{}: unmask refused: {e}", p.display()));
+                    continue;
+                }
+            }
+            ok += 1;
+            any = true;
+        }
+        in_files += usize::from(any);
+    }
+    eprintln!("masks: {ok} columns written and read back in {in_files} files; refused {refused:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

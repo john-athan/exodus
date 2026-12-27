@@ -1,0 +1,43 @@
+# file: corpus:21914369__KPFM Data (Figure 6).opj
+# SH4: cells masked from the sheet. A sort takes the mask with the row. Save and reopen keep it.
+size 1400 900
+open "corpus:21914369__KPFM Data (Figure 6).opj"
+dclick treerow:42
+click sheettab:0
+shown 0 0
+expectnot "(masked)"
+click cell:0,0
+rclick cell:0,0
+ctxmenu
+expect "Mask"
+choose "Mask"
+shown 0 0
+expect "0,0: -1.146705 (masked)"
+menu Undo
+shown 0 0
+expectnot "(masked)"
+menu Redo
+click cell:0,0
+menu SortDescending
+shown 0 0
+expectnot "(masked)"
+shot sh4-sorted
+click cell:0,0
+menu Mask
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick treerow:42
+click sheettab:0
+shown 0 0
+expect "(masked)"
+theme dark
+rclick cell:0,0
+shot sh4-menu-dark
+choose "Unmask"
+shown 0 0
+expectnot "(masked)"
+filesave
+verify
+expect ", 0 differences"

@@ -29,7 +29,7 @@ share is checked against the rows below):
 | Daily activity | Weight | Exodus covers | Counts | Why |
 |---|---|---|---|---|
 | Open a project and read it as Origin shows it | 15 | 75 % | 11 | 2D graphs, sheets, notes, links drawn faithfully; 3D, pie, ternary, layouts, masks, filters not |
-| Enter and edit worksheet data | 12 | 55 % | 7 | typing, paste, structure, Set Column Values, dates; no sort, no formats, no stored formulas |
+| Enter and edit worksheet data | 12 | 75 % | 9 | typing, paste, structure, Set Column Values and stored formulas, sort, find and replace, fill, masks, dates; no number formats, no column width or rename |
 | Get data in from files | 8 | 5 % | 0 | paste only; no CSV, no Excel |
 | Make a 2D graph | 12 | 40 % | 5 | six types with live previews; not saved into the `.opju`, no multi-panel, no histogram |
 | Edit a graph's look (styles, texts, legend, axis format) | 18 | 15 % | 3 | axis range, scale, ticks, title, number format, sizes, tick direction and length, opposite axis, grid lines, reverse, rescale, breaks |
@@ -207,25 +207,25 @@ lines and XYZ contours, the digitizer.
 | Graphs and images embedded in cells | missing | file-only | draw the stored thumbnail |
 | Rich text in cells and headers | missing | file-only | draw with the plot crate's rich text |
 | Cell notes / comments | missing | file-only | |
-| Find in sheet, Replace | missing | need | |
-| Go to row | missing | need | small |
+| Find in sheet, Replace | done | have | Cmd-Alt-F; a number is replaced only whole, never a run of its digits; Replace All is one undo step |
+| Go to row | done | have | Cmd-L |
 | Fill with row numbers | missing | rethink | Set Column Values `i`; make it a preset |
 | Fill with uniform / normal random numbers | missing | rethink | add `rand()`, `normal(mu, sigma)` with a stored seed to the formula language |
 | Fill Range with A/B/C patterns, repeat sequences | missing | rethink | formula presets with `i` and `mod` |
-| Sort column, sort range, sort worksheet (nested keys) | missing | need | everyday preparation |
+| Sort column, sort range, sort worksheet (nested keys) | done | have | by several columns, stable; masks and live formulas follow their rows; refused with the reason where something names rows by number |
 | Normalize (to max, to range, z-score, by reference) | missing | rethink | presets in Set Column Values that write a visible formula, so the result says how it was made |
 | Simple Column Math (A + B, A / B) | partial | rethink | already a one-line formula; offer it as presets, not a dialog |
-| Transpose | missing | need | low priority |
+| Transpose | done | have | into a new book, up to 1000 rows |
 | Stack / Unstack columns | missing | rethink | plot and test by a group column instead of reshaping data into new sheets |
 | Split worksheet / workbook by group | missing | rethink | same: a group column plus a live filter |
 | Merge / join worksheets by key | missing | need | low priority |
-| Remove duplicate rows, unique values | missing | need | low priority |
-| Reduce rows (every nth, average every n, by X interval) | missing | need | for long logs; Data > Reduce |
+| Remove duplicate rows, unique values | partial | have | whole rows; no list of unique values |
+| Reduce rows (every nth, average every n, by X interval) | partial | have | every nth row and the mean of every n, for 2, 5, 10 and 100; not by X interval |
 | Data Filter on columns (header filter, Origin 9.1+) | missing | file-only | filtered rows are left out of plots and analyses in Origin; must be read and honoured, then edited (row below) |
 | Data Filter: create and edit | missing | need | a live, non-destructive row filter stored in the file |
 | Worksheet Query (`wxt`), Extract Worksheet Data | missing | rethink | a row filter plus "copy visible rows to a new sheet" covers it |
-| Masking cells and rows (Mask, Unmask, Swap Mask) | partial | file-only | masks in files are read, shown red, left out of statistics and fits, kept on save ([format/mask.md](format/mask.md)); setting and clearing them is still missing |
-| Masking: set and clear | missing | need | |
+| Masking cells and rows (Mask, Unmask, Swap Mask) | done | have | read, shown, set and cleared, in the sheet and on a point of a graph; left out of statistics and fits ([format/mask.md](format/mask.md)); no Swap Mask |
+| Masking: set and clear | done | have | also from a data point's menu on a graph |
 | Pivot Table | missing | skip | spreadsheet BI; grouped statistics cover the science case |
 | Cross tabulation | missing | skip | survey statistics; see Statistics |
 | Column statistics (Statistics on Columns report sheet) | partial | rethink | the inspector shows live statistics for any selection; write a sheet only when asked |
@@ -236,7 +236,7 @@ lines and XYZ contours, the digitizer.
 | Lock / protect a worksheet | missing | skip | rare in a single-user tool |
 | Selected rows mark their points in graphs | done | have | Origin's Data Highlighter only goes the other way and only since 2020 |
 | Copy with full precision, no locale | done | have | |
-| Copy with header rows (long name, units) for Excel | missing | need | small: a Copy With Labels item |
+| Copy with header rows (long name, units) for Excel | done | have | Copy With Labels |
 | Very large sheets | done | have | 1,000,000 x 20 scroll at 2.6 ms a frame; the writer's ceiling is 2^22 rows per sheet, Origin's about 90 million |
 | Undo of every worksheet edit | done | have | Origin's undo is shallow and skips many operations |
 
@@ -261,7 +261,7 @@ lines and XYZ contours, the digitizer.
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Export a sheet as CSV / ASCII | missing | need | |
+| Export a sheet as CSV / ASCII | done | have | CSV and TSV, sheet or selection, header rows to choose, every digit; `exodus --csv` for all sheets of a project |
 | Export to Excel `.xlsx` | missing | rethink | CSV and Copy With Labels cover it; no xlsx writer |
 | Export to MATLAB, other formats | missing | skip | |
 | Export a report sheet or note as PDF | missing | skip | print to PDF covers it |

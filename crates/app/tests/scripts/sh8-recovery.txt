@@ -1,0 +1,35 @@
+# file: corpus:21914369__KPFM Data (Figure 6).opj
+# SH8: mask, sort, fill and replace are journalled: a window that goes away without saving gets
+# them back, and Save writes them. Undoing a saved step is an unsaved change.
+size 1400 900
+open "corpus:21914369__KPFM Data (Figure 6).opj"
+recovery $DIR/journals
+dclick treerow:42
+click sheettab:0
+click cell:0,0
+menu Mask
+menu SortDescending
+click cell:0,0
+click cell:4,0 shift
+menu FillSeries
+menu FindInSheet
+type "-1.134398"
+key tab
+type "3.5"
+click find:all
+click find:close
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 4 changes were saved"
+button Restore
+expect "Restored 4 changes"
+filesave
+verify
+expect ", 0 differences"
+dclick treerow:42
+menu Undo
+state
+expect edited true asks true
+menu Redo
+state
+expect edited false asks false

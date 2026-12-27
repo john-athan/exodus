@@ -1,0 +1,16 @@
+# file: corpus:10715905__FigureS6.opju
+# SH12: Transpose into a new book, which Save writes and reopen reads.
+size 2400 900
+open "corpus:10715905__FigureS6.opju"
+dclick tree:Book1
+click cell:0,0
+menu Transpose
+expect "Transposed Book1 into Book"
+shot sh12-transpose
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick tree:Book2
+shown 0 0
+shot sh12-reopened

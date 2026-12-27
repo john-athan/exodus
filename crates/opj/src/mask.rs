@@ -14,9 +14,9 @@
 //! So a block is `44 + rows` bytes long, where `rows` is the row count of the column's header,
 //! which can be more than the cells the column holds (a blank column of 20 001 rows has none;
 //! 181 such blocks in the corpus). Row bytes past the column's cells mark nothing and are
-//! ignored. The writer of the file keeps the head as it is; this
-//! module reads only the length fields and the row bytes. A block that does not fit this form
-//! is not guessed at: [`read`] says why, and the caller marks the column's mask unreadable.
+//! ignored. [`read`] uses only the length field and the row bytes. A block that does not fit
+//! this form is not guessed at: [`read`] says why, and the caller marks the column's mask
+//! unreadable. [`write`] keeps the head of a block and sets the length and the row bytes.
 
 /// Bytes before the row bytes.
 pub const HEAD: usize = 44;
@@ -63,6 +63,41 @@ pub fn read(block: &[u8], rows: usize) -> Result<Vec<u32>, String> {
     Ok(out)
 }
 
+/// The head's first field in a block made here. It is an address of the process that wrote
+/// the file, without meaning on read; this is the one in
+/// `21914369__KPFM Data (Figure 6).opj`, since every block seen holds a non-zero one.
+const ADDRESS: u32 = 0x105d_eed0;
+
+/// The mask block of a dataset whose header counts `rows` rows, of which `cells` hold cells,
+/// with `masked` masked. `old` is the dataset's block (empty: it has none): its head is kept,
+/// and the bytes past the cells are kept while the row count is the same. Empty when there is
+/// no block and nothing to mask.
+pub fn write(old: &[u8], rows: usize, cells: usize, masked: &[u32]) -> Vec<u8> {
+    if old.len() < HEAD && masked.is_empty() {
+        return old.to_vec();
+    }
+    let mut out = vec![0u8; HEAD + rows];
+    if old.len() >= HEAD {
+        out[..HEAD].copy_from_slice(&old[..HEAD]);
+        if old.len() == HEAD + rows {
+            out[HEAD..].copy_from_slice(&old[HEAD..]);
+        }
+    } else {
+        out[..4].copy_from_slice(&ADDRESS.to_le_bytes());
+    }
+    let len = u32::try_from(out.len()).unwrap_or(u32::MAX);
+    out[4..8].copy_from_slice(&len.to_le_bytes());
+    for b in out[HEAD..].iter_mut().take(cells) {
+        *b = 0;
+    }
+    for &r in masked {
+        if let Some(b) = out.get_mut(HEAD + r as usize) {
+            *b = 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +136,26 @@ mod tests {
         b[11] = 1;
         b[40] = 1;
         assert_eq!(read(&b, 5), Ok(vec![2]));
+    }
+
+    #[test]
+    fn a_block_written_reads_back_and_keeps_its_head() {
+        assert!(write(&[], 5, 5, &[]).is_empty());
+        let new = write(&[], 5, 4, &[1, 3]);
+        assert_eq!(new, {
+            let mut b = block(5, &[1, 3]);
+            b[..4].copy_from_slice(&ADDRESS.to_le_bytes());
+            b
+        });
+        assert_eq!(read(&new, 5), Ok(vec![1, 3]));
+        // Unmasking keeps the block, head and all; bytes past the cells stay.
+        let mut old = block(6, &[1, 5]);
+        old[10] = 0x3f;
+        let out = write(&old, 6, 4, &[]);
+        assert_eq!((out[10], read(&out, 6)), (0x3f, Ok(vec![5])));
+        // Another row count: the block follows it.
+        assert_eq!(read(&write(&old, 8, 8, &[7]), 8), Ok(vec![7]));
+        assert_eq!(write(&old, 6, 6, &[1, 5]), old);
     }
 
     #[test]

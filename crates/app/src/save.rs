@@ -43,6 +43,11 @@ pub enum Step {
         col: ColumnRef,
         data: ColumnData,
     },
+    /// The column's masked rows become `rows` (written only where the file still differs).
+    Mask {
+        col: ColumnRef,
+        rows: Vec<u32>,
+    },
     Designation {
         col: ColumnRef,
         to: Designation,
@@ -63,6 +68,13 @@ pub enum Step {
     },
     DeleteColumn {
         col: ColumnRef,
+    },
+    /// The sheet's columns in the order `order`.
+    MoveColumns {
+        book: String,
+        book_id: WindowId,
+        sheet: String,
+        order: Vec<String>,
     },
     /// The column's formula (`None`: it has none any more).
     Formula {
@@ -194,10 +206,12 @@ impl Step {
             Step::InsertRows { book_id, .. }
             | Step::DeleteRows { book_id, .. }
             | Step::AddColumn { book_id, .. }
+            | Step::MoveColumns { book_id, .. }
             | Step::NewSheet { book_id, .. } => *book_id,
             Step::NewBook { .. } => WindowId::NONE,
             Step::NewGraph { graph, .. } => graph.id,
             Step::Values { col, .. }
+            | Step::Mask { col, .. }
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col }
@@ -215,11 +229,13 @@ impl Step {
         match self {
             Step::InsertRows { book, sheet, .. }
             | Step::DeleteRows { book, sheet, .. }
-            | Step::AddColumn { book, sheet, .. } => (book, sheet),
+            | Step::AddColumn { book, sheet, .. }
+            | Step::MoveColumns { book, sheet, .. } => (book, sheet),
             Step::NewBook { book, .. } => (book, ""),
             Step::NewGraph { graph, .. } => (&graph.name, ""),
             Step::NewSheet { book, sheet, .. } => (book, &sheet.name),
             Step::Values { col, .. }
+            | Step::Mask { col, .. }
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col }
@@ -251,6 +267,7 @@ impl Step {
                 format!("{} deleted from row {}", rows_text(*count), at + 1),
             ),
             Step::Values { col: c, .. } => (col(c), "cell values".into()),
+            Step::Mask { col: c, .. } => (col(c), "masked cells".into()),
             Step::Designation { col: c, to } => {
                 (col(c), format!("designation {}", designation_name(*to)))
             }
@@ -275,6 +292,7 @@ impl Step {
                 "new column".into(),
             ),
             Step::DeleteColumn { col: c } => (col(c), "column deleted".into()),
+            Step::MoveColumns { .. } => (place.clone(), "column order".into()),
             Step::Formula { col: c, .. } => (col(c), "column formula".into()),
             Step::NewBook { sheets, .. } => (
                 place.clone(),
@@ -914,6 +932,26 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
     }
     new_book_steps(base, now, &mut out);
     removed_sheets(base, now, &mut out);
+    for step in &out.steps {
+        let sheets: &[Worksheet] = match step {
+            Step::NewBook { sheets, .. } => sheets,
+            Step::NewSheet { sheet, .. } => std::slice::from_ref(sheet),
+            _ => continue,
+        };
+        if sheets
+            .iter()
+            .any(|s| s.columns.iter().any(|c| !c.mask.is_empty()))
+        {
+            out.unwritable.push((
+                step.key(),
+                Refused {
+                    subject: step.describe().0,
+                    change: "masked cells".into(),
+                    why: "masked cells of a new sheet cannot be written yet; unmask them".into(),
+                },
+            ));
+        }
+    }
     let (steps, bad) = graph_steps(base, now);
     out.steps.extend(steps);
     out.unwritable.extend(bad);
@@ -1062,6 +1100,24 @@ pub fn formula_refusal(
         .map(|(_, why)| plain(&why))
 }
 
+/// Why Save could not write the workbook `book`, made in the window, in the writer's words;
+/// `None` when it can.
+pub fn new_book_refusal(bytes: &[u8], now: &Project, book: &str) -> Option<String> {
+    let mut pe = match open(bytes.to_vec()) {
+        Ok(pe) => pe,
+        Err(why) => return Some(why),
+    };
+    let plan = plan(&pe.original().project, now);
+    let at = plan
+        .steps
+        .iter()
+        .position(|s| matches!(s, Step::NewBook { book: b, .. } if b == book))?;
+    apply(&mut pe, &plan, &BTreeSet::new())
+        .into_iter()
+        .find(|(i, _)| *i == at)
+        .map(|(_, why)| plain(&why))
+}
+
 /// The steps of one sheet, from its columns in the file (`old`) to those in the window
 /// (`new`), and the changes no step can make.
 fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec<Refused>) {
@@ -1086,28 +1142,30 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
     let kept: Vec<(&Column, &Column)> = (0..old.len())
         .filter_map(|i| Some((&old[i], in_new(old, i)?)))
         .collect();
-    // Kept columns keep their order, and new ones come after all of them.
-    let order: Vec<&str> = (0..new.len())
-        .filter(|&i| in_old(new, i).is_some())
-        .map(|i| new[i].name.as_str())
-        .collect();
-    let base_order: Vec<&str> = kept.iter().map(|(o, _)| o.name.as_str()).collect();
-    if order != base_order {
-        bad.push(no(
-            format!("{book}, {sheet}"),
-            "column order",
-            "columns cannot be moved in the file yet",
-        ));
-        return (Vec::new(), bad);
-    }
     let last_kept = (0..new.len()).rev().find(|&i| in_old(new, i).is_some());
+    // The writer keeps the columns in place and adds new ones at the end; any other order is a
+    // move, made after the other steps.
+    let written: Vec<&str> = kept
+        .iter()
+        .map(|(_, n)| n.name.as_str())
+        .chain(
+            (0..new.len())
+                .filter(|&i| in_old(new, i).is_none())
+                .map(|i| new[i].name.as_str()),
+        )
+        .collect();
+    // A new column left out above is in neither.
+    let order: Vec<&str> = new.iter().map(|c| c.name.as_str()).collect();
+    let moved = order != written
+        && (0..new.len()).all(|i| in_old(new, i).is_some() || last_kept.is_none_or(|k| i > k));
     let mut steps = Vec::new();
     for i in (0..old.len()).rev().filter(|&i| in_new(old, i).is_none()) {
         steps.push(Step::DeleteColumn {
             col: cref(&old[i].name),
         });
     }
-    match row_block(&kept) {
+    let moved_rows = row_block(&kept);
+    match moved_rows {
         Some((true, at, count)) => steps.push(Step::InsertRows {
             book: book.to_string(),
             book_id,
@@ -1129,6 +1187,14 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
             steps.push(Step::Values {
                 col: cref(&n.name),
                 data: n.data.clone(),
+            });
+        }
+        // A row block moves the masked rows in the file too; the step writes what still
+        // differs after it.
+        if o.mask != n.mask || (moved_rows.is_some() && !(o.mask.is_empty() && n.mask.is_empty())) {
+            steps.push(Step::Mask {
+                col: cref(&n.name),
+                rows: n.mask.rows().to_vec(),
             });
         }
         if o.designation != n.designation {
@@ -1185,6 +1251,14 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
             });
         }
     }
+    if moved {
+        steps.push(Step::MoveColumns {
+            book: book.to_string(),
+            book_id,
+            sheet: sheet.to_string(),
+            order: order.iter().map(|n| n.to_string()).collect(),
+        });
+    }
     // The writer names a column by its name: a change to one whose name the sheet holds twice
     // could reach the other, so it is refused.
     let twice = |name: &str| {
@@ -1193,11 +1267,13 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
     };
     let (shared, steps): (Vec<Step>, Vec<Step>) = steps.into_iter().partition(|s| match s {
         Step::Values { col, .. }
+        | Step::Mask { col, .. }
         | Step::Designation { col, .. }
         | Step::Label { col, .. }
         | Step::DeleteColumn { col }
         | Step::Formula { col, .. } => twice(&col.column),
         Step::AddColumn { column, .. } => twice(&column.name),
+        Step::MoveColumns { order, .. } => order.iter().any(|n| twice(n)),
         Step::InsertRows { .. }
         | Step::DeleteRows { .. }
         | Step::NewBook { .. }
@@ -1296,6 +1372,12 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
             }
             pe.set_values(col, data)
         }
+        Step::Mask { col, rows } => {
+            if column_now(pe.project(), col).is_some_and(|c| c.mask.rows() == rows) {
+                return Ok(false);
+            }
+            pe.set_mask(col, rows)
+        }
         Step::Designation { col, to } => pe.set_designation(col, *to),
         Step::Formula { col, formula } => pe.set_column_formula(col, formula.as_deref()),
         Step::Label {
@@ -1317,6 +1399,9 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
         } => book_for(pe, *book_id, step)
             .and_then(|b| pe.add_column(b, sheet, &column.name, column.designation, &column.data))
             .and_then(|c| {
+                if !column.mask.is_empty() {
+                    pe.set_mask(&c, column.mask.rows())?;
+                }
                 fn set(s: &str) -> Option<&str> {
                     (!s.is_empty()).then_some(s)
                 }
@@ -1331,6 +1416,12 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 Ok(())
             }),
         Step::DeleteColumn { col } => pe.delete_column(col),
+        Step::MoveColumns {
+            book_id,
+            sheet,
+            order,
+            ..
+        } => book_for(pe, *book_id, step).and_then(|b| pe.reorder_columns(b, sheet, order)),
         Step::NewBook {
             book,
             label,
@@ -1522,7 +1613,7 @@ pub fn apply(pe: &mut ProjectEdit, plan: &Plan, skip: &BTreeSet<usize>) -> Vec<(
     // the file does not hold yet, be it a column added now, a new sheet or a new workbook (a
     // fit's curve, a result of Process or Peaks, a spectrum's graph). Once one plot waits, every
     // added plot and every layer text waits with it: plots keep their order, and a legend names
-    // them.
+    // them. A move of columns waits too, since it must be the only change to the sheets.
     let new_column = |p: &Plot| {
         let held = &pe.original().project;
         [Some(&p.y), p.x.as_ref()]
@@ -1543,6 +1634,7 @@ pub fn apply(pe: &mut ProjectEdit, plan: &Plan, skip: &BTreeSet<usize>) -> Vec<(
         .filter(|&i| {
             let step = &plan.steps[i];
             draws_new(step)
+                || matches!(step, Step::MoveColumns { .. })
                 || waits
                     && matches!(
                         step,
@@ -1719,6 +1811,30 @@ fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
 /// checks it), not by its value: Origin computes it on open from the cells it reads, so it
 /// shows the new result after an edit of those cells. The project as Origin shows the written
 /// file ([`recomputed`]) comes with the bytes.
+/// Why the columns of a sheet in the file cannot be moved at all, in the writer's words.
+pub fn move_refusal(bytes: &[u8], book: WindowId, sheet: &str) -> Option<String> {
+    let mut pe = match open(bytes.to_vec()) {
+        Ok(pe) => pe,
+        Err(why) => return Some(why),
+    };
+    let order: Vec<String> = find_columns(&pe.original().project, book, sheet)?;
+    pe.reorder_columns(book, sheet, &order)
+        .err()
+        .map(|e| plain(&edit_message(&e)))
+}
+
+/// The short names of a sheet's columns; `None` when the file has no such sheet.
+fn find_columns(p: &Project, book: WindowId, sheet: &str) -> Option<Vec<String>> {
+    match p.root.window(book)? {
+        Window::Workbook(b) => b
+            .sheets
+            .iter()
+            .find(|s| s.name == sheet)
+            .map(|s| s.columns.iter().map(|c| c.name.clone()).collect()),
+        _ => None,
+    }
+}
+
 fn finish(
     pe: &ProjectEdit,
     unaligned: &Project,
@@ -2466,8 +2582,11 @@ mod tests {
         let mut moved = base();
         cols(&mut moved).swap(0, 1);
         let p = plan(&base(), &moved);
-        assert!(p.steps.is_empty());
-        assert!(p.unwritable[0].1.why.contains("moved"));
+        assert!(p.unwritable.is_empty());
+        assert!(matches!(
+            &p.steps[..],
+            [Step::MoveColumns { order, .. }] if order[..2] == ["B".to_string(), "A".to_string()]
+        ));
     }
 
     /// Two columns of one name (`17713921__Master_Origin_data.opju`, data6pwaveA: A, C, A, B):

@@ -1,0 +1,34 @@
+# file: example:
+# SH1: a sheet and a selection as CSV and TSV with the header rows chosen, Copy With Labels, and
+# an edited cell written in full.
+size 1400 900
+dclick tree:Book2
+dclick cell:0,0
+key a cmd
+type "0.30000000000000004"
+key return
+menu ExportCsv
+requests
+panel $DIR/whole.csv
+expect "Exported"
+cat $DIR/whole.csv
+expect "file: 280,45.5,0.9"
+click cell:1,0
+click cell:2,1 shift
+rclick cell:1,0
+ctxmenu
+expect "Copy With Labels | Export >"
+shot sh1-menu
+choose "Export > Header Row: Units"
+rclick cell:1,0
+choose "Export > Export Sheet as TSV..."
+panel $DIR/part.tsv
+expect "Exported 2 columns"
+cat $DIR/part.tsv
+rclick cell:1,0
+choose "Copy With Labels"
+expect "perform CopyWithLabels copied"
+theme dark
+rclick cell:1,0
+shot sh1-menu-dark
+key esc

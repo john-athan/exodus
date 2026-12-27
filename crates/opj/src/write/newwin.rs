@@ -1096,7 +1096,8 @@ impl ProjectEdit {
                 label_dirty: true,
                 trailer: t.trailer,
                 loose: false,
-                mask: None,
+                mask: Vec::new(),
+                mask_dirty: false,
             });
             self.by_ref.insert(cref.clone(), i);
             self.set_values(&cref, &c.data)?;

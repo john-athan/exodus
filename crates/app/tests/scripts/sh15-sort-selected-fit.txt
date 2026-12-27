@@ -1,0 +1,43 @@
+# file: example:
+# SH15: a fit made on selected points names them by row number, so sorting or removing
+# duplicate rows of its columns is refused and names the fit; also after Save and reopen,
+# where the fit comes back from its workbook.
+motion off
+size 1440 900
+click trace:0,4
+click sample:0,4,700
+click sample:0,4,710 shift
+click sample:0,4,720 shift
+click sample:0,4,730 shift
+click sample:0,4,740 shift
+click sample:0,4,750 shift
+click sample:0,4,760 shift
+click sample:0,4,770 shift
+click chip:0
+click fitbtn:0
+expect "Fit Linear"
+state
+shot sh15-fit
+dclick tree:Book1
+click cell:0,0
+menu SortDescending
+state
+expect "not done, the fit FitCurve1"
+filesave
+panel $DIR/Fit.opju
+expect "Fit.opju edited false"
+open $DIR/Fit.opju
+tree
+expect "Workbook FitCurve1"
+dclick tree:Book1
+click cell:0,0
+menu SortDescending
+state
+expect "not done, the fit FitCurve1"
+# Two equal rows near the top: removing one would move the fitted ones.
+click cell:1,0
+paste 1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\n1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1\t1
+menu RemoveDuplicates
+expect "not done, the fit FitCurve1"
+state
+shot sh15-reopened

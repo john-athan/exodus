@@ -272,6 +272,7 @@ mod tests {
                 "&File",
                 "&Edit",
                 "&View",
+                "&Data",
                 "&Plot",
                 "&Analysis",
                 "&Graph",

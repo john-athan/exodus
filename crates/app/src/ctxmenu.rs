@@ -85,6 +85,8 @@ pub enum MenuCmd {
     Act(Action),
     /// An item that opens a submenu: choosing it opens the flyout.
     Sub,
+    /// A worksheet command of `sheettools.rs`.
+    Tool(crate::sheettools::ToolCmd),
     // -- the tree --
     OpenRow(usize),
     OpenRowTab(usize),
@@ -687,6 +689,8 @@ impl Viewer {
         if editable {
             it.add(MenuItem::new("Select All Cells", MenuCmd::SheetSelectAll(book, k)).key(K_ALL));
             it.add(MenuItem::new("Copy Sheet", MenuCmd::SheetCopy(book, k)));
+            it.sep();
+            self.export_items(&mut it);
         }
         self.source_items(&mut it, book, Some(k));
         let items = it.finish();
@@ -740,8 +744,20 @@ impl Viewer {
                     return false;
                 };
                 let (layer, plot) = (pt.layer, pt.plot);
+                let row = pt.row;
+                // Looked at before the plot becomes the selection.
+                let points = self.point_area(tab, layer, plot, row);
                 self.click_plot(tab, layer, plot, false);
-                self.plot_menu(tab, layer, plot, pos)
+                let shown = self.plot_menu(tab, layer, plot, pos);
+                if let (true, Some(a)) = (shown, points) {
+                    let mut it = Items::default();
+                    self.point_mask_items(&mut it, a);
+                    if let Some(m) = self.context_menu.as_mut() {
+                        m.items.push(None);
+                        m.items.extend(it.finish());
+                    }
+                }
+                shown
             }
             Some(Hit::Axis(i)) => {
                 let Some(ax) = self.graphs.get(&tab).and_then(|g| g.geom.axes.get(i)) else {
@@ -1065,6 +1081,7 @@ impl Viewer {
                 self.studio.reveal = true;
             }
             MenuCmd::Sub => {}
+            MenuCmd::Tool(t) => self.do_tool(t),
             #[cfg(target_arch = "wasm32")]
             MenuCmd::WebOpen => crate::platform::pick_file(),
             #[cfg(not(target_arch = "wasm32"))]

@@ -45,6 +45,9 @@ impl Viewer {
         if let Some((_, e)) = &self.curves.edit {
             return Some(e);
         }
+        if let Some(e) = self.find_field() {
+            return Some(e);
+        }
         if let Some(e) = &self.style.edit {
             return Some(&e.edit);
         }
@@ -66,8 +69,11 @@ impl Viewer {
         if self.search.focused {
             return Some(&mut self.search.edit);
         }
-        if let Some((_, e)) = self.curves.edit.as_mut() {
-            return Some(e);
+        if self.curves.edit.is_some() {
+            return self.curves.edit.as_mut().map(|(_, e)| e);
+        }
+        if self.find_field().is_some() {
+            return self.find_field_mut();
         }
         if let Some(e) = self.style.edit.as_mut() {
             return Some(&mut e.edit);
@@ -97,6 +103,8 @@ impl Viewer {
     pub fn caret_box(&mut self) -> Option<Rect> {
         let (b, e) = if self.search.focused {
             (self.search_field_box(), self.search.edit.clone())
+        } else if let Some(e) = self.find_field().cloned() {
+            (self.find_field_box()?, e)
         } else if let Some(e) = self.analysis.edit.clone() {
             (self.analysis.edit_at?, e)
         } else if let Some((n, e)) = self.curves.edit.clone() {
@@ -141,7 +149,7 @@ impl Viewer {
     }
 
     /// The tree row and sheet of the grid in the focused pane, if it shows one.
-    fn focused_sheet(&mut self) -> Option<(usize, usize)> {
+    pub(crate) fn focused_sheet(&mut self) -> Option<(usize, usize)> {
         let views = self.pane_views();
         let v = views.into_iter().find(|v| v.focused)?;
         let (key, sheet, _) = v.grid?;
@@ -231,6 +239,19 @@ impl Viewer {
             Action::Plot => on(self.can_plot()),
             Action::AddText => on(self.graph_in_focus() && self.is_idle_for_keys()),
             Action::Find => on(true),
+            Action::ExportCsv
+            | Action::ExportTsv
+            | Action::CopyWithLabels
+            | Action::SortAscending
+            | Action::SortDescending
+            | Action::FindInSheet
+            | Action::GoToRow
+            | Action::Mask
+            | Action::Unmask
+            | Action::FillDown
+            | Action::FillSeries
+            | Action::RemoveDuplicates
+            | Action::Transpose => self.tool_menu_item(action),
             Action::Describe | Action::Compare => on(self.cells_in_focus().is_some()),
             Action::Process => on(self.can_open_curves(false)),
             Action::Peaks => on(self.can_open_curves(true)),
@@ -402,6 +423,19 @@ impl Viewer {
             Action::Plot => self.begin_plot(),
             Action::AddText => self.begin_add_text(),
             Action::Find => self.search_open(),
+            Action::ExportCsv => self.begin_export_sheet(crate::sheetexport::Sep::Comma),
+            Action::ExportTsv => self.begin_export_sheet(crate::sheetexport::Sep::Tab),
+            Action::CopyWithLabels => done.copied = self.copy_with_labels(),
+            Action::FindInSheet => self.open_find(crate::sheetfind::Mode::Find),
+            Action::GoToRow => self.open_find(crate::sheetfind::Mode::Row),
+            Action::Mask => self.mask_selection(true),
+            Action::FillDown => self.fill(crate::sheetfill::Fill::Down),
+            Action::FillSeries => self.fill(crate::sheetfill::Fill::Series),
+            Action::RemoveDuplicates => self.remove_duplicate_rows(),
+            Action::Transpose => self.transpose_sheet(),
+            Action::Unmask => self.mask_selection(false),
+            Action::SortAscending => self.sort_selection(false),
+            Action::SortDescending => self.sort_selection(true),
             Action::Describe => self.open_analysis(crate::analysisview::Tab::Describe),
             Action::Compare => self.open_analysis(crate::analysisview::Tab::Compare),
             Action::Process => self.open_curves(false),

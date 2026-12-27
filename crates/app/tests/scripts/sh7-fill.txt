@@ -1,0 +1,23 @@
+# file: corpus:21914369__KPFM Data (Figure 6).opj
+# SH7: Fill Series, Fill Down and Remove Duplicate Rows, saved and read back.
+size 1400 900
+open "corpus:21914369__KPFM Data (Figure 6).opj"
+dclick treerow:42
+click sheettab:0
+click cell:0,0
+click cell:4,0 shift
+menu FillSeries
+shown 4 0
+expect "4,0:"
+menu Undo
+click cell:0,1
+click cell:4,1 shift
+menu FillDown
+expect "Fill Down"
+filesave
+verify
+expect ", 0 differences"
+menu RemoveDuplicates
+filesave
+verify
+expect ", 0 differences"

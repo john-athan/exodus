@@ -34,14 +34,15 @@ use crate::opju::Opju;
 use crate::opju_tree::{self, FolderNode, Frame, Rec, Tree};
 use crate::records::{CurveRec, DatasetRec, Record, RecordFile};
 use exodus_model::{
-    Cell, Column, ColumnData, ColumnRef, Designation, Folder, MISSING, Project, Window, WindowId,
-    Workbook, Worksheet,
+    Cell, Column, ColumnData, ColumnRef, Designation, Folder, MISSING, Mask, Project, Window,
+    WindowId, Workbook, Worksheet,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 mod colformula;
+mod colorder;
 mod graph_edit;
 pub use graph_edit::{AxisSupport, GraphAxis};
 mod newgraph;
@@ -356,18 +357,10 @@ struct Col {
     trailer: bool,
     /// No worksheet column shows the dataset: `win`, `layer` and `curve` mean nothing.
     loose: bool,
-    /// The dataset's mask block, when it has one: the rows it covers and whether it masks any
-    /// cell. It is kept as it is (see `ProjectEdit::check_mask`).
-    mask: Option<MaskHeld>,
-}
-
-/// What the writer needs of a mask block it leaves as it is.
-#[derive(Clone, Copy, Debug)]
-struct MaskHeld {
-    /// Rows the block has a byte for.
-    rows: usize,
-    /// Some cell of the column is masked (or the block cannot be read, which counts the same).
-    masks: bool,
+    /// The dataset's mask block as the file has it, empty when it has none.
+    mask: Vec<u8>,
+    /// The masked rows were set (`ProjectEdit::set_mask`).
+    mask_dirty: bool,
 }
 
 /// A worksheet layer whose header an edit changed.
@@ -483,6 +476,8 @@ enum Backend {
 /// An `.opj` or `.opju` project opened for editing. See the module documentation.
 #[derive(Debug)]
 pub struct ProjectEdit {
+    /// Layers whose column records change places: `(window, layer, from)`.
+    reorder: Vec<(usize, usize, Vec<usize>)>,
     bytes: Vec<u8>,
     backend: Backend,
     before: Decoded,
@@ -723,15 +718,8 @@ impl ProjectEdit {
                 label_dirty: false,
                 trailer,
                 loose: place.is_none(),
-                mask: {
-                    let block = &rf.datasets[di].mask.payload;
-                    let cells =
-                        find_column(&before.project.root, cref).map_or(0, |c| data_len(&c.data));
-                    (!block.is_empty()).then(|| MaskHeld {
-                        rows: block.len().saturating_sub(mask::HEAD),
-                        masks: mask::read(block, cells).map_or(true, |r| !r.is_empty()),
-                    })
-                },
+                mask: rf.datasets[di].mask.payload.clone(),
+                mask_dirty: false,
             });
         }
         let graph = graph_edit::GraphEdits {
@@ -758,6 +746,7 @@ impl ProjectEdit {
             news: newwin::News::default(),
             graphs_new: Vec::new(),
             formulas: colformula::Formulas::new(),
+            reorder: Vec::new(),
         })
     }
 
@@ -1091,7 +1080,9 @@ impl ProjectEdit {
             });
         }
         let data = normalize(cells);
-        column_mut(&mut self.after, c)?.data = data;
+        let m = column_mut(&mut self.after, c)?;
+        m.data = data;
+        m.mask.truncate(n);
         self.grow_sheet(i, n)
     }
 
@@ -1146,6 +1137,25 @@ impl ProjectEdit {
             Backend::Opju(o, _) => o.tree().windows[win].layers[layer].header.payload.clone(),
             Backend::Opj(rf) => rf.windows[win].layers[layer].header.payload.clone(),
         }
+    }
+
+    /// Why the rows of a sheet cannot change their order: something else names them by number.
+    /// (Cell formulas and links in the sheet itself are for the caller to see.)
+    pub fn row_order_refusal(&self, book: WindowId, sheet: &str) -> Option<&'static str> {
+        if self
+            .before
+            .referenced
+            .contains(&(book, sheet.to_lowercase()))
+        {
+            return Some(
+                "cell formulas or links of another sheet read rows of this sheet by number",
+            );
+        }
+        let labelled = self.sheet_cols(book, sheet).into_iter().any(|i| {
+            let ds = self.cols[i].ds;
+            self.before.point_values.keys().any(|&(d, _)| d == ds)
+        });
+        labelled.then_some("a graph has a point label on a row of this sheet, by row number")
     }
 
     /// The column's designation (X, Y, error, label, ...).
@@ -1299,6 +1309,19 @@ impl ProjectEdit {
             let cut = remove.min(n - at);
             let mut cells = cells_of(&m.data);
             cells.splice(at..at + cut, std::iter::repeat_n(Cell::Empty, insert));
+            if !m.mask.is_empty() {
+                let moved = m.mask.rows().iter().filter_map(|&r| {
+                    let r = r as usize;
+                    if r < at {
+                        u32::try_from(r).ok()
+                    } else if r < at + cut {
+                        None
+                    } else {
+                        u32::try_from(r - cut + insert).ok()
+                    }
+                });
+                m.mask = Mask::new(moved.collect());
+            }
             m.data = normalize(cells);
             let col = &mut self.cols[i];
             let empty = match col.kind {
@@ -1570,7 +1593,8 @@ impl ProjectEdit {
             label_dirty: true,
             trailer: t.trailer,
             loose: false,
-            mask: None,
+            mask: Vec::new(),
+            mask_dirty: false,
         };
         let i = self.cols.len();
         self.forget_formula(win, layer, &col.cref.column);
@@ -1873,26 +1897,55 @@ impl ProjectEdit {
         }
     }
 
-    /// The mask block of an edited column is copied as it is: one byte per row. While no cell
-    /// of the column is masked, rows may come and go as far as the block reaches; a column with
-    /// masked cells keeps its row count, since rows inserted or deleted would leave the mask
-    /// on the wrong cells. Refused, with the reason, rather than written wrong.
-    fn check_mask(&self, col: &Col, rows: usize) -> Result<()> {
-        let Some(m) = col.mask else { return Ok(()) };
-        let before =
-            find_column(&self.before.project.root, &col.cref).map_or(0, |c| data_len(&c.data));
-        if m.masks && rows != before {
+    /// The new mask block of a column whose cells or mask the edits changed, `None` when the
+    /// file's stays as it is. The block holds a byte per row of the dataset header
+    /// (`docs/format/mask.md`), so it follows the column's rows; a block of a form the reader
+    /// does not know cannot follow them, and an edit that would need it to is refused.
+    fn new_mask(&self, col: &Col, header: &[u8], cells: usize) -> Result<Option<Vec<u8>>> {
+        let model = find_column(&self.after.root, &col.cref)
+            .ok_or_else(|| refuse(format!("no column {:?} in the project", col.cref)))?;
+        let rows = u32_at(header, ROWS)
+            .map_or(cells, |r| r as usize)
+            .max(cells);
+        if model.mask.is_unreadable() {
+            if rows + mask::HEAD != col.mask.len() {
+                return Err(refuse(format!(
+                    "column {:?} has a mask block of an unknown form, which cannot follow a change of its row count",
+                    col.cref
+                )));
+            }
+            return Ok(None);
+        }
+        let old = find_column(&self.before.project.root, &col.cref);
+        let same = old.is_some_and(|c| c.mask == model.mask);
+        if same && (col.mask.is_empty() || col.mask.len() == mask::HEAD + rows) {
+            return Ok(None);
+        }
+        let out = mask::write(&col.mask, rows, cells, model.mask.rows());
+        Ok((out != col.mask).then_some(out))
+    }
+
+    /// Masks exactly these rows (from 0) of a column; no rows unmasks it.
+    pub fn set_mask(&mut self, c: &ColumnRef, rows: &[u32]) -> Result<()> {
+        let c = &self.with_id(c)?;
+        let i = self.col(c)?;
+        self.load(i)?;
+        let m = column_mut(&mut self.after, c)?;
+        let n = data_len(&m.data);
+        if m.mask.is_unreadable() {
             return Err(refuse(format!(
-                "column {:?} has masked points and its row count would change from {before} to {rows}, which would move them; unmask the points in Origin first, or edit without adding or removing rows",
-                col.cref
+                "column {c:?} has a mask block of an unknown form; it is not rewritten"
             )));
         }
-        if rows > m.rows {
+        let new = Mask::new(rows.to_vec());
+        if new.rows().last().is_some_and(|&r| r as usize >= n) {
             return Err(refuse(format!(
-                "column {:?} has a mask block for {} rows and would hold {rows}; the block is not rewritten",
-                col.cref, m.rows
+                "column {c:?} has {n} rows; a row past them cannot be masked"
             )));
         }
+        m.mask = new;
+        self.cols[i].mask_dirty = true;
+        self.edited_books.insert(c.book_id);
         Ok(())
     }
 
@@ -1905,10 +1958,19 @@ impl ProjectEdit {
         for col in self.cols.iter().filter(|c| !c.new && !c.deleted) {
             if col.values_dirty {
                 let cells = self.final_cells(col);
-                self.check_mask(col, cells.len())?;
+                let header = self.final_header(col, &cells)?;
+                let mask = self.new_mask(col, &header, cells.len())?;
                 let d = &mut rf.datasets[col.ds];
-                d.header.payload = self.final_header(col, &cells)?;
+                d.header.payload = header;
                 d.data.payload = self.opj_data(col);
+                if let Some(m) = mask {
+                    d.mask.payload = m;
+                }
+            } else if col.mask_dirty {
+                let cells = self.final_cells(col).len();
+                if let Some(m) = self.new_mask(col, &col.header, cells)? {
+                    rf.datasets[col.ds].mask.payload = m;
+                }
             }
             if col.loose {
                 continue;
@@ -1923,10 +1985,12 @@ impl ProjectEdit {
         }
         for col in &new_cols {
             let cells = self.final_cells(col);
+            let header = self.final_header(col, &cells)?;
+            let mask = self.new_mask(col, &header, cells.len())?;
             rf.datasets.push(DatasetRec {
-                header: Record::new(self.final_header(col, &cells)?),
+                header: Record::new(header),
                 data: Record::new(self.opj_data(col)),
-                mask: Record::new(Vec::new()),
+                mask: Record::new(mask.unwrap_or_default()),
             });
             if self.news.has_layer(col.win, col.layer) {
                 continue;
@@ -1951,6 +2015,10 @@ impl ProjectEdit {
         }
         self.graph_into_opj(&mut rf)?;
         self.formulas_into_opj(&mut rf)?;
+        for (w, l, from) in &self.reorder {
+            let curves = &mut rf.windows[*w].layers[*l].curves;
+            *curves = from.iter().map(|&k| curves[k].clone()).collect();
+        }
         Ok(rf)
     }
 
@@ -1967,9 +2035,22 @@ impl ProjectEdit {
                 ch.cut(cu.header.offset, cu.extra.end);
                 continue;
             }
+            if col.values_dirty || col.mask_dirty {
+                let cells = self.final_cells(col);
+                let header = if col.values_dirty {
+                    self.final_header(col, &cells)?
+                } else {
+                    col.header.clone()
+                };
+                if let Some(m) = self.new_mask(col, &header, cells.len())? {
+                    let e = d.extras.get(2).ok_or_else(|| {
+                        refuse(format!("column {:?} has no place for a mask", col.cref))
+                    })?;
+                    ch.put(e.offset, e.end, Item::Label(m));
+                }
+            }
             if col.values_dirty {
                 let cells = self.final_cells(col);
-                self.check_mask(col, cells.len())?;
                 let blob = self.blob_of(col, &cells)?;
                 let header = self.final_header(col, &cells)?;
                 let data = if col.trailer {
@@ -2003,6 +2084,21 @@ impl ProjectEdit {
             let h = &t.windows[w].layers[l].header;
             ch.put(h.offset, h.end, Item::Token(e.header.clone()));
         }
+        for (w, l, from) in &self.reorder {
+            let curves = &t.windows[*w].layers[*l].curves;
+            for (slot, &k) in curves.iter().zip(from) {
+                let (a, b) = (curves[k].header.offset, curves[k].extra.end);
+                let record = self
+                    .bytes
+                    .get(a..b)
+                    .ok_or_else(|| refuse("a column record lies outside the file"))?;
+                ch.put(
+                    slot.header.offset,
+                    slot.extra.end,
+                    Item::Blob(record.to_vec()),
+                );
+            }
+        }
         self.newwin_into_opju(o, &mut ch)?;
         self.graph_into_opju(t, &mut ch)?;
         self.formulas_into_opju(t, &mut ch)?;
@@ -2024,15 +2120,17 @@ impl ProjectEdit {
             } else {
                 Vec::new()
             };
+            let header = self.final_header(col, &cells)?;
+            let mask = self.new_mask(col, &header, cells.len())?;
             ch.insert(
                 ds_end,
                 vec![
-                    Item::Token(self.final_header(col, &cells)?),
+                    Item::Token(header),
                     Item::Raw(data),
                     Item::Blob(blob),
                     Item::Raw(Vec::new()),
                     Item::Raw(Vec::new()),
-                    Item::Raw(Vec::new()),
+                    Item::Label(mask.unwrap_or_default()),
                     Item::Raw(Vec::new()),
                 ],
             );

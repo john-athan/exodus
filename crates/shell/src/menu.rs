@@ -135,6 +135,16 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     action: Action::ExportGraph,
                     key: cmd("e"),
                 },
+                Item::App {
+                    title: "Export Sheet as CSV...",
+                    action: Action::ExportCsv,
+                    key: None,
+                },
+                Item::App {
+                    title: "Export Sheet as TSV...",
+                    action: Action::ExportTsv,
+                    key: None,
+                },
                 Item::Separator,
                 Item::App {
                     title: "Close Tab",
@@ -170,6 +180,11 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     key: cmd("c"),
                 },
                 Item::App {
+                    title: "Copy With Labels",
+                    action: Action::CopyWithLabels,
+                    key: None,
+                },
+                Item::App {
                     title: "Paste",
                     action: Action::Paste,
                     key: cmd("v"),
@@ -184,6 +199,16 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     title: "Find in Project",
                     action: Action::Find,
                     key: cmd("f"),
+                },
+                Item::App {
+                    title: "Find and Replace in Sheet...",
+                    action: Action::FindInSheet,
+                    key: cmd_alt("f"),
+                },
+                Item::App {
+                    title: "Go to Row...",
+                    action: Action::GoToRow,
+                    key: cmd("l"),
                 },
                 Item::Separator,
                 Item::App {
@@ -217,6 +242,54 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     title: "Zoom Out",
                     action: Action::ZoomOut,
                     key: cmd("-"),
+                },
+            ],
+        },
+        Menu {
+            title: "Data".into(),
+            role: Role::Plain,
+            items: vec![
+                Item::App {
+                    title: "Sort Ascending",
+                    action: Action::SortAscending,
+                    key: None,
+                },
+                Item::App {
+                    title: "Sort Descending",
+                    action: Action::SortDescending,
+                    key: None,
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Mask",
+                    action: Action::Mask,
+                    key: None,
+                },
+                Item::App {
+                    title: "Unmask",
+                    action: Action::Unmask,
+                    key: None,
+                },
+                Item::Separator,
+                Item::App {
+                    title: "Fill Down",
+                    action: Action::FillDown,
+                    key: None,
+                },
+                Item::App {
+                    title: "Fill Series",
+                    action: Action::FillSeries,
+                    key: None,
+                },
+                Item::App {
+                    title: "Remove Duplicate Rows",
+                    action: Action::RemoveDuplicates,
+                    key: None,
+                },
+                Item::App {
+                    title: "Transpose into New Book",
+                    action: Action::Transpose,
+                    key: None,
                 },
             ],
         },

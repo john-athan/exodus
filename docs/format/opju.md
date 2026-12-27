@@ -692,3 +692,55 @@ Walker bounds (crafted tests in `opju_tree.rs` and `opju_strings.rs`): a token o
 expands to at most 64 MiB, an LZ4 size above 255 times its input is refused before any
 allocation, every length and count is checked against the bytes left, folders nest at most
 64 deep, a varint has at most 10 bytes. Values share the 1 GiB file budget of `blob.rs`.
+
+## Column order
+
+A sheet's column order is the order of the column records in its worksheet layer. It is apart
+from the order of the datasets: in 823 of 9 846 worksheet layers of the corpus the two differ
+(`11126499__glyceric-acid.OPJ` Data1; `10715905__Fig2b.opju` Book1). Moving a column is moving
+its record (`.opj`: the column header and label records; `.opju`: header, storage, label and
+extra, as one run of bytes). Not opened in Origin yet.
+
+## Column width and hidden columns (not written)
+
+The column header holds a u16 at 0x4A that reads as the width: 0 in most columns, else values
+such as 67, 84, 101, 134, 201 and up to 1 512 (`14016517__rhodamine_diffusion1.opju`
+Digitize1Digi B). Its unit is not established. Where a hidden column is marked is not known.
+
+## Column display format (not established)
+
+The column header holds bytes at 0x1E, 0x1F, 0x25 and 0x26. In the corpus 0x1F is 0 or 3 to 11
+in numeric columns, which fits liborigin's "decimals = 0x1F - 3", but no file proves what Origin
+shows: `22685540__Hardness 210,211,212 .opju` Book4 C has 3 (no decimals) over values such as
+64.9, and no file uses the scientific or engineering codes. Exodus therefore neither reads nor
+writes a column's number format. Proof needs a project saved by Origin with known settings.
+
+### The project that would settle it
+
+One new book, one sheet, fifteen columns. Give each column the long name in the first cell of the
+table, type the same five values into every column (`0`, `64.9`, `-1234.5678`, `0.000012345`,
+`123456789`), then set the column under Column > Properties (double click the header), tab
+Properties, Options. Leave the data Type at Numeric and change nothing else. Save the project
+twice, as `numberformat.opj` and `numberformat.opju`. This takes about five minutes.
+
+| Long name | Format | Digits | Value |
+| --- | --- | --- | --- |
+| `auto` | Decimal:1000 | Default Decimal Digits | |
+| `dec0` | Decimal:1000 | Set Decimal Places = | 0 |
+| `dec2` | Decimal:1000 | Set Decimal Places = | 2 |
+| `dec9` | Decimal:1000 | Set Decimal Places = | 9 |
+| `sig2` | Decimal:1000 | Significant Digits = | 2 |
+| `sig6` | Decimal:1000 | Significant Digits = | 6 |
+| `sci2` | Scientific:1E3 | Set Decimal Places = | 2 |
+| `sci4sig` | Scientific:1E3 | Significant Digits = | 4 |
+| `eng2` | Engineering:1k | Set Decimal Places = | 2 |
+| `sep2` | Decimal:1,000 | Set Decimal Places = | 2 |
+| `custom` | Decimal:1000 | Custom, format `.3*` | |
+| `int` | Data Type `long(4)` | | |
+| `float` | Data Type `float(4)`, Decimal:1000 | Set Decimal Places = | 3 |
+| `textnum` | Format Text & Numeric, Decimal:1000 | Set Decimal Places = | 2 |
+| `untouched` | (no change) | | |
+
+With the two files in the corpus, the header bytes 0x1E, 0x1F, 0x25 and 0x26 of the fifteen
+columns can be compared with what Origin was told, and `untouched` shows the value of each byte
+when nothing was set. A screenshot of the sheet fixes how each setting is shown.

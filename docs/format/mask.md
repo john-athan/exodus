@@ -45,9 +45,21 @@ as ordinary points") and the inspector says so for the column.
 
 ## Saving
 
-The mask block is never rewritten: the dataset's other records are replaced, this one is copied
-(`write.rs`). An unedited file is written back byte for byte, one with edits that keep a column's
-rows keeps its mask block bytes. A column with masked cells whose row count would change is
-refused at save, with the reason, since the block holds one byte per row and would point at the
-wrong cells; a column without masked cells may change its row count as far as its block reaches.
-Proof: `crates/opj/tests/mask.rs`, `crates/app/tests/scripts/m1-masked-points.txt`.
+`ProjectEdit::set_mask` writes the masked rows of a column; `insert_rows`, `delete_rows` and a
+new value set move or grow the block with the column. The head of an existing block is kept, the
+length at 4..8 and the row bytes are written: `44 + header rows` bytes, as every block has.
+A column that never had a block gets one with zeros at 8..44 (a head seen in both formats) and
+the address `0x105deed0` at 0..4: that word differs from file to file, so it has no meaning for
+a reader, and every block seen holds a non-zero one. In `.opju` the block is token coded as
+Origin codes it: all 181 blocks of the corpus re-encode to their stored bytes. No byte of a
+dataset header or column record was found that marks a column as masked. An unedited file is
+written back byte for byte, and a block whose rows and mask stay the same is not touched.
+
+Refused: a column whose block is of an unknown form cannot be masked or change its row count,
+and the masked cells of a workbook or sheet made in the window are not written yet. Columns in
+codec 04 cannot be opened for the edit.
+
+Proof: `crates/opj/tests/mask.rs`. `corpus_masks_set_and_cleared_read_back` (release) masks two
+rows of the first and last worksheet of each corpus file, reads them back and unmasks them:
+770 columns in 508 files written and read back, 135 refused (texts in a string set), 0 wrong.
+No file with a mask written here has been opened in Origin.

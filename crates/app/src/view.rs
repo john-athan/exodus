@@ -369,6 +369,8 @@ pub struct Viewer {
     /// The worksheet columns that hold dates (book, sheet, column): shown and typed as dates
     /// (`dates.rs`).
     pub date_cols: std::collections::HashSet<(exodus_model::WindowId, String, String)>,
+    /// The worksheet commands' state (`sheettools.rs`).
+    pub tools: crate::sheettools::Tools,
     /// Per date column (book, sheet, column): whether all its dates fall in one year, as of
     /// [`Viewer::data_rev`]; the grid leaves the year out then (`dates::short`).
     pub one_year: OneYear,
@@ -590,6 +592,7 @@ impl Viewer {
             computed: crate::links::Computed::default(),
             reports: exodus_opj::report::Reports::default(),
             date_cols: std::collections::HashSet::new(),
+            tools: crate::sheettools::Tools::default(),
             one_year: std::cell::RefCell::new(HashMap::new()),
             has_time: std::cell::RefCell::new(HashMap::new()),
             date_chars: std::cell::RefCell::new(HashMap::new()),
@@ -1302,6 +1305,9 @@ impl Viewer {
             return;
         }
         if self.shield_press(pos) {
+            return;
+        }
+        if self.find_press(pos) {
             return;
         }
         if self.search_press(pos, clicks) {
@@ -2186,6 +2192,7 @@ impl Viewer {
             return Redraw::Yes;
         }
         if self.navigation_key(text, key, mods)
+            || self.find_key(text, key, mods)
             || self.search_key(text, key, mods)
             || (!mods.cmd && !mods.ctrl && self.report_key(text, key, mods.shift))
             || self.strip_key(text, key, mods)
@@ -2674,7 +2681,10 @@ pub fn open_files(files: &[&str]) -> i32 {
     let mut initial: Vec<(PathBuf, Box<dyn App>)> = Vec::new();
     for file in files {
         match open_recoverable(file) {
-            Ok(v) => initial.push((PathBuf::from(file), Box::new(v))),
+            Ok(mut v) => {
+                v.load_prefs(crate::sheettools::prefs_path());
+                initial.push((PathBuf::from(file), Box::new(v)))
+            }
             Err(e) => {
                 crate::platform::startup_error(&e);
                 return 1;
@@ -2701,7 +2711,11 @@ pub fn open_files(files: &[&str]) -> i32 {
     let open = |target: exodus_shell::Open<'_>| -> Result<Box<dyn App>, String> {
         use exodus_shell::Open;
         Ok(match target {
-            Open::File(p) => Box::new(open_recoverable(&p.to_string_lossy())?),
+            Open::File(p) => {
+                let mut v = open_recoverable(&p.to_string_lossy())?;
+                v.load_prefs(crate::sheettools::prefs_path());
+                Box::new(v)
+            }
             Open::Welcome => Box::new(crate::welcome::Home::new()),
             #[cfg(not(target_arch = "wasm32"))]
             Open::Example => Box::new(recoverable(Viewer::example(
@@ -2826,6 +2840,12 @@ impl Viewer {
         }
         if let Some(d) = self.dock_at(pos) {
             return self.dock_tip(&d, pos);
+        }
+        if let Some(tip) = self.find_tooltip(pos) {
+            return Some(tip);
+        }
+        if let Some(tip) = self.cell_tooltip(pos) {
+            return Some(tip);
         }
         if let Some(tip) = self.search_tooltip(pos) {
             return Some(tip);

@@ -1,0 +1,22 @@
+# file: corpus:10715905__FigureS6.opju
+# SH13: Reduce Rows and Transpose come back after a crash.
+size 2400 900
+open "corpus:10715905__FigureS6.opju"
+recovery $DIR/journals
+dclick tree:Book1
+click cell:0,0
+menu Transpose
+dclick tree:Book1
+rclick head:0
+choose "Reduce Rows > Every 2nd row"
+expect "Every 2nd row of"
+reopen
+recovery $DIR/journals
+button Restore
+expect "Restored 2 changes"
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick tree:Book2
+shown 0 0

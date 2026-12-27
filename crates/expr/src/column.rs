@@ -69,6 +69,12 @@ impl ColumnFormula {
         self.positional
     }
 
+    /// Whether a row's value depends on that row's cells alone: no `i`, no other row, no
+    /// function of a whole column.
+    pub fn row_local(&self) -> bool {
+        self.program.reads_one_row()
+    }
+
     /// How many rows the formula's inputs have: the longest column it reads, or the values
     /// `data(...)` makes. 0 when it reads nothing.
     pub fn input_rows(&self, sheet: &dyn Columns) -> usize {

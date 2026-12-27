@@ -1,0 +1,13 @@
+# file: example:
+# SH6: a cell too narrow for its text shows it whole on hover; a short cell has no tooltip.
+size 1400 900
+dclick tree:Book2
+tooltip cell:0,0
+expect "tooltip: (none)"
+dclick cell:0,0
+key a cmd
+type "a sample name that is far too long for any column of this narrow sheet to hold, at any window size we draw"
+key return
+key return
+tooltip cell:0,0
+expect "tooltip: a sample name that is far too long"

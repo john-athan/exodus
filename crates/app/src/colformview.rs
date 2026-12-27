@@ -28,7 +28,9 @@ impl Viewer {
         let typed: Vec<&str> = ops
             .iter()
             .filter_map(|op| match op {
-                Op::Splice { col, .. } | Op::Retype { col, .. } => before.columns.get(*col),
+                // Taking cells away or moving a mask writes no value.
+                Op::Splice { col, new, .. } if sheetedit::len(new) > 0 => before.columns.get(*col),
+                Op::Retype { col, .. } => before.columns.get(*col),
                 _ => None,
             })
             .filter(|c| c.formula.as_deref().is_some_and(|f| f.live))

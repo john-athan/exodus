@@ -189,6 +189,28 @@ Pasting past the last row grows the sheet; past the last column adds columns (Te
 the block holds text there). A paste never turns a numeric column into text and never takes a
 locale number: it is refused whole, naming the first such cell, and nothing changes.
 
+## Export and Copy With Labels
+
+File > Export Sheet as CSV (or TSV) writes the focused sheet, or the selection when more than
+one cell is selected (the menu title says which). The same items are under Export in the menu
+of a cell, a column header and a sheet tab. Edit > Copy With Labels puts the selection, tab
+separated and with the header rows, on the pasteboard. `exodus --csv <file> <outdir>` writes
+every worksheet and matrix sheet of a project as `Book_Sheet.csv` with all header rows.
+
+| Cell | Written as |
+| --- | --- |
+| number | every digit (the shortest text that reads back as the same double), decimal point |
+| empty, missing | nothing |
+| date | `2023/8/31 00:01`, as Copy gives it; the day number where the text would not give it back |
+| text | as it is, UTF-8; CSV quotes it where needed, TSV turns tabs and line breaks into spaces |
+| link into an analysis report | the value the file holds, in full (`8.07... ± 0.38...`); the link text where the file holds none |
+
+The header rows are long names (the short name where a column has none), units and comments;
+units and comments are written only when a column has any. Which rows are written is chosen in
+the Export menu (Header Row: ...) and kept in `~/Library/Application Support/Exodus`. Empty
+rows at the end of a whole sheet are left out; a selection is written as selected. A matrix has
+no header rows. Code: `sheetexport.rs`, `sheettools.rs`; script `sh1-export-sheet`.
+
 ## Structure
 
 The context menu (right-click or Ctrl-click on a header, a row number or a cell) inserts and
@@ -267,6 +289,46 @@ Formula steps are in the crash journal ([recovery.md](recovery.md)), with whethe
 computed, so a restored formula recalculates again (`r2-column-formula-recovery`).
 Code: `formula.rs`, `colcalc.rs` (pure, tested), `valuesview.rs`, `colformview.rs`.
 
+### Sort, duplicates, fill, replace and paste over formula columns
+
+A **live** formula column is not moved or written by these: its values are computed again after
+the step, in the same undo step, so `col(A)*2` follows its row and `i*10` stays 10, 20, 30. Its
+mask moves with the rows. As a sort key its values from before the sort count. Fill, Replace and
+Paste leave it out and say "column K is computed from its formula". This differs from typing
+into one cell, which is stored until the inputs change. Remove Duplicate Rows does not compare
+live columns; they lose as many rows at their end.
+
+A formula column that is **not live** moves with its row only when the formula reads nothing but
+that row (no `i`, no other row, no function of a whole column). Otherwise sort and Remove
+Duplicate Rows are refused and the column is named. The same holds for a live formula that fills
+only some rows while the other rows hold values. Code: `sheetlive.rs`; scripts
+`sh9-formulas-sort`, `sh10-formulas-duplicates`.
+
+### Reduce Rows and Transpose
+
+**Reduce Rows** (the column header menu) adds one column per selected column at the end of the
+sheet, in one undo step: the mean of every 2, 5, 10 or 100 rows, or every 2nd, 5th, 10th or
+100th row. The new column takes the long name, units and designation, and its comment says how
+it was made ("Mean of every 5 rows of B"). A mean leaves masked, missing and text cells out;
+every nth row keeps the picked rows' masks.
+
+**Transpose into New Book** (header menu and Data menu) makes a book with rows and columns
+exchanged. A first column that is X or text names the new columns; the new first column holds
+the old names. It is refused before the book is made when the file could not hold the book (an
+`.opj` text cell shorter than a column name, a file with datasets that have no window), above
+1000 rows, or with masked cells. Like an imported book it is not taken out by Undo; it is in the
+crash journal. Code: `sheetreshape.rs`; scripts `sh11-reduce-transpose`, `sh12-transpose`,
+`sh13-reduce-recovery`.
+
+### Move columns
+
+**Move Column** (header menu: To First, Left, Right, To Last) is one undo step. Plots, formulas
+and links name columns, so they follow. Save writes the column records of the sheet in the new
+order, after every other change; no data moves. Refused, with the reason, when something names a
+column by its place: a sheet with cell formulas or links, a heatmap over the sheet, a column
+formula anywhere in the project that uses `col(2)`, a file with the search index, a sheet whose
+records are not all columns. Code: `write/colorder.rs`; script `sh14-move-columns`.
+
 ## Speed
 
 A paste is read column by column straight from the pasted text (`sheetedit::Tsv`), on several
@@ -281,3 +343,34 @@ Only the rows and columns on screen are drawn, however long the sheet. Measured 
 window) on a sheet of 1,000,000 rows by 20 columns, scrolling a new screenful every frame:
 building a frame takes 2.6 ms (p95 2.9 ms), drawing it offscreen at 2x 4 to 5 ms; statistics of
 a million-value column take about 35 ms once, then come from the cache.
+
+## Sort, find, mask, fill
+
+| Command | Where | What it does |
+|---|---|---|
+| Sort Sheet, Sort Column Alone | column header menu | by the selected columns, left to right, ascending or descending; stable; numbers before texts; missing values last in both directions; masks move with their rows (`sheetsort.rs`) |
+| Sort Selected Rows | cell and row menu, Data menu | the selected rows, by the column of the cursor |
+| Find and Replace in Sheet (Cmd-Alt-F) | Edit menu | a bar over the sheet; ignores case; Find matches the full precision text and the shown text; Replace changes a number only whole (as shown or as a value), never a run of its digits; texts are replaced where they match; a numeric column takes only numbers; Replace All is one undo step (`sheetfind.rs`) |
+| Go to Row (Cmd-L) | Edit menu | selects the row and scrolls to it |
+| Mask, Unmask | cell, row and header menus, Data menu; a data point's menu on a graph | the selected cells, or the y cells of the selected points (`sheetmask.rs`) |
+| Fill Down, Fill Series | cell and row menus, Data menu | repeats the first cell of each column, or counts on by the step between the first two |
+| Remove Duplicate Rows | header menu, Data menu | rows equal in every column and mask; the first stays (`sheetfill.rs`) |
+
+Sort and Remove Duplicate Rows are refused, with the reason in the status bar, when something
+names rows by number: cell formulas or links in the sheet or reading it, a point label, styles of
+single points, or a plot of some of the rows whose values would change. A cell too narrow for its
+text shows it whole on hover; an unresolved report link says why it shows no value.
+
+## Sheet changes and fits
+
+A fit made on selected points stores their row numbers (`rows:` in the `Parameters` sheet of its
+`FitCurveN` workbook). A sort or Remove Duplicate Rows that would put other values into those
+rows of the fit's columns is refused and names the fit, before and after Save. A fit of the whole
+plot, or of an x range, follows the values and is not affected. Moving columns keeps their names,
+so fits still find them. Columns cannot be renamed yet.
+
+## Comments that say how a column was made
+
+Process and Reduce Rows write a comment such as "Savitzky-Golay, 21 points, order 2, of column B"
+or "Mean of every 5 rows of B". The comment records what was done. It is left as written when a
+column is later moved.

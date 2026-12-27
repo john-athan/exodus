@@ -363,7 +363,7 @@ pub fn tsv_block(
 }
 
 /// Appends cell `r` of a column as [`cell_exact`] writes it.
-fn push_exact(out: &mut String, d: &ColumnData, r: usize) {
+pub(crate) fn push_exact(out: &mut String, d: &ColumnData, r: usize) {
     use std::fmt::Write as _;
     let num = |out: &mut String, v: f64| {
         if is_missing(v) {

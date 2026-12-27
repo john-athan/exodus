@@ -1,0 +1,33 @@
+# file: corpus:21914369__KPFM Data (Figure 6).opj
+# SH2: a sheet sorted by a column is one undo step and Save and reopen give the same cells.
+# A sheet whose rows a graph names by number is refused, with the reason.
+size 1400 900
+open "corpus:21914369__KPFM Data (Figure 6).opj"
+dclick treerow:42
+click sheettab:2
+rclick head:0
+choose "Sort Sheet Ascending"
+expect "holds cell formulas or links"
+shot sh2-refused
+click sheettab:0
+shown 0 0
+shown 1 0
+rclick head:0
+ctxmenu
+expect "Sort Sheet Ascending | Sort Sheet Descending | Sort Column Alone >"
+choose "Sort Sheet Descending"
+expect "Sort sheet by A, descending in Sheet1"
+shown 0 0
+shot sh2-after
+menu Undo
+menu Redo
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick treerow:42
+click sheettab:0
+shown 0 0
+theme dark
+rclick head:0
+shot sh2-menu-dark

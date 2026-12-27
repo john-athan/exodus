@@ -1,0 +1,28 @@
+# file: corpus:20360734__.opju
+# SH5: a data point masked from the graph, saved, and read back.
+view grid
+size 1400 900
+open "corpus:20360734__.opju"
+click treerow:7
+rclick pt:0.5
+ctxmenu
+expect "Mask Point"
+shot sh5-menu
+choose "Mask Point"
+graphinfo
+expect "plot B: 71 points drawn, 1 masked (red)"
+menu Undo
+graphinfo
+expectnot "1 masked (red)"
+menu Redo
+filesave
+verify
+expect ", 0 differences"
+reopen
+view grid
+click treerow:7
+graphinfo
+expect "plot B: 71 points drawn, 1 masked (red)"
+theme dark
+rclick pt:0.5
+shot sh5-menu-dark

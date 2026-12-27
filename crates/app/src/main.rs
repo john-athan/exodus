@@ -4,6 +4,7 @@
 //!   Exodus                            open the welcome screen
 //!   exodus --svg <file.opj> <outdir>  every graph as SVG
 //!   exodus --png <file.opj> <outdir>  every graph as PNG at scale 2
+//!   exodus --csv <file.opj> <outdir>  every worksheet and matrix sheet as CSV
 //!   exodus --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking),
 //!                                       and the menu bar as text
 //!   exodus --script <file.opj|example:|synth:RxC> <script.txt> <outdir>
@@ -109,8 +110,16 @@ mod selection;
 #[cfg(windows)]
 mod selftest;
 mod sheetedit;
+mod sheetexport;
+mod sheetfill;
+mod sheetfind;
+mod sheetlive;
+mod sheetmask;
+mod sheetreshape;
 mod sheets;
+mod sheetsort;
 mod sheettabs;
+mod sheettools;
 mod sheetview;
 mod sidebar;
 mod sourcedock;
@@ -152,6 +161,7 @@ fn native_main() {
     {
         ["--svg", file, dir] => export::run(file, dir, export::Format::Svg),
         ["--png", file, dir] => export::run(file, dir, export::Format::Png),
+        ["--csv", file, dir] => sheetexport::run(file, dir),
         ["--ui", file, dir] => preview::run(file, dir),
         ["--script", file, script, dir] => script::run(file, script, dir),
         ["--icon", dir] => icon::run(dir),
@@ -169,7 +179,7 @@ fn native_main() {
         }
         _ => {
             eprintln!(
-                "usage: exodus <file.opj> [more.opj ...]\n       exodus --svg <file.opj> <outdir>\n       exodus --png <file.opj> <outdir>\n       exodus --ui <file.opj> <outdir>\n       exodus --script <file.opj|example:|synth:RxC> <script.txt> <outdir>\n       exodus --selftest-window <file.opj|synth:RxC> <outdir>   (Windows)\n       exodus --icon <dir.iconset>\n       exodus --windows-icon <file.ico>\n       exodus --web-icons <dir>\n       exodus --register-file-types | --unregister-file-types   (Windows, per user)"
+                "usage: exodus <file.opj> [more.opj ...]\n       exodus --svg <file.opj> <outdir>\n       exodus --png <file.opj> <outdir>\n       exodus --csv <file.opj> <outdir>\n       exodus --ui <file.opj> <outdir>\n       exodus --script <file.opj|example:|synth:RxC> <script.txt> <outdir>\n       exodus --selftest-window <file.opj|synth:RxC> <outdir>   (Windows)\n       exodus --icon <dir.iconset>\n       exodus --windows-icon <file.ico>\n       exodus --web-icons <dir>\n       exodus --register-file-types | --unregister-file-types   (Windows, per user)"
             );
             2
         }

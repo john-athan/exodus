@@ -10,6 +10,7 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 |---|---|
 | A column's values: numbers, texts, mixed, the missing value kept exact | `set_values` |
 | Rows of a sheet: grow, shrink, insert, delete | `set_values`, `set_rows`, `insert_rows`, `delete_rows` |
+| Masked cells of a column | `set_mask` (see [format/mask.md](format/mask.md)) |
 | Designation, long name, units, comments | `set_designation`, `set_label` |
 | Add a column at the end of a sheet | `add_column` |
 | Delete a column | `delete_column` (the file's last dataset only) |

@@ -47,6 +47,7 @@
 //! | `hidden` | logs the hidden plots of the focused graph (`hidden L0: N plots`, then `hidden L0 K0 at P: COLUMN KIND` each) |
 //! | `dragcol T T` | drags a column header (`head:C`) in one jump onto a graph pane and logs `dragcol: plots BEFORE -> AFTER` over all graphs, with the note of a refusal |
 //! | `tooltip T` | logs `tooltip: TEXT` the pointer at T would show (`(none)` when nothing) |
+//! | `cat PATH` | logs a text file's first 30 lines as `file: LINE` |
 //! | `mkfile PATH ENC TEXT`, `mkxlsx PATH` | writes a data file for an import: ENC is utf8, utf8bom, utf16, utf16be or latin1 (`\t`, `\n` escapes in TEXT); `mkxlsx` a small two-sheet workbook with a units row, dates and formula cells |
 //! | `import PATH...`, `importset KEY VALUE`, `importgo`, `importcancel` | the import sheet: files chosen or dropped, a click on a setting (encoding utf8\|utf16le\|utf16be\|latin1, delimiter comma\|tab\|semicolon\|whitespace, decimal point\|comma, comments, headers plus\|minus, role N, type COLUMNLETTER, dest book\|sheet\|append, multi book\|sheet, file N, sheet N), Import, Cancel; `state` lists the guesses as `import ...` lines and what Save would refuse as `save refuses: ...` |
 //! | `sourcecheck` | looks at every file an imported sheet remembers now; the bar over a book whose file changed (`source bar:` in `state`) is what it shows, and `source:reimport` and `source:dismiss` are the bar's buttons as targets |
@@ -274,6 +275,19 @@ fn action_of(name: &str) -> Option<Action> {
         "Find" => Action::Find,
         "Process" => Action::Process,
         "Peaks" => Action::Peaks,
+        "ExportCsv" => Action::ExportCsv,
+        "ExportTsv" => Action::ExportTsv,
+        "CopyWithLabels" => Action::CopyWithLabels,
+        "FindInSheet" => Action::FindInSheet,
+        "GoToRow" => Action::GoToRow,
+        "Mask" => Action::Mask,
+        "FillDown" => Action::FillDown,
+        "FillSeries" => Action::FillSeries,
+        "RemoveDuplicates" => Action::RemoveDuplicates,
+        "Transpose" => Action::Transpose,
+        "Unmask" => Action::Unmask,
+        "SortAscending" => Action::SortAscending,
+        "SortDescending" => Action::SortDescending,
         _ => return None,
     })
 }
@@ -485,6 +499,7 @@ impl Run {
                 None
             }
             "search" => self.v.search_target(arg),
+            "find" => self.v.find_target(arg),
             // A control of the Process panel or the peak workspace, by its name.
             "cu" => {
                 self.v.paint();
@@ -2167,6 +2182,13 @@ impl Run {
                     text.len()
                 ));
             }
+            "cat" => {
+                let path = rest.first().ok_or("cat PATH")?;
+                let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+                for l in text.lines().take(30) {
+                    self.note(&format!("  file: {l}"));
+                }
+            }
             "mkfile" => {
                 // `mkfile PATH ENC TEXT`: a data file for an import, ENC one of utf8, utf8bom,
                 // utf16 (little endian with a BOM), utf16be, latin1 (every character below 256).
@@ -2827,6 +2849,15 @@ impl Run {
                             wb.name,
                             c.name,
                             first_diff(&c.data, &x.data)
+                        ));
+                    }
+                    if c.mask != x.mask {
+                        diffs.push(format!(
+                            "{}!{} mask: window {:?}, file {:?}",
+                            wb.name,
+                            c.name,
+                            c.mask.rows(),
+                            x.mask.rows()
                         ));
                     }
                     if (c.designation, &c.long_name, &c.units, &c.comments)

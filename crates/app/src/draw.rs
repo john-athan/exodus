@@ -139,6 +139,7 @@ impl Viewer {
         self.draw_keyboard(&mut p);
         self.draw_fit_tooltip(&mut p);
         self.draw_stat_tooltip(&mut p);
+        self.paint_find(&mut p);
         let menu = match &self.context_menu {
             Some(m) => Look::Pop {
                 about: m.at,

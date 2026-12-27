@@ -238,7 +238,7 @@ fn blanks(kind: Kind, n: usize) -> ColumnData {
 }
 
 /// Rows `r` of a column, as a column of the same kind.
-fn slice(d: &ColumnData, r: Range<usize>) -> ColumnData {
+pub(crate) fn slice(d: &ColumnData, r: Range<usize>) -> ColumnData {
     match d {
         ColumnData::Numeric(v) => ColumnData::Numeric(v[r].to_vec()),
         ColumnData::Text(v) => ColumnData::Text(v[r].to_vec()),
@@ -345,6 +345,11 @@ pub enum Op {
         at: usize,
         column: Column,
     },
+    /// The column at `from` goes to `to`; the others keep their order.
+    MoveColumn {
+        from: usize,
+        to: usize,
+    },
     RemoveColumn {
         at: usize,
         column: Column,
@@ -416,6 +421,14 @@ fn apply_op(ws: &mut Worksheet, op: &Op, forward: bool) -> Result<(), String> {
         Op::Formula { col, old, new } => {
             let c = ws.columns.get_mut(*col).ok_or_else(gone)?;
             c.formula = if forward { new } else { old }.clone();
+        }
+        Op::MoveColumn { from, to } => {
+            let (a, b) = if forward { (from, to) } else { (to, from) };
+            if *a >= ws.columns.len() || *b >= ws.columns.len() {
+                return Err(gone());
+            }
+            let column = ws.columns.remove(*a);
+            ws.columns.insert(*b, column);
         }
         Op::InsertColumn { at, column } | Op::RemoveColumn { at, column } => {
             let insert = matches!(op, Op::InsertColumn { .. }) == forward;
@@ -621,7 +634,7 @@ pub fn delete_rows(ws: &Worksheet, rows: Range<usize>) -> Vec<Op> {
 }
 
 /// Origin's column names in order: A..Z, AA, AB, ...
-fn letters(mut i: usize) -> String {
+pub(crate) fn letters(mut i: usize) -> String {
     let mut s = Vec::new();
     loop {
         s.push(b'A' + (i % 26) as u8);
@@ -801,6 +814,12 @@ pub fn rows_after(ws: &Worksheet, ops: &[Op]) -> usize {
                 }
             }
             Op::Meta { .. } | Op::Formula { .. } => {}
+            Op::MoveColumn { from, to } => {
+                if *from < lens.len() && *to < lens.len() {
+                    let n = lens.remove(*from);
+                    lens.insert(*to, n);
+                }
+            }
         }
     }
     lens.into_iter().max().unwrap_or(0)

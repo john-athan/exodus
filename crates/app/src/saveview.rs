@@ -149,6 +149,8 @@ pub enum Purpose {
     },
     /// A copy without the refused changes; the window keeps its file.
     CopyWithout,
+    /// Export Sheet: a text file, nothing to do with the document.
+    ExportSheet,
     /// Export Graph: a figure file, nothing to do with the document.
     Export,
 }
@@ -749,6 +751,9 @@ impl Viewer {
         if purpose == Some(Purpose::Export) {
             return self.export_panel_done(chosen);
         }
+        if purpose == Some(Purpose::ExportSheet) {
+            return self.sheet_export_done(chosen);
+        }
         let (Some(purpose), Some(chosen), Some(doc)) = (purpose, chosen, &self.save.doc) else {
             if matches!(purpose, Some(Purpose::SaveAs { close_after: true })) {
                 self.save.requests.push(Request::KeepOpen);
@@ -786,7 +791,7 @@ impl Viewer {
                 ),
             }),
             Purpose::CopyWithout => self.copy_without(&target),
-            Purpose::Export => {}
+            Purpose::Export | Purpose::ExportSheet => {}
         }
     }
 

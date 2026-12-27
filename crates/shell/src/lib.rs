@@ -282,6 +282,26 @@ pub enum Action {
     AddText,
     /// Edit > Find: the project search field at the top of the sidebar (Cmd-F).
     Find,
+    /// File > Export Sheet as CSV...: the focused sheet or its selection.
+    ExportCsv,
+    /// The same, tab separated.
+    ExportTsv,
+    /// Edit > Copy With Labels: the selected cells with their header rows.
+    CopyWithLabels,
+    /// Data > Sort: the sheet by the selected columns, or the selected rows.
+    SortAscending,
+    SortDescending,
+    /// Edit > Find and Replace in Sheet, and Go to Row.
+    FindInSheet,
+    GoToRow,
+    /// Data > Mask and Unmask: the selected cells or points.
+    Mask,
+    Unmask,
+    /// Data > Fill Down, Fill Series, Remove Duplicate Rows.
+    FillDown,
+    FillSeries,
+    RemoveDuplicates,
+    Transpose,
     /// Analysis > Describe Columns: statistics of the selected columns in the inspector.
     Describe,
     /// Analysis > Compare Columns: tests on the selected columns in the inspector.
@@ -293,7 +313,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 35] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -312,6 +332,19 @@ impl Action {
         Action::SaveAs,
         Action::AddText,
         Action::Find,
+        Action::ExportCsv,
+        Action::ExportTsv,
+        Action::CopyWithLabels,
+        Action::SortAscending,
+        Action::SortDescending,
+        Action::FindInSheet,
+        Action::GoToRow,
+        Action::Mask,
+        Action::Unmask,
+        Action::FillDown,
+        Action::FillSeries,
+        Action::RemoveDuplicates,
+        Action::Transpose,
         Action::Describe,
         Action::Compare,
         Action::Process,

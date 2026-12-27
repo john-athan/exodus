@@ -94,7 +94,7 @@ The 15 missing or partial items worth most, in order.
 | Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | partial | Delimited text in `.dat` files works. Binary instrument formats need separate readers. |
 | Import images into a matrix | missing | Origin File > Import > Image |
 | Re-import / data connectors | partial | an imported book, sheet or run of appended columns remembers its file, size, modification time and import settings in the layout file; the window looks at them when Exodus becomes the active app again and after events (never on a clock, so an idle window stays asleep) and, when one changed, shows a bar "<file> changed on disk" with Re-import and Dismiss; also Re-import from and Show Source in the book, tab and sheet tab menus; the same import code writes the new data into the columns the import made (names, designations, formats kept; new columns appended, missing ones left empty with a note, masks past the new rows dropped), one Undo step; a missing file says so; no web (no paths), no folders or Data Connector dialog; script `i6-reimport` |
-| Export a book or sheet as CSV / ASCII | missing | Copy gives TSV, no file |
+| Export a book or sheet as CSV / ASCII | done | File > Export Sheet as CSV or TSV (sheet or selection), sheet tab and cell menus, Edit > Copy With Labels, `exodus --csv` for every sheet; [worksheet.md](worksheet.md) "Export"; script `sh1-export-sheet` |
 | **Export a graph as PNG from the window** | done | Toolbar Export or Cmd-E shows the page preview, print size, pixel dimensions, smallest text and drawing warnings. PNG defaults to 114 mm at 600 dpi. See `e1-export-graph`, `ui2-figure-style` and the light and dark browser exports. |
 | **Export a graph as SVG from the window** | done | same sheet; width and height in mm, text stays text (`crates/plot/src/svg.rs`) |
 | **Export a graph as PDF / EPS** | partial | PDF and TIFF through CoreGraphics and ImageIO, fonts embedded; no EPS (skip) |
@@ -126,7 +126,7 @@ The 15 missing or partial items worth most, in order.
 | Find in project | partial | Cmd-F or Search covers folder, window, sheet and column names, units, comments, cells as shown, notes, graph titles, legends, texts, plot names; live filtered tree, counts, results list; matrix values and report-link cells are not searched; the index stops at 64 MB of cell text ([mac-app.md](mac-app.md) "Search"; `s1-project-search`) |
 | Find in sheet, Replace | missing | |
 | Replace in sheet | missing | |
-| Go to row | missing | |
+| Go to row | done | Edit > Go to Row (Cmd-L); [worksheet.md](worksheet.md) |
 
 ## View and window management
 
@@ -227,9 +227,9 @@ The 15 missing or partial items worth most, in order.
 | Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
 | Right-click menus of the worksheet: cell, column header, row number | done | Cut, Copy, Paste (the menu bar's code), Clear, Plot, Plot As (Line, Scatter, Line + Symbol, Column in one go), Set As, Statistics and Properties; scripts `c2-worksheet-menus` |
 | Right-click menu of a sheet tab | partial | Select All Cells and Copy Sheet (`c3-sheet-tab-menu`); Rename, Insert, Duplicate and Delete Sheet missing: sheets cannot be added or removed in the model |
-| Sort a column or a range from its menu | missing | no sort command exists (Next 14) |
-| Mask and unmask cells from the menu | missing | masks are read, not set (script `m1-masked-points`) |
-| Fill a range with a series or a value from the menu | missing | only Set Column Values |
+| Sort a column or a range from its menu | done | sheet by columns, column alone, selected rows; refused where rows are named by number (`sheetsort.rs`, script `sh2-sort`) |
+| Mask and unmask cells from the menu | done | cell, row, header and Data menus; saved (scripts `sh4-mask`, `sh5-mask-point`) |
+| Fill a range with a series or a value from the menu | partial | Fill Down and Fill Series (step from the first two cells); no typed start and step (script `sh7-fill`) |
 | Set designation | done | context menu, inspector |
 | Long name, units, comments | done | inspector |
 | Column parameter rows (user-defined, sparklines) | missing | `B[D2]` rows are not in the model |
@@ -249,11 +249,15 @@ The 15 missing or partial items worth most, in order.
 | Resize column width | partial | date columns are widened to fit; no drag to resize |
 | Column display format (decimals, scientific, engineering) | missing | cells show seven significant digits |
 | Column data type (Text & Numeric, Numeric, Text, Date, Time) | partial | Numeric becomes Text & Numeric on intent; no explicit choice |
-| Sort column / sort worksheet | missing | |
+| Sort column / sort worksheet | done | Data menu and header menu; 1 000 000 rows in about 0.15 s |
+| Find and replace in a sheet | done | Edit menu, a bar over the sheet, one undo step for Replace All (`sheetfind.rs`, script `sh3-find-replace`) |
 | Fill with row numbers, uniform or normal random numbers | missing | doable through Set Column Values `i` only |
-| Normalize, transpose, unstack, stack, split | missing | |
-| Mask cells | partial | read from `.opj` and `.opju` (17 of 571 corpus files), shown red in the sheet, left out of the inspector statistics (counted as "Masked"), kept byte for byte on save; a mask in a form not understood is a warning and an inspector note; cannot be set or cleared in the app; rows inserted or deleted in a column with masked cells are refused at save ([format/mask.md](format/mask.md), script `m1-masked-points`) |
-| Hide columns | missing | |
+| Transpose a sheet | partial | into a new book, up to 1 000 rows; refused where the file cannot hold the book (`sheetreshape.rs`, scripts `sh11`, `sh12`) |
+| Reduce rows (every nth, mean of n) | partial | n = 2, 5, 10 or 100, into new columns with a comment (script `sh11-reduce-transpose`) |
+| Move columns | done | header menu; refused where something names a column by its place (`write/colorder.rs`, script `sh14-move-columns`) |
+| Normalize, unstack, stack, split | missing | |
+| Mask cells | done | read from `.opj` and `.opju`, set and cleared in the window, saved ([format/mask.md](format/mask.md)); refused for a mask of unknown form and for new sheets |
+| Hide columns | missing | where the file marks a hidden column is not established |
 | Freeze panes | missing | |
 | Worksheet query, filter rows | missing | |
 | Matrix: show its values | read-only | `table.rs` (matrix grid not editable) |
@@ -336,7 +340,7 @@ The 15 missing or partial items worth most, in order.
 | Read a plotted measurement | done | Hover a sampled point to see its trace, row and source values. Click it for Source. See `probe.rs` and the placement tests in `figure.rs`. |
 | **Source beside a figure** | done | `sourcedock.rs` keeps the X and Y roles visible with their source row. The inspector separates stored values and display offsets. Move through rows, open the workbook to edit and return. Ambiguous references have a reason. See `ui1-linked-source` and `trace.rs`. |
 | Point labels | read-only | [format/opju.md](format/opju.md) "Point labels"; script `q15-point-labels-follow-cells` |
-| Mask points from a graph | partial | the masked points of a file are drawn red, symbols only, and left out of lines; no tool to mask or unmask a point; no "hide masked points" setting found in the files |
+| Mask points from a graph | partial | a data point menu masks the point or the selected points (y cells); no "hide masked points" setting found in the files |
 | Remove bad points from a graph | missing | |
 
 ## Graph: axes
@@ -431,7 +435,7 @@ The 15 missing or partial items worth most, in order.
 | Average multiple curves | done | Process > Average: mean and SD columns of the chosen curves on one grid; SE is engine only (`pr1-process`) |
 | Subtract reference / straight line | done | Process > Subtract, and Process > Baseline with "subtract" for a straight line (`pr1-process`) |
 | Translate, rescale, reduce points | missing | |
-| Data manipulation: sort, frequency count, remove duplicates | missing | |
+| Data manipulation: sort, frequency count, remove duplicates | partial | sort and remove duplicate rows done; frequency count missing |
 
 ## Analysis: signal processing, peaks, baseline
 

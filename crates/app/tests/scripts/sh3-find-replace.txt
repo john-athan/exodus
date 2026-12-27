@@ -1,0 +1,45 @@
+# file: corpus:21914369__KPFM Data (Figure 6).opj
+# SH3: Find and Replace in a sheet and Go to Row. Replace All is one undo step, and Save and
+# reopen give the replaced cell.
+size 1400 900
+open "corpus:21914369__KPFM Data (Figure 6).opj"
+dclick treerow:42
+click sheettab:0
+shown 0 0
+menu FindInSheet
+type "-1.146705"
+key return
+shot sh3-found
+key tab
+type "7.25"
+click find:all
+shown 0 0
+expect "0,0: 7.25"
+menu Undo
+shown 0 0
+expect "0,0: -1.146705"
+menu Redo
+shot sh3-bar
+click find:close
+menu GoToRow
+type "1000000"
+key return
+shot sh3-norow
+key a cmd
+type "20"
+key return
+state
+shot sh3-row
+menu FindInSheet
+type "7.25"
+theme dark
+shot sh3-dark
+click find:close
+filesave
+verify
+expect ", 0 differences"
+reopen
+dclick treerow:42
+click sheettab:0
+shown 0 0
+expect "0,0: 7.25"

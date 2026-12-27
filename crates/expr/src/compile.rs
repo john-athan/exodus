@@ -221,6 +221,17 @@ pub struct Program {
     pub(crate) columns: Vec<u32>,
 }
 
+impl Program {
+    pub(crate) fn reads_one_row(&self) -> bool {
+        !self.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::Var(_) | Op::ColAt(_) | Op::Vector(_) | Op::Interp(_)
+            )
+        })
+    }
+}
+
 const INLINE_STACK: usize = 32;
 
 /// Compile `expr` with the names in `scope`. Constant subexpressions are

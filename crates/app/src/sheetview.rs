@@ -298,7 +298,7 @@ impl Viewer {
         found
     }
 
-    fn scroll_of(&self, key: GridKey) -> (f64, f64) {
+    pub(crate) fn scroll_of(&self, key: GridKey) -> (f64, f64) {
         self.scroll.get(&key).copied().unwrap_or((0.0, 0.0))
     }
 
@@ -569,6 +569,10 @@ impl Viewer {
             ));
             it.add(MenuItem::new("Delete Column", MenuCmd::DeleteColumns));
             it.sep();
+            self.sort_items(&mut it, false);
+            it.sep();
+            self.mask_items(&mut it);
+            it.sep();
             it.add(MenuItem::new("Clear Column", MenuCmd::Clear));
             // One column at a time, as its fields in the inspector.
             let one = self.target().is_some_and(|t| t.block.width() == 1);
@@ -578,6 +582,8 @@ impl Viewer {
                 "Statistics and Properties",
                 MenuCmd::ShowInspector,
             ));
+            it.sep();
+            self.export_items(&mut it);
         } else if let Some(row) = g.row_at(pos, sy) {
             if g.in_numbers(pos) {
                 if row >= ext.rows {
@@ -596,6 +602,10 @@ impl Viewer {
                 it.add(MenuItem::new("Insert Row Below", MenuCmd::InsertRowsBelow));
                 it.add(MenuItem::new("Delete Row", MenuCmd::DeleteRows));
                 it.sep();
+                self.sort_items(&mut it, true);
+                it.sep();
+                self.mask_items(&mut it);
+                it.sep();
                 it.add(MenuItem::new("Clear Row", MenuCmd::Clear));
             } else {
                 let Some(col) = g.col_at(pos, sx) else {
@@ -610,6 +620,10 @@ impl Viewer {
                 self.clipboard_items(&mut it);
                 it.add(MenuItem::new("Clear", MenuCmd::Clear));
                 it.sep();
+                self.sort_items(&mut it, true);
+                it.sep();
+                self.mask_items(&mut it);
+                it.sep();
                 it.add(
                     MenuItem::new("Plot...", MenuCmd::Plot).key(crate::platform::shortcut!("P")),
                 );
@@ -622,6 +636,8 @@ impl Viewer {
                     MenuCmd::InsertColumnsLeft,
                 ));
                 it.add(MenuItem::new("Delete Column", MenuCmd::DeleteColumns));
+                it.sep();
+                self.export_items(&mut it);
             }
         } else {
             return false;
@@ -1167,7 +1183,7 @@ impl Viewer {
     }
 
     /// Whether any date of a date column has a time of day (cached until the data change).
-    fn any_time(&self, book_row: usize, sheet: usize, col: usize) -> bool {
+    pub(crate) fn any_time(&self, book_row: usize, sheet: usize, col: usize) -> bool {
         let key = (self.window_id(book_row), sheet, col);
         if let Some(&(rev, yes)) = self.has_time.borrow().get(&key)
             && rev == self.data_rev
@@ -1650,7 +1666,7 @@ impl Viewer {
     }
 
     /// What a command on the selection works on: the cells, the rows of a row selection.
-    fn target(&self) -> Option<SheetTarget> {
+    pub(crate) fn target(&self) -> Option<SheetTarget> {
         match &self.sel {
             Selection::Cells { .. } => {
                 let (b, s, sel) = self.cells_sel()?;
@@ -1850,6 +1866,21 @@ impl Viewer {
                 return false;
             }
         };
+        // Live formula columns are computed again, never written by a paste.
+        let mut computed = Vec::new();
+        let ops: Vec<Op> = ops
+            .into_iter()
+            .filter(|op| {
+                let live = matches!(op, Op::Splice { col, .. } | Op::Retype { col, .. }
+                    if crate::sheetlive::is_live(ws, *col));
+                if let (true, Op::Splice { col, .. } | Op::Retype { col, .. }) = (live, op) {
+                    computed.push(*col);
+                }
+                !live
+            })
+            .collect();
+        computed.dedup();
+        let computed = crate::sheetlive::computed_note(ws, &computed);
         let first = sheetedit::cell_name(ws, target.rows.start, target.cols.start);
         let label = if h * w == 1 {
             format!("Paste into {first}")
@@ -1857,6 +1888,13 @@ impl Viewer {
             format!("Paste {h} x {w} cells at {first}")
         };
         let ok = self.run_sheet(t.book_row, t.sheet, ops, &label);
+        if let Some(why) = computed {
+            self.sheet_warning = Some(if ok {
+                format!("{label}: left out, {why}")
+            } else {
+                format!("Nothing pasted: {why}")
+            });
+        }
         let mut sel = GridSel::cell(target.rows.start, target.cols.start);
         sel.cursor = Pos {
             row: target.rows.end - 1,
@@ -2567,11 +2605,11 @@ impl Viewer {
 }
 
 /// The part of a sheet a command works on.
-struct SheetTarget {
-    book_row: usize,
-    sheet: usize,
+pub(crate) struct SheetTarget {
+    pub(crate) book_row: usize,
+    pub(crate) sheet: usize,
     sel: GridSel,
-    block: Block,
+    pub(crate) block: Block,
     /// Row runs, top first (several only for a row selection made with Cmd-clicks).
     runs: Vec<Range<usize>>,
 }
