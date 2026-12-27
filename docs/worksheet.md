@@ -208,7 +208,8 @@ missing, mean, SD (sample, N - 1), SE of mean, minimum, maximum, sum, median. Te
 missing values are counted apart, never as numbers. Sums are compensated and the variance is
 computed in two passes, so large, close values keep their digits. Values show with seven
 significant digits; hovering one shows it with every digit. Results are cached until the sheet
-changes.
+changes. The numbers are those of `exodus_stats::describe`; Describe and Compare, the other two
+views of the same switch, are in [statistics.md](statistics.md) "In the app".
 
 ## Set Column Values
 

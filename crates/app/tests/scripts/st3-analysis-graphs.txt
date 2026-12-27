@@ -1,0 +1,69 @@
+# file: example:
+# The analyses that add a graph: principal components, k-means, survival, ROC, histogram and
+# Q-Q plot. Each result and graph is one step; all are there after save and reopen.
+motion off
+size 3800 1200
+mkfile $DIR/study.csv utf8 "dose;group;sex;before;after;ok;bad;time;event;score;disease\r\n4.1;ctrl;f;10.2;11.0;12;3;5;1;0.1;no\r\n5.0;ctrl;f;11.0;11.9;5;14;8;1;0.3;no\r\n5.6;ctrl;f;9.8;10.1;;;12;0;0.35;no\r\n4.8;ctrl;m;10.5;11.6;;;12;1;0.4;no\r\n5.2;ctrl;m;10.9;11.4;;;16;1;0.55;no\r\n4.4;ctrl;m;10.1;10.9;;;23;1;0.2;no\r\n6.3;drug;f;11.3;12.5;;;27;0;0.45;yes\r\n7.1;drug;f;9.9;10.3;;;30;1;0.7;yes\r\n6.8;drug;f;10.4;11.5;;;33;1;0.8;yes\r\n7.4;drug;m;10.8;11.2;;;43;0;0.65;yes\r\n6.0;drug;m;10.0;10.9;;;45;1;0.9;yes\r\n6.6;drug;m;11.1;12.0;;;48;1;0.6;yes\r\n"
+import $DIR/study.csv
+importgo
+click head:3
+click head:4 shift
+click an:compare
+click an:q-pca
+analysisinfo
+expect Principal components
+click an:add
+click an:q-clusters
+analysisinfo
+expect 3 clusters of 12 rows
+click an:add
+key z cmd
+key z cmd shift
+click head:7
+click head:8 shift
+click an:q-survival
+analysisinfo
+expect Half of the 12 subjects had the event by time 30
+click an:add
+shot survival
+click head:9
+click head:10 shift
+click an:q-roc
+analysisinfo
+expect area under the curve of 0.972
+analysisinfo
+expect p = 0.00433
+click an:add
+click head:0
+click an:describe
+analysisinfo
+expect mean of dose is 5.775
+click an:distribution
+analysisinfo
+expect p = 0.787
+click an:histogram
+click an:qq
+shot distribution
+theme dark
+shot distribution-dark
+theme light
+filesave
+panel $DIR/Result.opju
+expect Saved as Result.opju
+verify
+open $DIR/Result.opju
+tree
+expect Principal components
+tree
+expect k-means
+tree
+expect Kaplan-Meier
+tree
+expect ROC analysis
+tree
+expect Histogram of dose
+tree
+expect Q-Q plot of dose
+state
+# Every graph is written into the file itself: none is left to the companion file.
+expectnot made here

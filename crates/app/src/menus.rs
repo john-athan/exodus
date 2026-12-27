@@ -66,6 +66,9 @@ impl Viewer {
         if let Some(e) = self.style.edit.as_mut() {
             return Some(&mut e.edit);
         }
+        if let Some(e) = self.analysis.edit.as_mut() {
+            return Some(e);
+        }
         if let Some(p) = self.param_edit.as_mut() {
             return Some(&mut p.edit);
         }
@@ -88,6 +91,8 @@ impl Viewer {
     pub fn caret_box(&mut self) -> Option<Rect> {
         let (b, e) = if self.search.focused {
             (self.search_field_box(), self.search.edit.clone())
+        } else if let Some(e) = self.analysis.edit.clone() {
+            (self.analysis.edit_at?, e)
         } else if let Some(s) = self.style.edit.clone() {
             (self.style_field_box()?, s.edit)
         } else if let Some(p) = self.param_edit.clone() {
@@ -218,6 +223,7 @@ impl Viewer {
             Action::Plot => on(self.can_plot()),
             Action::AddText => on(self.graph_in_focus() && self.is_idle_for_keys()),
             Action::Find => on(true),
+            Action::Describe | Action::Compare => on(self.cells_in_focus().is_some()),
             Action::Save | Action::SaveAs => on(self.save.doc.is_some()),
         }
     }
@@ -386,6 +392,8 @@ impl Viewer {
             Action::Plot => self.begin_plot(),
             Action::AddText => self.begin_add_text(),
             Action::Find => self.search_open(),
+            Action::Describe => self.open_analysis(crate::analysisview::Tab::Describe),
+            Action::Compare => self.open_analysis(crate::analysisview::Tab::Compare),
             Action::Save => self.save_document(false),
             Action::SaveAs => self.save_as(false),
         }

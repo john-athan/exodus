@@ -18,7 +18,7 @@
 use exodus_model::{
     Axis, AxisLine, AxisSide, Categories, Column, ColumnData, ColumnRef, Designation, Folder,
     Graph, Layer, Plot, PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel,
-    TickDir, Window, WindowId, is_missing,
+    TickDir, Window, WindowId, Workbook, is_missing,
 };
 use std::ops::Range;
 
@@ -580,13 +580,15 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
     }
 }
 
-/// One undoable step: `graph` added to the folder at `folder` (indices from the root) as its
-/// window `index`, or, undone, taken out again.
+/// One undoable step: `books` (a result of `analysisview.rs`) and `graph` added to the folder
+/// at `folder` (indices from the root) as its windows from `index` on, or, undone, taken out
+/// again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GraphChange {
     pub folder: Vec<usize>,
     pub index: usize,
-    pub graph: Graph,
+    pub books: Vec<Workbook>,
+    pub graph: Option<Graph>,
 }
 
 fn folder_mut<'a>(project: &'a mut Project, path: &[usize]) -> Option<&'a mut Folder> {
@@ -598,10 +600,18 @@ fn folder_mut<'a>(project: &'a mut Project, path: &[usize]) -> Option<&'a mut Fo
 }
 
 impl GraphChange {
-    /// Adds the graph (`forward`) or removes it. A removal checks that the window at its place
-    /// is this graph, so a step out of order fails loudly instead of removing another window.
+    /// The windows the step adds, in order.
+    fn windows(&self) -> Vec<Window> {
+        let books = self.books.iter().cloned().map(Window::Workbook);
+        books.chain(self.graph.clone().map(Window::Graph)).collect()
+    }
+
+    /// Adds the windows (`forward`) or removes them. A removal checks that the windows at
+    /// their places are these, so a step out of order fails loudly instead of removing another
+    /// window.
     pub fn apply(&self, project: &mut Project, forward: bool) -> Result<(), String> {
-        let name = &self.graph.name;
+        let windows = self.windows();
+        let name = windows.first().map_or("", Window::name).to_string();
         let Some(f) = folder_mut(project, &self.folder) else {
             return Err(format!("the folder of {name} is gone"));
         };
@@ -609,22 +619,25 @@ impl GraphChange {
             if self.index > f.windows.len() {
                 return Err(format!("the place of {name} is past its folder's end"));
             }
-            f.windows
-                .insert(self.index, Window::Graph(self.graph.clone()));
+            f.windows.splice(self.index..self.index, windows);
             return Ok(());
         }
-        match f.windows.get(self.index) {
-            Some(Window::Graph(g)) if g.name == *name && g.id == self.graph.id => {
-                f.windows.remove(self.index);
-                Ok(())
-            }
-            _ => Err(format!("{name} is not where it was added")),
+        // By kind and name: a save gives a new workbook the id the file gave it.
+        let there = windows.iter().enumerate().all(|(k, w)| {
+            f.windows.get(self.index + k).is_some_and(|have| {
+                std::mem::discriminant(have) == std::mem::discriminant(w) && have.name() == w.name()
+            })
+        });
+        if !there {
+            return Err(format!("{name} is not where it was added"));
         }
+        f.windows.drain(self.index..self.index + windows.len());
+        Ok(())
     }
 
     /// Where a tree row's path (`window`: of a window, else of a folder) lands after the step:
-    /// the windows after the graph in its folder move one along; the graph's own row, removed,
-    /// has no place.
+    /// the windows after the added ones in their folder move along; a removed window's own
+    /// row has no place.
     pub fn moved_path(&self, path: &[usize], window: bool, forward: bool) -> Option<Vec<usize>> {
         let Some((&last, dir)) = path.split_last() else {
             return Some(path.to_vec());
@@ -632,21 +645,29 @@ impl GraphChange {
         if !window || dir != self.folder.as_slice() || last < self.index {
             return Some(path.to_vec());
         }
+        let n = self.books.len() + usize::from(self.graph.is_some());
         let mut p = path.to_vec();
         if forward {
-            p[dir.len()] = last + 1;
-        } else if last == self.index {
+            p[dir.len()] = last + n;
+        } else if last < self.index + n {
             return None;
         } else {
-            p[dir.len()] = last - 1;
+            p[dir.len()] = last - n;
         }
         Some(p)
     }
 
-    /// The tree path of the graph's own row.
+    /// The tree path of the graph's own row, or of the first workbook's when there is none.
     pub fn path(&self) -> Vec<usize> {
         let mut p = self.folder.clone();
-        p.push(self.index);
+        p.push(
+            self.index
+                + if self.graph.is_some() {
+                    self.books.len()
+                } else {
+                    0
+                },
+        );
         p
     }
 }
@@ -1032,12 +1053,13 @@ mod tests {
         let mut p = tree();
         let before = p.clone();
         let ch = GraphChange {
+            books: Vec::new(),
             folder: vec![0],
             index: 1,
-            graph: Graph {
+            graph: Some(Graph {
                 name: "Graph1".into(),
                 ..Graph::default()
-            },
+            }),
         };
         ch.apply(&mut p, true).unwrap();
         assert!(matches!(&p.root.folders[0].windows[1], Window::Graph(g) if g.name == "Graph1"));
@@ -1062,9 +1084,10 @@ mod tests {
     #[test]
     fn rows_after_the_graph_move_along() {
         let ch = GraphChange {
+            books: Vec::new(),
             folder: vec![0],
             index: 1,
-            graph: Graph::default(),
+            graph: Some(Graph::default()),
         };
         // Folders and windows elsewhere stay; windows after it in its folder move.
         assert_eq!(ch.moved_path(&[0], false, true), Some(vec![0]));

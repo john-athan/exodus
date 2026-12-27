@@ -231,6 +231,7 @@ struct DetailKey {
     fit: bool,
     formula: bool,
     compare: bool,
+    analysis: crate::analysisview::Tab,
 }
 
 #[derive(Default)]
@@ -266,6 +267,7 @@ impl Viewer {
             fit: self.style.tab == PlotTab::Fit && matches!(self.sel, Selection::Plot { .. }),
             formula: self.set_values.is_some(),
             compare: self.page_mode() == Page::Compare,
+            analysis: self.analysis.tab,
         }
     }
 

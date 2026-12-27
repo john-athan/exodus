@@ -634,7 +634,8 @@ impl Viewer {
         let change = GraphChange {
             folder,
             index: f.windows.len(),
-            graph: s.graph,
+            books: Vec::new(),
+            graph: Some(s.graph),
         };
         let cmd = Command {
             label: format!("New {name}"),
@@ -708,10 +709,45 @@ impl Viewer {
         });
         self.renumber_rows(&map);
         self.rows = new_rows;
-        let name = change.graph.name.clone();
+        if forward {
+            for b in &change.books {
+                for s in &b.sheets {
+                    self.history.track_import(b.id, &s.name);
+                }
+            }
+        }
+        // A result shows beside its data, which keep the focus and the selection.
+        if !change.books.is_empty() {
+            let name = change.graph.as_ref().map(|g| g.name.clone());
+            if !forward {
+                self.newgraph.created.retain(|n| Some(n) != name.as_ref());
+                return;
+            }
+            let row = index.get(&(change.path(), true)).copied();
+            if let Some(name) = name {
+                if !self.newgraph.created.contains(&name) && !self.newgraph.in_file.contains(&name)
+                {
+                    self.newgraph.created.push(name);
+                }
+                for (id, v) in crate::bandzoom::file_ranges(&self.project, &self.rows) {
+                    if Some(id.graph) == row {
+                        self.file_ranges.insert(id, v);
+                    }
+                }
+            }
+            if change.folder == self.folder
+                && let Some(row) = row
+            {
+                self.show_result(row);
+            }
+            return;
+        }
+        let Some(name) = change.graph.as_ref().map(|g| g.name.clone()) else {
+            return;
+        };
         if forward {
             if !self.newgraph.created.contains(&name) && !self.newgraph.in_file.contains(&name) {
-                self.newgraph.created.push(name);
+                self.newgraph.created.push(name.clone());
             }
             let Some(&row) = index.get(&(change.path(), true)) else {
                 return;
@@ -724,11 +760,11 @@ impl Viewer {
             if change.folder == self.folder {
                 // The pane Create split, also on Redo: undoing closed the new pane and moved
                 // the focus, and splitting another pane would break a maximized layout.
-                let f = match self.new_graph_from.get(&change.graph.name) {
+                let f = match self.new_graph_from.get(&name) {
                     Some(&p) if self.ws.panes.contains_key(&p) => p,
                     _ => self.ws.focus,
                 };
-                self.new_graph_from.insert(change.graph.name.clone(), f);
+                self.new_graph_from.insert(name.clone(), f);
                 self.ws.focus = f;
                 self.ws.split(f, Edge::Right, row);
                 let (center, f) = (self.chrome().center, self.ws.focus);
@@ -827,7 +863,8 @@ impl Viewer {
         self.refusal = None;
         self.live = None;
         self.context_menu = None;
-        self.stats_cache = None;
+        // Tree rows moved: results keyed by row are stale.
+        self.analysis.forget();
         self.hover = Hover::None;
         self.drag = Drag::None;
         let m = &mut self.motion;

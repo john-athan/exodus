@@ -24,6 +24,8 @@
 #![cfg_attr(all(windows, feature = "windows-gui"), windows_subsystem = "windows")]
 
 mod accessibility;
+mod analysis;
+mod analysisview;
 mod animate;
 mod animview;
 mod axisformat;

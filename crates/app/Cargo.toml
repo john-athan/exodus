@@ -22,6 +22,7 @@ exodus-plot = { path = "../plot" }
 exodus-fit = { path = "../fit" }
 exodus-expr = { path = "../expr" }
 exodus-import = { path = "../import" }
+exodus-stats = { path = "../stats" }
 exodus-shell = { path = "../shell" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

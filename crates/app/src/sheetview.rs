@@ -221,6 +221,8 @@ fn block_name(ws: &Worksheet, b: &Block, shape: Shape) -> String {
 
 /// The statistics shown for a selection: one block per column, at most this many.
 const STAT_COLS: usize = 3;
+/// Selections of more cells than this are computed on a thread.
+const STATS_THREAD_CELLS: usize = 100_000;
 
 /// What the statistics were computed for, so a frame does not compute them again.
 #[derive(Clone, Debug, PartialEq)]
@@ -1520,7 +1522,6 @@ impl Viewer {
     /// [`Viewer::sheet_changed`] for one book, its computed cells already up to date.
     fn data_changed(&mut self, book_row: usize) {
         self.data_rev += 1;
-        self.stats_cache = None;
         let (id, book) = (self.window_id(book_row), self.book_name(book_row));
         let ours = |c: &exodus_model::ColumnRef| c.points_into(id, &book);
         let graphs: Vec<usize> = (0..self.rows.len())
@@ -2020,6 +2021,9 @@ impl Viewer {
         let Some((b, s, sel)) = self.cells_sel() else {
             return false;
         };
+        if self.press_analysis(pos) {
+            return true;
+        }
         if sel.shape != Shape::Columns {
             return false;
         }
@@ -2050,7 +2054,7 @@ impl Viewer {
     /// Whether `pos` is over a field of the column inspector (for the pointer).
     pub fn over_sheet_field(&self, ins: Rect, pos: Point) -> Option<bool> {
         let (_, _, sel) = self.cells_sel()?;
-        if sel.shape != Shape::Columns {
+        if sel.shape != Shape::Columns || self.analysis.tab != crate::analysisview::Tab::Column {
             return None;
         }
         if let Some(f) = self.form_rects(ins) {
@@ -2067,14 +2071,10 @@ impl Viewer {
     }
 
     /// The statistics of the selection, per column (at most [`STAT_COLS`]), computed once per
-    /// selection and change.
-    fn selection_stats(&mut self) -> Vec<(String, Stats)> {
-        let Some((b, s, sel)) = self.cells_sel() else {
-            return Vec::new();
-        };
-        let Some(ws) = self.worksheet(b, s) else {
-            return Vec::new();
-        };
+    /// selection and change; a large selection on a thread, `None` until it is done.
+    fn selection_stats(&mut self) -> Option<Vec<(String, Stats)>> {
+        let (b, s, sel) = self.cells_sel()?;
+        let ws = self.worksheet(b, s)?;
         let block = sel.block(sheetedit::rows(ws), ws.columns.len());
         let key = StatsKey {
             book_row: b,
@@ -2082,24 +2082,29 @@ impl Viewer {
             block: block.clone(),
             rev: self.data_rev,
         };
-        if let Some((k, v)) = &self.stats_cache
-            && *k == key
-        {
-            return v.clone();
-        }
-        let out: Vec<(String, Stats)> = block
-            .cols
-            .clone()
-            .take(STAT_COLS)
-            .filter_map(|c| {
-                let col = ws.columns.get(c)?;
-                Some((
-                    col.name.clone(),
-                    stats::of_column(&col.data, block.rows.clone(), &col.mask),
-                ))
+        let large = block.cells() > STATS_THREAD_CELLS;
+        let mut job = std::mem::take(&mut self.analysis.stats);
+        let ws = self.worksheet(b, s)?;
+        let out = job
+            .get(&key, large, || {
+                let columns: Vec<_> = block
+                    .cols
+                    .clone()
+                    .take(STAT_COLS)
+                    .filter_map(|c| ws.columns.get(c).cloned())
+                    .collect();
+                move || {
+                    columns
+                        .iter()
+                        .map(|c| {
+                            let s = stats::of_column(&c.data, block.rows.clone(), &c.mask);
+                            (c.name.clone(), s)
+                        })
+                        .collect::<Vec<_>>()
+                }
             })
-            .collect();
-        self.stats_cache = Some((key, out.clone()));
+            .cloned();
+        self.analysis.stats = job;
         out
     }
 
@@ -2111,6 +2116,10 @@ impl Viewer {
         let Some((b, s, sel)) = self.cells_sel() else {
             return;
         };
+        if self.analysis.tab != crate::analysisview::Tab::Column {
+            self.draw_analysis(p, ins);
+            return;
+        }
         let Some(ws) = self.sheet_info(b, s, sel.cursor) else {
             return;
         };
@@ -2273,6 +2282,7 @@ impl Viewer {
             );
             y += 20.0;
         }
+        self.draw_analysis_tabs(p, ins);
         p.hline(x, x + w, y, th.line);
         y += 14.0;
         for line in self.mask_lines(b, s, block.cols.clone(), w) {
@@ -2280,6 +2290,18 @@ impl Viewer {
             y += 15.0;
         }
         let st = self.selection_stats();
+        if st.is_none() {
+            p.text(
+                x,
+                y + 30.0,
+                "Computing...",
+                12.0,
+                false,
+                th.muted,
+                HAlign::Left,
+            );
+        }
+        let st = st.unwrap_or_default();
         let dates: Vec<Option<bool>> = block
             .cols
             .clone()
@@ -2419,6 +2441,14 @@ impl Viewer {
                 }
             }
             *y += 20.0;
+        }
+        for (_, s) in st {
+            if let Some(why) = &s.note {
+                for line in crate::paint::wrap_width(why, w, &|t| p.text_width(t, 11.0, false)) {
+                    p.text(x, *y, &line, 11.0, false, th.warn, HAlign::Left);
+                    *y += 15.0;
+                }
+            }
         }
         if all > st.len() {
             p.text(

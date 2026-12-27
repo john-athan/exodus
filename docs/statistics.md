@@ -1,8 +1,46 @@
 # Statistics
 
 The statistics engine is `crates/stats`: pure functions over slices and groups, with no I/O
-and no UI. The app does not call it yet; the inspector still has its own small summary
-(`crates/app/src/stats.rs`).
+and no UI. The app calls it from the inspector ("In the app" below).
+
+## In the app
+
+Select columns (or a column and a column of group names) in a worksheet. The switch at the top
+of the inspector has Column, Describe and Compare; the Analysis menu opens the last two. There
+are no dialogs: the panel follows the selection. The code is `crates/app/src/analysis.rs`
+(what to compute and how it reads) and `analysisview.rs` (the panel).
+
+- **Describe**: n, missing, mean, SD, SE, 95% interval of the mean, median, quartiles, minimum
+  and maximum per column, or per group when a column of names is selected; the other
+  quantities behind "More statistics". "Distribution" adds the normality tests, the outlier
+  tests, a histogram (Sturges, Scott or Freedman-Diaconis) and a Q-Q plot.
+- **Compare**: you say what the data are (independent groups, paired rows, two factors, one
+  column against a value, a relation, counts, correlations, PCA, clusters, ROC curve,
+  survival). A question the selection cannot answer is off and its tooltip says why. The
+  tests that fit are listed with the recommended one first (Welch t-test, Welch ANOVA,
+  paired t-test, repeated measures ANOVA, Fisher exact for 2 by 2 counts). The app never
+  changes the test because an assumption check fails: it shows the checks and names the
+  alternative.
+- A result is a sentence, the statistic, degrees of freedom, p, the estimate with its
+  interval, the effect size, the values used and left out, how p was obtained and the checks.
+  Three or more groups get a pairwise table that names its correction. An `Error` of the
+  engine is shown as its sentence.
+- **Add to project** writes a workbook ("Result", one sheet per table, the data of a graph)
+  with the test and the columns in the comment, and the graph where there is one, as one undo
+  step. Save writes the workbook and the graph into the `.opju` or `.opj`; the crash journal
+  keeps the step like any other ([recovery.md](recovery.md)). Once saved, Undo counts as an
+  unsaved change and Save refuses it, since the writer cannot remove a window from a file. The
+  sheets hold values: they do not follow later edits of the data. **Copy** puts the sentence
+  and the tables on the clipboard.
+- The confidence level is 95% and the significance level of the sentences is 0.05; neither
+  can be changed yet.
+- Large selections are computed on a thread. Adding a Q-Q plot of 1,000,000 values still
+  holds the window for about 0.2 s (release build).
+- Not in the app: control charts, process capability, kernel density.
+
+The inspector's Column view takes mean, SD, SE, sum, median, minimum and maximum from the same
+`describe`. A column with values the engine refuses keeps n, median, minimum and maximum and
+says why the rest is missing.
 
 ## What every result carries
 

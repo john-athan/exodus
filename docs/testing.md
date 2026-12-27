@@ -61,6 +61,11 @@ asynchronous saves.
 | `ui3-workspace-sizes` | Project and inspector drawers, landscape Source, desktop Overview and a short inspector with scrolling controls. |
 | `ui4-paged-import` | Page through a narrow import table and change the type of the intended column. |
 | `ui5-new-graph-copy` | Create a graph in the example, cancel a close, undo, redo, save a copy and reopen its companion. |
+| `st1-compare-groups` | Compare on groups, two factors and paired rows: recommended test, another one, Add to project, undo, redo, save and reopen. |
+| `st2-compare-values` | A column against a typed value, relation, correlation matrix, counts, Copy, save and reopen. |
+| `st3-analysis-graphs` | PCA, k-means, survival, ROC, histogram and Q-Q plot with their graphs, save and reopen. |
+| `st4-describe-sample` | Welch ANOVA and Describe on the sample's photoluminescence columns. |
+| `st5-analysis-recovery` | Added results come back after Restore; Undo after a save counts as unsaved and Redo does not. |
 | `ui6-fit-and-copy` | Save a partial project copy when a fit workbook cannot be written. Check the original session and the copied plot style. |
 | `ui7-measurement-copy` | Edit a measurement from Source in its workbook. Check the figure readout through undo, redo, Save a Copy and reopening. |
 | `d2-numbers-and-text` | text that looks like a number, `1e309`, -0, cell names |

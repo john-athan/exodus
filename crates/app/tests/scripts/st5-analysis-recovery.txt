@@ -1,0 +1,53 @@
+# file: example:
+# A result added to the project is journalled like any step: a window that goes away without
+# saving gets it back with Restore. Undo after a save is an unsaved change, Redo is not.
+motion off
+size 3800 1200
+mkfile $DIR/study.csv utf8 "dose;group;sex;before;after;ok;bad;time;event;score;disease\r\n4.1;ctrl;f;10.2;11.0;12;3;5;1;0.1;no\r\n5.0;ctrl;f;11.0;11.9;5;14;8;1;0.3;no\r\n5.6;ctrl;f;9.8;10.1;;;12;0;0.35;no\r\n4.8;ctrl;m;10.5;11.6;;;12;1;0.4;no\r\n5.2;ctrl;m;10.9;11.4;;;16;1;0.55;no\r\n4.4;ctrl;m;10.1;10.9;;;23;1;0.2;no\r\n6.3;drug;f;11.3;12.5;;;27;0;0.45;yes\r\n7.1;drug;f;9.9;10.3;;;30;1;0.7;yes\r\n6.8;drug;f;10.4;11.5;;;33;1;0.8;yes\r\n7.4;drug;m;10.8;11.2;;;43;0;0.65;yes\r\n6.0;drug;m;10.0;10.9;;;45;1;0.9;yes\r\n6.6;drug;m;11.1;12.0;;;48;1;0.6;yes\r\n"
+filesave
+panel $DIR/Base.opju
+open $DIR/Base.opju
+recovery $DIR/journals
+import $DIR/study.csv
+importgo
+click head:0
+click head:1 shift
+click an:compare
+analysisinfo
+expect p = 0.000123
+click an:add
+click head:3
+click head:4 shift
+click an:q-pca
+analysisinfo
+expect Principal components
+click an:add
+menu Undo
+menu Redo
+reopen
+recovery $DIR/journals
+expect Exodus closed before
+button Restore
+expect Restored
+tree
+expect Welch t-test
+tree
+expect Principal components
+filesave
+expect Saved
+state
+expect edited false asks false
+menu Undo
+state
+expect edited true asks true
+menu Redo
+state
+expect edited false asks false
+# The undone state, abandoned: recovery brings the Undo back.
+menu Undo
+reopen
+recovery $DIR/journals
+expect Exodus closed before 1 change was saved
+button Restore
+state
+expect edited true asks true

@@ -282,10 +282,14 @@ pub enum Action {
     AddText,
     /// Edit > Find: the project search field at the top of the sidebar (Cmd-F).
     Find,
+    /// Analysis > Describe Columns: statistics of the selected columns in the inspector.
+    Describe,
+    /// Analysis > Compare Columns: tests on the selected columns in the inspector.
+    Compare,
 }
 
 impl Action {
-    pub const ALL: [Action; 18] = [
+    pub const ALL: [Action; 20] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -304,6 +308,8 @@ impl Action {
         Action::SaveAs,
         Action::AddText,
         Action::Find,
+        Action::Describe,
+        Action::Compare,
     ];
 }
 

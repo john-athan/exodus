@@ -1,0 +1,17 @@
+# file: example:
+# Describe and Compare on the sample's own photoluminescence peaks: three columns as groups.
+motion off
+size 1440 900
+click tree:TemperaturePL
+click head:1
+click head:3 shift
+menu Compare
+analysisinfo
+expect Welch ANOVA
+analysisinfo
+expect p = 6.64e-16
+shot groups
+menu Describe
+analysisinfo
+expect 95% CI lower
+click an:column

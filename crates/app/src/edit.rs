@@ -295,7 +295,10 @@ impl History {
             && let Some(k) = self.redo.iter().position(|e| e.id == id)
         {
             self.saved = if self.redo[k..].iter().any(|e| {
-                self.saveable(&e.cmd) || !e.cmd.changes.is_empty() || e.cmd.style.is_some()
+                self.saveable(&e.cmd)
+                    || !e.cmd.changes.is_empty()
+                    || e.cmd.style.is_some()
+                    || e.cmd.graph.as_ref().is_some_and(|g| !g.books.is_empty())
             }) {
                 Saved::Lost
             } else {

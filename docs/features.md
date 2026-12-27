@@ -237,7 +237,7 @@ The 15 missing or partial items worth most, in order.
 | Set Column Values (formula) | done | `formula.rs`, `valuesview.rs` |
 | Set Column Values kept in the file (F(x)) | done | read, shown in the inspector, written by Save; refused in files with a search index, sheets made in the same session and files with no formula to copy the layout from ([format](format/column-formula.md)); `tests/column_formula.rs`, script `r1-column-formula` |
 | Column formulas recalculate | partial | formulas set here, and file formulas that give exactly the stored values (1 644 of 4 646 corpus columns, 2026-12-27), recalculate in the same undo step; not: Before Formula Scripts, cells of other sheets, parameter rows, columns that read themselves; a recalculate mode of the file is not identified |
-| Column statistics in the inspector | done | `stats.rs` |
+| Column statistics in the inspector | done | `stats.rs`, the numbers of `exodus_stats::describe` |
 | Selection by click, drag, header, row number, keys | done | [worksheet.md](worksheet.md) "Selection" |
 | Selected rows mark their points in graphs | done | `selection.rs` |
 | Add a sheet | missing | |
@@ -283,7 +283,7 @@ The 15 missing or partial items worth most, in order.
 | Area / stacked area | read-only | curve types 204, 214 |
 | Floating column, grouped bar, 100 % stacked | missing | |
 | Box chart | partial | read and made; outliers beyond the whiskers are drawn as symbols, the full data points over the box are not; whisker rule fixed at 1.5 IQR ([format/opju.md](format/opju.md)) |
-| Histogram, distribution, probability plot | missing | |
+| Histogram, distribution, probability plot | partial | histogram (as columns) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no distribution curve; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |
 | Heatmap / image plot of a matrix | read-only | curve types 220 and 226 as `ColorMap` |
@@ -297,7 +297,7 @@ The 15 missing or partial items worth most, in order.
 | Smith chart | missing | |
 | Waterfall, offset Y | partial | `Plot::y_offset` read; no waterfall plot type |
 | Vector XYAM / XYXY | missing | warned (`21872405` Graph2) |
-| Statistical charts (QQ, Pareto, scatter matrix) | missing | |
+| Statistical charts (QQ, Pareto, scatter matrix) | partial | Q-Q plot made from Describe; no Pareto, no scatter matrix ([statistics.md](statistics.md) "In the app") |
 | Function plot (`y = f(x)`) | read-only | `FunctionCurve`: formula computed and drawn; cannot be made or edited |
 | Hidden plots (Show unticked) | done | read, kept, listed in the graph inspector and shown again by its Show toggle |
 | Multi-panel / multi-layer graph from a template | missing | |
@@ -484,19 +484,19 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Descriptive statistics of a column or range | done | inspector ([worksheet.md](worksheet.md) "Statistics") |
-| Descriptive statistics written to a sheet | missing | engine only, not in the app: `crates/stats` ([statistics.md](statistics.md)) |
+| Descriptive statistics written to a sheet | done | Describe, then Add to project; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Statistics on rows | missing | engine only, not in the app: `crates/stats` ([statistics.md](statistics.md)) |
-| Frequency counts, histogram data | missing | engine only, not in the app: `crates/stats`, histogram bins and kernel density ([statistics.md](statistics.md)) |
-| t-tests (one, two sample, paired) | missing | engine only, not in the app: `crates/stats`, with variance tests ([statistics.md](statistics.md)) |
-| ANOVA (one-way, two-way, repeated) | missing | engine only, not in the app: `crates/stats`, also Welch ANOVA and the means comparisons ([statistics.md](statistics.md)) |
-| Nonparametric tests | missing | engine only, not in the app: `crates/stats`, Mann-Whitney, Wilcoxon, sign, Kruskal-Wallis, Friedman, Dunn, two-sample KS ([statistics.md](statistics.md)) |
-| Correlation coefficients | missing | engine only, not in the app: `crates/stats`, Pearson, Spearman, Kendall, matrix; chi-square and Fisher exact ([statistics.md](statistics.md)) |
-| Normality tests | missing | engine only, not in the app: `crates/stats`, five tests, Grubbs and Dixon outliers, Q-Q points ([statistics.md](statistics.md)) |
+| Frequency counts, histogram data | partial | histogram bins and counts are written with the histogram graph; kernel density is engine only ([statistics.md](statistics.md) "In the app") |
+| t-tests (one, two sample, paired) | done | Compare, with variance tests; scripts `st1-compare-groups`, `st2-compare-values`, unit tests in `analysis.rs` ([statistics.md](statistics.md) "In the app") |
+| ANOVA (one-way, two-way, repeated) | done | Compare, also Welch ANOVA and pairwise comparisons; scripts `st1-compare-groups`, `st4-describe-sample`, unit tests in `analysis.rs` ([statistics.md](statistics.md) "In the app") |
+| Nonparametric tests | done | Compare: Mann-Whitney, Wilcoxon, sign, Kruskal-Wallis, Friedman, Dunn, two-sample KS; script `st1-compare-groups`, unit tests in `analysis.rs` ([statistics.md](statistics.md) "In the app") |
+| Correlation coefficients | done | Compare: Pearson, Spearman, Kendall, matrix as a table (no heatmap); chi-square and Fisher exact; script `st2-compare-values` ([statistics.md](statistics.md) "In the app") |
+| Normality tests | done | Describe, "Distribution": four tests, Grubbs and Dixon outliers, Q-Q plot; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Linear regression with stats table | partial | the linear fit report; no ANOVA table output |
 | Linear fit with a fixed intercept (through the origin) | partial | `LinearOptions::intercept` in `crates/fit/src/linear.rs`; the app's linear and polynomial models always fit the intercept |
 | Multiple linear regression (several X columns) | partial | `linear_fit` takes several columns; the app fits one X column |
-| Principal component analysis, clustering | missing | engine only, not in the app: `crates/stats`, PCA and k-means ([statistics.md](statistics.md)) |
-| Survival analysis, ROC | missing | engine only, not in the app: `crates/stats`, Kaplan-Meier, log-rank, ROC with DeLong ([statistics.md](statistics.md)) |
+| Principal component analysis, clustering | partial | Compare: PCA with a score plot, k-means with a graph of the first two columns; no hierarchical clustering; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
+| Survival analysis, ROC | partial | Compare: Kaplan-Meier, log-rank by a group column, ROC with DeLong; no Cox regression, no comparison of two curves; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Control charts and process capability | missing | engine only, not in the app: `crates/stats`, I-MR, X-bar R, X-bar S, Nelson's rules, Cp, Cpk, Pp, Ppk ([statistics.md](statistics.md)) |
 
 ## Image, gadgets, notes

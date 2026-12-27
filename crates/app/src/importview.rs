@@ -417,7 +417,7 @@ impl Viewer {
         out
     }
 
-    fn free_book_name(&self) -> String {
+    pub(crate) fn free_book_name(&self) -> String {
         let taken = self.all_names();
         (1..)
             .map(|n| format!("Book{n}"))

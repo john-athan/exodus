@@ -178,6 +178,8 @@ pub enum Hover {
     Fit(crate::fitview::FitHover, Rect),
     /// A statistic in the inspector, and the box it sits in: its tooltip has every digit.
     Stat(Rect, f64),
+    /// A control of Describe or Compare, by its place among them (`analysisview.rs`).
+    Analysis(usize),
     /// An item of the context menu, and of its open submenu.
     Menu(usize),
     MenuSub(usize),
@@ -334,10 +336,8 @@ pub struct Viewer {
     pub context_menu: Option<crate::sheetview::ContextMenu>,
     /// Counts changes to worksheet data, so cached statistics know when they are stale.
     pub data_rev: u64,
-    pub stats_cache: Option<(
-        crate::sheetview::StatsKey,
-        Vec<(String, crate::stats::Stats)>,
-    )>,
+    /// Describe and Compare of the selected columns (`analysisview.rs`).
+    pub analysis: crate::analysisview::AnalysisUi,
     /// The statistics as drawn in the last frame, for their tooltips.
     pub stat_hits: Vec<(Rect, f64)>,
     /// The plot style editor of the inspector (`plotstyleview.rs`).
@@ -571,7 +571,7 @@ impl Viewer {
             shown_sheets: HashMap::new(),
             context_menu: None,
             data_rev: 0,
-            stats_cache: None,
+            analysis: Default::default(),
             stat_hits: Vec::new(),
             motion: crate::animate::Motion::default(),
             newgraph: crate::plotstrip::NewGraphs::default(),
@@ -1310,6 +1310,14 @@ impl Viewer {
             }
             self.commit_or_drop();
         }
+        if self.analysis.edit.is_some()
+            && !self
+                .analysis
+                .edit_at
+                .is_some_and(|r| layout::contains(r, pos))
+        {
+            self.commit_value();
+        }
         self.style_sync();
         if self.style.edit.is_some() {
             if self
@@ -1840,6 +1848,9 @@ impl Viewer {
             if let Some((cmd, _)) = self.panel_target(ins, pos) {
                 return Hover::PlotControl(cmd);
             }
+            if let Some(i) = self.analysis_at(pos) {
+                return Hover::Analysis(i);
+            }
             if self.plot_panel(ins).is_some() {
                 return Hover::None;
             }
@@ -2131,6 +2142,7 @@ impl Viewer {
             || self.search_key(text, key, mods)
             || (!mods.cmd && !mods.ctrl && self.report_key(text, key, mods.shift))
             || self.strip_key(text, key, mods)
+            || self.analysis_key(text, key, mods)
             || self.style_key(text, key, mods)
             || self.fmt_key(text, key, mods)
             || self.param_key(text, key, mods)
@@ -2516,11 +2528,12 @@ impl App for Viewer {
     fn animating(&self) -> bool {
         // Source files are looked at on events and when the application is activated, never
         // by a clock: an idle window does not wake.
-        self.motion.animating()
+        self.motion.animating() || self.analysis_pending()
     }
 
     fn advance(&mut self, now: f64) -> Redraw {
         let moved = self.motion.tick(now);
+        let moved = self.analysis_poll() || moved;
         if moved { Redraw::Yes } else { Redraw::No }
     }
 
@@ -2726,6 +2739,11 @@ impl Viewer {
         }
         if let Some((tool, _)) = self.tool_at(pos) {
             return Some(self.tool_tip(tool));
+        }
+        if chrome.inspector.is_some_and(|r| layout::contains(r, pos))
+            && let Some(tip) = self.analysis_tip(pos)
+        {
+            return Some(tip);
         }
         if let Some(ins) = chrome.inspector
             && layout::contains(ins, pos)

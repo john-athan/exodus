@@ -1400,6 +1400,7 @@ impl Viewer {
 
     fn inspector_panel(&mut self, p: &mut Painter<'_>, a: Rect) {
         self.style.hits.borrow_mut().clear();
+        self.analysis.hits.clear();
         p.clip(a);
         if let Some(panel) = self.plot_panel(a) {
             self.studio.details = Default::default();
@@ -1412,6 +1413,7 @@ impl Viewer {
                 p.items.truncate(start);
                 self.style.hits.borrow_mut().clear();
                 self.stat_hits.clear();
+                self.analysis.hits.clear();
                 self.draw_details(p, self.detail_contents(a));
             }
             let d = &self.studio.details;

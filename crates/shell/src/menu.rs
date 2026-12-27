@@ -230,6 +230,22 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
             }],
         },
         Menu {
+            title: "Analysis".into(),
+            role: Role::Plain,
+            items: vec![
+                Item::App {
+                    title: "Describe Columns",
+                    action: Action::Describe,
+                    key: None,
+                },
+                Item::App {
+                    title: "Compare Columns",
+                    action: Action::Compare,
+                    key: None,
+                },
+            ],
+        },
+        Menu {
             title: "Graph".into(),
             role: Role::Plain,
             items: vec![Item::App {

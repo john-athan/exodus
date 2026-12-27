@@ -1,12 +1,15 @@
 //! Statistics of worksheet cells for the inspector: count, missing, mean, standard deviation,
 //! standard error, minimum, maximum, sum, median. Pure and tested against hand-computed values.
 //!
-//! The rules: only numbers count, and cells Origin masked are left out and counted apart. Missing values (Origin's `--`, an empty cell) are counted
-//! apart, and so is text in a Text & Numeric column. A value that is not a number (NaN) counts
-//! as missing. Sums are compensated (Neumaier), the variance is the two-pass sample variance
-//! (divided by N - 1), so a column of large, close values keeps its digits.
+//! The rules: only numbers count, and cells Origin masked are left out and counted apart.
+//! Missing values (Origin's `--`, an empty cell) are counted apart, and so is text in a Text &
+//! Numeric column. A value that is not a number (NaN) counts as missing. The figures are
+//! those of `exodus_stats::describe`, the engine behind Describe and Compare, so both show the
+//! same numbers. Where the engine refuses a column (a value beyond 1e70 or below 1e-70 in
+//! size, or infinite), the figures that need its powers are left out with its sentence.
 
 use exodus_model::{Cell, ColumnData, Mask, is_missing};
+use exodus_stats::{Quantile, describe};
 use std::ops::Range;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,21 +31,8 @@ pub struct Stats {
     pub max: Option<f64>,
     pub sum: Option<f64>,
     pub median: Option<f64>,
-}
-
-/// Neumaier's compensated sum.
-fn sum(values: &[f64]) -> f64 {
-    let (mut s, mut c) = (0.0f64, 0.0f64);
-    for &x in values {
-        let t = s + x;
-        if s.abs() >= x.abs() {
-            c += (s - t) + x;
-        } else {
-            c += (x - t) + s;
-        }
-        s = t;
-    }
-    s + c
+    /// Why mean, SD, SE and sum are missing although there are numbers.
+    pub note: Option<String>,
 }
 
 /// The statistics of `values` (numbers only), with `missing` and `text` cells beside them.
@@ -57,26 +47,25 @@ pub fn of(mut values: Vec<f64>, missing: usize, text: usize) -> Stats {
     if n == 0 {
         return s;
     }
-    let total = sum(&values);
-    let mean = total / n as f64;
-    s.sum = Some(total);
-    s.mean = Some(mean);
-    if n > 1 && mean.is_finite() {
-        let dev: Vec<f64> = values.iter().map(|x| (x - mean) * (x - mean)).collect();
-        let sd = (sum(&dev) / (n - 1) as f64).sqrt();
-        s.sd = Some(sd);
-        s.se = Some(sd / (n as f64).sqrt());
+    match describe(&values, Quantile::Origin, 0.95) {
+        Ok(d) => {
+            s.mean = Some(d.mean);
+            s.sd = d.sd;
+            s.se = d.se;
+            s.min = Some(d.min);
+            s.max = Some(d.max);
+            s.sum = Some(d.sum);
+            s.median = Some(d.median);
+        }
+        // The order statistics need no powers of the values.
+        Err(why) => {
+            values.sort_unstable_by(f64::total_cmp);
+            s.min = values.first().copied();
+            s.max = values.last().copied();
+            s.median = Some(0.5 * values[(n - 1) / 2] + 0.5 * values[n / 2]);
+            s.note = Some(why.to_string());
+        }
     }
-    values.sort_by(f64::total_cmp);
-    s.min = values.first().copied();
-    s.max = values.last().copied();
-    s.median = Some(if n % 2 == 1 {
-        values[n / 2]
-    } else {
-        // The midpoint of the two middle values, computed so it cannot overflow.
-        let (a, b) = (values[n / 2 - 1], values[n / 2]);
-        a + (b - a) / 2.0
-    });
     s
 }
 
@@ -230,6 +219,23 @@ mod tests {
         assert!(close(s.sd, 1.0));
         assert_eq!(s.mean, Some(1e9 + 2.0));
         // Compensated: 1e16 + 1 + 1 - 1e16 is 2, not 0.
-        assert_eq!(sum(&[1e16, 1.0, 1.0, -1e16]), 2.0);
+        assert_eq!(of(vec![1e16, 1.0, 1.0, -1e16], 0, 0).sum, Some(2.0));
+    }
+
+    #[test]
+    fn the_engine_reads_the_models_missing_value() {
+        assert_eq!(exodus_stats::MISSING.to_bits(), MISSING.to_bits());
+        assert!(exodus_stats::is_missing(MISSING));
+    }
+
+    #[test]
+    fn values_the_engine_refuses_keep_their_order_statistics() {
+        let s = of(vec![3e-90, 1e-90, 2e-90], 0, 0);
+        assert_eq!(
+            (s.min, s.median, s.max),
+            (Some(1e-90), Some(2e-90), Some(3e-90))
+        );
+        assert_eq!((s.mean, s.sum), (None, None));
+        assert!(s.note.is_some_and(|n| n.contains("1e-70")));
     }
 }

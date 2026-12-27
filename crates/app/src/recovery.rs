@@ -833,21 +833,45 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
             put_op(e, op);
         }
     }
-    e.u8(u8::from(graph.is_some()));
+    // 1: a graph. 2: new workbooks (an analysis result), with or without one.
+    e.u8(graph
+        .as_ref()
+        .map_or(0, |g| if g.books.is_empty() { 1 } else { 2 }));
     if let Some(g) = graph {
         let GraphChange {
             folder,
             index: _,
+            books,
             graph,
         } = &**g;
         e.size(folder.len());
         for &i in folder {
             e.size(i);
         }
-        e.str(&crate::graphstore::print(&[crate::graphstore::Stored {
-            folder: Vec::new(),
-            graph: graph.clone(),
-        }]));
+        if !books.is_empty() {
+            e.size(books.len());
+            for Workbook {
+                id: _,
+                name,
+                label,
+                sheets,
+            } in books
+            {
+                e.str(name);
+                e.str(label);
+                e.size(sheets.len());
+                for sheet in sheets {
+                    put_sheet(e, sheet);
+                }
+            }
+            e.u8(u8::from(graph.is_some()));
+        }
+        if let Some(graph) = graph {
+            e.str(&crate::graphstore::print(&[crate::graphstore::Stored {
+                folder: Vec::new(),
+                graph: graph.clone(),
+            }]));
+        }
     }
     e.u8(u8::from(style.is_some()));
     if let Some(s) = style {
@@ -970,6 +994,93 @@ enum Decoded {
     Fit(FitAction),
 }
 
+/// The windows a step added to a folder: `with_books` when it made workbooks. Forward they are
+/// given new ids; backward they are found by name where the step put them.
+fn get_added(d: &mut Dec<'_>, v: &Viewer, with_books: bool, forward: bool) -> R<GraphChange> {
+    let folder = (0..d.count(8)?).map(|_| d.size()).collect::<R<Vec<_>>>()?;
+    let mut books = Vec::new();
+    let mut has_graph = true;
+    if with_books {
+        for _ in 0..d.count(8)? {
+            let (name, label) = (d.str()?, d.str()?);
+            let sheets = (0..d.count(8)?)
+                .map(|_| get_sheet(d))
+                .collect::<R<Vec<_>>>()?;
+            books.push(Workbook {
+                id: WindowId::NONE,
+                name,
+                label,
+                sheets,
+            });
+        }
+        has_graph = d.u8()? != 0;
+    }
+    let mut graph = None;
+    if has_graph {
+        graph = Some(
+            crate::graphstore::parse(&d.str()?)
+                .map_err(|e| e.to_string())?
+                .pop()
+                .ok_or("the graph is missing")?
+                .graph,
+        );
+    }
+    let names: Vec<String> = books
+        .iter()
+        .map(|b| b.name.clone())
+        .chain(graph.iter().map(|g| g.name.clone()))
+        .collect();
+    let first = names.first().ok_or("the step adds no window")?;
+    let windows = &folder_at(&v.project, &folder)?.windows;
+    let index;
+    let mut ids = Vec::new();
+    if forward {
+        let all = v.project.root.all_windows();
+        if let Some(taken) = names
+            .iter()
+            .find(|n| all.iter().any(|w| w.name().eq_ignore_ascii_case(n)))
+        {
+            return Err(format!("a window called {taken} is there already"));
+        }
+        index = windows.len();
+        let next = v.project.next_window_id().0;
+        ids.extend((next..).take(names.len()).map(WindowId));
+    } else {
+        index = windows
+            .iter()
+            .position(|w| w.name() == first)
+            .ok_or_else(|| format!("{first} is not there"))?;
+        for (k, name) in names.iter().enumerate() {
+            let w = windows
+                .get(index + k)
+                .filter(|w| w.name() == name)
+                .ok_or_else(|| format!("{name} is not there"))?;
+            ids.push(w.id());
+        }
+    }
+    for (book, id) in books.iter_mut().zip(&ids) {
+        book.id = *id;
+    }
+    if let Some(g) = &mut graph {
+        g.id = ids[books.len()];
+        // The new workbooks are not in the project yet: their references first.
+        g.refs_mut(&mut |r| {
+            if let Some(b) = books.iter().find(|b| b.name == r.book) {
+                r.book_id = b.id;
+            }
+        });
+        if books.is_empty() {
+            fix_refs(&v.project, g);
+        }
+    }
+    Ok(GraphChange {
+        folder,
+        index,
+        books,
+        graph,
+    })
+}
+
 fn folder_at<'a>(project: &'a Project, path: &[usize]) -> R<&'a Folder> {
     path.iter()
         .try_fold(&project.root, |f, &i| f.folders.get(i))
@@ -1030,39 +1141,9 @@ fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Dec
             ops,
         }));
     }
-    if d.u8()? != 0 {
-        let folder = (0..d.count(8)?).map(|_| d.size()).collect::<R<Vec<_>>>()?;
-        let mut graph = crate::graphstore::parse(&d.str()?)
-            .map_err(|e| e.to_string())?
-            .pop()
-            .ok_or("the graph is missing")?
-            .graph;
-        fix_refs(&v.project, &mut graph);
-        let windows = &folder_at(&v.project, &folder)?.windows;
-        let at = windows
-            .iter()
-            .position(|w| matches!(w, Window::Graph(g) if g.name == graph.name));
-        let index = if forward {
-            if v.project
-                .root
-                .all_windows()
-                .iter()
-                .any(|w| w.name().eq_ignore_ascii_case(&graph.name))
-            {
-                return Err(format!("a window called {} is there already", graph.name));
-            }
-            graph.id = v.project.next_window_id();
-            windows.len()
-        } else {
-            let at = at.ok_or_else(|| format!("{} is not there", graph.name))?;
-            graph.id = windows[at].id();
-            at
-        };
-        cmd.graph = Some(Box::new(GraphChange {
-            folder,
-            index,
-            graph,
-        }));
+    let added = d.u8()?;
+    if added != 0 {
+        cmd.graph = Some(Box::new(get_added(d, v, added == 2, forward)?));
     }
     if d.u8()? != 0 {
         let graph = get_row(d, v)?;

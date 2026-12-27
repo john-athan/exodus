@@ -623,6 +623,19 @@ impl Workspace {
         }
     }
 
+    /// Shows `tab` as one more tab of `pane` and leaves the focus where it is.
+    pub fn tab_behind(&mut self, pane: PaneId, tab: usize) {
+        let Some(p) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        let i = p.tabs.iter().position(|&t| t == tab).unwrap_or_else(|| {
+            p.tabs.push(tab);
+            p.tabs.len() - 1
+        });
+        p.active = i;
+        self.rearranged = true;
+    }
+
     /// Adds `tab` to `pane` (or activates it there) and focuses the pane.
     pub fn add_tab(&mut self, pane: PaneId, tab: usize) {
         if self.desk.is_some() {

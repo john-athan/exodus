@@ -32,8 +32,9 @@
 //! | `ctxmenu` | logs the open context menu: its items with shortcuts, `(off)` for those that cannot be chosen, `(on)` for checked ones, `>` for submenus |
 //! | `choose PATH` | chooses an item of the open context menu by title (`Plot As > Scatter` for a submenu's); fails when it is missing or off; a menu bar action it asks for (Copy, Paste, Export Graph) runs at once |
 //! | `clip TEXT` | the script's pasteboard, which a context menu's Paste reads and its Copy and Cut write (`\t`, `\n` escapes) |
-//! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot AddText (or "Add Text") (Save and Save As are left out: they would write the file opened) |
+//! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot Describe Compare AddText (or "Add Text") (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
+//! | `analysisinfo` | waits for Describe or Compare and logs the result as text |
 //! | `noteinfo` | logs the focused note's wrapped lines (`note line: TEXT` each), the widest, and the pane's room |
 //! | `graphinfo` | logs the focused graph's layer ranges and, per plot, its points drawn or why none |
 //! | `axisinfo` | logs every axis of the focused graph: range, number format, decimals, factor, sizes, tick directions and length, the opposite axis, the grids and the number of breaks |
@@ -72,7 +73,7 @@
 //! (fractions of the focused graph's first layer frame), `axis:x|y`, `treetri:NAME` (the disclosure triangle of a folder row), `treedot:K` (where tree row K's dot sits), `tab:P,I`, `pane:P,FX,FY`, `desk:NAME,PART` (a window of the desk: title, body, min, max, left, right, bottom, corner, or its chip on the shelf),
 //! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
-//! `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
+//! `an:ID` (a control of Describe or Compare: `column`, `describe`, `compare`, `q-groups`, `welcht`, `add`, `copy`, ..., scrolled into view), `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
 //! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
@@ -266,6 +267,8 @@ fn action_of(name: &str) -> Option<Action> {
         "CloseTab" => Action::CloseTab,
         "Plot" => Action::Plot,
         "AddText" | "Add Text" => Action::AddText,
+        "Describe" => Action::Describe,
+        "Compare" => Action::Compare,
         "Find" => Action::Find,
         _ => return None,
     })
@@ -425,6 +428,18 @@ impl Run {
     }
 
     /// The screen point of a target, consuming one or two tokens.
+    /// Draws until no result of the statistics panel is still being computed.
+    fn settle_analysis(&mut self) {
+        for _ in 0..4 {
+            self.v.paint();
+            if !self.v.analysis_pending() {
+                break;
+            }
+            self.v.analysis_wait();
+        }
+        self.v.paint();
+    }
+
     fn target(&mut self, toks: &[String]) -> Result<(Point, usize), String> {
         let first = toks.first().ok_or("missing target")?;
         if let Ok(x) = first.parse::<f64>() {
@@ -444,6 +459,27 @@ impl Run {
         match kind {
             // The window's own title strip, left of centre: the file name and the zoom pill
             // sit elsewhere.
+            "an" => {
+                // A control of Describe or Compare, scrolled into view first.
+                for _ in 0..3 {
+                    self.settle_analysis();
+                    let ins = self.v.chrome().inspector?;
+                    let r = self
+                        .v
+                        .analysis
+                        .hits
+                        .iter()
+                        .find(|h| h.cmd.id() == arg)?
+                        .rect;
+                    let over = (r.y + r.height + 8.0 - (ins.y + ins.height)).max(0.0);
+                    let under = (ins.y - r.y).max(0.0);
+                    if over == 0.0 && under == 0.0 {
+                        return Some(mid(r));
+                    }
+                    self.v.panel_scroll(under - over);
+                }
+                None
+            }
             "search" => self.v.search_target(arg),
             "trace" | "panel" => {
                 self.v.paint();
@@ -2221,7 +2257,15 @@ impl Run {
                     if changed { "changed" } else { "same" }
                 ));
             }
+            "analysisinfo" => {
+                self.settle_analysis();
+                let t = self.v.analysis_info();
+                for l in t.lines() {
+                    let _ = writeln!(self.log, "  analysis: {l}");
+                }
+            }
             "shot" => {
+                self.settle_analysis();
                 let name = rest.first().ok_or("shot NAME")?.clone();
                 self.shot(&name)?;
             }
