@@ -274,7 +274,10 @@ impl Viewer {
             _ => None,
         };
         let pm = |v: Value| match v.error {
-            Some(e) if e > 0.0 => format!("{} \u{b1} {e:.1e}", short_number(v.value)),
+            Some(e) if e > 0.0 => match crate::numfmt::with_error(v.value, Some(e)) {
+                (value, Some(e)) => format!("{value} \u{b1} {e}"),
+                (value, None) => value,
+            },
             _ => short_number(v.value),
         };
         for (k, cfg) in ws.peaks.iter().enumerate() {
@@ -742,8 +745,9 @@ impl Viewer {
         if open { STRIP } else { 0.0 }
     }
 
-    /// Where the anchors and the peak handles sit on screen.
-    fn handles(&self, map: &PageMap) -> (Vec<Point>, Vec<Point>) {
+    /// Where the anchors and the peak handles sit on screen, each peak with its number: a peak
+    /// the axis has no place for has no handle. A handle floats just above its peak's top.
+    fn handles(&self, map: &PageMap) -> (Vec<Point>, Vec<(usize, Point)>) {
         let Some(ws) = self.space() else {
             return Default::default();
         };
@@ -757,14 +761,33 @@ impl Viewer {
             Vec::new()
         };
         let done = self.peaks_done().and_then(|d| d.0.as_ref().ok().cloned());
-        let peaks = ws
-            .peaks
-            .iter()
-            .filter_map(|p| {
-                let c = done.as_ref()?;
-                let x = c.curve.x();
-                let i = x.partition_point(|&v| v < p.center).min(x.len() - 1);
-                map.at(p.center, c.curve.y()[i])
+        let Some(c) = done else {
+            return (anchors, Vec::new());
+        };
+        // A held peak is under the pointer; let go, it moves to where the fit puts it.
+        let held = match self.drag {
+            Drag::Curves(Held::Peak(x)) => nearest(&ws.peaks, x),
+            _ => None,
+        };
+        let peaks = (0..ws.peaks.len())
+            .filter_map(|k| {
+                let (x, y) = if held == Some(k) {
+                    let (x, xs) = (ws.peaks[k].center, c.curve.x());
+                    (
+                        x,
+                        c.curve.y()[xs.partition_point(|&v| v < x).min(xs.len() - 1)],
+                    )
+                } else {
+                    c.top_of(k, &ws.peaks)
+                };
+                let at = map.at(x, y)?;
+                Some((
+                    k,
+                    Point {
+                        x: at.x,
+                        y: at.y - 9.0,
+                    },
+                ))
             })
             .collect();
         (anchors, peaks)
@@ -800,7 +823,7 @@ impl Viewer {
             self.drag = Drag::Curves(Held::Anchor(k));
             return true;
         }
-        if let Some(k) = handles.iter().position(close) {
+        if let Some(&(k, _)) = handles.iter().find(|(_, at)| close(at)) {
             let x = before.peaks[k].center;
             self.curves.peaks.picked = Some(Picked::Peak(x));
             self.drag = Drag::Curves(Held::Peak(x));
@@ -931,16 +954,7 @@ impl Viewer {
         let th = p.th;
         let xs = c.curve.x();
         let (first, last) = (xs[0], xs[xs.len() - 1]);
-        // The baseline between the points, linearly.
-        let base = |x: f64| {
-            let i = xs.partition_point(|&v| v < x).clamp(1, xs.len() - 1);
-            let t = ((x - xs[i - 1]) / (xs[i] - xs[i - 1])).clamp(0.0, 1.0);
-            let flat = c.base[i - 1] + t * (c.base[i] - c.base[i - 1]);
-            match &c.fit {
-                Some(Ok(f)) => flat + f.baseline_at(x),
-                _ => flat,
-            }
-        };
+        let base = |x: f64| c.base_between(x);
         let steps = (map.clip.width as usize).clamp(100, 1500);
         let fine: Vec<f64> = (0..=steps)
             .map(|i| first + (last - first) * i as f64 / steps as f64)
@@ -998,12 +1012,8 @@ impl Viewer {
             );
         }
         let at_pick = self.picked_peak();
-        for (k, at) in handles.iter().enumerate().filter(|a| on_page(a.1)) {
+        for (k, tip) in handles.into_iter().filter(|a| on_page(&a.1)) {
             let color = inks.peak(k);
-            let tip = Point {
-                x: at.x,
-                y: at.y - 9.0,
-            };
             if at_pick == Some(k) {
                 p.circle(tip, 10.0, None, Some(stroke(th.accent, 2.0)));
             }
@@ -1032,7 +1042,8 @@ impl Viewer {
         let label = if residuals.is_empty() {
             "Residuals: no converged fit".to_string()
         } else {
-            format!("Residuals (data minus fit), strip spans \u{b1} {most:.2e}")
+            let most = crate::numfmt::sig(most, 3);
+            format!("Residuals (data minus fit), strip spans \u{b1} {most}")
         };
         p.text(
             strip.x + 6.0,

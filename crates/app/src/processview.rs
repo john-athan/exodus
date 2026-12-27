@@ -28,7 +28,7 @@ use exodus_model::{
     Cell, Column, ColumnData, ColumnRef, Designation, Plot, PlotKind, Window, WindowId,
 };
 use exodus_plot::AxisMap;
-use exodus_scene::{Color, HAlign, PathCommand, Point, Rect};
+use exodus_scene::{Color, HAlign, LineJoin, PathCommand, Point, Rect, Stroke};
 use exodus_signal::curves::Normalization;
 use exodus_signal::is_missing;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1626,11 +1626,19 @@ fn inverse(m: &AxisMap, along: f64) -> Option<f64> {
 /// A line with an edge in the page's white, so that it reads where it crosses other lines.
 pub fn cased(p: &mut Painter<'_>, path: Vec<PathCommand>, color: Color, width: f64) {
     let edge = with_alpha(Color::WHITE, f64::from(color.a) / 255.0);
-    p.path(path.clone(), None, Some(stroke(edge, width + 2.5)));
-    p.path(path, None, Some(stroke(color, width)));
+    // Round: a noisy curve turns so sharply that mitred corners shoot out as spikes.
+    let line = |color, width| {
+        Some(Stroke {
+            join: LineJoin::Round,
+            ..stroke(color, width)
+        })
+    };
+    p.path(path.clone(), None, line(edge, width + 2.5));
+    p.path(path, None, line(color, width));
 }
 
-/// Path of screen points: per pixel column the first, lowest, highest and last.
+/// Path of screen points: per pixel column the first, lowest, highest and last, in the order
+/// they come.
 pub fn thinned(points: impl Iterator<Item = Option<Point>>) -> Vec<PathCommand> {
     let mut out = Vec::new();
     // Column, first, min, max, last.
@@ -1641,6 +1649,9 @@ pub fn thinned(points: impl Iterator<Item = Option<Point>>) -> Vec<PathCommand> 
             return;
         };
         let mut pts = vec![a, lo, hi, z];
+        if (hi.x - lo.x) * (z.x - a.x) < 0.0 {
+            pts.swap(1, 2);
+        }
         pts.dedup_by(|a, b| a == b);
         for q in pts {
             out.push(if *pen {

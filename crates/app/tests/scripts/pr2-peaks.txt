@@ -91,6 +91,13 @@ click cu:row:0
 settle
 curvesinfo
 expectnot whole curve shown
+# The marker sits above the fitted top, and all of it answers a press: no peak is added.
+click 691 241
+settle
+curvesinfo
+expect peaks: 2 fresh true
+curvesinfo
+expect peak 1: centre 1.51045 area 0.193899
 shot light
 theme dark
 shot dark

@@ -185,6 +185,35 @@ impl Computed {
         self.base[i] + fitted
     }
 
+    /// The baseline at `x`, linearly between the points, with the one the fit found.
+    pub fn base_between(&self, x: f64) -> f64 {
+        let xs = self.curve.x();
+        let i = xs.partition_point(|&v| v < x).clamp(1, xs.len() - 1);
+        let t = ((x - xs[i - 1]) / (xs[i] - xs[i - 1])).clamp(0.0, 1.0);
+        let flat = self.base[i - 1] + t * (self.base[i] - self.base[i - 1]);
+        match &self.fit {
+            Some(Ok(f)) => flat + f.baseline_at(x),
+            _ => flat,
+        }
+    }
+
+    /// Where peak `k` of the workspace is shown: on the fitted curve at its fitted position
+    /// when the fit is a result, else on the data where it was found or put.
+    pub fn top_of(&self, k: usize, placed: &[Cfg]) -> (f64, f64) {
+        match &self.fit {
+            Some(Ok(f)) if f.converged && f.peaks.len() == placed.len() => {
+                let x = f.peaks[k].center.value;
+                let sum: f64 = (0..f.peaks.len()).map(|j| f.peak_at(j, x)).sum();
+                (x, self.base_between(x) + sum)
+            }
+            _ => {
+                let (x, xs) = (placed[k].center, self.curve.x());
+                let i = xs.partition_point(|&v| v < x).min(xs.len() - 1);
+                (x, self.curve.y()[i])
+            }
+        }
+    }
+
     /// Everything a person must know before using the numbers.
     pub fn warnings(&self) -> Vec<String> {
         match &self.fit {
