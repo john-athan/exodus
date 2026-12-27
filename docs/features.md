@@ -38,8 +38,8 @@ The 15 missing or partial items worth most, in order.
 11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
 12. ~~Write fit results into the project (curve, report, parameters table)~~: done 2026-12-27 for the curve, bands and parameters, which come back as a live fit ([saving.md](saving.md) "Saved fits"); open: the report note and the residual graph.
 13. ~~Scroll the grid of panes in a folder with many views~~: done 2026-12-06 (`g1-folder-grid-scrolls`).
-14. **Sort, normalize, and simple column math (Data, Column menus)**: everyday preparation before plotting; only Set Column Values exists.
-15. **Multi-peak and baseline fitting (peak analyzer)**: spectra in this field are fitted with several peaks on a baseline; one-model fits only today.
+14. **Sort and simple column math (Data, Column menus)**: everyday preparation before plotting; normalizing, subtracting and dividing curves are done (Process), sorting is open.
+15. ~~Multi-peak and baseline fitting (peak analyzer)~~: done 2026-12-27 (the Peaks tab, [signal.md](signal.md) "In the app"); open: saving the workspace with the project.
 
 ## Project files (File menu)
 

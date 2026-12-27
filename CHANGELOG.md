@@ -18,6 +18,9 @@ All notable changes to this project are documented here. Format loosely follows
 - Statistics in the inspector: describe columns or groups, or say what your data are and get the fitting test recommended, with its assumptions beside the result. t-tests, ANOVA, rank tests, pairwise comparisons, correlation, counts, PCA, clusters, ROC and survival. A result can be added to the project as a worksheet, with a graph where one helps.
 - Fits are saved in the project file, with their curve, parameters and residuals in a workbook, and are live again when you open the file. This also works for graphs made in Exodus.
 - More on the fit card: bounds, an X range, confidence and prediction bands, statistical and direct weights, twelve more functions such as Voigt, Hill and log-normal, one fit for every plot of a layer, and global fits with shared parameters.
+- Process, a new tab for a selected curve: smooth, differentiate, integrate, interpolate, normalize, average, subtract, divide, take the spectrum or remove a baseline. The result is previewed on the graph while you change the settings, and Apply writes it into new columns that say how they were made.
+- Peaks, a new tab: a baseline, the peaks found and a fit of all of them, live on the graph. Drag baseline points and peaks, click to add a peak, mix peak shapes, hold values or set bounds.
+- Selected points show their area, maximum, width at half height and centroid.
 - A warning when an analysis report says that its data had a filter, since Exodus shows all rows.
 
 ### Fixed

@@ -35,7 +35,7 @@ share is checked against the rows below):
 | Edit a graph's look (styles, texts, legend, axis format) | 18 | 15 % | 3 | axis range, scale, ticks, title, number format, sizes, tick direction and length, opposite axis, grid lines, reverse, rescale, breaks |
 | Get the figure out (export, copy) | 10 | 15 % | 1.5 | SVG and PNG from the command line only |
 | Fit curves | 10 | 80 % | 8 | solid core verified on NIST; bounds, bands, global and batch fits; no X errors, no several peaks |
-| Process data (smooth, baseline, derivative, integrate, normalize) | 7 | 3 % | 0 | formulas only |
+| Process data (smooth, baseline, derivative, integrate, normalize) | 7 | 75 % | 5 | smoothing, baselines, derivative, integral, spectrum, normalizing, averaging and peak fits, all with a live preview |
 | Statistics beyond the descriptive | 4 | 5 % | 0 | descriptive only |
 | Save the work back into the project | 4 | 75 % | 3 | sheets, axes, styles, graphs made and fits, with proof; layers and windows not |
 | **Total** | **100** | | **about 35, rounded down to 30** | rounded down because the missing pieces (export, styles, texts) are the ones that finish a figure: today most sessions cannot end with a figure leaving Exodus |
@@ -604,17 +604,17 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 |---|---|---|---|
 | Set Column Values | done | have | see Worksheet |
 | Set Cell / Matrix Values | partial | need | cell formulas read and recomputed, not editable; matrices missing |
-| Simple Column Math, Simple Curve Math (add, subtract, multiply curves on a common X) | partial | rethink | formulas for same-row math; for curves on different X, an "interpolate onto X of" function in the formula language |
-| Normalize (range, max, by reference, by group) | missing | rethink | formula presets (see Worksheet) |
-| Interpolate / extrapolate 1D (linear, spline, B-spline, Akima) | missing | need | resampling onto a common grid is the base of curve math |
+| Simple Column Math, Simple Curve Math (add, subtract, multiply curves on a common X) | partial | rethink | formulas for same-row math; Process subtracts and divides curves with different X; no adding or multiplying of such curves |
+| Normalize (range, max, by reference, by group) | partial | have | maximum, range, area, value at X, Z score; not by group |
+| Interpolate / extrapolate 1D (linear, spline, B-spline, Akima) | partial | need | linear, monotone, natural spline, Akima, onto another curve's X or an even grid; no B-spline, no extrapolation |
 | Trace interpolation, find Y from X, find X from Y | missing | need | a formula function `interp(col(A), col(B), x)` plus a readout on the graph |
 | 2D / 3D interpolation, Z from XY | missing | need | low priority; with XYZ gridding |
-| Differentiate (derivative of a curve, with smoothing) | missing | need | dI/dV, dM/dT are daily; also a formula function |
-| Integrate a curve (area, cumulative) | missing | need | area under a peak; the selection inspector can show it live |
+| Differentiate (derivative of a curve, with smoothing) | partial | need | central differences or a Savitzky-Golay derivative; not yet a formula function |
+| Integrate a curve (area, cumulative) | done | have | the running integral as a column; the area of selected points live in the inspector |
 | 2D volume integration, surface area (Pro) | missing | skip | |
 | Polygon area | missing | skip | |
-| Average multiple curves (on a common X) | missing | need | averaging repeated scans |
-| Subtract reference data, subtract straight line | missing | rethink | "subtract curve" is curve math above; a straight line is a baseline with two anchors |
+| Average multiple curves (on a common X) | done | have | mean and SD on one grid |
+| Subtract reference data, subtract straight line | done | have |  |
 | Translate vertical / horizontal, multiply by a constant | missing | rethink | `Plot::y_offset` for display; a formula for data |
 | Reduce XY data (by group, every n, even X) | missing | need | low priority |
 | Matrix inverse, matrix analysis | missing | skip | |
@@ -672,13 +672,13 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Peak Analyzer wizard (goals: integrate, find, subtract baseline, fit) | missing | rethink | one peak workspace on the graph: baseline, found peaks, fit and integrals all live and editable in place (Rethinks) |
-| Baseline: anchor points by hand, end points, 2nd derivative, ALS / arPLS, XPS (Shirley, Tougaard), rubber band | missing | need | ALS and anchors first; Shirley for XPS |
-| Subtract baseline into a new column | missing | need | |
-| Peak finding: local maximum, window search, 1st / 2nd derivative, residual method | missing | need | |
-| Peak integration: area, height, centroid, FWHM, % area | missing | need | |
-| Multiple peak fit (Pro): several peaks of one function, shared widths, fit baseline with the peaks | missing | need | features.md Next 15; the field's daily work |
-| Per-peak function (mix Gauss, Lorentz, Voigt) | missing | need | |
+| Peak Analyzer wizard (goals: integrate, find, subtract baseline, fit) | partial | rethink | one workspace on the graph: baseline, peaks, fit and residuals live; its choices are not saved with the project |
+| Baseline: anchor points by hand, end points, 2nd derivative, ALS / arPLS, XPS (Shirley, Tougaard), rubber band | partial | need | constant, line, anchors dragged on the graph, polynomial, ALS, arPLS, rubber band, Shirley; no Tougaard |
+| Subtract baseline into a new column | done | have |  |
+| Peak finding: local maximum, window search, 1st / 2nd derivative, residual method | partial | need | maxima by prominence in units of the noise, added and removed by hand; dips and shoulders are engine only |
+| Peak integration: area, height, centroid, FWHM, % area | partial | need | position, height, area, FWHM of fitted peaks; centroid and area of a selected range; no % area |
+| Multiple peak fit (Pro): several peaks of one function, shared widths, fit baseline with the peaks | done | have | baseline fitted with the peaks, shared widths, held values, bounds; checked against SciPy |
+| Per-peak function (mix Gauss, Lorentz, Voigt) | done | have | Gauss, Lorentz, Voigt, pseudo-Voigt |
 | Fourier self-deconvolution, 2D peak analysis, XRD analysis Apps (Pro) | missing | skip | specialist Apps |
 | Batch peak analysis over many spectra | missing | need | with batch fitting |
 | Align peaks (App) | missing | skip | |
@@ -688,12 +688,12 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Smoothing: Savitzky-Golay | missing | need | the one everyone uses |
-| Smoothing: adjacent average, percentile, FFT filter, LOWESS / LOESS, binomial | missing | need | adjacent average and LOWESS; the rest skip |
-| FFT, IFFT (amplitude, phase, power; windows) | missing | need | |
-| FFT filters: low, high, band pass, band block, threshold | missing | need | low priority |
-| Convolution, deconvolution | missing | need | low priority; instrument response |
-| Correlation (cross, auto) | missing | need | low priority |
+| Smoothing: Savitzky-Golay | done | have | live preview, checked against SciPy |
+| Smoothing: adjacent average, percentile, FFT filter, LOWESS / LOESS, binomial | partial | have | moving average, median, LOWESS, low pass; percentile is engine only |
+| FFT, IFFT (amplitude, phase, power; windows) | partial | need | amplitude and power density with windows; phase and IFFT are engine only |
+| FFT filters: low, high, band pass, band block, threshold | partial | need | low pass; the others are engine only |
+| Convolution, deconvolution | partial | need | engine only |
+| Correlation (cross, auto) | partial | need | engine only |
 | STFT, 2D FFT, IIR and FIR filter design, Hilbert, envelope, decimation, coherence (Pro) | missing | skip | signal-engineering depth; outside a figure tool |
 | Wavelets: CWT, DWT, denoise (Pro) | missing | skip | |
 | Rise / fall time gadget | missing | skip | |
@@ -706,7 +706,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Sort | missing | need | see Worksheet |
 | Frequency count, discrete frequency, 2D frequency (binning) | missing | need | backs histograms |
 | Data binning by X with mean / sum per bin | missing | need | low priority |
-| Moving average | missing | need | a formula function `movavg(col(B), n)` |
+| Moving average | partial | need | in Process; not yet a formula function |
 | Time series tools: decomposition, ARIMA, stationarity, time series pivot (2025) | missing | skip | econometrics |
 | Text to columns, Flash Fill, Smart Formula (2025 to 2026) | missing | skip | spreadsheet cleaning; do it before import |
 | Mirror columns / sheets (2026b) | missing | rethink | a column reference in a formula already mirrors without copying |
