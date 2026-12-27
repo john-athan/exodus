@@ -301,7 +301,7 @@ The 15 missing or partial items worth most, in order.
 | 3D surface | partial | colour-mapped surfaces from XYZ columns are read and drawn as vectors in Origin's view ([format/graph3d.md](format/graph3d.md)); 10 corpus graphs; drag turns the view (not saved), double click goes back (script `g1-3d-surface`); no contour or mesh lines, lighting or wall settings; no matrix surface in the corpus |
 | 3D scatter, 3D bars | missing | warned; Origin's preview is shown (6 corpus graphs) |
 | 3D waterfall | partial | drawn flat with a warning (3 corpus graphs) |
-| Polar | read-only | `Polar` in the model; radius axis drawn along a spoke, not as Origin's side axis |
+| Polar | read-only | `Polar` in the model; rings and spokes as the axes' grid lines are stored (major and minor, colour, width, dash), the radius axis left of a full circle where its offset puts it, else labels along a spoke. Missing: the small hole at the centre of `19114867__PL` PL_polAC; script `pl1-polar-grid` |
 | Ternary | missing | warned "ternary graph; not decoded" |
 | Smith chart | missing | |
 | Waterfall, offset Y | partial | `Plot::y_offset` read; no waterfall plot type |

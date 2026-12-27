@@ -1,0 +1,11 @@
+# file: corpus:19114867__PL.opju
+# A polar graph shows its rings and spokes in the stored grid colour and its radius axis left
+# of the circle, in light and dark.
+view grid
+size 1400 900
+open "corpus:19114867__PL.opju"
+click tree:PL_polAC
+theme light
+shot pl1-light
+theme dark
+shot pl1-dark

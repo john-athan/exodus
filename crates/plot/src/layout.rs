@@ -265,6 +265,19 @@ fn scale_labels(cs: &m::ColorScale, map: &m::ColorMap) -> Vec<(usize, String)> {
     picked.into_iter().map(|(i, v)| (i, text(v))).collect()
 }
 
+/// The minor values between `majors`, `count` in each step, within `lo` to `hi`.
+fn between(majors: &[f64], count: u32, lo: f64, hi: f64) -> Vec<f64> {
+    let [first, second, ..] = majors else {
+        return Vec::new();
+    };
+    let step = (second - first) / f64::from(count.min(20) + 1);
+    std::iter::once(first - (second - first))
+        .chain(majors.iter().copied())
+        .flat_map(|m| (1..=count.min(20)).map(move |k| m + f64::from(k) * step))
+        .filter(|v| (lo..=hi).contains(v))
+        .collect()
+}
+
 /// The first label code of Origin's in `text` that nothing resolved: `$(...)` or
 /// `%([...)`, with their nested parentheses.
 fn unresolved_code(text: &str) -> Option<(usize, usize)> {
@@ -2223,8 +2236,8 @@ impl<'a> Ctx<'a> {
 
     /// A polar layer: x is the angle in degrees, counter-clockwise from the right, y the radius
     /// from the centre (Origin's polar graphs, `19567069__Original_Project` REV_E_Z: rings at
-    /// the radial ticks, spokes at the angle ticks, angle labels outside the circle, radius labels
-    /// along the upward spoke). An angle range of 0 to 90 degrees draws a quarter circle
+    /// the radial ticks, spokes at the angle ticks, angle labels outside the circle, the radius
+    /// axis left of the circle or radius labels along the upward spoke). An angle range of 0 to 90 degrees draws a quarter circle
     /// (`19151575__Fig4` Graph7). Lines and symbols are drawn; other plot kinds are warned and
     /// left out.
     fn polar_layer(
@@ -2283,12 +2296,6 @@ impl<'a> Ctx<'a> {
             }
             c
         };
-        let grid = Color {
-            r: 200,
-            g: 200,
-            b: 200,
-            a: 255,
-        };
         let ticks_of = |axis: &m::Axis, lo: f64, hi: f64| -> Vec<f64> {
             let step = axis
                 .major_step
@@ -2306,21 +2313,39 @@ impl<'a> Ctx<'a> {
         if a1 - a0 >= 360.0 - 1e-9 {
             angles.retain(|a| *a < a1 - 1e-9);
         }
-        // Grid: rings and spokes.
-        let mut g = Vec::new();
-        for r in rings.iter().filter(|r| **r > r0) {
-            g.extend(arc(*r));
-        }
-        for a in &angles {
-            if let (Some(p), Some(q)) = (to_page(*a, r0), to_page(*a, r1)) {
-                g.extend(line(p, q));
+        // Grid: rings and spokes, each as its axis stores its grid lines.
+        let (ring_minors, angle_minors) = (
+            between(&rings, layer.y.minor_count, r0, r1),
+            between(&angles, layer.x.minor_count, a0, a1),
+        );
+        for (grid, values, ring) in [
+            (layer.y.grid_minor, &ring_minors, true),
+            (layer.x.grid_minor, &angle_minors, false),
+            (layer.y.grid_major, &rings, true),
+            (layer.x.grid_major, &angles, false),
+        ] {
+            if !grid.shown {
+                continue;
             }
+            let mut g = Vec::new();
+            for v in values {
+                if ring {
+                    if *v > r0 {
+                        g.extend(arc(*v));
+                    }
+                } else if let (Some(p), Some(q)) = (to_page(*v, r0), to_page(*v, r1)) {
+                    g.extend(line(p, q));
+                }
+            }
+            self.items.push(Item::Path {
+                commands: g,
+                stroke: Some(Stroke {
+                    dash: grid_dash(grid.style, grid.width),
+                    ..stroke(color(grid.color), grid.width)
+                }),
+                fill: None,
+            });
         }
-        self.items.push(Item::Path {
-            commands: g,
-            stroke: Some(stroke(grid, 0.5)),
-            fill: None,
-        });
         // The outer circle, and the radii closing a sector.
         let mut outline = arc(r1);
         if a1 - a0 < 360.0 - 1e-9 {
@@ -2363,7 +2388,68 @@ impl<'a> Ctx<'a> {
         let ysize = label_size(&layer.y);
         let yc = color(layer.y.label_color);
         let labels = ticks::auto_labels(&rings);
+        // An axis moved off the frame stands left of the full circle instead, from the centre
+        // up and down (`19567069__Original_Project` REV_E_Z, `19114867__PL` PL_polAC).
+        let side_axis = match layer.y.position {
+            m::AxisPosition::Offset(f)
+                if f.is_finite() && layer.y.line.shown && a1 - a0 >= 360.0 - 1e-9 =>
+            {
+                Some(cx - rad - f * frame.w)
+            }
+            _ => None,
+        };
+        let mut reach = 2.0 * size;
+        if let Some(x) = side_axis {
+            let (major, minor) = tick_lengths(&layer.y);
+            let out = |len: f64, dir: m::TickDir| match dir {
+                m::TickDir::Out => (len, 0.0),
+                m::TickDir::In => (0.0, len),
+                m::TickDir::Both => (len, len),
+                m::TickDir::None => (0.0, 0.0),
+            };
+            let both = layer.y.opposite.shown;
+            let mut c = line(pt(x, cy - rad), pt(x, if both { cy + rad } else { cy })).to_vec();
+            let halves: &[f64] = if both { &[-1.0, 1.0] } else { &[-1.0] };
+            for (values, (left, right)) in [
+                (&rings, out(major, layer.y.line.major)),
+                (&ring_minors, out(minor, layer.y.line.minor)),
+            ] {
+                for v in values {
+                    let d = (v - r0) / (r1 - r0) * rad;
+                    for h in halves {
+                        c.extend(line(pt(x - left, cy + h * d), pt(x + right, cy + h * d)));
+                    }
+                }
+            }
+            self.items.push(Item::Path {
+                commands: c,
+                stroke: Some(stroke(color(layer.y.color), axis_width(&layer.y))),
+                fill: None,
+            });
+            let out_len = out(major, layer.y.line.major).0;
+            for (r, l) in rings.iter().zip(&labels) {
+                let d = (r - r0) / (r1 - r0) * rad;
+                for h in halves {
+                    // The centre is labelled once.
+                    if d == 0.0 && *h > 0.0 {
+                        continue;
+                    }
+                    let runs = l.to_runs(ysize, yc);
+                    reach = reach.max(out_len + LABEL_GAP + runs_width(self.metrics, &runs));
+                    self.items.push(Item::Text {
+                        at: pt(x - out_len - LABEL_GAP, cy + h * d),
+                        runs,
+                        h: HAlign::Right,
+                        v: VAlign::Middle,
+                        rotation: 0.0,
+                    });
+                }
+            }
+        }
         for (r, l) in rings.iter().zip(labels) {
+            if side_axis.is_some() {
+                break;
+            }
             let Some(p) = to_page(spoke, *r) else {
                 continue;
             };
@@ -2391,7 +2477,7 @@ impl<'a> Ctx<'a> {
                 &context,
             );
             self.items.push(Item::Text {
-                at: pt(cx - rad - TITLE_GAP - 2.0 * size, cy),
+                at: pt(side_axis.unwrap_or(cx - rad) - TITLE_GAP - reach, cy),
                 runs,
                 h: HAlign::Center,
                 v: VAlign::Bottom,
@@ -4439,5 +4525,12 @@ mod line_tests {
         assert!(super::spacing_only("\\sep:70"));
         assert!(!super::spacing_only("\\sep:"));
         assert!(!super::spacing_only("\\l(1) a \\sep:-20"));
+    }
+
+    #[test]
+    fn minor_values_lie_between_the_major_ones() {
+        let got = super::between(&[0.0, 10.0, 20.0], 1, 0.0, 20.0);
+        assert_eq!(got, [5.0, 15.0]);
+        assert!(super::between(&[5.0], 1, 0.0, 10.0).is_empty());
     }
 }
