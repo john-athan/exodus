@@ -1493,29 +1493,42 @@ fn refind(project: &Project, p: &mut Plot) {
 /// file's last dataset can go, and deleting it can make the next one last.
 pub fn apply(pe: &mut ProjectEdit, plan: &Plan, skip: &BTreeSet<usize>) -> Vec<(usize, String)> {
     let mut refused = Vec::new();
-    // A plot of a column the file does not hold yet goes in once the column is written: then
-    // the writer finds its dataset. The texts of the layer go with it, as a legend names it.
-    let draws_new = |p: &Plot| {
+    // One rule for what waits for a second pass over the written bytes: whatever plots a column
+    // the file does not hold yet, be it a column added now, a new sheet or a new workbook (a
+    // fit's curve, a result of Process or Peaks, a spectrum's graph). Once one plot waits, every
+    // added plot and every layer text waits with it: plots keep their order, and a legend names
+    // them.
+    let new_column = |p: &Plot| {
         let held = &pe.original().project;
         [Some(&p.y), p.x.as_ref()]
             .into_iter()
             .flatten()
             .any(|r| held.root.find_column(r).is_none())
     };
-    let waits = plan.steps.iter().enumerate().any(|(i, s)| {
-        !skip.contains(&i)
-            && matches!(s, Step::Plot { change: PlotChange::Add(p), .. } if draws_new(p))
-    });
+    let draws_new = |s: &Step| match s {
+        Step::Plot {
+            change: PlotChange::Add(p),
+            ..
+        } => new_column(p),
+        Step::NewGraph { graph, .. } => graph
+            .layers
+            .iter()
+            .any(|l| l.plots.iter().any(new_column)),
+        _ => false,
+    };
+    let waits = (0..plan.steps.len()).any(|i| !skip.contains(&i) && draws_new(&plan.steps[i]));
     let late: BTreeSet<usize> = (0..plan.steps.len())
-        .filter(|i| {
-            waits
-                && matches!(
-                    plan.steps[*i],
-                    Step::Plot {
-                        change: PlotChange::Add(_),
-                        ..
-                    } | Step::Text { .. }
-                )
+        .filter(|&i| {
+            let step = &plan.steps[i];
+            draws_new(step)
+                || waits
+                    && matches!(
+                        step,
+                        Step::Plot {
+                            change: PlotChange::Add(_),
+                            ..
+                        } | Step::Text { .. }
+                    )
         })
         .collect();
     let mut deletes: Vec<usize> = (0..plan.steps.len())
@@ -1556,12 +1569,19 @@ pub fn apply(pe: &mut ProjectEdit, plan: &Plan, skip: &BTreeSet<usize>) -> Vec<(
                 *pe = next;
                 for &i in late.difference(skip) {
                     let mut step = plan.steps[i].clone();
-                    if let Step::Plot {
-                        change: PlotChange::Add(p),
-                        ..
-                    } = &mut step
-                    {
-                        refind(pe.project(), p);
+                    match &mut step {
+                        Step::Plot {
+                            change: PlotChange::Add(p),
+                            ..
+                        } => refind(pe.project(), p),
+                        Step::NewGraph { graph, .. } => {
+                            for l in &mut graph.layers {
+                                for p in &mut l.plots {
+                                    refind(pe.project(), p);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                     if let Err(e) = run_step(pe, &step) {
                         refused.push((i, e));
