@@ -1,6 +1,6 @@
 [package]
 name = "exodus-app"
-version = "0.2.1"
+version = "0.3.0"
 description = "Exodus: open an Origin project and show its graphs"
 edition.workspace = true
 license.workspace = true

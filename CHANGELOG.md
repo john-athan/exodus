@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Added
 
 - Heatmaps made from worksheet cells are drawn sharp at any size and follow the cells when you edit them. Until now Exodus showed Origin's small stored picture. The numbers Origin can print inside the cells are not drawn yet.
