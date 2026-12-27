@@ -1723,6 +1723,7 @@ fn finish(
     pe: &ProjectEdit,
     unaligned: &Project,
     added: &[String],
+    wanted: &Plan,
     skip: &BTreeSet<SheetKey>,
 ) -> Result<Result<Written, Vec<SheetKey>>, String> {
     let out = pe.to_bytes().map_err(|e| plain(&edit_message(&e)))?;
@@ -1734,6 +1735,7 @@ fn finish(
     let now = crate::savegraph::align(unaligned, &back);
     let mut shown = recomputed(now.as_ref().unwrap_or(unaligned), &back, &stored);
     take_graphs(&mut shown, &back, added);
+    take_legends(&mut shown, &back, wanted);
     let mut rest = plan(&back, &shown);
     // What is left out as a graph was said by the writer already.
     rest.steps.retain(|s| !matches!(s, Step::NewGraph { .. }));
@@ -1748,6 +1750,40 @@ fn finish(
         return Ok(Ok((out, shown)));
     }
     Ok(Err(wrong.into_iter().collect()))
+}
+
+/// Puts the legends the window did not change into `shown` as the written file shows them: a
+/// line the file held for a hidden plot shows again with its plot, and the window follows.
+fn take_legends(shown: &mut Project, back: &Project, wanted: &Plan) {
+    let changed: BTreeSet<(WindowId, usize)> = wanted
+        .steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Text {
+                graph_id,
+                layer,
+                op:
+                    TextOp::AddLegend(_)
+                    | TextOp::DeleteLegend
+                    | TextOp::LegendText(_)
+                    | TextOp::LegendMove(..)
+                    | TextOp::LegendSize(_),
+                ..
+            } => Some((*graph_id, *layer)),
+            _ => None,
+        })
+        .collect();
+    for w in back.root.all_windows() {
+        let Window::Graph(g) = w else { continue };
+        let Some(Window::Graph(mine)) = shown.root.window_mut(g.id) else {
+            continue;
+        };
+        for (li, (m, b)) in mine.layers.iter_mut().zip(&g.layers).enumerate() {
+            if !changed.contains(&(g.id, li)) {
+                m.legend.clone_from(&b.legend);
+            }
+        }
+    }
 }
 
 /// Puts each graph named in `added` into `shown` as the written file holds it.
@@ -1873,7 +1909,7 @@ pub fn build(
             graphs: Vec::new(),
         });
     }
-    match finish(&pe, now, &graphs, &BTreeSet::new())? {
+    match finish(&pe, now, &graphs, &plan, &BTreeSet::new())? {
         Ok((written, shown)) => Ok(Built {
             bytes: written,
             refused: out,
@@ -1964,7 +2000,7 @@ pub fn build_without(
             let written = if skip.len() + kept.len() == plan.steps.len() {
                 bytes.to_vec()
             } else {
-                match finish(&pe, now, &graphs, &bad)? {
+                match finish(&pe, now, &graphs, &plan, &bad)? {
                     Ok((w, _)) => w,
                     Err(wrong) => {
                         // Leave those sheets out too and build again.
