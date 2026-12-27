@@ -10,6 +10,7 @@ use exodus_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Shift,
     Stroke, TextMetrics, TextRun, VAlign,
 };
+use std::borrow::Cow;
 
 const AXIS_WIDTH: f64 = 1.0;
 const MAJOR_LEN: f64 = 5.0;
@@ -104,6 +105,7 @@ fn layout_observed<'a>(
         metrics,
         items: Vec::new(),
         warnings: Vec::new(),
+        cell_titles: None,
         first_plot: None,
         grids: Vec::new(),
         page: (graph.width, graph.height),
@@ -133,6 +135,8 @@ struct Ctx<'a> {
     metrics: &'a dyn TextMetrics,
     items: Vec<Item>,
     warnings: Vec<Warning>,
+    /// The titles the current layer's first plot gives its cells, for `%(?X)` and `%(?Y)`.
+    cell_titles: Option<[String; 2]>,
     /// X and Y column of the current layer's first plot, for `%(?X)` and `%(?Y)`.
     first_plot: Option<(Option<m::ColumnRef>, m::ColumnRef)>,
     /// Page width and height: a legend stored off the page is not drawn.
@@ -181,6 +185,60 @@ fn scale_scientific(v: f64) -> String {
         None => ('+', exp),
     };
     format!("{mant}E{sign}{digits:0>2}")
+}
+
+/// Rounds the values of tick label formulas so that the largest keeps four digits, whole ones at
+/// least: `(10^4)/x` is "2000 1667 1429 ... 909" in `18667820__HBC-Naph-Anth_repository` Graph12
+/// and `(10^7)/x` "33333 31250 29412 27778" in `21128824__Phen_Anth_VIS_repository`.
+fn four_digits(ticks: &mut [Tick]) {
+    let largest = ticks.iter().map(|t| t.value.abs()).fold(0.0, f64::max);
+    if largest <= 0.0 {
+        return;
+    }
+    let decimals = (3 - largest.log10().floor() as i32).clamp(0, 300);
+    let k = 10f64.powi(decimals);
+    for t in ticks {
+        let v = (t.value * k).round() / k;
+        if v.is_finite() {
+            t.value = v;
+        }
+    }
+}
+
+/// The labelled levels of a colour scale: those it names, or about five as plain numbers.
+fn scale_labels(cs: &m::ColorScale, map: &m::ColorMap) -> Vec<(usize, String)> {
+    let n = map.fills.len();
+    if !cs.labels.is_empty() {
+        return cs.labels.iter().filter(|l| l.0 <= n).cloned().collect();
+    }
+    let every = n.div_ceil(5).max(1);
+    let picked: Vec<(usize, f64)> = map
+        .levels
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(i, _)| i % every == 0 || *i == n)
+        .collect();
+    // Levels too small or too large for a few decimals are written like Origin's scale
+    // ("2.1406E-09" in 4012308 Graph1, whose levels end at 2.14e-9).
+    let largest = picked.iter().map(|(_, v)| v.abs()).fold(0.0, f64::max);
+    let scientific = largest > 0.0 && !(1e-3..1e6).contains(&largest);
+    let decimals = (0..=4)
+        .find(|&d| {
+            let k = 10f64.powi(d);
+            picked
+                .iter()
+                .all(|(_, v)| ((v * k).round() - v * k).abs() < 1e-6 * k.max(v.abs() * k))
+        })
+        .unwrap_or(4) as usize;
+    let text = |v: f64| {
+        if scientific {
+            scale_scientific(v)
+        } else {
+            format!("{v:.decimals$}")
+        }
+    };
+    picked.into_iter().map(|(i, v)| (i, text(v))).collect()
 }
 
 fn rect_commands(x: f64, y: f64, w: f64, h: f64) -> Vec<PathCommand> {
@@ -783,12 +841,129 @@ fn report_samples(
     }
 }
 
-/// A matrix as coloured cells: each value fills the cell around its place (columns from `x.0`
-/// to `x.1`, rows from `y.0` to `y.1`) with its band's colour. Neighbours of one colour in a
-/// row are one rectangle, and each colour is one path.
-fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, sheet: &m::MatrixSheet, map: &m::ColorMap) {
-    let (rows, cols) = (sheet.rows, sheet.columns);
-    if rows == 0 || cols == 0 || sheet.values.len() != rows * cols || map.levels.len() < 2 {
+/// Values on a grid, with the span of each column on the x axis and of each row on the y axis.
+struct Grid<'a> {
+    values: Cow<'a, [f64]>,
+    columns: Vec<(f64, f64)>,
+    rows: Vec<(f64, f64)>,
+}
+
+impl<'a> Grid<'a> {
+    /// A matrix sheet: evenly spaced, columns from `x.0` to `x.1` and rows from `y.0` to `y.1`.
+    fn of_matrix(s: &'a m::MatrixSheet) -> Self {
+        let spans = |(a, b): (f64, f64), n: usize| {
+            let d = if n > 1 { (b - a) / (n - 1) as f64 } else { 1.0 };
+            (0..n)
+                .map(|i| (a + (i as f64 - 0.5) * d, a + (i as f64 + 0.5) * d))
+                .collect()
+        };
+        Grid {
+            values: Cow::Borrowed(&s.values),
+            columns: spans(s.x, s.columns),
+            rows: spans(s.y, s.rows),
+        }
+    }
+
+    /// Worksheet cells; `None` when none of their columns exists. Rows past the data are left
+    /// out, and a missing or text cell is no value.
+    fn of_cells(data: &dyn DataSource, g: &m::CellGrid) -> Option<Grid<'static>> {
+        let columns: Vec<_> = g.columns.iter().map(|c| data.values(c)).collect();
+        let longest = columns.iter().flatten().map(|c| c.len()).max()?;
+        let rows = g.rows.0..g.rows.1.min(longest).max(g.rows.0);
+        let cell = |c: usize, r: usize| {
+            let v = columns[c].as_ref().and_then(|v| v.get(r));
+            v.copied().unwrap_or(m::MISSING)
+        };
+        let label = |f: &dyn Fn(&m::ColumnRef) -> Option<String>| {
+            let number = |c| f(c)?.trim().parse::<f64>().ok();
+            g.columns.iter().map(number).collect()
+        };
+        let across = spans(match g.across {
+            m::Across::Index => vec![None; columns.len()],
+            m::Across::Row(r) => (0..columns.len()).map(|c| Some(cell(c, r))).collect(),
+            m::Across::LongName => label(&|c| data.label(c)),
+            m::Across::Comments => label(&|c| data.comments(c)),
+        });
+        let down = g.down.as_ref().and_then(|c| data.values(c));
+        let down = spans(
+            rows.clone()
+                .map(|r| down.as_ref()?.get(r).copied())
+                .collect(),
+        );
+        let (x, y) = if g.rows_on_x {
+            (down, across)
+        } else {
+            (across, down)
+        };
+        let mut values = Vec::with_capacity(x.len() * y.len());
+        for (i, _) in &y {
+            values.extend(x.iter().map(|(j, _)| {
+                let (c, r) = if g.rows_on_x { (*i, *j) } else { (*j, *i) };
+                cell(c, rows.start + r)
+            }));
+        }
+        let only_spans = |v: Vec<(usize, (f64, f64))>| v.into_iter().map(|(_, s)| s).collect();
+        Some(Grid {
+            values: Cow::Owned(values),
+            columns: only_spans(x),
+            rows: only_spans(y),
+        })
+    }
+}
+
+/// The texts that say where the cells stand on the x or y axis; `None` when the cells have none.
+fn cell_names(data: &dyn DataSource, g: &m::CellGrid, on_x: bool) -> Option<Vec<String>> {
+    let names: Vec<String> = if on_x == g.rows_on_x {
+        let texts = data.texts(g.down.as_ref()?)?;
+        let rows = g.rows.0..g.rows.1.min(texts.len());
+        texts.get(rows)?.to_vec()
+    } else {
+        let text = |c: &m::ColumnRef| match g.across {
+            m::Across::Index => None,
+            m::Across::Row(r) => data.texts(c)?.get(r).cloned(),
+            m::Across::LongName => data.label(c),
+            m::Across::Comments => data.comments(c),
+        };
+        g.columns
+            .iter()
+            .map(|c| text(c).unwrap_or_default())
+            .collect()
+    };
+    Some(names)
+}
+
+/// The span of each position, in rising order with the index it came from: up to the middle
+/// between neighbours, and as far out at both ends. Positions that are not all numbers are
+/// 1, 2, 3 ...
+fn spans(at: Vec<Option<f64>>) -> Vec<(usize, (f64, f64))> {
+    let number = |v: &Option<f64>| v.filter(|v| v.is_finite() && !m::is_missing(*v));
+    let at: Vec<f64> = match at.iter().map(number).collect::<Option<Vec<f64>>>() {
+        Some(v) => v,
+        None => (1..=at.len()).map(|i| i as f64).collect(),
+    };
+    let mut order: Vec<usize> = (0..at.len()).collect();
+    order.sort_by(|&a, &b| at[a].total_cmp(&at[b]));
+    let v = |k: usize| at[order[k]];
+    let half = |k: usize| (v(k + 1) - v(k)) / 2.0;
+    let last = at.len().saturating_sub(1);
+    (0..at.len())
+        .map(|k| {
+            let (before, after) = match k {
+                _ if last == 0 => (0.5, 0.5),
+                0 => (half(0), half(0)),
+                _ if k == last => (half(k - 1), half(k - 1)),
+                _ => (half(k - 1), half(k)),
+            };
+            (order[k], (v(k) - before, v(k) + after))
+        })
+        .collect()
+}
+
+/// A grid as coloured cells: each value fills its cell with its band's colour. Neighbours of
+/// one colour in a row are one rectangle, and each colour is one path.
+fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, grid: &Grid, map: &m::ColorMap) {
+    let (rows, cols) = (grid.rows.len(), grid.columns.len());
+    if rows == 0 || cols == 0 || grid.values.len() != rows * cols || map.levels.len() < 2 {
         return;
     }
     let n = map.fills.len();
@@ -811,34 +986,67 @@ fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, sheet: &m::MatrixSheet, ma
         b if b == n + 1 => map.above,
         b => map.fills.get(b - 1).copied().flatten(),
     };
-    let step = |a: f64, b: f64, k: usize| if k > 1 { (b - a) / (k - 1) as f64 } else { 1.0 };
-    let (dx, dy) = (
-        step(sheet.x.0, sheet.x.1, cols),
-        step(sheet.y.0, sheet.y.1, rows),
-    );
+    // Two cells that meet inside a pixel each cover part of it and let the ground shine
+    // through. So a cell runs on to the middle of each neighbour that is painted after it, and
+    // of the one above it with the same fill, for a renderer may fill large paths in parts.
+    let opaque = (0..n + 2).all(|b| fill_of(b).is_none_or(|c| c.3 == 255));
+    let covers = |other: Option<usize>, b: usize| {
+        opaque && other.is_some_and(|o| o > b && fill_of(o).is_some())
+    };
+    let at = |r: usize, c: usize| band(grid.values[r * cols + c]);
+    let middle = |(a, b): (f64, f64)| (a + b) / 2.0;
     let mut paths: Vec<Vec<PathCommand>> = vec![Vec::new(); n + 2];
+    let put = |path: &mut Vec<PathCommand>, x0: f64, y0: f64, x1: f64, y1: f64| {
+        if let (Some(p0), Some(p1)) = (cell.place(false, x0, y0), cell.place(false, x1, y1)) {
+            path.extend(rect_commands(
+                p0.x.min(p1.x),
+                p0.y.min(p1.y),
+                (p1.x - p0.x).abs(),
+                (p1.y - p0.y).abs(),
+            ));
+        }
+    };
     for r in 0..rows {
-        let yc = sheet.y.0 + r as f64 * dy;
+        let (y0, y1) = grid.rows[r];
         let mut c = 0;
         while c < cols {
-            let b = band(sheet.values[r * cols + c]);
+            let b = band(grid.values[r * cols + c]);
             let mut e = c + 1;
-            while e < cols && band(sheet.values[r * cols + e]) == b {
+            while e < cols && band(grid.values[r * cols + e]) == b {
                 e += 1;
             }
             if let Some(b) = b.filter(|&b| fill_of(b).is_some()) {
-                let x0 = sheet.x.0 + (c as f64 - 0.5) * dx;
-                let x1 = sheet.x.0 + (e as f64 - 0.5) * dx;
-                if let (Some(p0), Some(p1)) = (
-                    cell.place(false, x0, yc - dy / 2.0),
-                    cell.place(false, x1, yc + dy / 2.0),
-                ) {
-                    paths[b].extend(rect_commands(
-                        p0.x.min(p1.x),
-                        p0.y.min(p1.y),
-                        (p1.x - p0.x).abs(),
-                        (p1.y - p0.y).abs(),
-                    ));
+                let (mut x0, mut x1) = (grid.columns[c].0, grid.columns[e - 1].1);
+                if c > 0 && covers(at(r, c - 1), b) {
+                    x0 = middle(grid.columns[c - 1]);
+                }
+                if e < cols && covers(at(r, e), b) {
+                    x1 = middle(grid.columns[e]);
+                }
+                put(&mut paths[b], x0, y0, x1, y1);
+                let mut strips = |other: usize, same: bool, from: f64, to: f64| {
+                    let runs_on = |i: usize| {
+                        covers(at(other, i), b) || (same && opaque && at(other, i) == Some(b))
+                    };
+                    let mut i = c;
+                    while i < e {
+                        let start = i;
+                        while i < e && runs_on(i) {
+                            i += 1;
+                        }
+                        if i > start {
+                            let (x0, x1) = (grid.columns[start].0, grid.columns[i - 1].1);
+                            put(&mut paths[b], x0, from, x1, to);
+                        } else {
+                            i += 1;
+                        }
+                    }
+                };
+                if r > 0 {
+                    strips(r - 1, false, middle(grid.rows[r - 1]), middle(grid.rows[r]));
+                }
+                if r + 1 < rows {
+                    strips(r + 1, true, middle(grid.rows[r]), middle(grid.rows[r + 1]));
                 }
             }
             c = e;
@@ -1291,6 +1499,10 @@ impl<'a> Ctx<'a> {
             if !out.contains(tag) {
                 continue;
             }
+            if let Some(t) = self.cell_titles.as_ref().map(|t| &t[which]) {
+                out = out.replace(tag, t);
+                continue;
+            }
             let r = self.first_plot.as_ref().and_then(|(x, y)| {
                 if which == 0 {
                     x.clone()
@@ -1362,11 +1574,18 @@ impl<'a> Ctx<'a> {
         let swap = plot.kind == m::PlotKind::Bar;
         // A colour-mapped plot draws its matrix, not points.
         if plot.kind == m::PlotKind::ColorMap {
-            if self.data.matrix(&plot.y).is_none() {
+            let (what, found) = match &plot.cells {
+                Some(g) => (
+                    "columns of",
+                    g.columns.iter().all(|c| self.data.values(c).is_some()),
+                ),
+                None => ("matrix", self.data.matrix(&plot.y).is_some()),
+            };
+            if !found {
                 self.warn(
                     &context,
                     format!(
-                        "matrix [{}]{} not found; plot not drawn",
+                        "{what} [{}]{} not found; not drawn",
                         plot.y.book, plot.y.sheet
                     ),
                 );
@@ -1561,6 +1780,27 @@ impl<'a> Ctx<'a> {
         } else {
             layer
         };
+        // An axis named after the cells of a colour map. Cells without texts have no labels
+        // (20121878 Graph1, whose sheet has no comments).
+        let from_cells;
+        let layer = if [&layer.x, &layer.y]
+            .iter()
+            .any(|a| a.categories == Some(m::Categories::Cells))
+        {
+            let mut l = layer.clone();
+            let cells = layer.plots.first().and_then(|p| p.cells.as_ref());
+            for (a, on_x) in [(&mut l.x, true), (&mut l.y, false)] {
+                if a.categories == Some(m::Categories::Cells) {
+                    a.categories = cells
+                        .map(|g| cell_names(self.data, g, on_x).unwrap_or_default())
+                        .map(m::Categories::Names);
+                }
+            }
+            from_cells = l;
+            &from_cells
+        } else {
+            layer
+        };
         let f = layer.frame;
         if !(f.x.is_finite() && f.y.is_finite() && f.width.is_finite() && f.height.is_finite())
             || f.width <= 0.0
@@ -1568,6 +1808,11 @@ impl<'a> Ctx<'a> {
         {
             return Err(PlotError::InvalidGeometry("layer frame"));
         }
+        self.cell_titles = layer
+            .plots
+            .first()
+            .and_then(|p| p.cells.as_ref())
+            .map(|c| [c.titles.0.clone(), c.titles.1.clone()]);
         // A plot over a categorical axis has no x column; its names are the column that was
         // its x (`17272468__all_statistics.opju` Slitarea_figure, x title `%(?X)`).
         self.first_plot = layer.plots.first().map(|p| {
@@ -1607,8 +1852,12 @@ impl<'a> Ctx<'a> {
         stack_and_place(layer, &mut prepared);
         // Filled shapes lie behind the data (the integration range of Origin's peak tools,
         // `13959907__NF_GapRadDam_Data.opju` Graph21, a light yellow box under the curve).
+        // A colour map covers all of its area, so there they lie on it.
+        let mapped = layer.plots.iter().any(|p| p.kind == m::PlotKind::ColorMap);
         let grid_slot = self.items.len();
-        self.shapes(layer, &frame, &xm, &ym, true);
+        if !mapped {
+            self.shapes(layer, &frame, &xm, &ym, true);
+        }
         // Columns and bars of one orientation sit side by side; the stacked columns of a
         // layer share one place.
         let mut groups = vec![(0usize, 1usize); layer.plots.len()];
@@ -1656,10 +1905,12 @@ impl<'a> Ctx<'a> {
                 self.items.push(Item::PushClip(cell.rect()));
                 for (pi, plot) in layer.plots.iter().enumerate() {
                     if plot.kind == m::PlotKind::ColorMap {
-                        if let (Some(sheet), Some(map)) =
-                            (self.data.matrix(&plot.y), &plot.style.color_map)
-                        {
-                            draw_color_map(&mut self.items, &cell, sheet, map);
+                        let grid = match &plot.cells {
+                            Some(g) => Grid::of_cells(self.data, g),
+                            None => self.data.matrix(&plot.y).map(Grid::of_matrix),
+                        };
+                        if let (Some(grid), Some(map)) = (grid, &plot.style.color_map) {
+                            draw_color_map(&mut self.items, &cell, &grid, map);
                         }
                         continue;
                     }
@@ -1728,6 +1979,9 @@ impl<'a> Ctx<'a> {
         self.axes(li, layer, &frame, &xm, &ym, grid_slot)?;
         if let Some(cs) = &layer.color_scale {
             self.color_scale(li, layer, cs, &frame);
+        }
+        if mapped {
+            self.shapes(layer, &frame, &xm, &ym, true);
         }
         self.shapes(layer, &frame, &xm, &ym, false);
         for pic in &layer.pictures {
@@ -2598,8 +2852,9 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// A colour scale: the plot's bands as a bar in the left part of the stored box, lowest at
-    /// the bottom, with the values of every few levels beside it.
+    /// A colour scale: the plot's bands as a bar along one side of the stored box, with labels
+    /// beside it, and its title. A standing bar has its lowest level at the bottom, a lying one
+    /// at the left.
     fn color_scale(&mut self, li: usize, layer: &m::Layer, cs: &m::ColorScale, frame: &Frame) {
         let context = format!("layer {li} colour scale");
         let Some(map) = layer
@@ -2620,80 +2875,125 @@ impl<'a> Ctx<'a> {
             self.warn(&context, "box or levels unusable; not drawn".to_string());
             return;
         }
-        let bar_w = 0.35 * w;
-        let band = h / n as f64;
+        let left = cs.labels_left && !cs.horizontal;
+        // The bar, and where level `i` lies on it.
+        let bar = if cs.horizontal {
+            (x, y, w, 0.35 * h)
+        } else if left {
+            (x + 0.65 * w, y, 0.35 * w, h)
+        } else {
+            (x, y, 0.35 * w, h)
+        };
+        let (bx, by, bw, bh) = bar;
+        let along = |i: usize| {
+            let f = i as f64 / n as f64;
+            if cs.horizontal {
+                bx + f * bw
+            } else {
+                by + bh * (1.0 - f)
+            }
+        };
         for (i, f) in map.fills.iter().enumerate() {
             let Some(f) = f else { continue };
+            let (a, b) = (along(i), along(i + 1));
+            let commands = if cs.horizontal {
+                rect_commands(a, by, b - a, bh)
+            } else {
+                rect_commands(bx, b, bw, a - b)
+            };
             self.items.push(Item::Path {
-                commands: rect_commands(x, y + h - band * (i + 1) as f64, bar_w, band).to_vec(),
+                commands,
                 stroke: None,
                 fill: Some(color(*f)),
             });
         }
         self.items.push(Item::Path {
-            commands: rect_commands(x, y, bar_w, h).to_vec(),
+            commands: rect_commands(bx, by, bw, bh),
             stroke: Some(stroke(Color::BLACK, 0.5)),
             fill: None,
         });
-        // About five labelled levels.
-        let every = n.div_ceil(5).max(1);
-        let picked: Vec<(usize, f64)> = map
-            .levels
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|(i, _)| i % every == 0 || *i == n)
-            .collect();
-        // Levels too small or too large for a few decimals are written like Origin's scale
-        // ("2.1406E-09" in 4012308 Graph1, whose levels end at 2.14e-9).
-        let largest = picked.iter().map(|(_, v)| v.abs()).fold(0.0, f64::max);
-        let scientific = largest > 0.0 && !(1e-3..1e6).contains(&largest);
-        let decimals = (0..=4)
-            .find(|&d| {
-                let k = 10f64.powi(d);
-                picked
-                    .iter()
-                    .all(|(_, v)| ((v * k).round() - v * k).abs() < 1e-6 * k.max(v.abs() * k))
-            })
-            .unwrap_or(4) as usize;
         // The scale's labels take the size of the layer's tick labels.
         let size = label_size(&layer.y);
-        for (i, v) in picked {
-            let at = pt(x + bar_w + LABEL_GAP, y + h - band * i as f64);
+        let style = Style::new(size, FontFamily::Sans, Color::BLACK);
+        let mut widest: f64 = 0.0;
+        for (i, text) in scale_labels(cs, map) {
+            let v = along(i);
+            let (tick, at, ha, va) = if cs.horizontal {
+                let end = by + bh;
+                (
+                    line(pt(v, end - 3.0), pt(v, end)),
+                    pt(v, end + LABEL_GAP),
+                    HAlign::Center,
+                    VAlign::Top,
+                )
+            } else if left {
+                (
+                    line(pt(bx, v), pt(bx + 3.0, v)),
+                    pt(bx - LABEL_GAP, v),
+                    HAlign::Right,
+                    VAlign::Middle,
+                )
+            } else {
+                (
+                    line(pt(bx + bw - 3.0, v), pt(bx + bw, v)),
+                    pt(bx + bw + LABEL_GAP, v),
+                    HAlign::Left,
+                    VAlign::Middle,
+                )
+            };
             self.items.push(Item::Path {
-                commands: line(pt(x + bar_w - 3.0, at.y), pt(x + bar_w, at.y)).to_vec(),
+                commands: tick.to_vec(),
                 stroke: Some(stroke(Color::BLACK, 0.5)),
                 fill: None,
             });
-            let text = if scientific {
-                scale_scientific(v)
-            } else {
-                format!("{v:.decimals$}")
-            };
+            let runs = richtext::plain(&text, &style);
+            widest = widest.max(runs_width(self.metrics, &runs));
             self.items.push(Item::Text {
                 at,
-                runs: richtext::plain(&text, &Style::new(size, FontFamily::Sans, Color::BLACK)),
-                h: HAlign::Left,
-                v: VAlign::Middle,
-                rotation: 0.0,
-            });
-        }
-        // The title sits above the bar, starting at its left edge (22643708 figure4c1
-        // "Intensity (a.u.)", 4012308 Graph1 "power (W)").
-        if !cs.title.trim().is_empty() {
-            let runs = self.rich(
-                &cs.title,
-                &Style::new(size, FontFamily::Sans, Color::BLACK),
-                &format!("{context} title"),
-            );
-            self.items.push(Item::Text {
-                at: pt(x, y - LABEL_GAP),
                 runs,
-                h: HAlign::Left,
-                v: VAlign::Bottom,
+                h: ha,
+                v: va,
                 rotation: 0.0,
             });
         }
+        if cs.title.trim().is_empty() {
+            return;
+        }
+        let title_style = Style::new(
+            if cs.title_size > 0.0 && cs.title_size.is_finite() {
+                cs.title_size
+            } else {
+                size
+            },
+            FontFamily::Sans,
+            Color::BLACK,
+        );
+        let runs = self.rich(&cs.title, &title_style, &format!("{context} title"));
+        // Above the bar, starting at its left edge (22643708 figure4c1 "Intensity (a.u.)",
+        // 4012308 Graph1 "power (W)"), or along a standing bar outside its labels.
+        let (at, h, v, rotation) = if cs.title_beside && !cs.horizontal {
+            let out = widest + 2.0 * LABEL_GAP;
+            let middle = by + bh / 2.0;
+            if left {
+                (pt(bx - out, middle), HAlign::Center, VAlign::Bottom, 90.0)
+            } else {
+                (pt(bx + bw + out, middle), HAlign::Center, VAlign::Top, 90.0)
+            }
+        } else if cs.horizontal {
+            let at = pt(bx + bw / 2.0, by - LABEL_GAP);
+            (at, HAlign::Center, VAlign::Bottom, 0.0)
+        } else {
+            // Clear of the topmost label, which stands half above the bar.
+            let up = LABEL_GAP + size / 2.0;
+            (pt(bx, by - up), HAlign::Left, VAlign::Bottom, 0.0)
+        };
+        self.items.push(Item::Text {
+            at,
+            runs,
+            h,
+            v,
+            rotation,
+        });
     }
 
     // -----------------------------------------------------------------------------------------
@@ -3209,6 +3509,27 @@ impl<'a> Ctx<'a> {
                 }
             }
             ticks::format_labels(&mut set.majors, k, &axis.format, is_log(scale));
+            if let Some(f) = &axis.label_formula {
+                let mut shown = set.majors.clone();
+                for t in &mut shown {
+                    t.value = m::formula::eval(f, t.value).unwrap_or(f64::NAN) / k;
+                }
+                shown.retain(|t| t.value.is_finite());
+                if shown.len() == set.majors.len() {
+                    if axis.format.decimals.is_none() {
+                        four_digits(&mut shown);
+                    }
+                    // The automatic format only rewrites labels that are there.
+                    let values: Vec<f64> = shown.iter().map(|t| t.value).collect();
+                    for (t, l) in shown.iter_mut().zip(ticks::auto_labels(&values)) {
+                        t.label = l;
+                    }
+                    ticks::format_labels(&mut shown, 1.0, &axis.format, false);
+                    for (t, s) in set.majors.iter_mut().zip(shown) {
+                        t.label = s.label;
+                    }
+                }
+            }
             // A stored step is a linear increment: it does not fix where a log axis is ticked
             // (16144462 Fig-7 (i) stores 2e7 on a log axis), so only linear axes keep it as is.
             let fixed = step.is_some() && !is_log(scale);
@@ -3226,6 +3547,8 @@ impl<'a> Ctx<'a> {
         let (lo, hi) = (s.d0.min(s.d1), s.d0.max(s.d1));
         let names: Vec<String> = match c {
             m::Categories::Names(n) => n.clone(),
+            // Resolved to names when the layer was begun.
+            m::Categories::Cells => Vec::new(),
             m::Categories::Column(r) => self.data.texts(r).unwrap_or_default(),
             m::Categories::AtValues { at, labels } => {
                 let at = self.data.values(at).unwrap_or_default();

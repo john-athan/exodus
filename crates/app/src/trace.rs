@@ -274,7 +274,11 @@ impl Viewer {
             return Err("This curve comes from a formula.");
         }
         if p.kind == PlotKind::ColorMap {
-            return Err("This plot uses a matrix.");
+            return Err(if p.cells.is_some() {
+                "This heatmap uses a block of cells."
+            } else {
+                "This plot uses a matrix."
+            });
         }
         if self.is_fit_curve(p) {
             return Err("This fitted curve has no source cells.");

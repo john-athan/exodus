@@ -83,6 +83,7 @@ pub fn new_plot(
         y_offset: 0.0,
         rows: None,
         function: None,
+        cells: None,
         style,
         ..t.clone()
     })

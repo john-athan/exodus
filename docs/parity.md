@@ -252,7 +252,7 @@ lines and XYZ contours, the digitizer.
 | Convert worksheet to matrix: direct, regular XYZ | missing | need | for heatmaps from tabular data |
 | XYZ gridding (random XYZ to matrix: Kriging, Shepard, Renka-Cline, TPS) | missing | need | contour from scattered points; one method (triangulation plus linear) first |
 | Convert matrix to worksheet (XYZ, columns) | missing | need | |
-| Virtual matrix (a worksheet range used as a matrix) | missing | file-only | graphs from one must draw |
+| Virtual matrix (a worksheet range used as a matrix) | read-only | file-only | graphs from one are drawn (`CellGrid`), and follow the cells; making one is missing |
 | Matrix operations: transpose, flip, rotate 90, shrink, expand, crop, inverse | missing | skip | image-processing work; do it upstream |
 | Matrix interpolation, smoothing | missing | skip | same |
 | Matrix profiles (row, column, arbitrary line) | missing | need | low priority; reading a line through a map is common in spectroscopy imaging |

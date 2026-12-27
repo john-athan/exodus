@@ -191,6 +191,9 @@ impl Graph {
                 {
                     f(r);
                 }
+                if let Some(c) = &mut p.cells {
+                    c.columns.iter_mut().chain(&mut c.down).for_each(&mut *f);
+                }
             }
             for a in [&mut l.x, &mut l.y] {
                 match &mut a.categories {
@@ -649,6 +652,10 @@ pub struct Axis {
     /// Tick labels on the opposite side as well, each a formula of the tick value (Origin's
     /// top or right labels beside the bottom or left ones). `None` for none.
     pub opposite_labels: Option<OppositeLabels>,
+    /// The tick labels show this formula of the tick value (`x`, see [`formula::eval`]) instead
+    /// of the value: `x-100` moves the zero of the labels to 100. A plain multiple is a
+    /// [`Axis::factor`]. `None` for none.
+    pub label_formula: Option<String>,
     /// The major grid lines (Origin's "Major Grids"), across the frame at the major ticks.
     pub grid_major: GridLine,
     /// The minor grid lines, at the minor ticks.
@@ -721,6 +728,7 @@ impl Default for Axis {
             label_color: Rgba::default(),
             title_color: Rgba::default(),
             opposite_labels: None,
+            label_formula: None,
             grid_major: GridLine::default(),
             grid_minor: GridLine::default(),
             tick_length: 0.0,
@@ -772,6 +780,9 @@ pub enum Categories {
     /// row (Origin's tick-indexed dataset: fraction numbers over the elution volumes where the
     /// fractions start).
     AtValues { at: ColumnRef, labels: ColumnRef },
+    /// The texts of the cells that say where the first plot's [`Plot::cells`] stand on this
+    /// axis.
+    Cells,
 }
 
 /// How the numbers of tick labels are written. The default writes as many decimals as the
@@ -851,7 +862,8 @@ pub enum PlotKind {
     StackedColumn,
     /// A matrix drawn as coloured cells by [`PlotStyle::color_map`] (Origin's image plot, curve
     /// type 220, and the contour of a matrix, 226). [`Plot::y`] names the matrix sheet: its
-    /// `book` and `sheet`, with an empty `column`.
+    /// `book` and `sheet`, with an empty `column`. With [`Plot::cells`] the values are cells of
+    /// that worksheet instead (a heatmap of a virtual matrix, 105).
     ColorMap,
     /// Stacked area (curve type 214): the area between the plot's line and the line of the
     /// stacked areas before it in the layer (the axis's zero for the first), filled with
@@ -887,6 +899,17 @@ pub struct ColorScale {
     /// The title drawn above the bar, in the rich-text syntax of [`Axis::title`]; empty for
     /// none.
     pub title: String,
+    /// Font size of the title in points; `0` for that of the labels.
+    pub title_size: f64,
+    /// The bar lies, lowest level left, with its labels below; otherwise it stands.
+    pub horizontal: bool,
+    /// The labels stand left of a standing bar, not right of it.
+    pub labels_left: bool,
+    /// The title runs along a standing bar outside its labels, not above it.
+    pub title_beside: bool,
+    /// The labelled levels (an index into [`ColorMap::levels`]) with their texts; empty for
+    /// about five levels as plain numbers.
+    pub labels: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -908,6 +931,53 @@ pub struct Plot {
     /// A plot of a function instead of worksheet columns (Origin's function datasets `F1`,
     /// `F2`, ...): its points are drawn and [`Plot::y`] only names the dataset (empty book).
     pub function: Option<FunctionCurve>,
+    /// The worksheet cells a [`PlotKind::ColorMap`] plot draws; `None` when [`Plot::y`] names a
+    /// matrix sheet.
+    pub cells: Option<CellGrid>,
+}
+
+impl Plot {
+    /// Every column the plot draws from.
+    pub fn columns(&self) -> impl Iterator<Item = &ColumnRef> {
+        let cells = self.cells.iter();
+        std::iter::once(&self.y)
+            .chain(&self.x)
+            .chain(&self.y_error)
+            .chain(&self.x_error)
+            .chain(cells.flat_map(|c| c.columns.iter().chain(&c.down)))
+    }
+}
+
+/// Worksheet cells read as a matrix (Origin's virtual matrix): a block of values, and where
+/// its columns and rows stand on the axes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellGrid {
+    /// The columns of the block, in sheet order.
+    pub columns: Vec<ColumnRef>,
+    /// The rows of the block, `begin..end` counted from 0.
+    pub rows: (usize, usize),
+    /// Where each column stands.
+    pub across: Across,
+    /// The column that holds where each row stands; `None` for 1, 2, 3 ...
+    pub down: Option<ColumnRef>,
+    /// The rows run along the x axis and the columns along y; otherwise the columns run along x.
+    pub rows_on_x: bool,
+    /// The titles of the x and y axis, for `%(?X)` and `%(?Y)`.
+    pub titles: (String, String),
+}
+
+/// Where the columns of a [`CellGrid`] stand. Positions that are not all numbers count as
+/// 1, 2, 3 ... (Origin's "Genes" heatmaps have names there).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Across {
+    /// At 1, 2, 3 ...
+    #[default]
+    Index,
+    /// At the numbers in this sheet row, counted from 0.
+    Row(usize),
+    /// At the numbers in their long names or comments.
+    LongName,
+    Comments,
 }
 
 /// A function plot's formula and the points computed from it when the file was read.

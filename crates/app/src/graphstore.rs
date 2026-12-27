@@ -13,10 +13,10 @@
 //! beyond [`write_atomic`].
 
 use exodus_model::{
-    Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch, Layer, Notation,
-    NumberFormat, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect,
-    Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir, WindowId,
+    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
+    CellGrid, ColorMap, ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch,
+    Layer, Notation, NumberFormat, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle,
+    Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir, WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,8 @@ const MAX_DASH: usize = 256;
 const MAX_POLYGON_POINTS: usize = 100_000;
 /// Points of one function plot; the opj reader computes at most as many.
 const MAX_FUNCTION_POINTS: usize = 100_000;
+/// The columns of a heatmap's cells: no sheet has more.
+const MAX_CELL_COLUMNS: usize = 100_000;
 const MAX_NAMES: usize = 1_000_000;
 const MAX_FOLDER_DEPTH: usize = 256;
 const MAX_STRING: usize = 1 << 20;
@@ -395,14 +397,26 @@ fn write_layer(w: &mut W, l: &Layer) {
             width,
             height,
             title,
-        }) => format!(
-            "color-scale {plot} {} {} {} {} {}",
-            num(*x),
-            num(*y),
-            num(*width),
-            num(*height),
-            quote(title)
-        ),
+            title_size,
+            horizontal,
+            labels_left,
+            title_beside,
+            labels,
+        }) => {
+            let mut s = format!(
+                "color-scale {plot} {} {} {} {} {} {} {horizontal} {labels_left} {title_beside}",
+                num(*x),
+                num(*y),
+                num(*width),
+                num(*height),
+                quote(title),
+                num(*title_size)
+            );
+            for (i, t) in labels {
+                let _ = write!(s, " {i} {}", quote(t));
+            }
+            s
+        }
     });
     for pic in pictures {
         let Picture {
@@ -512,6 +526,7 @@ fn write_axis(w: &mut W, a: &Axis) {
         label_color,
         title_color,
         opposite_labels,
+        label_formula,
         grid_major,
         grid_minor,
         tick_length,
@@ -566,6 +581,7 @@ fn write_axis(w: &mut W, a: &Axis) {
         Some(Categories::AtValues { at, labels }) => {
             format!("categories at-values {} {}", colref(at), colref(labels))
         }
+        Some(Categories::Cells) => "categories cells".to_string(),
     });
     let NumberFormat {
         decimals,
@@ -586,6 +602,9 @@ fn write_axis(w: &mut W, a: &Axis) {
             quote(formula),
             quote(title)
         ));
+    }
+    if let Some(f) = label_formula {
+        w.line(&format!("label-formula {}", quote(f)));
     }
     for (key, g) in [("grid-major", grid_major), ("grid-minor", grid_minor)] {
         let GridLine {
@@ -615,6 +634,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         style,
         rows,
         function,
+        cells,
     } = p;
     let opt_ref = |r: &Option<ColumnRef>| r.as_ref().map_or_else(|| "none".to_string(), colref);
     w.line(&format!("name {}", quote(name)));
@@ -705,6 +725,31 @@ fn write_plot(w: &mut W, p: &Plot) {
             .map(|(x, y)| format!("{} {}", num(*x), num(*y)))
             .collect();
         w.line(format!("function-points {}", p.join(" ")).trim_end());
+    }
+    if let Some(CellGrid {
+        columns,
+        rows: (b, e),
+        across,
+        down,
+        rows_on_x,
+        titles: (tx, ty),
+    }) = cells
+    {
+        w.line(&format!(
+            "cells {b} {e} {rows_on_x} {} {}",
+            quote(tx),
+            quote(ty)
+        ));
+        w.line(&match across {
+            Across::Index => "cells-across index".to_string(),
+            Across::Row(r) => format!("cells-across row {r}"),
+            Across::LongName => "cells-across long-name".to_string(),
+            Across::Comments => "cells-across comments".to_string(),
+        });
+        w.line(&format!("cells-down {}", opt_ref(down)));
+        for c in columns {
+            w.line(&format!("cells-column {}", colref(c)));
+        }
     }
 }
 
@@ -1211,11 +1256,24 @@ fn read_layer(p: &mut P) -> R<Layer> {
                 y: a.num()?,
                 width: a.num()?,
                 height: a.num()?,
-                title: String::new(),
+                ..ColorScale::default()
             };
-            // The title came later; a line without it has none.
+            // The title came later, and the layout with the labels after it; a line without
+            // them has none.
             if a.more() {
                 c.title = a.string()?;
+            }
+            if a.more() {
+                c.title_size = a.num()?;
+                c.horizontal = a.boolean()?;
+                c.labels_left = a.boolean()?;
+                c.title_beside = a.boolean()?;
+            }
+            while a.more() {
+                if c.labels.len() >= MAX_NAMES {
+                    return a.err(&format!("more than {MAX_NAMES} scale labels"));
+                }
+                c.labels.push((a.int()?, a.string()?));
             }
             a.done(Some(c))?
         }
@@ -1460,6 +1518,7 @@ fn read_axis(p: &mut P) -> R<Axis> {
                 at: a.colref()?,
                 labels: a.colref()?,
             }),
+            "cells" => Some(Categories::Cells),
             w => return a.err(&format!("`{w}` is not a kind of categories")),
         };
         a.done(v)?
@@ -1491,6 +1550,13 @@ fn read_axis(p: &mut P) -> R<Axis> {
             title: a.string()?,
         };
         Some(a.done(v)?)
+    } else {
+        None
+    };
+    let label_formula = if p.peek() == Some("label-formula") {
+        let mut a = p.take("label-formula")?;
+        let f = a.string()?;
+        Some(a.done(f)?)
     } else {
         None
     };
@@ -1536,6 +1602,7 @@ fn read_axis(p: &mut P) -> R<Axis> {
         label_color,
         title_color,
         opposite_labels,
+        label_formula,
         grid_major: grids[0],
         grid_minor: grids[1],
         tick_length,
@@ -1689,6 +1756,41 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    // Written only for a colour map of worksheet cells.
+    let cells = if p.peek() == Some("cells") {
+        let mut a = p.take("cells")?;
+        let v = (a.int()?, a.int()?, a.boolean()?, (a.string()?, a.string()?));
+        let (b, e, rows_on_x, titles) = a.done(v)?;
+        let mut a = p.take("cells-across")?;
+        let across = match a.word()?.as_str() {
+            "index" => Across::Index,
+            "row" => Across::Row(a.int()?),
+            "long-name" => Across::LongName,
+            "comments" => Across::Comments,
+            w => return a.err(&format!("`{w}` is no place of cell columns")),
+        };
+        let across = a.done(across)?;
+        let down = opt_ref(p, "cells-down")?;
+        let mut columns = Vec::new();
+        while p.peek() == Some("cells-column") {
+            if columns.len() >= MAX_CELL_COLUMNS {
+                return p.err(&format!("more than {MAX_CELL_COLUMNS} cell columns"));
+            }
+            let mut a = p.take("cells-column")?;
+            let c = a.colref()?;
+            columns.push(a.done(c)?);
+        }
+        Some(CellGrid {
+            columns,
+            rows: (b, e),
+            across,
+            down,
+            rows_on_x,
+            titles,
+        })
+    } else {
+        None
+    };
     Ok(Plot {
         name,
         kind,
@@ -1699,6 +1801,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
         y_offset,
         rows,
         function,
+        cells,
         style: PlotStyle {
             color,
             line_width,
@@ -1846,6 +1949,7 @@ mod tests {
             to: f64::MAX,
             position: AxisPosition::At(-3.5),
             categories: Some(Categories::Names(vec!["a b".into(), String::new()])),
+            label_formula: Some("x-100".into()),
             opposite_labels: Some(exodus_model::OppositeLabels {
                 formula: "(10^7)/x".into(),
                 title: "Wavenumber (cm\\+(-1))".into(),
@@ -1896,6 +2000,14 @@ mod tests {
                             formula: "1.2*x".into(),
                             x: vec![-2.0, 0.5, 3.0],
                             y: vec![-2.4, 0.6, exodus_model::MISSING],
+                        }),
+                        cells: Some(CellGrid {
+                            columns: vec![r("B"), r("C")],
+                            rows: (0, 401),
+                            across: Across::Row(2),
+                            down: Some(r("A")),
+                            rows_on_x: true,
+                            titles: ("Raman Shift".into(), "a \"b\"".into()),
                         }),
                         style: PlotStyle {
                             color: Rgba(81, 81, 81, 255),
@@ -1978,6 +2090,11 @@ mod tests {
                         width: 0.2,
                         height: 0.8,
                         title: "\\b(Intensity) \"a.u.\"".into(),
+                        title_size: 22.0,
+                        horizontal: true,
+                        labels_left: true,
+                        title_beside: true,
+                        labels: vec![(0, "0".into()), (15, "1.5E+17".into())],
                     }),
                 },
                 Layer {

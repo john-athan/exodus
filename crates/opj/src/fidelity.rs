@@ -107,6 +107,9 @@ pub fn classify_warning(msg: &str) -> (Fidelity, &'static str) {
         return (Unsupported, "axis scale not supported");
     }
     // A part of it is left out.
+    if has("values printed in the cells") {
+        return (Incomplete, "cell values not drawn");
+    }
     if has("colour-mapped") || has("colour map") || has("colour levels") {
         return (Incomplete, "colour map not drawn");
     }

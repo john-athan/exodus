@@ -284,9 +284,10 @@ The 15 missing or partial items worth most, in order.
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |
 | Heatmap / image plot of a matrix | read-only | curve types 220 and 226 as `ColorMap` |
+| Heatmap of worksheet cells | read-only | curve type 105 over a virtual matrix (`CellGrid`), follows edits of the cells; values printed in the cells are warned, not drawn |
 | Contour of a matrix | partial | drawn as colour bands; contour lines and labels not drawn |
 | Contour from XYZ columns | missing | curve type 243 warned |
-| Colour scale | read-only | `ColorScale` read and drawn |
+| Colour scale | read-only | `ColorScale` read and drawn: side, direction, title, labelled levels, number format; the bar's thickness is not read |
 | 3D surface, 3D scatter, 3D bars, wireframe | missing | warned, not decoded |
 | Polar | read-only | `Polar` in the model; radius axis drawn along a spoke, not as Origin's side axis |
 | Ternary | missing | warned "ternary graph; not decoded" |
@@ -355,7 +356,7 @@ The 15 missing or partial items worth most, in order.
 | Axis line colour and width | read-only | |
 | Opposite axes (top, right) on / off | done | Hidden / Shown segment for its line and ticks, saved; refused where the reader would then draw the axis on its other side |
 | Axis position (at zero, offset) | read-only | `AxisPosition` |
-| Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula; the formulas of the opposite axis' tick labels are read and drawn too (`OppositeLabels`, `crates/model/src/formula.rs`) |
+| Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula, a factor or any formula in x (`Axis::label_formula`); the formulas of the opposite axis' tick labels are read and drawn too (`OppositeLabels`, `crates/model/src/formula.rs`) |
 | Axis breaks | read-only | listed in the inspector as text; drawn, with a zero-length break (from = to) as two touching segments with their own range and step, at its stored percent (`axis.rs` `AxisMap::new`, test `a_zero_length_break_gives_each_side_its_own_scale_and_step`); labels of a segment are thinned to every n-th with a gap when they would touch |
 | Add / edit an axis break | partial | add with From and To typed, remove with x; saved, refused outside the range or overlapping another; editing a break is remove and add |
 | Categorical axis labels | read-only | |

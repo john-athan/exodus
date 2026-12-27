@@ -934,6 +934,61 @@ fn colour_maps_of_matrices() {
     }
 }
 
+/// Heatmaps of worksheet cells (curve type 105 over a virtual matrix): the block of cells, what
+/// stands along its sides, the titles, the axis names and the colour scale.
+#[test]
+fn heatmaps_of_worksheet_cells() {
+    use exodus_model::{Across, Categories, PlotKind};
+    if let Some(d) = corpus_file("21819240__Raman_data.opju") {
+        let l = &graph(&d, "Graph5").layers[0];
+        let c = l.plots[0].cells.as_ref().expect("cells");
+        assert_eq!(l.plots[0].kind, PlotKind::ColorMap);
+        assert_eq!((c.columns.len(), c.rows), (70, (0, 401)));
+        assert_eq!(c.across, Across::Comments);
+        assert!(c.down.is_some());
+        assert_eq!(c.titles.0, "Raman Shift / cm\\+(-1)");
+        assert_eq!(c.titles.1, "Time / min");
+        let s = l.color_scale.as_ref().expect("a colour scale");
+        assert!(s.horizontal && !s.title_beside);
+        assert_eq!(
+            (s.title.as_str(), s.title_size),
+            ("Raman Intensity / a.u.", 22.0)
+        );
+        let texts: Vec<&str> = s.labels.iter().map(|l| l.1.as_str()).collect();
+        assert_eq!(texts.first(), Some(&"-0.4850"));
+        assert_eq!(texts.last(), Some(&"1.005"));
+        // The same file's shaded regions are 80 % transparent.
+        let g = graph(&d, "Graph1");
+        let bands = &g.layers[0].shapes;
+        assert!(
+            bands.iter().any(|s| s.fill == Some(Rgba(0, 0, 255, 51))),
+            "{bands:?}"
+        );
+    }
+    if let Some(d) = corpus_file("20405232__original data.opju") {
+        let l = &graph(&d, "Graph24").layers[0];
+        let c = l.plots[0].cells.as_ref().expect("cells");
+        assert_eq!((c.columns.len(), c.across), (8, Across::LongName));
+        assert_eq!(l.x.categories, Some(Categories::Cells));
+        assert_eq!(l.y.categories, Some(Categories::Cells));
+        let s = l.color_scale.as_ref().expect("a colour scale");
+        assert_eq!(s.title, "");
+        assert_eq!(s.labels.first().map(|l| l.1.as_str()), Some("-0.77"));
+        assert_eq!(s.labels.last().map(|l| l.1.as_str()), Some("1.00"));
+    }
+    if let Some(d) =
+        corpus_file("20121878__Fig 4 + Fig S4 -  PCR 2D ipsc vs D0 1 after CHIR 15 jun.opju")
+    {
+        let l = &graph(&d, "Graph6").layers[0];
+        let s = l.color_scale.as_ref().expect("a colour scale");
+        let texts: Vec<&str> = s.labels.iter().map(|l| l.1.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["0.1000", "1.750", "7.200", "16.67", "26.13", "35.60"]
+        );
+    }
+}
+
 /// Curves whose header byte 0x26 lacks bit 0x40 are kept in the layer but not drawn: the five
 /// fitted peaks of a fit graph, the second trace of a pair.
 #[test]
@@ -1025,6 +1080,17 @@ fn tick_label_formulas() {
     };
     let f = graph(&d, "Graph3").layers[0].y.factor.unwrap();
     assert!((f - 1.0 / 3.0).abs() < 1e-12, "{f}");
+    // Any other formula is kept as one.
+    let Some(d) = corpus_file("18667820__HBC-Naph-Anth_repository.opju") else {
+        return;
+    };
+    let g = graph(&d, "Graph12");
+    let formulas: Vec<&str> = g
+        .layers
+        .iter()
+        .filter_map(|l| l.x.label_formula.as_deref())
+        .collect();
+    assert_eq!(formulas, ["(10^7)/x"]);
 }
 
 /// A text's stored box: outline width and colour and fill from its block 1.

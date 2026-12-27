@@ -974,14 +974,13 @@ fn every_plot_names_a_column_of_numbers() {
                     if pl.function.is_some() {
                         continue;
                     }
-                    for r in [
-                        Some(&pl.y),
-                        pl.x.as_ref(),
-                        pl.x_error.as_ref(),
-                        pl.y_error.as_ref(),
-                    ]
-                    .into_iter()
-                    .flatten()
+                    // A heatmap of worksheet cells names the sheet in y and its columns apart.
+                    let y = pl.cells.is_none().then_some(&pl.y);
+                    let cells = pl.cells.iter().flat_map(|c| &c.columns);
+                    for r in [y, pl.x.as_ref(), pl.x_error.as_ref(), pl.y_error.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .chain(cells)
                     {
                         let key = (r.book.clone(), r.sheet.clone(), r.column.clone());
                         if cols.get(&key) != Some(&true) {

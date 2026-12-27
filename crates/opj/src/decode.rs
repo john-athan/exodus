@@ -385,6 +385,9 @@ pub(crate) struct Decoder<'a> {
     pub ds_of_col: HashMap<ColumnRef, usize>,
     /// Which matrix sheet each dataset index became: its book and sheet, the column empty.
     pub matrix_of_ds: HashMap<usize, ColumnRef>,
+    /// The datasets that are virtual matrices, by index, or their axes (`None`); `.opju` only,
+    /// see [`crate::virtual_matrix`].
+    pub virtual_ds: HashMap<usize, Option<crate::virtual_matrix::Matrix>>,
     /// Labels of datasets that no window shows, by dataset index, from their attribute
     /// record (`.opju` only, see [`crate::opju_attrs`]).
     pub loose_labels: HashMap<usize, crate::opju_attrs::Labels>,
@@ -461,6 +464,7 @@ impl<'a> Decoder<'a> {
             col_of_ds: HashMap::new(),
             ds_of_col: HashMap::new(),
             matrix_of_ds: HashMap::new(),
+            virtual_ds: HashMap::new(),
             loose_labels: HashMap::new(),
             connectors: HashMap::new(),
             window_connectors: Vec::new(),
@@ -483,6 +487,11 @@ impl<'a> Decoder<'a> {
     pub fn window_name(&self, w: &WindowRec) -> Result<String> {
         let h = Fields::new(&w.header, "window header");
         Ok(self.cp.decode_cstr(h.bytes(2, 25)?))
+    }
+
+    /// Whether the window of this name is a workbook.
+    pub(crate) fn is_book(&self, name: &str) -> bool {
+        self.classify(name) == WinKind::Book
     }
 
     fn classify(&self, name: &str) -> WinKind {
@@ -599,7 +608,10 @@ impl<'a> Decoder<'a> {
         let mut first_offset: Option<usize> = None;
         for di in 0..self.ds.len() {
             let info = &self.ds[di];
-            if info.kind != DsKind::Column || self.col_of_ds.contains_key(&di) {
+            if info.kind != DsKind::Column
+                || self.col_of_ds.contains_key(&di)
+                || self.virtual_ds.contains_key(&di)
+            {
                 continue;
             }
             let full = info.name.clone();

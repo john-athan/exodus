@@ -559,6 +559,193 @@ fn plot_ranges_and_point_colours() {
     assert_eq!(f.iter().filter(|c| **c == (0, 0, 200)).count(), 1, "{f:?}");
 }
 
+/// A heatmap of worksheet cells: each cell reaches halfway to its neighbours, wherever the
+/// sheet says it stands, a text cell stays empty, and a filled shape lies on the map.
+#[test]
+fn heatmaps_of_worksheet_cells() {
+    let column = |name: &str, label: &str, v: ColumnData| Column {
+        name: name.into(),
+        long_name: label.into(),
+        data: v,
+        ..Column::default()
+    };
+    let num = |v: &[f64]| ColumnData::Numeric(v.to_vec());
+    let books = |labels: [&str; 2]| {
+        vec![Workbook {
+            name: "Book1".into(),
+            sheets: vec![Worksheet {
+                name: "Sheet1".into(),
+                columns: vec![
+                    column("A", "", num(&[30.0, 10.0])),
+                    column("B", labels[0], num(&[0.1, 0.9])),
+                    column("C", labels[1], num(&[0.9, 0.1])),
+                ],
+            }],
+            ..Workbook::default()
+        }]
+    };
+    let map = |rows_on_x: bool| {
+        let p = Plot {
+            kind: PlotKind::ColorMap,
+            y: ColumnRef {
+                column: String::new(),
+                ..cref("A")
+            },
+            cells: Some(CellGrid {
+                columns: vec![cref("B"), cref("C")],
+                // Past the data: the missing rows are left out.
+                rows: (0, 1_000_000),
+                across: Across::LongName,
+                down: Some(cref("A")),
+                rows_on_x,
+                titles: ("Across".into(), "Down".into()),
+            }),
+            style: PlotStyle {
+                color_map: Some(ColorMap {
+                    levels: vec![0.0, 0.5, 1.0],
+                    fills: vec![Some(Rgba(0, 0, 255, 255)), Some(Rgba(255, 0, 0, 255))],
+                    below: None,
+                    above: None,
+                }),
+                ..PlotStyle::default()
+            },
+            ..Plot::default()
+        };
+        let mut l = layer(
+            (0.0, 0.0, 100.0, 100.0),
+            axis(0.0, 100.0, "%(?X)"),
+            axis(0.0, 100.0, "%(?Y)"),
+            vec![p],
+        );
+        l.shapes = vec![Shape {
+            kind: ShapeKind::Rectangle,
+            anchor: Anchor::Frame,
+            from: (0.0, 0.0),
+            to: (0.1, 0.1),
+            fill: Some(Rgba(0, 255, 0, 128)),
+            ..Shape::default()
+        }];
+        l
+    };
+    // The bounds of the red path, the one painted last: 20 and 60 are 40 apart, 10 and 30 20.
+    let red = |l: Layer, labels: [&str; 2]| {
+        let out = lay(&graph(l), &books(labels));
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let titles = texts(&out.scene);
+        assert!(titles.contains(&"Across".into()) && titles.contains(&"Down".into()));
+        let f = fills(&out.scene);
+        let at = |c| f.iter().rposition(|x| *x == c).expect("a fill");
+        assert!(at((0, 255, 0)) > at((255, 0, 0)), "{f:?}");
+        let mut b = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+        let reds = out.scene.items.iter().filter_map(|i| match i {
+            Item::Path {
+                commands,
+                fill: Some(c),
+                ..
+            } if (c.r, c.g, c.b) == (255, 0, 0) => Some(commands),
+            _ => None,
+        });
+        for c in reds.flatten() {
+            if let PathCommand::MoveTo(p) | PathCommand::LineTo(p) = c {
+                b = (b.0.min(p.x), b.1.max(p.x), b.2.min(p.y), b.3.max(p.y));
+            }
+        }
+        [b.0, b.1, b.2, b.3].map(f64::round)
+    };
+    assert_eq!(red(map(false), ["20", "60"]), [0.0, 80.0, 60.0, 100.0]);
+    assert_eq!(red(map(true), ["20", "60"]), [0.0, 40.0, 20.0, 100.0]);
+    // Labels that are not numbers: 1, 2.
+    assert_eq!(red(map(false), ["a", "b"])[1], 3.0);
+    // And they name the axis when it asks for that.
+    let mut l = map(false);
+    l.x.categories = Some(Categories::Cells);
+    (l.x.from, l.x.to) = (0.5, 2.5);
+    let out = lay(&graph(l), &books(["Dust", "Dew"]));
+    let t = texts(&out.scene);
+    assert!(
+        t.contains(&"Dust".into()) && t.contains(&"Dew".into()),
+        "{t:?}"
+    );
+}
+
+/// A colour scale's labels, side and title as the file gives them.
+#[test]
+fn colour_scales_are_laid_out_as_stored() {
+    let place = |set: &dyn Fn(&mut ColorScale)| {
+        let mut l = layer(
+            (100.0, 20.0, 100.0, 100.0),
+            axis(0.0, 1.0, ""),
+            axis(0.0, 1.0, ""),
+            vec![Plot {
+                kind: PlotKind::ColorMap,
+                style: PlotStyle {
+                    color_map: Some(ColorMap {
+                        levels: vec![0.0, 1.0, 2.0],
+                        fills: vec![Some(Rgba(0, 0, 255, 255)); 2],
+                        below: None,
+                        above: None,
+                    }),
+                    ..PlotStyle::default()
+                },
+                ..Plot::default()
+            }],
+        );
+        let mut s = ColorScale {
+            x: -0.4,
+            width: 0.4,
+            height: 1.0,
+            title: "T".into(),
+            labels: vec![(0, "low".into()), (2, "high".into()), (9, "past".into())],
+            ..ColorScale::default()
+        };
+        set(&mut s);
+        l.color_scale = Some(s);
+        let out = lay(&graph(l), &[]);
+        let find = |name: &str| {
+            out.scene.items.iter().find_map(|i| match i {
+                Item::Text {
+                    at, runs, rotation, ..
+                } if runs[0].text == name => Some((at.x, at.y, *rotation)),
+                _ => None,
+            })
+        };
+        assert_eq!(find("past"), None);
+        (
+            find("low").expect("low"),
+            find("high").expect("high"),
+            find("T").expect("a title"),
+        )
+    };
+    // Right of the bar (60 to 74), title above.
+    let (low, high, t) = place(&|_| ());
+    assert!(low.0 > 74.0 && low.1 == 120.0 && high.1 == 20.0);
+    assert!(t.1 < 20.0 && t.2 == 0.0);
+    // Left of the bar (86 to 100), title along it outside the labels.
+    let (low, _, t) = place(&|s| (s.labels_left, s.title_beside) = (true, true));
+    assert!(low.0 < 86.0 && t.0 < low.0 && t.2 == 90.0, "{low:?} {t:?}");
+    // Lying: low left, high right, below the bar.
+    let (low, high, _) = place(&|s| s.horizontal = true);
+    assert!(low.0 == 60.0 && high.0 == 100.0 && low.1 == high.1 && low.1 > 55.0);
+}
+
+/// Tick labels from a formula, with as many digits as Origin gives them.
+#[test]
+fn tick_labels_from_a_formula() {
+    let labels = |from: f64, to: f64, step: f64, f: &str| {
+        let mut x = axis(from, to, "");
+        (x.major_step, x.label_formula) = (Some(step), Some(f.into()));
+        let l = layer((0.0, 0.0, 290.0, 100.0), x, axis(0.0, 1.0, ""), vec![]);
+        texts(&lay(&graph(l), &[]).scene)
+    };
+    let t = labels(5.0, 9.0, 1.0, "(10^4)/x");
+    assert!(
+        t.starts_with(&["2000", "1667", "1429", "1250", "1111"].map(String::from)),
+        "{t:?}"
+    );
+    let t = labels(80.0, 100.0, 10.0, "x-116.45");
+    assert!(t.iter().any(|t| t.ends_with("36.45")), "{t:?}");
+}
+
 /// A colour-mapped matrix fills its cells by level, one path per colour, and its colour scale
 /// draws one band per colour.
 #[test]
@@ -608,6 +795,7 @@ fn colour_maps_fill_cells_by_level() {
         width: 0.3,
         height: 1.0,
         title: "Intensity (a.u.)".into(),
+        ..ColorScale::default()
     });
     let project = Project {
         root: Folder {

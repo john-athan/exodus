@@ -355,6 +355,11 @@ pub fn resolve_title(graph: &Graph, layer: usize, title: &str, data: &dyn DataSo
         if !out.contains(tag) {
             continue;
         }
+        if let Some(c) = first.and_then(|p| p.cells.as_ref()) {
+            let t = if which == 0 { &c.titles.0 } else { &c.titles.1 };
+            out = out.replace(tag, t);
+            continue;
+        }
         let r = first.and_then(|p| {
             if which == 0 {
                 p.x.clone()

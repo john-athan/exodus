@@ -39,6 +39,8 @@ pub mod opju_tree;
 mod png;
 pub mod records;
 pub mod report;
+mod scale_labels;
+mod virtual_matrix;
 pub mod write;
 
 pub use blob::Skip;

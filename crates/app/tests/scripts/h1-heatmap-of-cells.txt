@@ -1,0 +1,18 @@
+# file: corpus:20405232__original data.opju
+# A heatmap of worksheet cells (curve type 105) is drawn, not shown as Origin's thumbnail; the
+# values Origin prints in its cells are named as left out; an edited cell changes its colour at
+# once and undo brings it back.
+view grid
+size 1400 900
+open "corpus:20405232__original data.opju"
+click tree:Graph24
+origin
+expect "origin: Incomplete | shown=false | preview=200x153 | cell values not drawn"
+shot h1-before
+click tree:Book8
+click cell:0,4
+type -0.7\r
+click tree:Graph24
+shot h1-edited
+key z cmd
+shot h1-undone

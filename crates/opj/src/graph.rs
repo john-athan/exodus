@@ -9,12 +9,15 @@ use crate::decode::{Decoder, DsKind, decode_text};
 use crate::error::Result;
 use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
+use crate::scale_labels::{self, ScaleStyle};
+use crate::virtual_matrix::{Cells, Matrix};
 use exodus_model::{
-    Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories, ColorMap,
-    ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch, Layer,
-    MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect,
-    Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
+    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
+    CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, GridLine,
+    Hatch, Layer, MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle,
+    PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
 };
+use std::collections::HashMap;
 
 /// Curve type codes of plots the model can hold.
 fn plot_kind(code: u8) -> Option<PlotKind> {
@@ -31,7 +34,8 @@ fn plot_kind(code: u8) -> Option<PlotKind> {
         // five in their 0xC2 colours.
         214 => PlotKind::StackedArea,
         215 => PlotKind::Bar,
-        220 | 226 => PlotKind::ColorMap,
+        // 105 is a heatmap of worksheet cells (see `crate::virtual_matrix`).
+        105 | 220 | 226 => PlotKind::ColorMap,
         _ => return None,
     })
 }
@@ -39,7 +43,7 @@ fn plot_kind(code: u8) -> Option<PlotKind> {
 /// Curve types that change what the layer's axes mean (3D, ternary, polar, Smith chart, pie,
 /// contour and surface families).
 fn is_special_graph_type(code: u8) -> bool {
-    matches!(code, 101..=192 | 210..=212 | 225 | 236..=242 | 245)
+    matches!(code, 101..=104 | 106..=192 | 210..=212 | 225 | 236..=242 | 245)
 }
 
 pub(crate) fn scale_of(code: u8) -> Option<Scale> {
@@ -290,6 +294,14 @@ struct RawShape {
     points: Vec<(f64, f64)>,
 }
 
+/// A colour scale as stored: its page rectangle, title and settings.
+struct RawScale {
+    rect: [f64; 4],
+    title: String,
+    style: Option<ScaleStyle>,
+    offset: usize,
+}
+
 /// A shown axis title: annotation name (`XB`, `XT`, `YL`, `YR`), text, font size, rectangle
 /// and colour (`None` for the automatic one).
 type Title = (String, String, f64, [f64; 4], Option<Rgba>);
@@ -317,7 +329,7 @@ struct LayerTexts {
     /// Point styles with the curve they belong to and the symbol shape they store.
     points: Vec<(usize, PointStyle, Option<Symbol>)>,
     /// The colour scale's rectangle on the page (left, top, right, bottom) and its title.
-    color_scale: Option<([f64; 4], String)>,
+    color_scale: Option<RawScale>,
     /// Embedded pictures: the header rectangle (left, top, right, bottom in page units) and the
     /// decoded pixels.
     pictures: Vec<([f64; 4], crate::png::Image)>,
@@ -883,6 +895,15 @@ fn label_formula_multiple(text: &str) -> Option<f64> {
     (m.is_finite() && m != 0.0).then_some(m)
 }
 
+/// The tick label formula of the side whose factor annotation is `name` (`FL` beside `OL`), when
+/// it is one that [`Decoder::factor`] does not take as a multiple.
+fn label_formula(texts: &LayerTexts, name: &str) -> Option<String> {
+    let (text, _) = texts.factor(&format!("F{}", name.strip_prefix('O')?))?;
+    let text = text.trim();
+    (label_formula_multiple(text).is_none() && exodus_model::formula::parses(text))
+        .then(|| text.to_string())
+}
+
 /// Evaluates a divide-by factor as Origin stores it: a number or a small arithmetic expression
 /// (`1e-9`, `1/16`, `((0.1*2.067*10^-15)/(4*Pi*10^-7))^-1`). `None` when it is not one.
 pub(crate) fn eval_factor(text: &str) -> Option<f64> {
@@ -1122,6 +1143,7 @@ impl Decoder<'_> {
     /// | Arrow heads | block 1 u32 0x60 (begin) and 0x6C (end): 0 none, 1 filled, 3 open, 7 bar; width u32 0x64 and 0x70, length 0x68 and 0x74, each / 500 pt | `19055200__All_Other_Data_All_Other_Figures_.opju` Graph21 (3, open arrows), `22106814__All_Data_and_Graphs.opju` Graph24 (7 at both ends: bars) |
     /// | Shape | block 1 byte 0x00: 0 rectangle, 2 ellipse | `19342723___Supplementary_Material_Origin.opju` Graph4 `Circle19` and `Rect29` |
     /// | Fill | block 1 0x42, a colour field; `fc ff ff ff` none | `13959907__NF_GapRadDam_Data.opju` Graph21: light yellow (0x14) integration range |
+    /// | Transparency | header 0x6F, percent | `21819240__Raman_data.opju` Graph1: 80, its blue, green and orange bands are pale |
     fn raw_shape(
         &mut self,
         a: &AnnotationRec,
@@ -1152,8 +1174,16 @@ impl Decoder<'_> {
             b.get(o..o + 8)
                 .map(|x| f64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
         };
-        let color = colour_at(h.bytes(0x33, 4).ok());
+        let transparency = h.u8(0x6F).ok().filter(|&t| t <= 100).unwrap_or(0);
+        let seen_through = |c: Rgba| {
+            let a = u16::from(100 - transparency) * u16::from(c.3) / 100;
+            Rgba(c.0, c.1, c.2, a as u8)
+        };
         let line = matches!(kind, 0x22 | 0x32);
+        // An outline stays opaque around its pale fill (`22932706__fig.6.opju` Graph2, a dashed
+        // box); a line has nothing else to fade (`19533297__BandAlignment.opju` Graph6).
+        let color =
+            colour_at(h.bytes(0x33, 4).ok()).map(|c| if line { seen_through(c) } else { c });
         let (width_at, style_at) = if line { (0x13, 0x12) } else { (0x05, 0x08) };
         let width = f64::from(u16_at(width_at).ok_or_else(|| short("line width"))?) / 500.0;
         let style = *b.get(style_at).ok_or_else(|| short("line style"))?;
@@ -1175,7 +1205,7 @@ impl Decoder<'_> {
                 2 => ShapeKind::Ellipse,
                 other => return Err(format!("shape code {other} not known")),
             };
-            let fill = colour_at(b.get(0x42..0x46));
+            let fill = colour_at(b.get(0x42..0x46)).map(seen_through);
             return Ok(Some(RawShape {
                 kind,
                 ends: None,
@@ -1306,24 +1336,22 @@ impl Decoder<'_> {
                     let rect =
                         [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
                     if rect.iter().all(|v| v.is_finite()) && out.color_scale.is_none() {
-                        let title = match &a.block2 {
-                            Block2::Data(r) => scale_title(&r.payload)
-                                .map(|b| decode_text(self.cp, b))
-                                .unwrap_or_default(),
-                            Block2::Group { .. } => String::new(),
+                        let (title, style) = match &a.block2 {
+                            Block2::Data(r) => (
+                                scale_title(&r.payload)
+                                    .map(|b| decode_text(self.cp, b))
+                                    .unwrap_or_default(),
+                                scale_settings(&r.payload)
+                                    .and_then(|s| scale_labels::style(&r.payload, s)),
+                            ),
+                            Block2::Group { .. } => Default::default(),
                         };
-                        // `%(?R,@LM)` names the plot's data, as no model field does.
-                        let title = if title.contains("%(") {
-                            self.warn(
-                                a.header.offset,
-                                gname,
-                                format!("colour scale title {title:?} names data; not drawn"),
-                            );
-                            String::new()
-                        } else {
-                            title
-                        };
-                        out.color_scale = Some((rect, title));
+                        out.color_scale = Some(RawScale {
+                            rect,
+                            title,
+                            style,
+                            offset: a.header.offset,
+                        });
                     }
                 }
                 // Other objects of this kind hold an embedded picture (EMF, BMP, CVIMG: the inset
@@ -1506,12 +1534,13 @@ impl Decoder<'_> {
             Some((f, text, off)) => match label_formula_multiple(&text) {
                 Some(1.0) => None,
                 Some(m) => Some(m),
+                None if exodus_model::formula::parses(&text) => None,
                 None => {
                     self.warn(
                         off,
                         gname,
                         format!(
-                            "tick label formula {text:?} ({f}) is not a multiple of x; labels show the values"
+                            "tick label formula {text:?} ({f}) is not known; labels show the values"
                         ),
                     );
                     None
@@ -1618,6 +1647,95 @@ impl Decoder<'_> {
             return None;
         }
         self.column_ref(f.u16(0x23).ok()?)
+    }
+
+    /// Whether the axis is labelled from an axis part of a virtual matrix, in the fields of
+    /// [`Decoder::categorical_column`]: `20405232__original data.opju` Graph24 names VM5__0 on
+    /// its x and VM5__1 on its y axis and shows "Dust", "Dew", ... on both.
+    fn named_by_cells(&self, params: &[Record], side: AxisSide) -> bool {
+        let index = if matches!(side, AxisSide::Top | AxisSide::Right) {
+            4
+        } else {
+            2
+        };
+        let read = || {
+            let f = Fields::new(params.get(index)?, "tick labels");
+            let di = usize::from(f.u16(0x23).ok()?).checked_sub(1)?;
+            Some(f.u8(0x25).ok()? & 0x0F == 1 && matches!(self.virtual_ds.get(&di), Some(None)))
+        };
+        read().unwrap_or(false)
+    }
+
+    /// The worksheet (as [`Plot::y`] names a matrix sheet) and the cells of a virtual matrix.
+    fn cell_grid(&self, m: &Matrix) -> std::result::Result<(ColumnRef, CellGrid), &'static str> {
+        let r = m
+            .cells
+            .as_ref()
+            .ok_or("a virtual matrix whose cells are not found")?;
+        let sheet = self
+            .rf
+            .windows
+            .iter()
+            .filter(|w| self.window_name(w).is_ok_and(|n| self.is_book(&n)))
+            .flat_map(|w| &w.layers)
+            .find(|l| {
+                let id = Fields::new(&l.header, "worksheet layer header").u32(0x101);
+                id.is_ok_and(|id| id == r.sheet)
+            })
+            .ok_or("a virtual matrix whose worksheet is not found")?;
+        let columns = sheet
+            .curves
+            .iter()
+            .map(|c| self.column_ref(Fields::new(&c.header, "column header").u16(4).ok()?))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("a virtual matrix whose columns are not found")?;
+        let bad = "a virtual matrix whose cells are not a block with its axes beside it";
+        let n = |v: i32| usize::try_from(v).map_err(|_| bad);
+        let z = &r.z;
+        let block = columns
+            .get(n(z.column)?..=n(z.last_column)?)
+            .filter(|b| !b.is_empty())
+            .ok_or(bad)?;
+        let rows = (n(z.row)?, n(z.last_row)? + 1);
+        if rows.0 >= rows.1 {
+            return Err(bad);
+        }
+        // One axis is a column beside the block's rows, the other a row over its columns.
+        let down = |c: &Cells| {
+            (c.column == c.last_column && (c.row, c.last_row) == (z.row, z.last_row))
+                .then(|| columns.get(usize::try_from(c.column).ok()?).cloned())
+                .flatten()
+        };
+        let across = |c: &Cells| {
+            let over = (c.column, c.last_column) == (z.column, z.last_column);
+            match c.row {
+                _ if !over || c.row != c.last_row => None,
+                -2 => Some(Across::Comments),
+                -4 => Some(Across::LongName),
+                r => usize::try_from(r).ok().map(Across::Row),
+            }
+        };
+        let (x, y) = (r.x.as_ref().ok_or(bad)?, r.y.as_ref().ok_or(bad)?);
+        let (across, down, rows_on_x) = match (across(x), down(y), down(x), across(y)) {
+            (Some(a), Some(d), ..) => (a, d, false),
+            (.., Some(d), Some(a)) => (a, d, true),
+            _ => return Err(bad),
+        };
+        let sheet = ColumnRef {
+            column: String::new(),
+            ..block[0].clone()
+        };
+        Ok((
+            sheet,
+            CellGrid {
+                columns: block.to_vec(),
+                rows,
+                across,
+                down: Some(down),
+                rows_on_x,
+                titles: (m.titles[0].clone(), m.titles[1].clone()),
+            },
+        ))
     }
 
     fn column_ref(&self, dataid: u16) -> Option<ColumnRef> {
@@ -1914,6 +2032,9 @@ impl Decoder<'_> {
                 axis.categories = Some(Categories::Column(r.clone()));
                 category_cols[k] = Some(r);
             }
+            if axis.categories.is_none() && self.named_by_cells(&layer.axis_params[k], axis.side) {
+                axis.categories = Some(Categories::Cells);
+            }
         }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
@@ -1924,6 +2045,8 @@ impl Decoder<'_> {
         }
         x.factor = self.factor(&texts, xo, gname);
         y.factor = self.factor(&texts, yo, gname);
+        x.label_formula = label_formula(&texts, xo);
+        y.label_formula = label_formula(&texts, yo);
         for b in &layer.axis_breaks {
             let bh = Fields::new(b, "axis break");
             let code = bh.u8(0x02)?;
@@ -2038,6 +2161,8 @@ impl Decoder<'_> {
         // Hidden plots decoded: the curve's place in the layer, the number of plots drawn before
         // it, the plot.
         let mut hidden_plots: Vec<(usize, usize, Plot)> = Vec::new();
+        // The titles of the values of virtual matrices, by dataset.
+        let mut matrix_titles: HashMap<u16, String> = HashMap::new();
         let mut hidden_warned: Option<usize> = None;
         for (ci, c) in layer.curves.iter().enumerate() {
             let ch = Fields::new(&c.header, "curve header");
@@ -2083,13 +2208,23 @@ impl Decoder<'_> {
                 continue;
             };
             if kind == PlotKind::ColorMap {
-                let matrix = (yid as usize)
-                    .checked_sub(1)
-                    .and_then(|i| self.matrix_of_ds.get(&i))
-                    .cloned();
-                let Some(y_ref) = matrix else {
-                    self.warn(c.header.offset, gname, format!("colour-mapped plot refers to dataset {yid}, which is not a matrix sheet; plot not decoded"));
-                    continue;
+                let di = usize::from(yid).wrapping_sub(1);
+                let source = match self.matrix_of_ds.get(&di) {
+                    Some(sheet) => Ok((sheet.clone(), None)),
+                    None => match self.virtual_ds.get(&di) {
+                        Some(Some(m)) => {
+                            matrix_titles.insert(yid, m.titles[2].clone());
+                            self.cell_grid(m).map(|(s, g)| (s, Some(g)))
+                        }
+                        _ => Err("which is not a matrix sheet"),
+                    },
+                };
+                let (y_ref, cells) = match source {
+                    Ok(s) => s,
+                    Err(why) => {
+                        self.warn(c.header.offset, gname, format!("colour-mapped plot refers to dataset {yid}, {why}; plot not decoded"));
+                        continue;
+                    }
                 };
                 let map = match color_map(&c.data.payload) {
                     Ok(m) => m,
@@ -2104,6 +2239,16 @@ impl Decoder<'_> {
                 };
                 if hidden {
                     continue;
+                }
+                // Bit 0x10 of byte 0x174: each cell shows its value as text. Set in the two of
+                // the corpus's 15 heatmaps whose thumbnails do
+                // (`20405232__original data.opju` Graph24 and 25).
+                if ch.u8(0x174).is_ok_and(|b| b & 0x10 != 0) {
+                    self.warn(
+                        c.header.offset,
+                        gname,
+                        "the values printed in the cells of a colour map are not drawn",
+                    );
                 }
                 model_index[ci] = Some(plots.len());
                 plot_yid.push(yid);
@@ -2121,6 +2266,7 @@ impl Decoder<'_> {
                     },
                     rows: None,
                     function: None,
+                    cells,
                 });
                 continue;
             }
@@ -2197,6 +2343,7 @@ impl Decoder<'_> {
                 style,
                 rows,
                 function: None,
+                cells: None,
             };
             if hidden {
                 hidden_plots.push((ci, plots.len(), plot));
@@ -2323,10 +2470,31 @@ impl Decoder<'_> {
             )
         };
         // The colour scale shows the first colour-mapped plot; its rectangle is in page units.
-        let color_scale = texts.color_scale.and_then(|([rl, rt, rr, rb], title)| {
+        let color_scale = texts.color_scale.and_then(|raw| {
             let plot = plots.iter().position(|p| p.kind == PlotKind::ColorMap)?;
+            let [rl, rt, rr, rb] = raw.rect;
             let (x, y) = frac(rl, rt);
             let (x1, y1) = frac(rr, rb);
+            let known = raw.style.is_some();
+            let style = raw.style.unwrap_or_default();
+            // `%(?R,@LM)` is the title of a virtual matrix's values; for other plots it names
+            // data as no model field does.
+            let title = match matrix_titles.get(&plot_yid[plot]) {
+                _ if style.title_hidden => String::new(),
+                Some(z) => raw.title.replace("%(?R,@LM)", z),
+                None => raw.title,
+            };
+            let title = if title.contains("%(") {
+                self.warn(
+                    raw.offset,
+                    gname,
+                    format!("colour scale title {title:?} names data; not drawn"),
+                );
+                String::new()
+            } else {
+                title
+            };
+            let map = plots[plot].style.color_map.as_ref()?;
             Some(ColorScale {
                 plot,
                 x,
@@ -2334,6 +2502,15 @@ impl Decoder<'_> {
                 width: x1 - x,
                 height: y1 - y,
                 title,
+                title_size: style.title_size,
+                horizontal: style.horizontal,
+                labels_left: style.labels_left,
+                title_beside: style.title_beside,
+                labels: if known {
+                    style.labels(&map.levels, self.decimal_comma)
+                } else {
+                    Vec::new()
+                },
             })
         });
         let mut legend = texts.legend.map(label);
@@ -2554,6 +2731,7 @@ impl Decoder<'_> {
             y_offset: 0.0,
             style,
             rows: None,
+            cells: None,
             function: Some(FunctionCurve {
                 formula: text,
                 x,
@@ -2914,13 +3092,8 @@ pub(crate) fn derive_breaks(
     Ok(drop_unusable_breaks(axis))
 }
 
-/// The title of a colour scale from its `SPECTRUM` block 2: after the tag `69 11 11 11` come
-/// u16, u16, u32 n, n bytes, u32 m and m token-coded bytes; their first record (a length byte,
-/// then that many bytes) holds the title as a length byte and the text, then the record's last
-/// byte `01` and `00 02`. Proof: `22643708__AlGaAs_data.opju` figure4c1 `14` and "\\b(Intensity (a.u.))"
-/// shown above its bar; `4012308__data.opju` Graph1 `09` "power (W)"; scales with no title
-/// (`19114867__PL.opju` Graph36C) hold no such run. `None` when the block has none.
-fn scale_title(b: &[u8]) -> Option<&[u8]> {
+/// The settings of a colour scale: the m bytes [`scale_title`] describes.
+fn scale_settings(b: &[u8]) -> Option<&[u8]> {
     let tag = b.windows(4).position(|w| w == [0x69, 0x11, 0x11, 0x11])?;
     let u32_at = |o: usize| -> Option<usize> {
         let w = b.get(o..o.checked_add(4)?)?;
@@ -2929,7 +3102,17 @@ fn scale_title(b: &[u8]) -> Option<&[u8]> {
     let n = u32_at(tag + 8)?;
     let m_at = tag.checked_add(12)?.checked_add(n)?;
     let m = u32_at(m_at)?;
-    let data = b.get(m_at + 4..(m_at + 4).checked_add(m)?)?;
+    b.get(m_at + 4..(m_at + 4).checked_add(m)?)
+}
+
+/// The title of a colour scale from its `SPECTRUM` block 2: after the tag `69 11 11 11` come
+/// u16, u16, u32 n, n bytes, u32 m and m token-coded bytes; their first record (a length byte,
+/// then that many bytes) holds the title as a length byte and the text, then the record's last
+/// byte `01` and `00 02`. Proof: `22643708__AlGaAs_data.opju` figure4c1 `14` and "\\b(Intensity (a.u.))"
+/// shown above its bar; `4012308__data.opju` Graph1 `09` "power (W)"; scales with no title
+/// (`19114867__PL.opju` Graph36C) hold no such run. `None` when the block has none.
+fn scale_title(b: &[u8]) -> Option<&[u8]> {
+    let data = scale_settings(b)?;
     let len = usize::from(*data.first()?);
     // The record's last byte is the `01` after the text.
     (1..len.min(data.len())).find_map(|p| {

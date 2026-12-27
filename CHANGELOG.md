@@ -6,6 +6,18 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- Heatmaps made from worksheet cells are drawn sharp at any size and follow the cells when you edit them. Until now Exodus showed Origin's small stored picture. The numbers Origin can print inside the cells are not drawn yet.
+- Colour scales stand where Origin put them, left or right of a graph or lying above it, with Origin's titles, labels and number formats.
+- Axes whose labels are a formula of the value, like `x-100` or `(10^7)/x`, show the result.
+
+### Fixed
+
+- Shaded regions keep the transparency set in Origin instead of covering the graph in solid colour.
+- Heatmaps no longer show fine lines between their cells.
+- Boxes and bars drawn on a heatmap lie on it, not behind it.
+
 ## [0.2.1] - 2026-12-27
 
 ### Changed

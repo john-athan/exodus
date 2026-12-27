@@ -21,11 +21,12 @@ use crate::error::Result;
 use crate::framing::OpjFraming;
 use crate::opju::Opju;
 use crate::opju_strings;
-use crate::opju_tree::{self, AnnotationNode, FolderNode, Frame, Rec, Tree};
+use crate::opju_tree::{self, AnnotationNode, DatasetNode, FolderNode, Frame, Rec, Tree};
 use crate::records::{
     AnnotationRec, Block2, CurveRec, DatasetRec, FolderRec, LayerRec, LeafRec, NoteRec, Parameter,
     Record, RecordFile, TreeRec, WindowRec,
 };
+use crate::virtual_matrix;
 use exodus_model::{ColumnData, ColumnRef, Folder, Window};
 use std::collections::HashMap;
 
@@ -145,6 +146,8 @@ fn values(o: &Opju, t: &Tree, warnings: &mut Vec<Warning>) -> Vec<Option<ColumnD
                     budget = budget.saturating_sub(blob::cost(&data));
                     Some(data)
                 }
+                // Its cells are in a worksheet: nothing is left out.
+                Err(_) if virtual_series(o, d).is_some() => None,
                 Err(skip) => {
                     let name = CodePage::Utf8
                         .decode_cstr(d.header.payload.get(DS_NAME_OFF..).unwrap_or_default());
@@ -411,6 +414,54 @@ fn curve_ds(c: &CurveRec) -> Option<usize> {
     usize::from(u16::from_le_bytes([b[0], b[1]])).checked_sub(1)
 }
 
+/// What a dataset says of a virtual matrix. The walk ends such a blob at the first records that
+/// lead to the next dataset, up to 3 bytes before the node's end (its last bytes are zeros and
+/// read as empty records), so a few bytes more are looked at.
+fn virtual_series(o: &Opju, d: &DatasetNode) -> Option<virtual_matrix::Series> {
+    let b = o.block().get(d.blob.0.checked_sub(o.block_offset())?..)?;
+    virtual_matrix::series(&b[..b.len().min(d.blob.1 + 8)])
+}
+
+/// The virtual matrices among the datasets and their axes (see [`crate::virtual_matrix`]).
+fn virtual_datasets(o: &Opju, t: &Tree) -> HashMap<usize, Option<virtual_matrix::Matrix>> {
+    use virtual_matrix::{Series, ranges};
+    let found: Vec<(usize, Series)> = t
+        .datasets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| Some((i, virtual_series(o, d)?)))
+        .collect();
+    let ids: Vec<u32> = found
+        .iter()
+        .filter_map(|(_, s)| match s {
+            Series::Matrix(id, _) => Some(*id),
+            Series::Axis => None,
+        })
+        .collect();
+    let cells = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        // The record starts in the block and runs on in what follows it.
+        let mut b = o
+            .block()
+            .get(t.end - o.block_offset()..)
+            .unwrap_or_default()
+            .to_vec();
+        b.extend_from_slice(o.rest());
+        ranges(&b, &ids)
+    };
+    found
+        .into_iter()
+        .map(|(i, s)| match s {
+            Series::Matrix(id, titles) => {
+                let cells = cells.get(&id).copied();
+                (i, Some(virtual_matrix::Matrix { cells, titles }))
+            }
+            Series::Axis => (i, None),
+        })
+        .collect()
+}
+
 /// Puts each worksheet column's values in place, by the column's reference.
 fn fill(f: &mut Folder, by_ref: &mut HashMap<ColumnRef, ColumnData>) {
     for w in &mut f.windows {
@@ -490,6 +541,7 @@ pub(crate) fn project_with(
         .iter()
         .map(|r| ds_info(r, CodePage::Utf8))
         .collect::<Result<Vec<_>>>()?;
+    d.virtual_ds = virtual_datasets(o, t);
     for w in &t.windows {
         let c = crate::graph_points::connectors(&w.storage.payload);
         if !c.is_empty() {

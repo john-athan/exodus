@@ -1519,12 +1519,11 @@ impl Viewer {
         let graphs: Vec<usize> = (0..self.rows.len())
             .filter(|&r| self.rows[r].kind == Kind::Graph)
             .filter(|&r| match self.window(r) {
-                Some(Window::Graph(g)) => g.layers.iter().flat_map(|l| &l.plots).any(|p| {
-                    ours(&p.y)
-                        || p.x.as_ref().is_some_and(ours)
-                        || p.y_error.as_ref().is_some_and(ours)
-                        || p.x_error.as_ref().is_some_and(ours)
-                }),
+                Some(Window::Graph(g)) => g
+                    .layers
+                    .iter()
+                    .flat_map(|l| &l.plots)
+                    .any(|p| p.columns().any(ours)),
                 _ => false,
             })
             .collect();
@@ -1559,15 +1558,7 @@ impl Viewer {
             };
             let mut cols: BTreeSet<String> = BTreeSet::new();
             for p in g.layers.iter().flat_map(|l| &l.plots) {
-                for c in [
-                    Some(&p.y),
-                    p.x.as_ref(),
-                    p.y_error.as_ref(),
-                    p.x_error.as_ref(),
-                ]
-                .into_iter()
-                .flatten()
-                {
+                for c in p.columns() {
                     if c.points_into(id, &book) && c.sheet == sheet_name && gone.contains(&c.column)
                     {
                         cols.insert(c.column.clone());
@@ -1638,15 +1629,7 @@ impl Viewer {
         for r in 0..self.rows.len() {
             if let Some(Window::Graph(g)) = self.window(r) {
                 for p in g.layers.iter().flat_map(|l| &l.plots) {
-                    for c in [
-                        Some(&p.y),
-                        p.x.as_ref(),
-                        p.y_error.as_ref(),
-                        p.x_error.as_ref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
+                    for c in p.columns() {
                         if c.points_into(id, &book) && c.sheet == ws.name {
                             taken.insert(c.column.clone());
                         }
