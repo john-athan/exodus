@@ -1,0 +1,13 @@
+[package]
+name = "exodus-signal"
+version = "0.1.0"
+description = "Curve mathematics, signal processing and peak analysis of Exodus: pure functions over slices"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+exodus-fit = { path = "../fit" }
+
+[lints]
+workspace = true

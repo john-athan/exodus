@@ -94,3 +94,10 @@ version = "0.1.0"
 dependencies = [
  "exodus-scene",
 ]
+
+[[package]]
+name = "exodus-signal"
+version = "0.1.0"
+dependencies = [
+ "exodus-fit",
+]

@@ -420,13 +420,13 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Column formula (Set Column Values) | done | `formula.rs` |
-| Simple column math (add, subtract, multiply two columns) | partial | through a formula only |
-| Normalize | missing | |
-| Interpolate / extrapolate | missing | |
-| Differentiate | missing | |
-| Integrate (area under curve) | missing | integrated area objects warned, not drawn |
-| Average multiple curves | missing | |
-| Subtract reference / straight line | missing | |
+| Simple column math (add, subtract, multiply two columns) | partial | through a formula only; engine only, not in the app: `signal::curves::combine` for curves on different X ([signal.md](signal.md)) |
+| Normalize | missing | engine only, not in the app: `signal::curves::normalize` ([signal.md](signal.md)) |
+| Interpolate / extrapolate | missing | engine only, not in the app: linear, monotone, natural spline, Akima in `signal::interp`, extrapolation refused ([signal.md](signal.md)) |
+| Differentiate | missing | engine only, not in the app: `signal::calculus::derivative` and a Savitzky-Golay derivative ([signal.md](signal.md)) |
+| Integrate (area under curve) | missing | integrated area objects warned, not drawn; engine only, not in the app: `signal::calculus`, cumulative and between limits ([signal.md](signal.md)) |
+| Average multiple curves | missing | engine only, not in the app: `signal::curves::average` with SD and SE ([signal.md](signal.md)) |
+| Subtract reference / straight line | missing | engine only, not in the app: `signal::curves::combine`, `signal::baseline::anchors` ([signal.md](signal.md)) |
 | Translate, rescale, reduce points | missing | |
 | Data manipulation: sort, frequency count, remove duplicates | missing | |
 
@@ -434,13 +434,13 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Smoothing (Savitzky-Golay, adjacent average, FFT filter) | missing | |
-| FFT, IFFT | missing | |
-| Filtering, convolution, correlation | missing | |
-| Peak finding | missing | |
-| Baseline creation and subtraction | missing | |
-| **Peak analyzer, multi-peak fit** | missing | |
-| Peak integration | missing | |
+| Smoothing (Savitzky-Golay, adjacent average, FFT filter) | missing | engine only, not in the app: `signal::smooth`, also median, percentile, LOWESS ([signal.md](signal.md)) |
+| FFT, IFFT | missing | engine only, not in the app: `signal::fft` and `signal::spectrum`, any length ([signal.md](signal.md)) |
+| Filtering, convolution, correlation | missing | engine only, not in the app: `signal::spectrum`, with deconvolution ([signal.md](signal.md)) |
+| Peak finding | missing | engine only, not in the app: `signal::peaks`, with shoulders and per peak measures ([signal.md](signal.md)) |
+| Baseline creation and subtraction | missing | engine only, not in the app: `signal::baseline`: anchors, polynomial, ALS, arPLS, rubber band, Shirley, Tougaard ([signal.md](signal.md)) |
+| **Peak analyzer, multi-peak fit** | missing | engine only, not in the app: `signal::peakfit`: Gauss, Lorentz, Voigt, pseudo-Voigt with a fitted baseline ([signal.md](signal.md)) |
+| Peak integration | missing | engine only, not in the app: `signal::peaks`, `signal::calculus::area` ([signal.md](signal.md)) |
 
 ## Fitting
 
