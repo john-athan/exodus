@@ -229,10 +229,40 @@ old cells bit for bit.
 | any missing, NaN or infinite result | stored as missing, shown `--` |
 
 A text cell of a Text & Numeric column reads as missing; a Text column cannot be read or
-written. A column may read itself: every row is computed before anything is written. Nothing
-recalculates by itself. The formula last applied to a column is kept in the app for the session
-(not in the project file, which has no place for it) and is in the field when the form opens
-again. Code: `formula.rs` (pure, tested), `valuesview.rs` (form, keys, drawing).
+written. A column may read itself: every row is computed before anything is written.
+
+As in Origin, a column can also be written without `col(...)` (`B-D`, `This/10`, `wcol(2)`,
+`cell(3, 2)`; `This` is the column itself), and these functions read whole columns. Missing
+values are left out of the statistics.
+
+| Function | Gives |
+| --- | --- |
+| `mean` (`average`), `sd` (`stddev`, N - 1), `min`, `max`, `median` | one value for every row (`min` and `max` of two or more values work row by row) |
+| `total(A)` | the sum of the column |
+| `sum(A)` | the running sum, as Origin's `sum` in a column formula |
+| `diff(A)` | `A[k+1] - A[k]`; the last row is missing |
+| `data(a, b, step)` | a, a + step, ... up to b |
+| `interp(x, X, Y)` | the line through the neighbours of x, beyond the ends through the last two points; missing when two points share an x |
+
+### The formula stays with the column
+
+Apply stores the formula with the column in the same undo step, the inspector shows it as
+F(x) with its state, and Save writes it into the file
+([format/column-formula.md](format/column-formula.md)). An empty formula field removes it and
+keeps the values. Where the file cannot take it (a search index, a sheet made in this session,
+no formula in the file to copy the layout from) the form says so: the values are saved, the
+formula lasts as long as the project is open.
+
+A column **recalculates** when cells it reads change, in the same undo step as the edit, in the
+order the formulas read each other. That holds for formulas set here and for formulas of the
+file that give exactly the stored values when Exodus evaluates them (within a relative 1e-12).
+Every other formula column is "computed by Origin": its values are never changed. A column that
+reads itself is computed when applied and not again. A formula that would close a loop is
+refused; a loop already in the file is reported and computes nothing. A value typed into a
+computed column stays until the cells the formula reads change, and the window says so. A
+formula that names a column by position stops recalculating when columns are added or removed.
+Not followed: a formula that reads a cell formula of another book that the same edit changes.
+Code: `formula.rs`, `colcalc.rs` (pure, tested), `valuesview.rs`, `colformview.rs`.
 
 ## Speed
 

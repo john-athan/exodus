@@ -52,6 +52,7 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 | In a date column (blob segments of kind 3): a run of fewer than four dates (it would be single items), or any edit when the column also stores plain numbers | how Origin stores a single date is not known; a changed cell's form could not be told |
 | New workbooks and sheets: a file with no worksheet to copy, with books of datasets that have no window, or a sheet name another record repeats and that is not of the same length | see [format/new-windows.md](format/new-windows.md) |
 | Text edits (labels, text cells, new columns, new workbooks and sheets) in a file with the search index | the index lists names and labels; how Origin rebuilds it is not known |
+| A column formula in a file with the search index, in a sheet made in the same session, or in a file with no formula whose layout to copy | see [format/column-formula.md](format/column-formula.md); Set Column Values then keeps the formula for the session and says so |
 | Deleting any dataset but the file's last, or one a graph plots | every dataset id after it would move |
 | Labels over 1 MiB, or with a NUL, `@${`, or a line break outside comments | they could not be stored or read back as given |
 | Text the `.opj` code page (Windows-1252) or cell size cannot hold | it would come back changed |
@@ -432,9 +433,10 @@ two files that broke this, both fixed:
 Neither reached a file: the first was refused by the read-back check, the second only showed,
 since Save compares computed cells by their stored text. Origin recomputes cell formulas and
 links on open; the file stores only their text (`docs/format/opju.md`, "Cell formulas"), so
-there is no stored value a recompute could overwrite. The reader does not decode column
-formulas (Set Column Values, with or without auto-update), so none is recomputed on open: the
-window shows the values the file stores.
+there is no stored value a recompute could overwrite. Column formulas are read and
+none is recomputed on open: the window shows the values the file stores, and only an edit of
+the cells a formula reads computes it again, where Exodus reproduces those values
+([worksheet.md](worksheet.md), "The formula stays with the column").
 
 | Rule | Why |
 |---|---|

@@ -15,7 +15,7 @@ fn corpus_files() -> Vec<PathBuf> {
         .filter(|d| d.is_dir());
     let Some(dir) = dir else {
         assert!(
-            std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1") == false,
+            !std::env::var("EXODUS_REQUIRE_CORPUS").is_ok_and(|v| v == "1"),
             "EXODUS_REQUIRE_CORPUS=1 but the corpus is absent"
         );
         eprintln!("corpus absent: skipping (set EXODUS_CORPUS)");

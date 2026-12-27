@@ -223,7 +223,7 @@ The 15 missing or partial items worth most, in order.
 | Dates: show, type, paste, copy | done | `dates.rs`; scripts `a4-date-cells`, `a5-date-display` |
 | Cell formulas and links: read, recomputed | done | `links.rs`; scripts `a3-*` |
 | Report links (`cell://[Book]FitLinear1!Parameters.X.Value+Error`, `.row_label`, `C1.<stat>`) show the value from the report tree stored in the file; unresolved ones a short muted form | done | `crates/opj/src/report.rs`, `sheetview.rs` `report_link`; [worksheet.md](worksheet.md) "Report links"; scripts `a6-report-links`. Missing: back-referenced trees and peak-fit reports (24 083 of 174 177 corpus links stay muted), a hover tooltip on the cell (the inspector shows the link) |
-| Cell formulas and links: edit | missing | refused at edit time: the writer cannot change them |
+| Cell formulas and links: edit | missing | refused at edit time: the file also lists these cells in a `_Storage_Cell_Ref_Data_` node whose rules are not established, and Origin is not here to check a change |
 | Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
 | Right-click menus of the worksheet: cell, column header, row number | done | Cut, Copy, Paste (the menu bar's code), Clear, Plot, Plot As (Line, Scatter, Line + Symbol, Column in one go), Set As, Statistics and Properties; scripts `c2-worksheet-menus` |
 | Right-click menu of a sheet tab | partial | Select All Cells and Copy Sheet (`c3-sheet-tab-menu`); Rename, Insert, Duplicate and Delete Sheet missing: sheets cannot be added or removed in the model |
@@ -235,7 +235,8 @@ The 15 missing or partial items worth most, in order.
 | Column parameter rows (user-defined, sparklines) | missing | `B[D2]` rows are not in the model |
 | Sparklines in headers | missing | |
 | Set Column Values (formula) | done | `formula.rs`, `valuesview.rs` |
-| Set Column Values kept in the file / auto recalculate | missing | session only; nothing recalculates by itself |
+| Set Column Values kept in the file (F(x)) | done | read, shown in the inspector, written by Save; refused in files with a search index, sheets made in the same session and files with no formula to copy the layout from ([format](format/column-formula.md)); `tests/column_formula.rs`, script `r1-column-formula` |
+| Column formulas recalculate | partial | formulas set here, and file formulas that give exactly the stored values (1 644 of 4 646 corpus columns, 2026-12-27), recalculate in the same undo step; not: Before Formula Scripts, cells of other sheets, parameter rows, columns that read themselves; a recalculate mode of the file is not identified |
 | Column statistics in the inspector | done | `stats.rs` |
 | Selection by click, drag, header, row number, keys | done | [worksheet.md](worksheet.md) "Selection" |
 | Selected rows mark their points in graphs | done | `selection.rs` |
@@ -421,7 +422,7 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Column formula (Set Column Values) | done | `formula.rs` |
+| Column formula (Set Column Values) | done | `formula.rs`, `colcalc.rs`; functions of whole columns (`mean`, `sd`, `sum`, `total`, `diff`, `data`, `interp`) in `exodus-expr` |
 | Simple column math (add, subtract, multiply two columns) | partial | through a formula only; engine only, not in the app: `signal::curves::combine` for curves on different X ([signal.md](signal.md)) |
 | Normalize | missing | engine only, not in the app: `signal::curves::normalize` ([signal.md](signal.md)) |
 | Interpolate / extrapolate | missing | engine only, not in the app: linear, monotone, natural spline, Akima in `signal::interp`, extrapolation refused ([signal.md](signal.md)) |
