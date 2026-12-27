@@ -11,6 +11,10 @@ All notable changes to this project are documented here. Format loosely follows
 - Heatmaps made from worksheet cells are drawn sharp at any size and follow the cells when you edit them. Until now Exodus showed Origin's small stored picture. The numbers Origin can print inside the cells are not drawn yet.
 - Colour scales stand where Origin put them, left or right of a graph or lying above it, with Origin's titles, labels and number formats.
 - Axes whose labels are a formula of the value, like `x-100` or `(10^7)/x`, show the result.
+- Unsaved edits survive a crash. Exodus writes down every edit as you make it; the next time you open the file it offers to restore them, and Undo works across the restore.
+- Save writes graphs you made in Exodus into the project file, `.opj` and `.opju`. A graph the file cannot take stays in the companion file, and the save says why.
+- Origin files with a single graph or workbook (`.ogg`, `.oggu`, `.ogw`, `.ogwu`) open and save.
+- A warning when an analysis report says that its data had a filter, since Exodus shows all rows.
 
 ### Fixed
 

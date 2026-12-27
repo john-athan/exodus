@@ -100,7 +100,7 @@ lines and XYZ contours, the digitizer.
 | Save verification (read back, refusal sheet with reasons) | done | have | Origin has nothing like it; a core reason to trust Exodus |
 | Refuse to overwrite a file changed on disk | done | have | Origin overwrites silently |
 | Backup before first overwrite | done | have | `<file>.exodus-backup` |
-| Autosave / crash recovery (Origin: Autosave every n minutes, backup `.opju` in a temp folder) | missing | rethink | journal every edit to a sidecar as it happens and replay it after a crash; no timed copies |
+| Autosave / crash recovery (Origin: Autosave every n minutes, backup `.opju` in a temp folder) | done | rethink | every edit is journalled as it happens and replayed after a crash ([recovery.md](recovery.md)); no timed copies |
 | Save As, same format | done | have | companion files copied along |
 | Save `.opj` as `.opju` | missing | need | `.opju` is Origin's current format; a one-way upgrade is enough |
 | Save `.opju` as `.opj` | missing | skip | only Origin 2017 and older need `.opj`; Origin itself still opens both |
@@ -119,7 +119,7 @@ lines and XYZ contours, the digitizer.
 | Window comments, creation and modification time | missing | file-only | Origin's Window Properties; show in the inspector, keep on save |
 | Project description / properties (author, title) | missing | file-only | `Project::description` is read but not shown |
 | Hidden windows | read-only | file-only | listed, never shown or toggled; keep the state |
-| Window files `.ogwu`/`.ogw` (book), `.oggu`/`.ogg` (graph), `.ogmu`/`.ogm` (matrix) | missing | need | people mail single windows; opening one as a one-window project is cheap after `.opju` |
+| Window files `.ogwu`/`.ogw` (book), `.oggu`/`.ogg` (graph), `.ogmu`/`.ogm` (matrix) | partial | need | books and graphs open and save as one-window projects ([format/window-files.md](format/window-files.md)); no matrix sample has been found to test |
 | Templates `.otpu`/`.otp`, `.otwu`/`.otw`, `.otmu` | missing | rethink | read a template only to take its look ("like this graph"), never as a document type |
 | Project templates and Origin's Template Center (online) | missing | skip | an online library inside the app is a store, not a feature |
 | Excel workbook windows embedded in `.opj`/`.opju` | missing | file-only | the codec keeps the bytes; show the cached values read-only, never run Excel |
@@ -869,7 +869,7 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | Licensing: node-locked, concurrent, dongle, student, academic, commercial | missing | skip | Exodus has no licence server by design |
 | Origin vs OriginPro split | missing | skip | one product |
 | Windows, Linux, Mac | partial | need | Mac only; Origin is Windows only, so a Mac build is already an advantage, but most users are on Windows |
-| Opening files from newer Origin versions (2027 stopped writing `.opj`) | done | have | every `.opju` of the corpus opens; records the reader does not know are kept as bytes |
+| Opening files from newer Origin versions (Origin 2023 stopped writing `.opj`) | done | have | every `.opju` of the corpus opens; records the reader does not know are kept as bytes |
 | Deterministic output (same SVG and bytes on every machine) | done | have | Origin's exports differ by machine fonts and DPI |
 | No locale in numbers | done | have | Origin follows Windows regional settings for decimal commas |
 
