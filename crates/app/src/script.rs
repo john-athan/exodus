@@ -74,7 +74,7 @@
 //! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `an:ID` (a control of Describe or Compare: `column`, `describe`, `compare`, `q-groups`, `welcht`, `add`, `copy`, ..., scrolled into view), `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
-//! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`,
+//! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`, `xfrom`, `xto`, `toggle:K` (bounds, confidence band, prediction band), `min:K`, `max:K`, `share:K`, `scope:K` (fit all plots, global fit),
 //! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
@@ -919,9 +919,27 @@ impl Run {
                 let k: f64 = arg.parse().ok()?;
                 let w = self.card()?.weights;
                 Some(Point {
-                    x: w.x + w.width * (k + 0.5) / 2.0,
+                    x: w.x + w.width * (k + 0.5) / 4.0,
                     y: w.y + w.height / 2.0,
                 })
+            }
+            "xfrom" => self.card().map(|c| mid(c.x_range[0])),
+            "xto" => self.card().map(|c| mid(c.x_range[1])),
+            "toggle" => {
+                let k: usize = arg.parse().ok()?;
+                self.card().and_then(|c| c.toggles.get(k).copied()).map(mid)
+            }
+            "min" | "max" | "share" => {
+                let k: usize = arg.parse().ok()?;
+                let c = self.card()?;
+                let b = c.bounds.get(k)?;
+                Some(mid(
+                    b[["min", "max", "share"].iter().position(|n| *n == kind)?]
+                ))
+            }
+            "scope" => {
+                let k: usize = arg.parse().ok()?;
+                self.card()?.scope?.get(k).copied().map(mid)
             }
             "text" | "legendbox" => {
                 // The middle of a text of the first layer (`text:K`), or of the legend.
@@ -2744,10 +2762,14 @@ impl Run {
     fn verify(&self, p: &Path) -> Result<String, String> {
         let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         let dec = exodus_opj::read_project(&bytes).map_err(|e| e.to_string())?;
+        // By the ids the file gives: a workbook made here lies elsewhere in the window's tree.
+        let aligned = crate::savegraph::align(&self.v.project, &dec.project);
         let mut ours = Vec::new();
-        collect_books(&self.v.project.root, &mut ours);
+        collect_books(&aligned.as_ref().unwrap_or(&self.v.project).root, &mut ours);
         let mut theirs = Vec::new();
         collect_books(&dec.project.root, &mut theirs);
+        ours.sort_by_key(|b| b.id);
+        theirs.sort_by_key(|b| b.id);
         let mut diffs = Vec::new();
         let mut cells = 0usize;
         if ours.len() != theirs.len() {

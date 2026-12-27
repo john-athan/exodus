@@ -1,0 +1,70 @@
+# file: example:
+# Fits are written as workbooks and curves, and come back live: a peak function with bands,
+# a bound and an x range, then every plot of the layer, then a global fit with a shared value.
+motion off
+size 1440 900
+click trace:0,4
+click panel:Fit
+click chip:4
+click fitbtn:0
+expect "Fit Gauss"
+click xfrom
+type 1.3
+key return
+click xto
+type 1.75
+key return
+click toggle:1
+click toggle:2
+click toggle:0
+click max:2
+type 5
+key return
+shot fit-saved-card
+# A function of the longer list, under Origin's name.
+click chip:9
+click menu:Voigt
+expect "Fit Voigt"
+shot fit-saved-voigt
+click chip:5
+expect "Fit Lorentz"
+shot fit-saved-compare
+filesave
+panel $DIR/One.opju
+expect "One.opju edited false"
+open $DIR/One.opju
+verify
+expect "0 differences"
+click tool:FocusPage
+click trace:0,4
+click panel:Fit
+shot fit-saved-reopened
+theme dark
+shot fit-saved-reopened-dark
+theme light
+click scope:1
+expect "Global fit of 6 plots"
+click share:1
+expect "Share"
+shot fit-saved-global
+theme dark
+shot fit-saved-global-dark
+theme light
+filesave
+expect "edited false"
+open $DIR/One.opju
+verify
+expect "0 differences"
+click tool:FocusPage
+shot fit-saved-global-reopened
+# The card is under the long list of plots.
+scroll 0 -3000 1290 600
+click panel:Fit
+scroll 0 -3000 1290 600
+shot fit-saved-scrolled
+click scope:0
+expect "6 plots fitted"
+filesave
+open $DIR/One.opju
+tree
+expect "FitBatch1"

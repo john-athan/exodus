@@ -52,8 +52,21 @@ entries index notes, not windows, and need no change). The tree gets one entry
   (`FolderNode::leaf_count`, `leaves_end`). The thumbnail table, the end trailer and the
   PrvwOPJU field after the tree move by the shift the byte offsets give.
 
-Refused: a file with books of datasets that have no window (their ids follow the windows'), a
-file with the search index (see saving.md), a window with a deleted column in the same edit, a
+Books of datasets with no window are numbered by the reader after the windows and notes, so a
+new window moves them up by one as well; the file stores none of these numbers. Their datasets
+are not touched, a new window may not take one of their names, and the writer renumbers its
+columns for them, so the same edit can go on. Test `a_workbook_beside_books_without_a_window`:
+16 `.opj` and 64 `.opju` files of the corpus, everything but the new window equal on read-back.
+
+A layer's extra record that holds entries of its own sheet (`01 <n> <name> ...`: import
+settings, sparklines, a digitized picture) is not copied: the new sheet gets the plain record.
+
+In `.opj` the annotation `__LayerGridStyle` names the sheet once, as an MFC string (length
+byte, then the name) after `b0 04 00 00` and before `08 00 00 00`, and its first block holds the
+size of the second as u32 at 5. Where both hold, a name of any length is put in and the size
+rewritten (seen with names of 6 to 32 bytes). Origin has not opened such a sheet.
+
+Refused: a file with the search index (see saving.md), a window with a deleted column in the same edit, a
 folder named twice on the path, and the last folder of an `.opju` whose entries run into the
 thumbnail table (the walker's end of entries is then one byte past the table).
 

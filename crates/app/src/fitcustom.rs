@@ -420,7 +420,10 @@ impl Viewer {
             .param_edit
             .as_ref()
             .filter(|e| e.target == t.target)
-            .map(|e| e.index);
+            .and_then(|e| match e.field {
+                crate::fitview::Typed::Start(k) => Some(k),
+                _ => None,
+            });
         for (k, row) in card.params.iter().enumerate() {
             let Some(name) = names.get(k) else { break };
             let cy = row.row.y + row.row.height / 2.0;
@@ -452,6 +455,7 @@ impl Viewer {
             );
         }
         if let Some(e) = self.param_edit.as_ref().filter(|e| e.target == t.target)
+            && matches!(e.field, crate::fitview::Typed::Start(_))
             && let Some(b) = self.param_field()
         {
             self.edit_box(p, b, &e.edit, self.fit_refusal.is_some());

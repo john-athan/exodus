@@ -249,6 +249,16 @@ pictures have no opacity), tree folder expand and collapse (rows have no per-row
 `motion on` scripts sample a frame with `overlay NAME mid|slide|noslide|rest` and `animating
 yes|no`; see `m2-motion-overlays`.
 
+## Fit card
+
+The plot inspector's Fit tab. Chips: the built-in models, Custom, and "More..." with further
+functions under Origin's names. Below them: weights (none, instrumental, statistical, direct),
+the x range, one row per parameter (click a value to start from it, lock it), the statistics
+with AIC and BIC, the toggles Bounds, Conf. band and Pred. band, and for a layer with several
+plots "Fit all N plots" and "Global fit". In a global fit every parameter has "share". A
+prediction band needs an unweighted fit. A fit is saved with the file
+([saving.md](saving.md) "Saved fits").
+
 ## Custom fit model
 
 The fit card's ninth chip, Custom, takes a formula in x, such as `y = y0 + A*exp(-x/t)`

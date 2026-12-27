@@ -10,7 +10,7 @@
 use crate::edit::{AxisId, Change, Command, History, Noted};
 use crate::figure::AxisKind;
 use crate::fitmodel::ModelKind;
-use crate::fitting::{Spec, State, Target, Weights};
+use crate::fitting::{Action, Spec, Swap, Target, Weights};
 use crate::importview::Made;
 use crate::interact::ProjectAxes;
 use crate::newgraph::GraphChange;
@@ -631,39 +631,89 @@ fn get_row(d: &mut Dec<'_>, v: &Viewer) -> R<usize> {
 
 // -- fits: the action, carried out again -----------------------------------------------------
 
-/// What a fit step did. A fit is deterministic, so it is carried out again from its settings
-/// instead of being stored with every number it reported.
-enum FitAction {
-    Fit(Target, Box<Spec>),
-    Remove(Target),
+/// Writes the actions of a fit step. A fit is deterministic, so it is carried out again from
+/// its settings instead of being stored with every number it reported.
+fn put_fit(e: &mut Enc, project: &Project, actions: &[Action]) -> R<()> {
+    e.size(actions.len());
+    for a in actions {
+        match a {
+            Action::Fit(t, spec) => {
+                e.u8(0);
+                put_target(e, project, t)?;
+                put_spec(e, spec);
+            }
+            Action::Remove(t) => {
+                e.u8(1);
+                put_target(e, project, t)?;
+            }
+            Action::Global(targets, specs, shared) => {
+                e.u8(2);
+                e.size(targets.len());
+                for (t, s) in targets.iter().zip(specs) {
+                    put_target(e, project, t)?;
+                    put_spec(e, s);
+                }
+                e.size(shared.len());
+                for &b in shared {
+                    e.u8(u8::from(b));
+                }
+            }
+            Action::Batch(targets, spec) => {
+                e.u8(3);
+                e.size(targets.len());
+                for t in targets {
+                    put_target(e, project, t)?;
+                }
+                put_spec(e, spec);
+            }
+            Action::Drop(name) => {
+                e.u8(4);
+                e.str(name);
+            }
+        }
+    }
+    Ok(())
 }
 
-/// Writes the action that leads to the state `to`: the fit of `target` it holds, or its
-/// removal.
-fn put_fit(e: &mut Enc, project: &Project, target: &Target, to: &State) -> R<()> {
-    let record = to.book.records.iter().find(|r| r.target == *target);
-    let fit = record.is_some();
+fn put_target(e: &mut Enc, project: &Project, target: &Target) -> R<()> {
     let Target {
         graph,
         graph_id,
         layer,
         plot,
     } = target;
-    e.u8(u8::from(fit));
     put_window(e, project, *graph_id)?;
     e.str(graph);
     e.size(*layer);
     e.size(*plot);
-    let Some(record) = record else {
-        return Ok(());
-    };
+    Ok(())
+}
+
+fn put_number(e: &mut Enc, v: Option<f64>) {
+    e.u8(u8::from(v.is_some()));
+    if let Some(x) = v {
+        e.u64(x.to_bits());
+    }
+}
+
+fn get_number(d: &mut Dec<'_>) -> R<Option<f64>> {
+    Ok(match d.u8()? {
+        0 => None,
+        _ => Some(f64::from_bits(d.u64()?)),
+    })
+}
+
+fn put_spec(e: &mut Enc, spec: &Spec) {
     let Spec {
         model,
         weights,
         starts,
         locked,
+        bounds,
         rows,
-    } = &record.spec;
+        x_range,
+        bands,
+    } = spec;
     match model {
         ModelKind::Linear => e.u8(0),
         ModelKind::Poly(n) => {
@@ -680,10 +730,16 @@ fn put_fit(e: &mut Enc, project: &Project, target: &Target, to: &State) -> R<()>
             e.u8(8);
             e.str(c.text());
         }
+        ModelKind::Lib(f) => {
+            e.u8(9);
+            e.str(&ModelKind::Lib(*f).name());
+        }
     }
     e.u8(match weights {
         Weights::None => 0,
         Weights::Instrumental => 1,
+        Weights::Statistical => 2,
+        Weights::Direct => 3,
     });
     e.u8(u8::from(starts.is_some()));
     if let Some(s) = starts {
@@ -696,6 +752,11 @@ fn put_fit(e: &mut Enc, project: &Project, target: &Target, to: &State) -> R<()>
     for &l in locked {
         e.u8(u8::from(l));
     }
+    e.size(bounds.len());
+    for &(lo, hi) in bounds {
+        put_number(e, lo);
+        put_number(e, hi);
+    }
     e.u8(u8::from(rows.is_some()));
     if let Some(r) = rows {
         e.size(r.len());
@@ -703,21 +764,13 @@ fn put_fit(e: &mut Enc, project: &Project, target: &Target, to: &State) -> R<()>
             e.size(x);
         }
     }
-    Ok(())
+    put_number(e, x_range.0);
+    put_number(e, x_range.1);
+    e.u8(u8::from(bands.0));
+    e.u8(u8::from(bands.1));
 }
 
-fn get_fit(d: &mut Dec<'_>, project: &Project) -> R<FitAction> {
-    let fit = d.u8()? != 0;
-    let graph_id = get_window(d, project)?;
-    let target = Target {
-        graph: d.str()?,
-        graph_id,
-        layer: d.size()?,
-        plot: d.size()?,
-    };
-    if !fit {
-        return Ok(FitAction::Remove(target));
-    }
+fn get_spec(d: &mut Dec<'_>) -> R<Spec> {
     let model = match d.u8()? {
         0 => ModelKind::Linear,
         1 => ModelKind::Poly(d.u8()?),
@@ -731,11 +784,21 @@ fn get_fit(d: &mut Dec<'_>, project: &Project) -> R<FitAction> {
             crate::customfit::CustomModel::new(&d.str()?)
                 .map_err(|_| "its formula is not accepted any more".to_string())?,
         )),
+        9 => {
+            let name = d.str()?;
+            crate::fitlib::ALL
+                .into_iter()
+                .map(ModelKind::Lib)
+                .find(|m| m.name() == name)
+                .ok_or("unknown fit function")?
+        }
         _ => return Err("unknown fit model".into()),
     };
     let weights = match d.u8()? {
         0 => Weights::None,
         1 => Weights::Instrumental,
+        2 => Weights::Statistical,
+        3 => Weights::Direct,
         _ => return Err("unknown weights".into()),
     };
     let starts = match d.u8()? {
@@ -751,6 +814,10 @@ fn get_fit(d: &mut Dec<'_>, project: &Project) -> R<FitAction> {
     };
     let n = d.count(1)?;
     let locked = (0..n).map(|_| Ok(d.u8()? != 0)).collect::<R<_>>()?;
+    let n = d.count(2)?;
+    let bounds = (0..n)
+        .map(|_| Ok((get_number(d)?, get_number(d)?)))
+        .collect::<R<_>>()?;
     let rows = match d.u8()? {
         0 => None,
         _ => {
@@ -758,16 +825,66 @@ fn get_fit(d: &mut Dec<'_>, project: &Project) -> R<FitAction> {
             Some((0..n).map(|_| d.size()).collect::<R<_>>()?)
         }
     };
-    Ok(FitAction::Fit(
-        target,
-        Box::new(Spec {
-            model,
-            weights,
-            starts,
-            locked,
-            rows,
-        }),
-    ))
+    Ok(Spec {
+        model,
+        weights,
+        starts,
+        locked,
+        bounds,
+        rows,
+        x_range: (get_number(d)?, get_number(d)?),
+        bands: (d.u8()? != 0, d.u8()? != 0),
+    })
+}
+
+fn get_target(d: &mut Dec<'_>, project: &Project) -> R<Target> {
+    let graph_id = get_window(d, project)?;
+    Ok(Target {
+        graph: d.str()?,
+        graph_id,
+        layer: d.size()?,
+        plot: d.size()?,
+    })
+}
+
+fn get_fit(d: &mut Dec<'_>, project: &Project) -> R<Vec<Action>> {
+    let n = d.count(1)?;
+    let mut out = Vec::new();
+    for _ in 0..n {
+        out.push(match d.u8()? {
+            0 => Action::Fit(get_target(d, project)?, Box::new(get_spec(d)?)),
+            1 => Action::Remove(get_target(d, project)?),
+            2 => {
+                let n = d.count(1)?;
+                let (mut targets, mut specs) = (Vec::new(), Vec::new());
+                for _ in 0..n {
+                    targets.push(get_target(d, project)?);
+                    specs.push(get_spec(d)?);
+                }
+                let n = d.count(1)?;
+                let shared = (0..n).map(|_| Ok(d.u8()? != 0)).collect::<R<_>>()?;
+                Action::Global(targets, specs, shared)
+            }
+            3 => {
+                let n = d.count(1)?;
+                let targets = (0..n).map(|_| get_target(d, project)).collect::<R<_>>()?;
+                Action::Batch(targets, Box::new(get_spec(d)?))
+            }
+            4 => Action::Drop(d.str()?),
+            _ => return Err("unknown fit step".into()),
+        });
+    }
+    Ok(out)
+}
+
+/// The actions of `swap`, from `before` to `after` or back.
+fn actions_of(swap: &Swap, undo: bool) -> R<Vec<Action>> {
+    let actions = if undo {
+        crate::fitting::difference(&swap.after, &swap.before)
+    } else {
+        crate::fitting::actions(&swap.act, &swap.before, &swap.after)
+    };
+    actions.ok_or_else(|| "a global fit without its plots".into())
 }
 
 // -- commands --------------------------------------------------------------------------------
@@ -789,7 +906,7 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
         if !changes.is_empty() || sheet.is_some() || graph.is_some() || style.is_some() {
             return Err("a fit step with other changes".into());
         }
-        return put_fit(e, &v.project, &swap.target, &swap.after);
+        return put_fit(e, &v.project, &actions_of(swap, false)?);
     }
     e.size(changes.len());
     for Change {
@@ -991,7 +1108,7 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
 
 enum Decoded {
     Command(Box<Command>),
-    Fit(FitAction),
+    Fit(Vec<Action>),
 }
 
 /// The windows a step added to a folder: `with_books` when it made workbooks. Forward they are
@@ -1548,8 +1665,8 @@ impl Viewer {
             }
         }
         if let Some(k) = saved {
+            // A save writes every fit or refuses as a whole: nothing before it is carried.
             noted.drain(..=k);
-            self.carry_fits(r)?;
         }
         for n in noted {
             let (tag, id) = match n {
@@ -1582,7 +1699,7 @@ impl Viewer {
                         j.known.remove(&id);
                         e = Enc::record(RUN, &format!("Undo {}", cmd.label));
                         e.u8(1);
-                        put_fit(&mut e, &self.project, &swap.target, &swap.before)
+                        actions_of(swap, true).and_then(|a| put_fit(&mut e, &self.project, &a))
                     }
                     _ => put_command(&mut e, self, cmd),
                 };
@@ -1591,35 +1708,6 @@ impl Viewer {
                 }
             }
             r.journal.as_mut().expect("opened").append(&e.0)?;
-        }
-        Ok(())
-    }
-
-    /// A save does not write fits, so a new journal starts with them. One made before a later
-    /// data change would be computed from other numbers: it is named, not kept.
-    fn carry_fits(&mut self, r: &mut Recovery) -> R<()> {
-        let done: Vec<(u64, bool, bool)> = self
-            .history
-            .entries()
-            .map(|(id, c)| (id, c.fit.is_some(), c.sheet.is_some()))
-            .collect();
-        for (i, &(id, fit, _)) in done.iter().enumerate() {
-            if !fit {
-                continue;
-            }
-            self.open_journal(r)?;
-            let cmd = self.history.get(id).expect("listed");
-            let mut e = Enc::record(RUN, &cmd.label);
-            let mut kept = !done[i..].iter().any(|d| d.2);
-            kept = kept && put_command(&mut e, self, cmd).is_ok();
-            if !kept {
-                e = Enc::record(NOTE, &cmd.label);
-            }
-            let j = r.journal.as_mut().expect("opened");
-            j.append(&e.0)?;
-            if kept {
-                j.known.insert(id);
-            }
         }
         Ok(())
     }
@@ -1810,16 +1898,8 @@ impl Viewer {
         Ok(())
     }
 
-    fn replay_fit(&mut self, action: FitAction, label: &str) -> R<()> {
-        let swap = match action {
-            FitAction::Fit(target, spec) => {
-                crate::fitting::apply(&mut self.project, &mut self.fits, &target, *spec)?
-            }
-            FitAction::Remove(target) => {
-                crate::fitting::remove(&mut self.project, &mut self.fits, &target)
-                    .ok_or("the fit is not there")?
-            }
-        };
+    fn replay_fit(&mut self, actions: Vec<Action>, label: &str) -> R<()> {
+        let swap = crate::fitting::redo(&mut self.project, &mut self.fits, actions)?;
         self.history.record(Command {
             label: label.to_string(),
             changes: Vec::new(),

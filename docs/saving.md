@@ -50,7 +50,7 @@ rules it relies on are in `docs/format/opju.md`, section "Writing".
 | Changing, moving or removing a cell formula or link; inserting or deleting rows in a sheet with one | Origin recomputes them from row references |
 | Inserting or deleting rows in a sheet that a cell formula or link of another sheet or book reads by name (`=Spectra!B[D2]`, `cell://[GROWMG1655SDS]Sheet1!A[3]`) | the reference names a row: the rows under it would move, and whether Origin rewrites such references when it moves rows is not known |
 | In a date column (blob segments of kind 3): a run of fewer than four dates (it would be single items), or any edit when the column also stores plain numbers | how Origin stores a single date is not known; a changed cell's form could not be told |
-| New workbooks and sheets: a file with no worksheet to copy, with books of datasets that have no window, or a sheet name another record repeats and that is not of the same length | see [format/new-windows.md](format/new-windows.md) |
+| New workbooks and sheets: a file with no worksheet to copy, or a sheet name a record repeats in a form the writer cannot resize | see [format/new-windows.md](format/new-windows.md) |
 | Text edits (labels, text cells, new columns, new workbooks and sheets) in a file with the search index | the index lists names and labels; how Origin rebuilds it is not known |
 | A column formula in a file with the search index, in a sheet made in the same session, or in a file with no formula whose layout to copy | see [format/column-formula.md](format/column-formula.md); Set Column Values then keeps the formula for the session and says so |
 | Deleting any dataset but the file's last, or one a graph plots | every dataset id after it would move |
@@ -269,7 +269,7 @@ lines, holding the new range and title (`7393125__Fig8.opj` Graph7: x 0 to 2000 
 | Hiding the layer's only plot, a function, in a layer with styled points or a colour map; showing a plot with error bars | the plot numbers of single points, the colour scale's place, and the error bars that would come back |
 | A record framed otherwise than Origin frames it there (an LZ4 text block) | none in the corpus; the writer writes only the frames Origin uses |
 
-**Not written:** fits (a fit curve is a new plot), moving rotated texts, fonts of texts, the axis
+**Not written:** moving rotated texts, fonts of texts, the axis
 fields the inspector does not edit. Structural edits and plot edits follow.
 
 **What Origin would see.** No file written this way has been opened in Origin, and that cannot
@@ -306,6 +306,45 @@ the style the reader derives from the patched bytes.
 `crates/opj/tests/plot_edit.rs` runs them (40 files, 3 graphs each, `tools/re/memcap.sh 8000`): 0
 wrong, every record outside the layer's curves identical, every curve data record untouched.
 
+### Saved fits
+
+A fit is ordinary Origin data, written with `add_workbook` and `add_plot_offset`:
+
+* one workbook per fit, `FitCurve1`, `FitCurve2`, ..., with the sheets **Parameters** (name,
+  value, standard error, 95 % limits, free / fixed / at a bound, start, bounds; then N, DOF,
+  ChiSq, RedChiSq, R2, AdjR2, AIC, BIC), **Curve** (X, Fit, LCL, UCL, LPL, UPL) and
+  **Residuals**;
+* the curve and the chosen bands as line plots in the source layer, with the source plot's
+  vertical offset;
+* the model, weights, source columns, rows, x range, bands and global sharing as `key: value`
+  lines in the comments of the first Parameters column, under the line `Exodus fit 1`.
+
+The workbook goes into the folder of the graph that draws it. A plot of a workbook made in the
+same session is written in a second pass, once the file holds the columns. On opening,
+`fitsave::restore` looks for such workbooks whose curve a graph draws, runs the fit again from
+the saved values and shows the card; if the result differs, the card says the data changed. The
+file is not modified by this. The residual graph and the report are made again and not stored.
+The model compared with before a switch is not stored. A fit on a graph made in Exodus is written in the same Save as the
+graph; its residual graph is not written. A curve is refused, with the reason, where `add_plot`
+refuses the layer (styled single points, no plot to copy, texts that show filled-in values, a
+categorical axis, where Origin ignores x values).
+
+Removing a fit that is in the file is an unsaved change. Save takes the curve off the graph
+(hidden) and cannot take the workbook out of the file; the message after Save names it, and the
+next fit gets another number. The crash journal keeps fit steps with their settings
+([recovery.md](recovery.md)).
+
+Tests: scripts `fit-saved`, `fit-new-graph`, `fit-recovery`, `ui6-fit-and-copy`; `fitsave.rs` and `recovery_tests.rs` unit tests; `plot_edit.rs` (three
+added plots, one with an offset, over the corpus sample). No such file has been opened in Origin.
+
+Measured 2026-12-27 (`fits_of_corpus_graphs_save_and_restore`: about 80 corpus files up
+to 4 MB, one linear fit in up to three graphs each): `.opju` 97 saved and restored, 15 refused;
+`.opj` 43 saved and restored, 16 refused. No wrong file. Refused: a sheet header too short for a
+sheet index, so a book cannot hold the three sheets (`.opj` 7); a categorical axis (6); a
+template sheet with objects (7); styled single points (3); the search index (2); no plot to
+copy (2); a book with values only and no window (2); a workbook that names itself in its
+records (1) and a sheet with no name (1).
+
 ### Structural edits
 
 **New workbooks and new sheets** are written in `.opj` and `.opju` (`write/newwin.rs`, layout in
@@ -313,7 +352,7 @@ wrong, every record outside the layer's curves identical, every curve data recor
 the name, ids, long name, sheet names, columns, datasets and the tree entry set. In the app Save
 writes a workbook made in the window (an import, a fit curve book) and a sheet added to a file's
 workbook; the window then takes the ids the file gave. Not written: date formats of imported
-date columns (they come back as day numbers and Save says so), fit reports. Test:
+date columns (they come back as day numbers and Save says so). Test:
 `crates/opj/tests/new_windows.rs`, the script `n1-new-workbook-saved`. Origin itself has not
 opened such a file.
 
@@ -377,9 +416,7 @@ the imports it contains and later edits on those sheets use the normal undo mark
 
 A failed graphs companion write keeps the window edited. A native example with a new graph
 also prompts for a copy. Browser graphs and graphs made while a damaged companion file is
-protected last for the session. A fit report and a plotted fit are session work. The curve
-workbook is checked separately and can be refused, for example when the project lacks the
-destination folder. A partial copy keeps the window on the original project with all edits
+protected last for the session. A partial copy keeps the window on the original project with all edits
 still available. Return on a session-only close question keeps the window open.
 
 **Browser saves.** The app holds a pending document and history mark until the browser

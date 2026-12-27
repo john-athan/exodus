@@ -14,15 +14,16 @@
 //! What a fit reports is never dressed up: a fit that did not converge has a [`Status::Failed`]
 //! and no curve; errors that are not there have a reason ([`Outcome::errors_absent`]).
 
+use crate::fitlib::Func;
 use crate::fitmodel::{FitModel, ModelKind, Unit};
 use exodus_fit::{
-    Data, FitReport, FitSettings, LinearOptions, Matrix, Param, ParamState, Precision, Termination,
-    Weighting, fit, polynomial_fit,
+    Data, FitReport, FitSettings, GlobalDataset, LinearOptions, Matrix, Param, ParamState,
+    Precision, Termination, Weighting, fit, fit_global, polynomial_fit,
 };
 use exodus_model::{
-    Axis, Column, ColumnData, ColumnRef, Designation, Folder, Graph, Layer, MISSING, Note, Plot,
-    PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel, Window, WindowId, Workbook,
-    Worksheet, is_missing,
+    Axis, Column, ColumnData, ColumnRef, Designation, Folder, FunctionCurve, Graph, Layer, MISSING,
+    Note, Plot, PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel, Window,
+    WindowId, Workbook, Worksheet, is_missing,
 };
 use exodus_plot::{DataSource, ProjectData};
 use std::collections::BTreeSet;
@@ -39,6 +40,17 @@ pub enum Weights {
     None,
     /// `w = 1 / sigma^2` from the plot's Y error column.
     Instrumental,
+    /// `w = 1 / y`: counting data.
+    Statistical,
+    /// `w` itself from the plot's Y error column (Origin's direct weighting).
+    Direct,
+}
+
+impl Weights {
+    /// The weights read the plot's Y error column.
+    pub fn needs_column(self) -> bool {
+        matches!(self, Weights::Instrumental | Weights::Direct)
+    }
 }
 
 /// What to fit and how.
@@ -50,18 +62,27 @@ pub struct Spec {
     /// parameter keeps its start value.
     pub starts: Option<Vec<f64>>,
     pub locked: Vec<bool>,
+    /// Lower and upper bound of each parameter; `None`: none.
+    pub bounds: Vec<(Option<f64>, Option<f64>)>,
     /// Worksheet rows to fit; `None` means every point of the plot.
     pub rows: Option<BTreeSet<usize>>,
+    /// Only points with x from the first to the second value are fitted.
+    pub x_range: (Option<f64>, Option<f64>),
+    /// Draw the confidence band, the prediction band.
+    pub bands: (bool, bool),
 }
 
 impl Spec {
     pub fn new(model: ModelKind, weights: Weights, rows: Option<BTreeSet<usize>>) -> Spec {
         Spec {
             locked: vec![false; model.n_params()],
+            bounds: vec![(None, None); model.n_params()],
             model,
             weights,
             starts: None,
             rows,
+            x_range: (None, None),
+            bands: (false, false),
         }
     }
 
@@ -69,6 +90,7 @@ impl Spec {
     pub fn with_model(&self, model: ModelKind) -> Spec {
         Spec {
             locked: vec![false; model.n_params()],
+            bounds: vec![(None, None); model.n_params()],
             model,
             starts: None,
             ..self.clone()
@@ -232,6 +254,8 @@ pub struct Outcome {
     /// The start values the fit began from.
     pub starts: Vec<f64>,
     pub fixed: Vec<bool>,
+    /// Parameters the fit ended on a bound with.
+    pub state: Vec<ParamState>,
     pub std_errors: Vec<Option<f64>>,
     pub conf_int: Vec<Option<(f64, f64)>>,
     pub t_values: Vec<Option<f64>>,
@@ -342,10 +366,23 @@ pub fn poor_reasons(model: &ModelKind, o: &Outcome) -> Vec<String> {
             }
         }
     }
-    if matches!(*model, ModelKind::Gauss | ModelKind::Lorentz)
+    let peak = match model {
+        ModelKind::Gauss | ModelKind::Lorentz => Some((0, 1)),
+        ModelKind::Lib(Func::GaussAmp) => Some((1, 2)),
+        ModelKind::Lib(Func::PsdVoigt1 | Func::Voigt) => Some((1, 3)),
+        _ => None,
+    };
+    if let Some((ic, iw)) = peak
         && let Some(e) = o.x_extent
     {
-        let (xc, w) = (o.params[0], o.params[1]);
+        // A Voigt is as wide as the wider of its two parts.
+        let (xc, w) = (
+            o.params[ic],
+            match model {
+                ModelKind::Lib(Func::Voigt) => o.params[3].abs().max(o.params[4].abs()),
+                _ => o.params[iw],
+            },
+        );
         if xc < e.min || xc > e.max {
             out.push(format!(
                 "xc lies outside the data ({} to {})",
@@ -395,6 +432,7 @@ pub fn points(
     plot: &Plot,
     rows: Option<&BTreeSet<usize>>,
     weights: Weights,
+    x_range: (Option<f64>, Option<f64>),
 ) -> Result<Points, String> {
     if plot.kind == PlotKind::Bar {
         return Err("A bar plot (x and y swapped) cannot be fitted yet".into());
@@ -411,8 +449,8 @@ pub fn points(
         None => (1..=y.len()).map(|i| i as f64).collect(),
     };
     let sig = match weights {
-        Weights::None => None,
-        Weights::Instrumental => {
+        Weights::None | Weights::Statistical => None,
+        Weights::Instrumental | Weights::Direct => {
             let r = plot
                 .y_error
                 .as_ref()
@@ -428,7 +466,7 @@ pub fn points(
     // A row masked in any column the fit reads is out, as in Origin.
     let mut read = vec![&plot.y];
     read.extend(plot.x.as_ref());
-    if weights == Weights::Instrumental {
+    if weights.needs_column() {
         read.extend(plot.y_error.as_ref());
     }
     let masks: Vec<&exodus_model::Mask> = read.into_iter().filter_map(|r| data.mask(r)).collect();
@@ -442,6 +480,9 @@ pub fn points(
     let mut bad_sigma = Vec::new();
     for i in 0..x.len().min(y.len()) {
         if rows.is_some_and(|r| !r.contains(&i)) || !ok(x[i]) || !ok(y[i]) {
+            continue;
+        }
+        if x_range.0.is_some_and(|a| x[i] < a) || x_range.1.is_some_and(|b| x[i] > b) {
             continue;
         }
         if masks.iter().any(|m| m.contains(i)) {
@@ -475,6 +516,8 @@ pub fn points(
                 "No points to fit: every row in the range is missing or masked ({} masked)",
                 out.masked
             )
+        } else if x_range != (None, None) {
+            "No points to fit: none lies in the x range".into()
         } else {
             "No points to fit: every row in the range is missing".into()
         });
@@ -504,6 +547,16 @@ fn exact() -> String {
     "Exact fit: no error estimates (the residuals are at rounding level)".into()
 }
 
+/// The lower bound of parameter `k` when none was typed. The widths of a Voigt start at 0, as
+/// in Origin: the profile takes their size only, so the fit would otherwise stall at a pure
+/// Gaussian or Lorentzian.
+fn lowest(m: &ModelKind, k: usize) -> f64 {
+    match m {
+        ModelKind::Lib(Func::Voigt) if k >= 3 => 0.0,
+        _ => f64::NEG_INFINITY,
+    }
+}
+
 /// Fits `pts` with `spec`. Models linear in their parameters are solved by QR unless a
 /// parameter is locked; everything else goes through Levenberg-Marquardt.
 pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
@@ -519,8 +572,21 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
     if free > pts.x.len() {
         return Err(underdetermined(free, pts.x.len()));
     }
-    if m.is_linear() && !locked.iter().any(|l| *l) {
-        return run_linear(m, pts).map(|o| Outcome {
+    let bounds: Vec<(f64, f64)> = (0..n)
+        .map(|k| {
+            let (lo, hi) = spec.bounds.get(k).copied().unwrap_or((None, None));
+            (lo.unwrap_or(lowest(m, k)), hi.unwrap_or(f64::INFINITY))
+        })
+        .collect();
+    if let Some(k) = (0..n).find(|&k| bounds[k].0 > bounds[k].1) {
+        return Err(format!(
+            "The lower bound of {} is above its upper bound",
+            m.params()[k].0
+        ));
+    }
+    let bounded = bounds.iter().any(|b| b.0.is_finite() || b.1.is_finite());
+    if m.is_linear() && !locked.iter().any(|l| *l) && !bounded {
+        return run_linear(m, spec.weights, pts).map(|o| Outcome {
             masked: pts.masked,
             ..o
         });
@@ -534,15 +600,21 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
     if let Some(why) = non_finite_start(m, pts, &starts) {
         return Err(why);
     }
+    // A start outside its bounds begins on the bound.
     let params: Vec<Param> = starts
         .iter()
         .zip(&locked)
-        .map(|(&v, &l)| if l { Param::fixed(v) } else { Param::new(v) })
+        .zip(&bounds)
+        .map(|((&v, &l), &(lo, hi))| {
+            if l {
+                Param::fixed(v)
+            } else {
+                Param::bounded(v.clamp(lo, hi), lo, hi)
+            }
+        })
         .collect();
-    let weighting = match &pts.sigma {
-        Some(s) => Weighting::Instrumental(s.clone()),
-        None => Weighting::None,
-    };
+    let starts: Vec<f64> = params.iter().map(|p| p.init).collect();
+    let weighting = weighting(spec.weights, pts)?;
     let s = settings();
     let report = fit(
         &FitModel(m),
@@ -562,11 +634,30 @@ pub fn run(spec: &Spec, pts: &Points) -> Result<Outcome, String> {
         e => fit_error_text(&e),
     })?;
     // `exodus_fit` withholds the errors of a residual at its noise floor on every path.
-    let mut o = from_report(report, starts, locked, pts.sigma.is_some());
+    let mut o = from_report(report, starts, locked, spec.weights != Weights::None);
     o.x_extent = XExtent::of(&pts.x);
     o.masked = pts.masked;
     o.poor = poor_reasons(m, &o);
     Ok(o)
+}
+
+/// The weights in the form `exodus_fit` takes.
+fn weighting(w: Weights, pts: &Points) -> Result<Weighting, String> {
+    let column = || pts.sigma.clone().ok_or("No Y error column to weight by");
+    Ok(match w {
+        Weights::None => Weighting::None,
+        Weights::Instrumental => Weighting::Instrumental(column()?),
+        Weights::Direct => Weighting::Direct(column()?),
+        Weights::Statistical => {
+            if let Some(i) = pts.y.iter().position(|v| *v <= 0.0) {
+                return Err(format!(
+                    "Statistical weights 1/y need y > 0; row {} is not",
+                    pts.rows.get(i).map_or(i + 1, |r| r + 1)
+                ));
+            }
+            Weighting::Statistical
+        }
+    })
 }
 
 /// More free parameters than points: no fit can tell them apart, so none is run.
@@ -668,6 +759,7 @@ pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: b
         params: r.params,
         starts,
         fixed,
+        state: r.state,
         std_errors: r.std_errors,
         conf_int: r.conf_int,
         t_values: r.t_values,
@@ -689,13 +781,16 @@ pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: b
     }
 }
 
-fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
+fn run_linear(m: &ModelKind, w: Weights, pts: &Points) -> Result<Outcome, String> {
     let order = m.n_params() - 1;
+    let weights: Option<Vec<f64>> = match weighting(w, pts)? {
+        Weighting::None => None,
+        Weighting::Instrumental(s) => Some(s.iter().map(|v| 1.0 / (v * v)).collect()),
+        Weighting::Statistical => Some(pts.y.iter().map(|v| 1.0 / v).collect()),
+        Weighting::Direct(w) => Some(w),
+    };
     let opts = LinearOptions {
-        weights: pts
-            .sigma
-            .as_ref()
-            .map(|s| s.iter().map(|v| 1.0 / (v * v)).collect()),
+        weights,
         confidence_level: CONFIDENCE,
         scale_errors_by_reduced_chi2: true,
         ..LinearOptions::default()
@@ -758,6 +853,7 @@ fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
         starts: r.coefficients.clone(),
         params: r.coefficients,
         fixed: vec![false; n],
+        state: vec![ParamState::Free; n],
         std_errors,
         conf_int,
         t_values,
@@ -773,7 +869,7 @@ fn run_linear(m: &ModelKind, pts: &Points) -> Result<Outcome, String> {
         adj_r_squared: r.adj_r_squared,
         residuals: r.residuals,
         errors_absent,
-        weighted: pts.sigma.is_some(),
+        weighted: w != Weights::None,
         x_extent: XExtent::of(&pts.x),
         poor: Vec::new(),
     })
@@ -807,6 +903,19 @@ pub struct FitRecord {
     pub curve_book: String,
     pub residual_graph: String,
     pub report: String,
+    /// The fit of the same points this one replaced with another model, for the comparison.
+    pub previous: Option<Compared>,
+    /// The global fit this is one dataset of.
+    pub group: Option<Group>,
+    /// What a fit read from the file has to say: its numbers are no longer the file's.
+    pub note: Option<String>,
+}
+
+/// A global fit: the plots fitted together and the parameters they share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub members: Vec<Target>,
+    pub shared: Vec<bool>,
 }
 
 impl FitRecord {
@@ -816,7 +925,8 @@ impl FitRecord {
 
     /// Rows fitted, as a person reads them.
     pub fn range_text(&self) -> String {
-        let r = range_text(self.spec.rows.is_some(), &self.rows);
+        let chosen = self.spec.rows.is_some() || self.spec.x_range != (None, None);
+        let r = range_text(chosen, &self.rows);
         match self.outcome().map_or(0, |o| o.masked) {
             0 => r,
             m => format!("{r}, {}", masked_note(m)),
@@ -827,9 +937,129 @@ impl FitRecord {
         match (&self.spec.weights, &self.source.sigma_name) {
             (Weights::Instrumental, Some(c)) => format!("weights 1/\u{3c3}\u{b2} from {c}"),
             (Weights::Instrumental, None) => "weights 1/\u{3c3}\u{b2}".into(),
+            (Weights::Statistical, _) => "weights 1/y".into(),
+            (Weights::Direct, Some(c)) => format!("weights from {c}"),
+            (Weights::Direct, None) => "direct weights".into(),
             (Weights::None, _) => "no weights".into(),
         }
     }
+}
+
+/// What a fit is compared by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compared {
+    pub name: String,
+    pub aic: f64,
+    pub bic: f64,
+    pub chi2: f64,
+    pub dof: usize,
+    pub rows: Vec<usize>,
+    pub weights: Weights,
+}
+
+/// Akaike's and the Bayesian information criterion, from the (weighted) residual sum of
+/// squares: `n ln(chi2/n) + 2K` and `+ K ln n`, `K` the free parameters and the variance.
+pub fn criteria(o: &Outcome) -> Option<(f64, f64)> {
+    if !o.status.usable() || o.n_obs == 0 || o.chi2.is_nan() || o.chi2 <= 0.0 {
+        return None;
+    }
+    let n = o.n_obs as f64;
+    let k = (o.n_obs - o.dof + 1) as f64;
+    let l = n * (o.chi2 / n).ln();
+    Some((l + 2.0 * k, l + k * n.ln()))
+}
+
+fn compared(rec: &FitRecord) -> Option<Compared> {
+    let o = rec.outcome()?;
+    let (aic, bic) = criteria(o)?;
+    Some(Compared {
+        name: rec.spec.model.name(),
+        aic,
+        bic,
+        chi2: o.chi2,
+        dof: o.dof,
+        rows: rec.rows.clone(),
+        weights: rec.spec.weights,
+    })
+}
+
+/// The F-test between two fits of the same points, `(F, p)`: whether the model with more
+/// parameters lowers chi-square by more than chance. `None` where it says nothing (equal
+/// numbers of parameters, or the larger model fits worse).
+pub fn f_test(a: (f64, usize), b: (f64, usize)) -> Option<(f64, f64)> {
+    let (simple, full) = if a.1 > b.1 { (a, b) } else { (b, a) };
+    let d1 = simple.1.checked_sub(full.1).filter(|d| *d > 0)? as f64;
+    let d2 = full.1 as f64;
+    if d2 == 0.0 || full.0.is_nan() || full.0 <= 0.0 || simple.0 < full.0 {
+        return None;
+    }
+    let f = (simple.0 - full.0) / d1 / (full.0 / d2);
+    let p = exodus_fit::special::inc_beta_reg(d2 / 2.0, d1 / 2.0, d2 / (d2 + d1 * f));
+    Some((f, p))
+}
+
+/// The line comparing a fit with the one before the model was switched.
+pub fn comparison(rec: &FitRecord) -> Option<String> {
+    let prev = rec.previous.as_ref()?;
+    let o = rec.outcome()?;
+    let (aic, bic) = criteria(o)?;
+    if prev.rows != rec.rows || prev.weights != rec.spec.weights {
+        return None;
+    }
+    let sig = |v: f64| crate::numfmt::sig(v, 3);
+    let mut s = format!(
+        "Against {}: \u{394}AIC {}, \u{394}BIC {} (negative favours this model)",
+        prev.name,
+        sig(aic - prev.aic),
+        sig(bic - prev.bic),
+    );
+    if let Some((f, p)) = f_test((prev.chi2, prev.dof), (o.chi2, o.dof)) {
+        s.push_str(&format!(
+            "; F {}, p {} if one model contains the other",
+            sig(f),
+            sig(p)
+        ));
+    }
+    Some(s + ".")
+}
+
+/// The band limits at `x`: `[LCL, UCL, LPL, UPL]`. The confidence band is where the curve
+/// lies, `y +- t sqrt(g' C g)`; the prediction band is where a new point lies,
+/// `y +- t sqrt(s^2 + g' C g)`, which weights do not define (no noise is known at an `x`
+/// without data). All missing without a covariance.
+pub fn band_limits(m: &ModelKind, o: &Outcome, weighted: bool, x: f64) -> [f64; 4] {
+    let mut out = [MISSING; 4];
+    let (Some(c), Some(s2)) = (&o.covariance, o.reduced_chi2) else {
+        return out;
+    };
+    if o.dof == 0 || !o.std_errors.iter().any(Option::is_some) {
+        return out;
+    }
+    let n = o.params.len();
+    let mut g = vec![0.0; n];
+    m.jacobian(x, &o.params, &mut g);
+    let mut var = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            if o.std_errors[i].is_some() && o.std_errors[j].is_some() {
+                var += g[i] * c.get(i, j) * g[j];
+            }
+        }
+    }
+    let y = m.eval(x, &o.params);
+    let t = exodus_fit::special::t_quantile(0.5 + CONFIDENCE / 2.0, o.dof as f64);
+    if !(var >= 0.0 && y.is_finite() && t.is_finite()) {
+        return out;
+    }
+    let half = t * var.sqrt();
+    out[0] = y - half;
+    out[1] = y + half;
+    if !weighted {
+        let half = t * (s2 + var).sqrt();
+        out[2] = y - half;
+        out[3] = y + half;
+    }
+    out
 }
 
 /// Rows of a fit as a person reads them: `rows 5 to 17 (13 points)`, `all 23 points`,
@@ -853,6 +1083,9 @@ pub struct FitBook {
     /// Index of the fit folder among the root folders, once there is one.
     pub folder: Option<usize>,
     pub next_id: u32,
+    /// The highest number whose workbook a save wrote: undo does not give it out again, since
+    /// the file keeps the workbook.
+    pub written: u32,
 }
 
 impl FitBook {
@@ -877,16 +1110,181 @@ pub struct State {
     pub book: FitBook,
     pub folder: Option<Folder>,
     pub layers: Vec<LayerState>,
+    /// Curve workbooks the file holds (outside the fit folder), as they were.
+    pub books: Vec<Workbook>,
 }
 
 /// One undoable fit step.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Swap {
-    /// The plot whose fit the step made, redid or removed (the crash journal keeps the step as
-    /// that action).
-    pub target: Target,
+    /// What the step did (the crash journal keeps the step as that action).
+    pub act: Act,
     pub before: State,
     pub after: State,
+}
+
+/// The kind of a fit step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// The fit of one plot was made, redone or removed.
+    One(Target),
+    Global(Vec<Target>),
+    Batch(Vec<Target>, Box<Spec>),
+    /// Several of the above at once, told apart by `before` and `after`.
+    Changes,
+}
+
+/// One thing to do to get from one state of the fits to another.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    Fit(Target, Box<Spec>),
+    Remove(Target),
+    Global(Vec<Target>, Vec<Spec>, Vec<bool>),
+    Batch(Vec<Target>, Box<Spec>),
+    /// Takes a results workbook out of the fit folder.
+    Drop(String),
+}
+
+/// The global fit `record` of `state` belongs to, as an action.
+fn global_of(state: &State, group: &Group) -> Option<Action> {
+    let specs = group
+        .members
+        .iter()
+        .map(|t| {
+            state
+                .book
+                .find(t)
+                .map(|i| state.book.records[i].spec.clone())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Action::Global(
+        group.members.clone(),
+        specs,
+        group.shared.clone(),
+    ))
+}
+
+/// The names of the results workbooks in the fit folder of `state`.
+fn tables(state: &State) -> Vec<String> {
+    let mine = |n: &str| state.book.records.iter().any(|r| r.curve_book == n);
+    state
+        .folder
+        .iter()
+        .flat_map(|f| workbooks(f))
+        .filter(|b| b.name.starts_with("FitBatch") && !mine(&b.name))
+        .map(|b| b.name.clone())
+        .collect()
+}
+
+/// The actions that do what `act` did to reach `to`.
+pub fn actions(act: &Act, from: &State, to: &State) -> Option<Vec<Action>> {
+    Some(match act {
+        Act::One(t) => vec![match to.book.find(t) {
+            Some(i) => Action::Fit(t.clone(), Box::new(to.book.records[i].spec.clone())),
+            None => Action::Remove(t.clone()),
+        }],
+        Act::Global(targets) => {
+            let group = targets
+                .first()
+                .and_then(|t| to.book.find(t))
+                .and_then(|i| to.book.records[i].group.as_ref())?;
+            vec![global_of(to, group)?]
+        }
+        Act::Batch(targets, spec) => vec![Action::Batch(targets.clone(), spec.clone())],
+        Act::Changes => difference(from, to)?,
+    })
+}
+
+/// The actions that turn the fits of `from` into those of `to`.
+pub fn difference(from: &State, to: &State) -> Option<Vec<Action>> {
+    let mut out: Vec<Action> = from
+        .book
+        .records
+        .iter()
+        .filter(|r| to.book.find(&r.target).is_none())
+        .map(|r| Action::Remove(r.target.clone()))
+        .collect();
+    let (had, has) = (tables(from), tables(to));
+    out.extend(
+        had.into_iter()
+            .filter(|n| !has.contains(n))
+            .map(Action::Drop),
+    );
+    let mut grouped: Vec<Target> = Vec::new();
+    for r in &to.book.records {
+        let same = from
+            .book
+            .find(&r.target)
+            .map(|i| &from.book.records[i])
+            .is_some_and(|o| o.spec == r.spec && o.group == r.group);
+        if same || grouped.contains(&r.target) {
+            continue;
+        }
+        match &r.group {
+            Some(g) => {
+                grouped.extend(g.members.iter().cloned());
+                out.push(global_of(to, g)?);
+            }
+            None => out.push(Action::Fit(r.target.clone(), Box::new(r.spec.clone()))),
+        }
+    }
+    Some(out)
+}
+
+/// Carries out `actions` as one step.
+pub fn redo(
+    project: &mut Project,
+    book: &mut FitBook,
+    mut actions: Vec<Action>,
+) -> Result<Swap, String> {
+    let targets: Vec<Target> = actions
+        .iter()
+        .flat_map(|a| match a {
+            Action::Fit(t, _) | Action::Remove(t) => vec![t.clone()],
+            Action::Global(t, ..) | Action::Batch(t, _) => t.clone(),
+            Action::Drop(_) => Vec::new(),
+        })
+        .collect();
+    let layers = layers_of(&targets);
+    let before = State::capture(project, book, &layers);
+    let run = |project: &mut Project, book: &mut FitBook, a: Action| -> Result<Swap, String> {
+        match a {
+            Action::Fit(t, spec) => apply(project, book, &t, *spec),
+            Action::Remove(t) => remove(project, book, &t).ok_or("the fit is not there".into()),
+            Action::Global(t, specs, shared) => apply_global(project, book, &t, specs, shared),
+            Action::Batch(t, spec) => apply_batch(project, book, &t, &spec).map(|x| x.0),
+            Action::Drop(name) => {
+                let before = State::capture(project, book, &[]);
+                if let Some(f) = book.folder.and_then(|i| project.root.folders.get_mut(i)) {
+                    f.windows
+                        .retain(|w| !matches!(w, Window::Workbook(b) if b.name == name));
+                }
+                let after = State::capture(project, book, &[]);
+                Ok(Swap {
+                    act: Act::Changes,
+                    before,
+                    after,
+                })
+            }
+        }
+    };
+    if actions.len() == 1
+        && let Some(a) = actions.pop()
+    {
+        return run(project, book, a);
+    }
+    for a in actions {
+        if let Err(e) = run(project, book, a) {
+            before.restore(project, book);
+            return Err(e);
+        }
+    }
+    let after = State::capture(project, book, &layers);
+    Ok(Swap {
+        act: Act::Changes,
+        before,
+        after,
+    })
 }
 
 /// Whether graph `g` is the one named by `id` (or, without an id, by `name`).
@@ -931,6 +1329,55 @@ pub fn target_graph<'a>(project: &'a Project, t: &Target) -> Option<&'a Graph> {
     graph_ref(&project.root, t.graph_id, &t.graph)
 }
 
+/// The plot a fit target names.
+pub fn target_plot<'a>(project: &'a Project, t: &Target) -> Option<&'a Plot> {
+    target_graph(project, t)?
+        .layers
+        .get(t.layer)?
+        .plots
+        .get(t.plot)
+}
+
+/// Every workbook of `f` and below.
+pub fn workbooks(f: &Folder) -> Vec<&Workbook> {
+    let mut out: Vec<&Workbook> = f
+        .windows
+        .iter()
+        .filter_map(|w| match w {
+            Window::Workbook(b) => Some(b),
+            _ => None,
+        })
+        .collect();
+    out.extend(f.folders.iter().flat_map(workbooks));
+    out
+}
+
+fn book_mut<'a>(f: &'a mut Folder, name: &str) -> Option<&'a mut Workbook> {
+    for w in &mut f.windows {
+        if let Window::Workbook(b) = w
+            && b.name == name
+        {
+            return Some(b);
+        }
+    }
+    f.folders.iter_mut().find_map(|s| book_mut(s, name))
+}
+
+/// The curve workbooks of `book` that the fit folder does not hold.
+fn file_books(project: &Project, book: &FitBook) -> Vec<Workbook> {
+    let own: BTreeSet<&str> = book
+        .folder
+        .and_then(|i| project.root.folders.get(i))
+        .map(|f| workbooks(f).iter().map(|b| b.name.as_str()).collect())
+        .unwrap_or_default();
+    workbooks(&project.root)
+        .into_iter()
+        .filter(|b| !own.contains(b.name.as_str()))
+        .filter(|b| book.records.iter().any(|r| r.curve_book == b.name))
+        .cloned()
+        .collect()
+}
+
 impl State {
     /// The snapshot of `book`, its folder and the layers `layers` (graph id and name, layer
     /// index).
@@ -960,13 +1407,17 @@ impl State {
             book: book.clone(),
             folder,
             layers,
+            books: file_books(project, book),
         }
     }
 
     /// Puts the project and `book` back to this snapshot.
     pub fn restore(&self, project: &mut Project, book: &mut FitBook) {
         let current = book.folder;
+        let written = book.written;
         *book = self.book.clone();
+        book.written = written;
+        book.next_id = book.next_id.max(written);
         match (&self.folder, self.book.folder) {
             (Some(f), Some(i)) => {
                 if i < project.root.folders.len() {
@@ -981,6 +1432,11 @@ impl State {
                 {
                     project.root.folders.remove(i);
                 }
+            }
+        }
+        for b in &self.books {
+            if let Some(now) = book_mut(&mut project.root, &b.name) {
+                *now = b.clone();
             }
         }
         for ls in &self.layers {
@@ -1021,6 +1477,17 @@ fn unique(project: &Project, base: &str) -> String {
         .expect("an unused name exists")
 }
 
+/// `base1`, `base2`, ...: the first name no window has. A workbook the file can take has
+/// letters and digits only.
+fn numbered(project: &Project, base: &str, from: u32) -> String {
+    let mut taken = BTreeSet::new();
+    names_in(&project.root, &mut taken);
+    (from..)
+        .map(|k| format!("{base}{k}"))
+        .find(|n| !taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
+        .expect("an unused name exists")
+}
+
 fn column(name: &str, long: &str, units: &str, d: Designation, v: Vec<f64>) -> Column {
     Column {
         name: name.into(),
@@ -1032,7 +1499,7 @@ fn column(name: &str, long: &str, units: &str, d: Designation, v: Vec<f64>) -> C
     }
 }
 
-fn source_of(project: &Project, plot: &Plot) -> Source {
+pub fn source_of(project: &Project, plot: &Plot) -> Source {
     let mut s = Source {
         book: plot.y.book.clone(),
         book_id: plot.y.book_id,
@@ -1082,9 +1549,82 @@ pub fn residual_range(r: &[f64]) -> f64 {
         .unwrap_or(10.0 * p)
 }
 
-/// The plot of the fitted curve in the source layer, found by its data.
-fn fit_plot_index(layer: &Layer, curve_book: &str) -> Option<usize> {
-    layer.plots.iter().position(|p| p.y.book == curve_book)
+/// Whether `g` is the residual graph of a fit, as [`install`] makes it.
+pub fn is_residual_graph(g: &Graph) -> bool {
+    let first = g.layers.first().and_then(|l| l.plots.first());
+    g.name.starts_with("Residuals")
+        && first.is_some_and(|p| {
+            p.name == "Zero" && p.function.as_ref().is_some_and(|f| f.formula == "0")
+        })
+}
+
+/// The layers of `targets` for a snapshot, each once.
+fn layers_of(targets: &[Target]) -> Vec<(WindowId, String, usize)> {
+    let mut out: Vec<(WindowId, String, usize)> = Vec::new();
+    for t in targets {
+        let k = (t.graph_id, t.graph.clone(), t.layer);
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// The points a fit of `plot` with `spec` uses.
+pub fn spec_points(project: &Project, plot: &Plot, spec: &Spec) -> Result<Points, String> {
+    points(
+        project,
+        plot,
+        spec.rows.as_ref(),
+        spec.weights,
+        spec.x_range,
+    )
+}
+
+/// Puts `spec` and `result` into the record of `target`, a new one the first time.
+fn record(
+    project: &Project,
+    book: &mut FitBook,
+    target: &Target,
+    plot: &Plot,
+    spec: Spec,
+    result: Result<Outcome, String>,
+    rows: Vec<usize>,
+) -> usize {
+    let source = source_of(project, plot);
+    let idx = match book.find(target) {
+        Some(i) => i,
+        None => {
+            book.next_id += 1;
+            let curve_book = numbered(project, "FitCurve", book.next_id);
+            book.records.push(FitRecord {
+                id: book.next_id,
+                target: target.clone(),
+                spec: spec.clone(),
+                result: result.clone(),
+                rows: rows.clone(),
+                source: source.clone(),
+                curve_book,
+                residual_graph: unique(project, "Residuals"),
+                report: unique(project, "Fit report"),
+                previous: None,
+                group: None,
+                note: None,
+            });
+            book.records.len() - 1
+        }
+    };
+    let previous = compared(&book.records[idx]);
+    let rec = &mut book.records[idx];
+    if rec.spec.model != spec.model {
+        rec.previous = previous;
+    }
+    rec.spec = spec;
+    rec.result = result;
+    rec.rows = rows;
+    rec.source = source;
+    rec.note = None;
+    idx
 }
 
 /// Fits `target` with `spec` and leaves the result in the project: creates the fit's windows
@@ -1096,67 +1636,331 @@ pub fn apply(
     target: &Target,
     spec: Spec,
 ) -> Result<Swap, String> {
-    let layers = [(target.graph_id, target.graph.clone(), target.layer)];
+    let layers = layers_of(std::slice::from_ref(target));
     let before = State::capture(project, book, &layers);
-    let graph = target_graph(project, target).ok_or("The graph is no longer there")?;
-    let layer = graph
-        .layers
-        .get(target.layer)
-        .ok_or("The layer is no longer there")?
-        .clone();
-    let plot = layer
-        .plots
-        .get(target.plot)
+    let plot = target_plot(project, target)
         .ok_or("The plot is no longer there")?
         .clone();
-    let (page_w, page_h) = (graph.width, graph.height);
-    let pts = points(project, &plot, spec.rows.as_ref(), spec.weights);
+    let pts = spec_points(project, &plot, &spec);
     let result = pts
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|p| run(&spec, p));
-    let existing = book.find(target);
-    if existing.is_none()
+    if book.find(target).is_none()
         && let Err(e) = &result
     {
         return Err(e.clone());
     }
-    let source = source_of(project, &plot);
     let rows = pts.as_ref().map(|p| p.rows.clone()).unwrap_or_default();
-
-    // The record and its window names.
-    let idx = match existing {
-        Some(i) => i,
-        None => {
-            book.next_id += 1;
-            let id = book.next_id;
-            let rec = FitRecord {
-                id,
-                target: target.clone(),
-                spec: spec.clone(),
-                result: result.clone(),
-                rows: rows.clone(),
-                source: source.clone(),
-                curve_book: unique(project, &format!("FitCurve{id}")),
-                residual_graph: unique(project, "Residuals"),
-                report: unique(project, "Fit report"),
-            };
-            book.records.push(rec);
-            book.records.len() - 1
+    let idx = record(project, book, target, &plot, spec, result, rows);
+    // A fit changed on its own leaves its global fit.
+    if let Some(g) = book.records[idx].group.take() {
+        for r in &mut book.records {
+            if g.members.contains(&r.target) {
+                r.group = None;
+            }
         }
-    };
-    {
-        let rec = &mut book.records[idx];
-        rec.spec = spec;
-        rec.result = result;
-        rec.rows = rows;
-        rec.source = source;
     }
-    let rec = book.records[idx].clone();
-    let usable = rec.outcome().filter(|o| o.status.usable());
+    install(project, book, idx, pts.as_ref().ok(), false);
+    let after = State::capture(project, book, &layers);
+    Ok(Swap {
+        act: Act::One(target.clone()),
+        before,
+        after,
+    })
+}
 
-    // The fit folder, appended once at the end of the project.
-    let fi = match book.folder {
+/// The results of one global fit of `specs` (one model, one set of options; the starts may
+/// differ), with the parameters marked in `shared` common to every plot.
+pub fn run_global(specs: &[Spec], pts: &[Points], shared: &[bool]) -> Result<Vec<Outcome>, String> {
+    let spec = &specs[0];
+    let m = &spec.model;
+    let n = m.n_params();
+    let is_shared = |k: usize| shared.get(k).copied().unwrap_or(false);
+    let locked = |k: usize| spec.locked.get(k).copied().unwrap_or(false);
+    // Where each plot's parameters sit in the joint list: shared ones once.
+    let mut maps: Vec<Vec<usize>> = Vec::new();
+    let mut params: Vec<Param> = Vec::new();
+    let mut shared_at: Vec<Option<usize>> = vec![None; n];
+    let mut starts: Vec<Vec<f64>> = Vec::new();
+    for (d, (s, p)) in specs.iter().zip(pts).enumerate() {
+        if let Some(why) = m.refuses(&p.x) {
+            return Err(why);
+        }
+        let start = match (&s.starts, m.guess(&p.x, &p.y)) {
+            (Some(v), _) if v.len() == n => v.clone(),
+            (_, Ok(g)) => g,
+            (_, Err(e)) => return Err(format!("No start values for plot {}: {e}", d + 1)),
+        };
+        if let Some(why) = non_finite_start(m, p, &start) {
+            return Err(why);
+        }
+        let mut map = Vec::new();
+        for k in 0..n {
+            if let Some(g) = shared_at[k] {
+                map.push(g);
+                continue;
+            }
+            let (lo, hi) = spec.bounds.get(k).copied().unwrap_or((None, None));
+            let (lo, hi) = (lo.unwrap_or(lowest(m, k)), hi.unwrap_or(f64::INFINITY));
+            if lo > hi {
+                return Err(format!(
+                    "The lower bound of {} is above its upper bound",
+                    m.params()[k].0
+                ));
+            }
+            map.push(params.len());
+            if is_shared(k) {
+                shared_at[k] = Some(params.len());
+            }
+            params.push(if locked(k) {
+                Param::fixed(start[k])
+            } else {
+                Param::bounded(start[k].clamp(lo, hi), lo, hi)
+            });
+        }
+        starts.push(map.iter().map(|&g| params[g].init).collect());
+        maps.push(map);
+    }
+    let total: usize = pts.iter().map(|p| p.x.len()).sum();
+    let free = params.iter().filter(|p| !p.fixed).count();
+    if free > total {
+        return Err(underdetermined(free, total));
+    }
+    let model = FitModel(m);
+    let mut sets = Vec::new();
+    for (p, map) in pts.iter().zip(&maps) {
+        sets.push(GlobalDataset {
+            model: &model,
+            data: Data::new(p.x.clone(), p.y.clone()),
+            weighting: weighting(spec.weights, p)?,
+            param_map: map.clone(),
+        });
+    }
+    let g = fit_global(&sets, &params, &settings()).map_err(|e| fit_error_text(&e))?;
+    let r = &g.fit;
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for (d, (p, map)) in pts.iter().zip(&maps).enumerate() {
+        let pick = |v: &[Option<f64>]| map.iter().map(|&i| v[i]).collect::<Vec<_>>();
+        let sub = |c: &Matrix| Matrix {
+            n_rows: n,
+            n_cols: n,
+            data: map
+                .iter()
+                .flat_map(|&i| map.iter().map(move |&j| c.get(i, j)))
+                .collect(),
+        };
+        let stats = &g.datasets[d];
+        // This plot's own degrees of freedom: its points less the parameters it uses.
+        let used = map.iter().filter(|&&i| !params[i].fixed).count();
+        let dof = stats.n_obs.saturating_sub(used);
+        let report = FitReport {
+            params: map.iter().map(|&i| r.params[i]).collect(),
+            state: map.iter().map(|&i| r.state[i]).collect(),
+            std_errors: pick(&r.std_errors),
+            covariance: r.covariance.as_ref().map(sub),
+            correlation: r.correlation.as_ref().map(sub),
+            t_values: pick(&r.t_values),
+            p_values: pick(&r.p_values),
+            conf_int: map.iter().map(|&i| r.conf_int[i]).collect(),
+            n_obs: stats.n_obs,
+            chi2: stats.chi2,
+            rss: stats.rss,
+            r_squared: stats.r_squared,
+            adj_r_squared: stats
+                .r_squared
+                .filter(|_| dof > 0 && stats.n_obs > 1)
+                .map(|r| 1.0 - (1.0 - r) * (stats.n_obs - 1) as f64 / dof as f64),
+            dof,
+            reduced_chi2: (dof > 0).then(|| stats.chi2 / dof as f64),
+            residuals: r.residuals[offset..offset + stats.n_obs].to_vec(),
+            ..r.clone()
+        };
+        offset += stats.n_obs;
+        let fixed = (0..n).map(locked).collect();
+        let mut o = from_report(
+            report,
+            starts[d].clone(),
+            fixed,
+            spec.weights != Weights::None,
+        );
+        o.x_extent = XExtent::of(&p.x);
+        o.masked = p.masked;
+        o.poor = poor_reasons(m, &o);
+        out.push(o);
+    }
+    Ok(out)
+}
+
+/// Fits every target with one model, `shared` parameters common to all. One undoable step.
+pub fn apply_global(
+    project: &mut Project,
+    book: &mut FitBook,
+    targets: &[Target],
+    specs: Vec<Spec>,
+    shared: Vec<bool>,
+) -> Result<Swap, String> {
+    let layers = layers_of(targets);
+    let before = State::capture(project, book, &layers);
+    let mut plots = Vec::new();
+    let mut pts = Vec::new();
+    for (t, s) in targets.iter().zip(&specs) {
+        let plot = target_plot(project, t)
+            .ok_or("The plot is no longer there")?
+            .clone();
+        pts.push(spec_points(project, &plot, s).map_err(|e| format!("{}: {e}", plot.y.column))?);
+        plots.push(plot);
+    }
+    let outcomes = run_global(&specs, &pts, &shared)?;
+    let group = Group {
+        members: targets.to_vec(),
+        shared,
+    };
+    for (k, (o, spec)) in outcomes.into_iter().zip(specs).enumerate() {
+        let idx = record(
+            project,
+            book,
+            &targets[k],
+            &plots[k],
+            spec,
+            Ok(o),
+            pts[k].rows.clone(),
+        );
+        book.records[idx].group = Some(group.clone());
+        install(project, book, idx, Some(&pts[k]), false);
+    }
+    let after = State::capture(project, book, &layers);
+    Ok(Swap {
+        act: Act::Global(targets.to_vec()),
+        before,
+        after,
+    })
+}
+
+/// Fits each target on its own with `spec` and collects the results in one new workbook.
+/// Returns the swap and the workbook's name. One undoable step.
+pub fn apply_batch(
+    project: &mut Project,
+    book: &mut FitBook,
+    targets: &[Target],
+    spec: &Spec,
+) -> Result<(Swap, String), String> {
+    let layers = layers_of(targets);
+    let before = State::capture(project, book, &layers);
+    let mut names = Vec::new();
+    let mut results = Vec::new();
+    for t in targets {
+        let y = target_plot(project, t).map(|p| p.y.column.clone());
+        names.push(y.unwrap_or_default());
+        let r = apply(project, book, t, spec.clone());
+        results.push(match r {
+            Ok(_) => book
+                .find(t)
+                .map(|i| book.records[i].result.clone())
+                .unwrap_or_else(|| Err("not fitted".into())),
+            Err(e) => Err(e),
+        });
+    }
+    if results.iter().all(Result::is_err) {
+        let why = results
+            .into_iter()
+            .find_map(Result::err)
+            .unwrap_or_default();
+        before.restore(project, book);
+        return Err(why);
+    }
+    let name = numbered(project, "FitBatch", 1);
+    let cell = |v: Option<f64>| v.unwrap_or(MISSING);
+    let usable = |r: &Result<Outcome, String>| r.clone().ok().filter(|o| o.status.usable());
+    let text = |v: Vec<String>, name: &str, d: Designation| Column {
+        name: name.into(),
+        long_name: name.into(),
+        designation: d,
+        data: ColumnData::Text(v),
+        ..Column::default()
+    };
+    let mut columns = vec![text(names, "Plot", Designation::X)];
+    for (k, (pname, _)) in spec.model.params().iter().enumerate() {
+        let values = results
+            .iter()
+            .map(|r| cell(usable(r).map(|o| o.params[k])))
+            .collect();
+        let errors = results
+            .iter()
+            .map(|r| cell(usable(r).and_then(|o| o.std_errors[k])))
+            .collect();
+        columns.push(column(
+            &format!("P{}", k + 1),
+            pname,
+            "",
+            Designation::Y,
+            values,
+        ));
+        columns.push(column(
+            &format!("E{}", k + 1),
+            &format!("{pname} error"),
+            "",
+            Designation::YError,
+            errors,
+        ));
+    }
+    let stat = |f: &dyn Fn(&Outcome) -> Option<f64>| -> Vec<f64> {
+        results
+            .iter()
+            .map(|r| cell(usable(r).and_then(|o| f(&o))))
+            .collect()
+    };
+    columns.push(column(
+        "N",
+        "N",
+        "",
+        Designation::Y,
+        stat(&|o| Some(o.n_obs as f64)),
+    ));
+    columns.push(column(
+        "RedChiSq",
+        "Reduced chi-square",
+        "",
+        Designation::Y,
+        stat(&|o| o.reduced_chi2),
+    ));
+    columns.push(column(
+        "AdjR2",
+        "Adjusted R-squared",
+        "",
+        Designation::Y,
+        stat(&|o| o.adj_r_squared),
+    ));
+    let status = results
+        .iter()
+        .map(|r| match r {
+            Ok(o) if o.status.usable() => "ok".to_string(),
+            _ => "failed".to_string(),
+        })
+        .collect();
+    columns.push(text(status, "Status", Designation::Y));
+    let table = Workbook {
+        id: project.next_window_id(),
+        name: name.clone(),
+        label: format!("{} fits", spec.model.name()),
+        sheets: vec![Worksheet {
+            name: "Results".into(),
+            columns,
+        }],
+    };
+    let fi = fit_folder(project, book);
+    project.root.folders[fi]
+        .windows
+        .push(Window::Workbook(table));
+    let after = State::capture(project, book, &layers);
+    let act = Act::Batch(targets.to_vec(), Box::new(spec.clone()));
+    Ok((Swap { act, before, after }, name))
+}
+
+/// The fit folder, appended once at the end of the project.
+fn fit_folder(project: &mut Project, book: &mut FitBook) -> usize {
+    match book.folder {
         Some(i) if i < project.root.folders.len() => i,
         _ => {
             project.root.folders.push(Folder {
@@ -1167,99 +1971,135 @@ pub fn apply(
             book.folder = Some(i);
             i
         }
-    };
+    }
+}
 
-    // Curve and residual data. A fit that is not a result leaves both empty.
-    let src_len = pts_len(project, &plot);
-    let (cx, cy, rx, rr) = match (usable, pts.as_ref()) {
-        (Some(o), Ok(p)) => {
-            let lo = p.x.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = p.x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let cx = sample(lo, hi, layer.x.scale, CURVE_POINTS);
-            let cy = cx
-                .iter()
-                .map(|&x| rec.spec.model.eval(x, &o.params))
-                .collect();
-            let mut rx = vec![MISSING; src_len];
-            let mut rr = vec![MISSING; src_len];
-            for (k, &row) in p.rows.iter().enumerate() {
-                if row < src_len {
-                    rx[row] = p.x[k];
-                    rr[row] = o.residuals[k];
-                }
-            }
-            (cx, cy, rx, rr)
-        }
-        _ => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+/// Builds what record `idx` shows: its workbook, its curve and bands in the source layer, the
+/// residual graph and the report. `restoring` a fit read from a file keeps the file's
+/// workbook and graph as they are and makes only the residual graph and the report.
+pub fn install(
+    project: &mut Project,
+    book: &mut FitBook,
+    idx: usize,
+    pts: Option<&Points>,
+    restoring: bool,
+) {
+    let rec = book.records[idx].clone();
+    let Some(plot) = target_plot(project, &rec.target).cloned() else {
+        return;
     };
+    let Some(graph) = target_graph(project, &rec.target) else {
+        return;
+    };
+    let layer = graph.layers[rec.target.layer].clone();
+    let (page_w, page_h) = (graph.width, graph.height);
+    let usable = rec.outcome().filter(|o| o.status.usable());
+    let fi = fit_folder(project, book);
+
+    // Curve, band and residual data. A fit that is not a result has none.
+    let src_len = pts_len(project, &plot);
+    let mut curve_cols: Vec<Vec<f64>> = vec![Vec::new(); 6];
+    let mut rx = Vec::new();
+    let mut rr = Vec::new();
+    if let (Some(o), Some(p)) = (usable, pts) {
+        let lo = p.x.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = p.x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        for x in sample(lo, hi, layer.x.scale, CURVE_POINTS) {
+            let y = rec.spec.model.eval(x, &o.params);
+            let b = band_limits(&rec.spec.model, o, o.weighted, x);
+            for (c, v) in curve_cols.iter_mut().zip([x, y, b[0], b[1], b[2], b[3]]) {
+                c.push(if v.is_finite() { v } else { MISSING });
+            }
+        }
+        rx = vec![MISSING; src_len];
+        rr = vec![MISSING; src_len];
+        for (k, &row) in p.rows.iter().enumerate() {
+            if row < src_len {
+                rx[row] = p.x[k];
+                rr[row] = o.residuals[k];
+            }
+        }
+    }
     let fit_name = format!("{} fit", rec.spec.model.name());
-    let (span_lo, span_hi) = wide(&layer.x);
     // The fit's windows keep their ids on a refit; the first fit gives them new ones.
     let ids = {
-        let kept = |f: &dyn Fn(&Window) -> bool| {
-            project.root.folders[fi]
-                .windows
-                .iter()
-                .find(|w| f(w))
-                .map(Window::id)
-        };
         let next = project.next_window_id().0;
         let mut fresh = (next..).map(WindowId);
-        let mut id = |k: Option<WindowId>| k.unwrap_or_else(|| fresh.next().expect("ids"));
+        let windows = project.root.all_windows();
+        let mut id = |f: &dyn Fn(&Window) -> bool| {
+            windows
+                .iter()
+                .find(|w| f(w))
+                .map(|w| w.id())
+                .unwrap_or_else(|| fresh.next().expect("ids"))
+        };
         [
-            id(kept(
-                &|w| matches!(w, Window::Workbook(b) if b.name == rec.curve_book),
-            )),
-            id(kept(
-                &|w| matches!(w, Window::Graph(g) if g.name == rec.residual_graph),
-            )),
-            id(kept(
-                &|w| matches!(w, Window::Note(n) if n.name == rec.report),
-            )),
+            id(&|w| matches!(w, Window::Workbook(b) if b.name == rec.curve_book)),
+            id(&|w| matches!(w, Window::Graph(g) if g.name == rec.residual_graph)),
+            id(&|w| matches!(w, Window::Note(n) if n.name == rec.report)),
         ]
     };
-    let curve = Workbook {
-        id: ids[0],
-        name: rec.curve_book.clone(),
-        label: format!("{fit_name} of {}", rec.source.y_name),
-        sheets: vec![
-            Worksheet {
-                name: "Curve".into(),
-                columns: vec![
-                    column(
-                        "X",
-                        &rec.source.x_name,
-                        &rec.source.x_units,
-                        Designation::X,
-                        cx,
-                    ),
-                    column("Fit", &fit_name, &rec.source.y_units, Designation::Y, cy),
-                ],
-            },
-            Worksheet {
-                name: "Residuals".into(),
-                columns: vec![
-                    column(
-                        "X",
-                        &rec.source.x_name,
-                        &rec.source.x_units,
-                        Designation::X,
-                        rx,
-                    ),
-                    column(
-                        "Residual",
-                        "Residual",
-                        &rec.source.y_units,
-                        Designation::Y,
-                        rr.clone(),
-                    ),
-                    column("X0", "", "", Designation::X, vec![span_lo, span_hi]),
-                    column("Y0", "", "", Designation::Y, vec![0.0, 0.0]),
-                ],
-            },
-        ],
-    };
-    let rref = |sheet: &str, col: &str| ColumnRef {
+    let mut c = curve_cols.into_iter();
+    let mut next = || c.next().unwrap_or_default();
+    let curve_x = next();
+    let curve_y = next();
+    let mut curve = vec![
+        column(
+            "X",
+            &rec.source.x_name,
+            &rec.source.x_units,
+            Designation::X,
+            curve_x,
+        ),
+        column(
+            "Fit",
+            &fit_name,
+            &rec.source.y_units,
+            Designation::Y,
+            curve_y,
+        ),
+    ];
+    for (name, long) in [
+        ("LCL", "Lower 95 % confidence"),
+        ("UCL", "Upper 95 % confidence"),
+        ("LPL", "Lower 95 % prediction"),
+        ("UPL", "Upper 95 % prediction"),
+    ] {
+        curve.push(column(
+            name,
+            long,
+            &rec.source.y_units,
+            Designation::Y,
+            next(),
+        ));
+    }
+    let sheets = vec![
+        crate::fitsave::parameters(&rec),
+        Worksheet {
+            name: "Curve".into(),
+            columns: curve,
+        },
+        Worksheet {
+            name: "Residuals".into(),
+            columns: vec![
+                column(
+                    "X",
+                    &rec.source.x_name,
+                    &rec.source.x_units,
+                    Designation::X,
+                    rx,
+                ),
+                column(
+                    "Residual",
+                    "Residual",
+                    &rec.source.y_units,
+                    Designation::Y,
+                    rr.clone(),
+                ),
+            ],
+        },
+    ];
+    let rref = |col: &str, sheet: &str| ColumnRef {
         book: rec.curve_book.clone(),
         book_id: ids[0],
         sheet: sheet.into(),
@@ -1271,10 +2111,49 @@ pub fn apply(
             .filter(|v| !is_missing(*v))
             .collect::<Vec<_>>(),
     );
+
+    let label = format!("{fit_name} of {}", rec.source.y_name);
+    let in_folder = workbooks(&project.root.folders[fi])
+        .iter()
+        .any(|b| b.name == rec.curve_book);
+    let in_file = !in_folder
+        && workbooks(&project.root)
+            .iter()
+            .any(|b| b.name == rec.curve_book);
+    if restoring {
+    } else if in_file {
+        if let Some(b) = book_mut(&mut project.root, &rec.curve_book) {
+            b.label = label;
+            b.sheets = sheets;
+        }
+    } else {
+        let folder = &mut project.root.folders[fi];
+        let at = folder
+            .windows
+            .iter()
+            .position(|w| matches!(w, Window::Workbook(b) if b.name == rec.curve_book));
+        // A fit without a result writes no workbook.
+        let wb = usable.map(|_| {
+            Window::Workbook(Workbook {
+                id: ids[0],
+                name: rec.curve_book.clone(),
+                label,
+                sheets,
+            })
+        });
+        match (at, wb) {
+            (Some(i), Some(wb)) => folder.windows[i] = wb,
+            (Some(i), None) => {
+                folder.windows.remove(i);
+            }
+            (None, Some(wb)) => folder.windows.push(wb),
+            (None, None) => {}
+        }
+    }
+
     let folder = &mut project.root.folders[fi];
     let mut kept_x: Option<Axis> = None;
     folder.windows.retain(|w| match w {
-        Window::Workbook(b) => b.name != rec.curve_book,
         Window::Note(n) => n.name != rec.report,
         Window::Graph(g) if g.name == rec.residual_graph => {
             // A refit keeps the residual graph's X axis as the user left it.
@@ -1287,7 +2166,40 @@ pub fn apply(
         Symbol::None => Symbol::Circle,
         s => s,
     };
-    let residual_graph = Graph {
+    let (span_lo, span_hi) = wide(&layer.x);
+    let mut plots = vec![Plot {
+        name: "Zero".into(),
+        kind: PlotKind::Line,
+        function: Some(FunctionCurve {
+            formula: "0".into(),
+            x: vec![span_lo, span_hi],
+            y: vec![0.0, 0.0],
+        }),
+        style: PlotStyle {
+            color: Rgba(0x8A, 0x8A, 0x84, 255),
+            line_width: 0.75,
+            symbol: Symbol::None,
+            ..PlotStyle::default()
+        },
+        ..Plot::default()
+    }];
+    if usable.is_some() {
+        plots.push(Plot {
+            name: format!("{}_Residual@3", rec.curve_book),
+            kind: PlotKind::Scatter,
+            x: Some(rref("X", "Residuals")),
+            y: rref("Residual", "Residuals"),
+            style: PlotStyle {
+                color: Rgba(0x1B, 0x1B, 0x19, 255),
+                symbol,
+                // 3 pt radius at 100 %: the source's own size is often a dot.
+                symbol_size: RESIDUAL_SYMBOL_SIZE,
+                ..PlotStyle::default()
+            },
+            ..Plot::default()
+        });
+    }
+    folder.windows.push(Window::Graph(Graph {
         id: ids[1],
         name: rec.residual_graph.clone(),
         label: format!("Residuals of {}", rec.source.y_name),
@@ -1319,35 +2231,7 @@ pub fn apply(
                 },
                 ..layer.y.clone()
             },
-            plots: vec![
-                Plot {
-                    name: format!("{}_Y0", rec.curve_book),
-                    kind: PlotKind::Line,
-                    x: Some(rref("Residuals", "X0")),
-                    y: rref("Residuals", "Y0"),
-                    style: PlotStyle {
-                        color: Rgba(0x8A, 0x8A, 0x84, 255),
-                        line_width: 0.75,
-                        symbol: Symbol::None,
-                        ..PlotStyle::default()
-                    },
-                    ..Plot::default()
-                },
-                Plot {
-                    name: format!("{}_Residual", rec.curve_book),
-                    kind: PlotKind::Scatter,
-                    x: Some(rref("Residuals", "X")),
-                    y: rref("Residuals", "Residual"),
-                    style: PlotStyle {
-                        color: Rgba(0x1B, 0x1B, 0x19, 255),
-                        symbol,
-                        // 3 pt radius at 100 %: the source's own size is often a dot.
-                        symbol_size: RESIDUAL_SYMBOL_SIZE,
-                        ..PlotStyle::default()
-                    },
-                    ..Plot::default()
-                },
-            ],
+            plots,
             texts: Vec::new(),
             legend: None,
             shapes: Vec::new(),
@@ -1355,73 +2239,106 @@ pub fn apply(
             pictures: Vec::new(),
             polar: None,
         }],
-    };
-    folder.windows.push(Window::Workbook(curve));
-    folder.windows.push(Window::Graph(residual_graph));
+    }));
     folder.windows.push(Window::Note(Note {
         id: ids[2],
         name: rec.report.clone(),
         text: report_text(&rec),
     }));
+    if restoring {
+        return;
+    }
 
-    // The fitted curve in the source layer, only while the fit is a result.
-    if let Some(l) = graph_mut(&mut project.root, target.graph_id, &target.graph)
-        .and_then(|g| g.layers.get_mut(target.layer))
-    {
-        let have = fit_plot_index(l, &rec.curve_book);
-        match (have, usable.is_some()) {
-            (None, true) => {
-                l.plots.push(Plot {
-                    name: format!("{}_Fit", rec.curve_book),
-                    kind: PlotKind::Line,
-                    x: Some(rref("Curve", "X")),
-                    y: rref("Curve", "Fit"),
-                    y_offset: plot.y_offset,
-                    style: PlotStyle {
-                        color: FIT_COLOR,
-                        line_width: 1.5,
-                        symbol: Symbol::None,
-                        ..PlotStyle::default()
-                    },
-                    ..Plot::default()
-                });
-                let k = l.plots.len();
-                if let Some(lg) = l.legend.as_mut()
-                    && !lg.text.trim().is_empty()
-                {
-                    lg.text = format!("{}\n\\l({k}) %({k})", lg.text.trim_end());
-                }
-            }
-            (Some(i), false) => {
-                l.plots.remove(i);
-                if let Some(lg) = l.legend.as_mut() {
-                    lg.text = legend_without(&lg.text, i + 1);
-                }
-            }
-            _ => {}
+    // The fitted curve and its bands in the source layer, only while the fit is a result.
+    let mut wanted: Vec<(&str, f64, Vec<f64>)> = Vec::new();
+    if usable.is_some() {
+        // A prediction band is in Origin's "Dash", which the file stores by number.
+        let dash = crate::plotstyle::dash_for(1, 0.75);
+        wanted.push(("Fit", 1.5, Vec::new()));
+        if rec.spec.bands.0 {
+            wanted.push(("LCL", 0.75, Vec::new()));
+            wanted.push(("UCL", 0.75, Vec::new()));
+        }
+        if rec.spec.bands.1 && rec.spec.weights == Weights::None {
+            wanted.push(("LPL", 0.75, dash.clone()));
+            wanted.push(("UPL", 0.75, dash));
         }
     }
-    let after = State::capture(project, book, &layers);
-    Ok(Swap {
-        target: target.clone(),
-        before,
-        after,
-    })
+    if let Some(l) = graph_mut(&mut project.root, rec.target.graph_id, &rec.target.graph)
+        .and_then(|g| g.layers.get_mut(rec.target.layer))
+    {
+        let gone: Vec<usize> = l
+            .plots
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.y.book == rec.curve_book && !wanted.iter().any(|w| w.0 == p.y.column)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for &i in gone.iter().rev() {
+            l.plots.remove(i);
+            if let Some(lg) = l.legend.as_mut() {
+                lg.text = legend_without(&lg.text, i + 1);
+            }
+        }
+        for (col, width, dash) in wanted {
+            if l.plots
+                .iter()
+                .any(|p| p.y.book == rec.curve_book && p.y.column == col)
+            {
+                continue;
+            }
+            l.plots.push(Plot {
+                // The dataset's name, as the file will give it: book, column, sheet 2.
+                name: format!("{}_{col}@2", rec.curve_book),
+                kind: PlotKind::Line,
+                x: Some(rref("X", "Curve")),
+                y: rref(col, "Curve"),
+                y_offset: plot.y_offset,
+                style: PlotStyle {
+                    color: FIT_COLOR,
+                    line_width: width,
+                    symbol: Symbol::None,
+                    dash,
+                    ..PlotStyle::default()
+                },
+                ..Plot::default()
+            });
+            let k = l.plots.len();
+            if col == "Fit"
+                && let Some(lg) = l.legend.as_mut()
+                && !lg.text.trim().is_empty()
+            {
+                lg.text = format!("{}\n\\l({k}) %({k})", lg.text.trim_end());
+            }
+        }
+    }
 }
 
-/// Removes fit `target`: its curve, its windows, its record. One undoable step.
+/// Removes fit `target`: its curve and bands, its windows, its record. A workbook the file
+/// already holds stays in it. One undoable step.
 pub fn remove(project: &mut Project, book: &mut FitBook, target: &Target) -> Option<Swap> {
     let idx = book.find(target)?;
-    let layers = [(target.graph_id, target.graph.clone(), target.layer)];
+    let layers = layers_of(std::slice::from_ref(target));
     let before = State::capture(project, book, &layers);
     let rec = book.records.remove(idx);
+    for r in &mut book.records {
+        if let Some(g) = &mut r.group {
+            g.members.retain(|m| m != target);
+            if g.members.len() < 2 {
+                r.group = None;
+            }
+        }
+    }
     if let Some(l) = graph_mut(&mut project.root, target.graph_id, &target.graph)
         .and_then(|g| g.layers.get_mut(target.layer))
-        && let Some(i) = fit_plot_index(l, &rec.curve_book)
     {
-        l.plots.remove(i);
-        if let Some(lg) = l.legend.as_mut() {
-            lg.text = legend_without(&lg.text, i + 1);
+        while let Some(i) = l.plots.iter().position(|p| p.y.book == rec.curve_book) {
+            l.plots.remove(i);
+            if let Some(lg) = l.legend.as_mut() {
+                lg.text = legend_without(&lg.text, i + 1);
+            }
         }
     }
     if let Some(fi) = book.folder
@@ -1436,7 +2353,7 @@ pub fn remove(project: &mut Project, book: &mut FitBook, target: &Target) -> Opt
     }
     let after = State::capture(project, book, &layers);
     Some(Swap {
-        target: target.clone(),
+        act: Act::One(target.clone()),
         before,
         after,
     })
@@ -1533,6 +2450,10 @@ pub fn report_text(rec: &FitRecord) -> String {
         let (v, e) = numfmt::with_error(o.params[k], o.std_errors[k]);
         let tail = if o.fixed[k] {
             " (locked)".to_string()
+        } else if matches!(o.state.get(k), Some(ParamState::AtLowerBound)) {
+            " (at its lower bound)".to_string()
+        } else if matches!(o.state.get(k), Some(ParamState::AtUpperBound)) {
+            " (at its upper bound)".to_string()
         } else {
             e.map(|e| format!(" +- {e}")).unwrap_or_default()
         };
@@ -1551,6 +2472,35 @@ pub fn report_text(rec: &FitRecord) -> String {
     }
     if let Some(r) = o.adj_r_squared {
         s.push_str(&format!("Adjusted R-squared {}\n", numfmt::r_squared(r)));
+    }
+    if let Some((aic, bic)) = criteria(o) {
+        s.push_str(&format!(
+            "AIC {}, BIC {}\n",
+            numfmt::sig(aic, 6),
+            numfmt::sig(bic, 6)
+        ));
+    }
+    if let Some(line) = comparison(rec) {
+        s.push_str(&line);
+        s.push('\n');
+    }
+    if let Some(g) = &rec.group {
+        let names = rec.spec.model.params();
+        let shared: Vec<&str> = names
+            .iter()
+            .zip(&g.shared)
+            .filter(|(_, s)| **s)
+            .map(|(n, _)| n.0.as_str())
+            .collect();
+        s.push_str(&format!(
+            "Global fit of {} plots, shared: {}. Errors are the joint fit's; the statistics are of this plot's points, a shared parameter counted in full.\n",
+            g.members.len(),
+            if shared.is_empty() {
+                "nothing".into()
+            } else {
+                shared.join(", ")
+            }
+        ));
     }
     s.push_str(&format!(
         "Errors scaled by sqrt(reduced chi-square), {}, {:.0} % intervals\n",
@@ -1736,7 +2686,7 @@ pub(crate) mod tests {
             .collect();
         let project = project_with(x.clone(), y.clone(), Some(sigma.clone()));
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let pts = points(&project, plot, None, Weights::Instrumental).unwrap();
+        let pts = points(&project, plot, None, Weights::Instrumental, (None, None)).unwrap();
         assert_eq!(pts.sigma.as_deref(), Some(sigma.as_slice()));
         let o = run(
             &Spec::new(ModelKind::Linear, Weights::Instrumental, None),
@@ -1766,9 +2716,9 @@ pub(crate) mod tests {
         let sigma = vec![0.1, 0.1, MISSING, 0.1, 0.0, 0.1];
         let project = project_with(x, y, Some(sigma));
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let e = points(&project, plot, None, Weights::Instrumental).unwrap_err();
+        let e = points(&project, plot, None, Weights::Instrumental, (None, None)).unwrap_err();
         assert!(e.contains("row 3, 5"), "{e}");
-        assert!(points(&project, plot, None, Weights::None).is_ok());
+        assert!(points(&project, plot, None, Weights::None, (None, None)).is_ok());
     }
 
     #[test]
@@ -1777,10 +2727,10 @@ pub(crate) mod tests {
         let y = vec![1.0, MISSING, 3.0, f64::NAN, 5.0];
         let project = project_with(x, y, None);
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let p = points(&project, plot, None, Weights::None).unwrap();
+        let p = points(&project, plot, None, Weights::None, (None, None)).unwrap();
         assert_eq!(p.rows, vec![0, 2, 4]);
         let sel: BTreeSet<usize> = [2, 3, 4].into_iter().collect();
-        let p = points(&project, plot, Some(&sel), Weights::None).unwrap();
+        let p = points(&project, plot, Some(&sel), Weights::None, (None, None)).unwrap();
         assert_eq!(p.rows, vec![2, 4]);
     }
 
@@ -1811,7 +2761,7 @@ pub(crate) mod tests {
         let spec = Spec::new(ModelKind::Linear, Weights::None, None);
         let fit = |project: &Project| {
             let plot = &find_graph(project, "Graph1").unwrap().layers[0].plots[0];
-            let pts = points(project, plot, None, Weights::None).unwrap();
+            let pts = points(project, plot, None, Weights::None, (None, None)).unwrap();
             (pts.clone(), run(&spec, &pts).unwrap())
         };
         let (pts, o) = fit(&project);
@@ -1832,7 +2782,7 @@ pub(crate) mod tests {
         locked.locked = vec![false, true];
         locked.starts = Some(vec![0.0, 2.0]);
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let pts = points(&project, plot, None, Weights::None, (None, None)).unwrap();
         let o = run(&locked, &pts).unwrap();
         assert!((o.params[0] - 1.0).abs() < 1e-6, "{:?}", o.params);
         assert_eq!(o.masked, 1);
@@ -1846,7 +2796,7 @@ pub(crate) mod tests {
         let mut project = project_with(x.clone(), x, None);
         mask_y(&mut project, &[0, 1, 2]);
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let e = points(&project, plot, None, Weights::None).unwrap_err();
+        let e = points(&project, plot, None, Weights::None, (None, None)).unwrap_err();
         assert!(e.contains("masked") && e.contains("3 masked"), "{e}");
     }
 
@@ -1856,7 +2806,7 @@ pub(crate) mod tests {
         let y: Vec<f64> = x.iter().map(|v| 2.0 + 0.5 * v).collect();
         let project = project_with(x, y, None);
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let pts = points(&project, plot, None, Weights::None, (None, None)).unwrap();
         let o = run(&Spec::new(ModelKind::Linear, Weights::None, None), &pts).unwrap();
         assert!(o.std_errors.iter().all(Option::is_none));
         assert!(o.errors_absent.as_deref().unwrap().starts_with("Exact fit"));
@@ -1881,7 +2831,7 @@ pub(crate) mod tests {
         let y = vec![1.0, 0.0, 4.0];
         let project = project_with(x, y, None);
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let pts = points(&project, plot, None, Weights::None, (None, None)).unwrap();
         let o = run(&Spec::new(ModelKind::Poly(2), Weights::None, None), &pts).unwrap();
         assert_eq!(o.dof, 0);
         assert!(
@@ -1901,7 +2851,7 @@ pub(crate) mod tests {
         let y = synth(&ModelKind::Gauss, &truth, &x, 0.003, 11);
         let project = project_with(x, y, None);
         let plot = &find_graph(&project, "Graph1").unwrap().layers[0].plots[0];
-        let pts = points(&project, plot, None, Weights::None).unwrap();
+        let pts = points(&project, plot, None, Weights::None, (None, None)).unwrap();
         let mut spec = Spec::new(ModelKind::Gauss, Weights::None, None);
         spec.starts = Some(vec![1.8, 1.0, 2.5, 0.1]);
         spec.locked = vec![false, false, false, true];
@@ -2141,6 +3091,7 @@ pub(crate) mod tests {
             params: params.to_vec(),
             starts: params.to_vec(),
             fixed: vec![false; 4],
+            state: vec![ParamState::Free; 4],
             std_errors: se.iter().map(|e| Some(*e)).collect(),
             conf_int: vec![None; 4],
             t_values: vec![None; 4],

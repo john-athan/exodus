@@ -16,16 +16,21 @@ pub fn set_clock(clock: fn() -> f64) {
     let _ = CLOCK.set(clock);
 }
 
-/// The wall clock the web layer registers: seconds since 1970.
+/// A registered wall clock, in seconds since 1970.
 static WALL: OnceLock<fn() -> f64> = OnceLock::new();
 
-/// Registers the clock [`unix_secs`] reads on a target without `std::time::SystemTime`.
+/// Registers the clock [`unix_secs`] reads: the web layer's, as that target has no
+/// `std::time::SystemTime`, or a fixed one in a test that compares written files byte for byte.
 pub fn set_wall_clock(clock: fn() -> f64) {
     let _ = WALL.set(clock);
 }
 
-/// Seconds since 1970-01-01 UTC (zero if the clock is before it, or none is registered).
+/// Seconds since 1970-01-01 UTC by the registered clock, else the system's (zero if that is
+/// before 1970, or on the web with none registered).
 pub fn unix_secs() -> f64 {
+    if let Some(clock) = WALL.get() {
+        return clock();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::time::SystemTime::now()
@@ -34,7 +39,7 @@ pub fn unix_secs() -> f64 {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        WALL.get().map_or(0.0, |c| c())
+        0.0
     }
 }
 

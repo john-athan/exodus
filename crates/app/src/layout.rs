@@ -668,6 +668,10 @@ pub struct CardShape {
     pub formula: bool,
     /// Lines under the formula field (what is wrong with it, or a hint).
     pub formula_lines: usize,
+    /// Each parameter has a second row: lower bound, upper bound, sharing.
+    pub bounds: bool,
+    /// The layer has several plots: buttons to fit them all.
+    pub many: bool,
 }
 
 /// One parameter row: the value can be typed over, the lock toggled.
@@ -691,19 +695,28 @@ pub struct FitCard {
     /// The custom model's formula field, and the lines under it.
     pub formula: Option<Rect>,
     pub formula_note: Option<Rect>,
+    /// The "from" and "to" fields of the fitted x range.
+    pub x_range: [Rect; 2],
     pub params: Vec<ParamRow>,
+    /// Lower bound, upper bound and sharing of each parameter, when shown.
+    pub bounds: Vec<[Rect; 3]>,
+    /// Bounds, confidence band, prediction band.
+    pub toggles: [Rect; 3],
     pub note: Option<Rect>,
-    pub stats: Option<[Rect; 2]>,
+    /// Reduced chi-square, adjusted R-squared, AIC, BIC.
+    pub stats: Option<[Rect; 4]>,
     pub conventions: Option<Rect>,
     /// The line naming the data.
     pub range: Rect,
     pub buttons: Vec<Rect>,
+    /// "Fit all plots" and "Global fit".
+    pub scope: Option<[Rect; 2]>,
     pub bottom: f64,
 }
 
 pub const CHIP_H: f64 = 26.0;
-/// Chips of the card: the built-in models, then Custom.
-pub const CHIPS: usize = 9;
+/// Chips of the card: the built-in models, Custom, then the list of further functions.
+pub const CHIPS: usize = 10;
 pub const PARAM_H: f64 = 22.0;
 pub const LOCK_W: f64 = 18.0;
 /// Width of the error column of a parameter row.
@@ -769,12 +782,22 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
         width: w,
         height: 28.0,
     };
-    y += 28.0 + 12.0;
+    y += 28.0 + 8.0;
+    // "x from [field] to [field]".
+    let fw = ((w - 84.0) / 2.0).floor();
+    let x_range = [56.0, 56.0 + fw + 28.0].map(|dx| Rect {
+        x: x + dx,
+        y,
+        width: fw,
+        height: PARAM_H,
+    });
+    y += PARAM_H + 10.0;
+    let step = if shape.bounds { 2.0 * PARAM_H } else { PARAM_H };
     let params = (0..shape.params)
         .map(|k| {
             let row = Rect {
                 x,
-                y: y + k as f64 * PARAM_H,
+                y: y + k as f64 * step,
                 width: w,
                 height: PARAM_H,
             };
@@ -793,7 +816,19 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
             }
         })
         .collect();
-    y += shape.params as f64 * PARAM_H;
+    let bounds = (0..if shape.bounds { shape.params } else { 0 })
+        .map(|k| {
+            let bw = ((w - 56.0 - 8.0 - 48.0) / 2.0).floor();
+            let at = y + k as f64 * step + PARAM_H;
+            [(56.0, bw), (56.0 + bw + 4.0, bw), (w - 48.0, 48.0)].map(|(dx, width)| Rect {
+                x: x + dx,
+                y: at,
+                width,
+                height: PARAM_H - 2.0,
+            })
+        })
+        .collect();
+    y += shape.params as f64 * step;
     if shape.params > 0 {
         y += 8.0;
     }
@@ -809,21 +844,13 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
     });
     let stats = shape.stats.then(|| {
         let half = ((w - 8.0) / 2.0).floor();
-        let s = [
-            Rect {
-                x,
-                y,
-                width: half,
-                height: 46.0,
-            },
-            Rect {
-                x: x + w - half,
-                y,
-                width: half,
-                height: 46.0,
-            },
-        ];
-        y += 46.0 + 10.0;
+        let s = [0, 1, 2, 3].map(|k| Rect {
+            x: x + (k % 2) as f64 * (w - half),
+            y: y + (k / 2) as f64 * 52.0,
+            width: half,
+            height: 46.0,
+        });
+        y += 2.0 * 52.0 + 4.0;
         s
     });
     let conventions = (shape.conv_lines > 0).then(|| {
@@ -836,6 +863,14 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
         y += r.height + 8.0;
         r
     });
+    let tw = ((w - 12.0) / 3.0).floor();
+    let toggles = [0, 1, 2].map(|k| Rect {
+        x: x + k as f64 * (tw + 6.0),
+        y,
+        width: if k == 2 { w - 2.0 * (tw + 6.0) } else { tw },
+        height: PARAM_H,
+    });
+    y += PARAM_H + 8.0;
     let range = Rect {
         x,
         y,
@@ -862,6 +897,18 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
         }]
     };
     y += 28.0;
+    let scope = shape.many.then(|| {
+        y += 8.0;
+        let half = ((w - 8.0) / 2.0).floor();
+        let r = [0.0, w - half].map(|dx| Rect {
+            x: x + dx,
+            y,
+            width: half,
+            height: 28.0,
+        });
+        y += 28.0;
+        r
+    });
     FitCard {
         top,
         chips,
@@ -869,12 +916,16 @@ pub fn fit_card(x: f64, top: f64, w: f64, shape: CardShape) -> FitCard {
         weights,
         formula,
         formula_note,
+        x_range,
         params,
+        bounds,
+        toggles,
         note,
         stats,
         conventions,
         range,
         buttons,
+        scope,
         bottom: y,
     }
 }
@@ -921,6 +972,8 @@ mod tests {
             fitted: true,
             formula: false,
             formula_lines: 0,
+            bounds: true,
+            many: true,
         };
         let c = fit_card(1156.0, 340.0, 268.0, shape);
         assert_eq!(c.chips.len(), CHIPS);
@@ -939,7 +992,15 @@ mod tests {
         assert!(c.range.y >= c.conventions.unwrap().y + c.conventions.unwrap().height);
         assert_eq!(c.buttons.len(), 3);
         assert!(c.buttons[0].y >= c.range.y + c.range.height);
-        assert_eq!(c.bottom, c.buttons[0].y + 28.0);
+        let scope = c.scope.unwrap();
+        assert!(scope[0].y >= c.buttons[0].y + 28.0 && scope[1].x > scope[0].x + scope[0].width);
+        assert_eq!(c.bottom, scope[0].y + 28.0);
+        assert!(c.x_range[0].y >= c.weights.y + c.weights.height);
+        assert!(c.params[0].row.y >= c.x_range[0].y + c.x_range[0].height);
+        assert!(c.bounds[0][0].y >= c.params[0].row.y + c.params[0].row.height);
+        assert!(c.params[1].row.y >= c.bounds[0][0].y + c.bounds[0][0].height);
+        assert!(c.toggles[0].y >= c.conventions.unwrap().y + c.conventions.unwrap().height);
+        assert!(c.range.y >= c.toggles[0].y + c.toggles[0].height);
         let custom = fit_card(
             1156.0,
             340.0,

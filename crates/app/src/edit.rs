@@ -212,11 +212,13 @@ impl History {
     }
 
     /// Whether a done (not undone) command matches `f`.
+    #[cfg(test)]
     pub fn any_done(&self, f: impl Fn(&Command) -> bool) -> bool {
         self.undo.iter().any(|e| f(&e.cmd))
     }
 
     /// Whether a done sheet change is one Save does not write (a sheet the file lacks).
+    #[cfg(test)]
     pub fn has_unwritten_sheet_change(&self) -> bool {
         self.undo.iter().any(|e| {
             e.cmd.sheet.as_ref().is_some_and(|s| !s.ops.is_empty()) && !self.saveable(&e.cmd)
@@ -259,11 +261,6 @@ impl History {
     pub fn get(&self, id: u64) -> Option<&Command> {
         let mut all = self.undo.iter().chain(&self.redo);
         all.find(|e| e.id == id).map(|e| &e.cmd)
-    }
-
-    /// The done commands with their entry numbers, oldest first.
-    pub fn entries(&self) -> impl Iterator<Item = (u64, &Command)> {
-        self.undo.iter().map(|e| (e.id, &e.cmd))
     }
 
     /// The numbers of every entry, done or undone.

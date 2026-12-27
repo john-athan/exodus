@@ -627,3 +627,158 @@ fn a_save_after_a_failed_journal_starts_a_new_one() {
     ));
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+// -- fits -----------------------------------------------------------------------------------
+
+use crate::fitmodel::ModelKind;
+use crate::fitting::{self, Spec, Target, Weights};
+use crate::fitview::UiTarget;
+
+fn on_plot(v: &Viewer, (row, layer, plot): (usize, usize, usize)) -> UiTarget {
+    let Some(Window::Graph(g)) = v.window(row) else {
+        panic!("not a graph")
+    };
+    UiTarget {
+        graph_row: row,
+        target: Target {
+            graph: g.name.clone(),
+            graph_id: g.id,
+            layer,
+            plot,
+        },
+        rows: None,
+    }
+}
+
+/// The first plot a straight line can be fitted to, on a graph of the file.
+fn fittable(v: &Viewer) -> Option<(usize, usize, usize)> {
+    plots(v).into_iter().find(|&p| {
+        let t = on_plot(v, p);
+        let Some(plot) = v.target_plot(&t) else {
+            return false;
+        };
+        let spec = Spec::new(ModelKind::Linear, Weights::None, None);
+        fitting::spec_points(&v.project, plot, &spec).is_ok_and(|p| p.x.len() > 4)
+    })
+}
+
+/// Fits using every setting: range, bounds, a locked value, weights, bands, a change of model,
+/// every plot of the layer, a global fit with a shared slope, an undo and a redo.
+fn fit_steps(v: &mut Viewer, at: (usize, usize, usize)) {
+    let t = on_plot(v, at);
+    let plot = v.target_plot(&t).unwrap().clone();
+    let pts = fitting::spec_points(
+        &v.project,
+        &plot,
+        &Spec::new(ModelKind::Linear, Weights::None, None),
+    )
+    .unwrap();
+    let lo = pts.x.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = pts.x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut spec = Spec::new(ModelKind::Linear, Weights::None, None);
+    spec.x_range = (Some(lo), Some(hi));
+    spec.bands = (true, true);
+    spec.locked = vec![true, false];
+    spec.starts = Some(vec![0.125, 1.0]);
+    spec.bounds = vec![(None, None), (Some(-1e12), Some(1e12))];
+    v.run_fit(t.target.clone(), spec, "Fit line".into());
+    let quad = Spec::new(ModelKind::Poly(2), Weights::None, None);
+    v.run_fit(t.target.clone(), quad, "Fit polynomial".into());
+    if v.layer_targets(&t).len() > 1 {
+        v.fit_all(&t);
+        let targets = v.layer_targets(&t);
+        let line = Spec::new(ModelKind::Linear, Weights::None, None);
+        let specs = vec![line; targets.len()];
+        if let Ok(swap) = fitting::apply_global(
+            &mut v.project,
+            &mut v.fits,
+            &targets,
+            specs,
+            vec![false, true],
+        ) {
+            v.record_fit(swap, "Global fit".into());
+        }
+    }
+    v.undo(false);
+    v.undo(true);
+}
+
+fn save(v: &mut Viewer) -> bool {
+    v.save_document(false);
+    let ok = v.save.sheet.is_none() && !v.edited();
+    v.save.sheet = None;
+    ok
+}
+
+/// A session with fits, saved; the same one killed before the save, restored and saved.
+/// `twice`: saved once, the last fit step taken back, then saved (or killed) again.
+fn same_after_a_crash(name: &str, twice: bool) -> bool {
+    let Some(file) = corpus_file(name) else {
+        return false;
+    };
+    // Both sessions write the same creation times, so the files can be compared as they are
+    // (`.opju` packs a window's header, so another time can change its size).
+    exodus_model::host::set_wall_clock(|| 1_800_000_000.0);
+    let tag = if twice { "fit-undo" } else { "fit" };
+    let session = |v: &mut Viewer| {
+        let at = fittable(v).expect("a plot to fit");
+        fit_steps(v, at);
+    };
+    let (path, journals) = scratch(&format!("{tag}-whole-{name}"), &file);
+    let mut v = open(&path, &journals);
+    session(&mut v);
+    v.recovery_flush();
+    if !save(&mut v) {
+        return false;
+    }
+    if twice {
+        assert!(!v.needs_asking(), "{name}: nothing to ask after the save");
+        v.undo(false);
+        assert!(
+            v.edited() && v.needs_asking(),
+            "{name}: an undone fit is a change"
+        );
+        v.recovery_flush();
+        assert!(save(&mut v), "{name}: {:?}", v.flash);
+    }
+    let whole = std::fs::read(&path).unwrap();
+
+    let (path, journals) = scratch(&format!("{tag}-killed-{name}"), &file);
+    let mut v = open(&path, &journals);
+    session(&mut v);
+    v.recovery_flush();
+    if twice {
+        assert!(save(&mut v));
+        v.recovery_flush();
+        v.undo(false);
+        v.recovery_flush();
+    }
+    drop(v);
+    let mut v = open(&path, &journals);
+    restore(&mut v);
+    assert!(v.edited(), "{name}");
+    assert!(save(&mut v), "{name}: {:?}", v.flash);
+    let again = std::fs::read(&path).unwrap();
+    let differs = whole.iter().zip(&again).position(|(a, b)| a != b);
+    assert_eq!((whole.len(), differs), (again.len(), None), "{name}");
+    true
+}
+
+#[test]
+fn fits_survive_a_crash_to_the_same_file() {
+    let have = FILES.iter().filter(|n| corpus_file(n).is_some()).count();
+    let saved = FILES
+        .iter()
+        .filter(|n| same_after_a_crash(n, false))
+        .count();
+    assert!(have == 0 || saved > 0, "no file took the fits");
+    eprintln!("fits, crash: {saved} of {have} files compared");
+}
+
+#[test]
+fn an_undone_fit_survives_a_crash() {
+    let have = FILES.iter().filter(|n| corpus_file(n).is_some()).count();
+    let saved = FILES.iter().filter(|n| same_after_a_crash(n, true)).count();
+    assert!(have == 0 || saved > 0, "no file took the fits");
+    eprintln!("fits, undo after save: {saved} of {have} files compared");
+}

@@ -69,7 +69,7 @@ The 15 missing or partial items worth most, in order.
 | New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is written by Save ([format/new-graphs.md](format/new-graphs.md)); no empty book, matrix or note |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
-| Crash recovery: unsaved edits restored after a crash | done | every run, undo and redo is journalled; the next open of the same bytes asks to Restore, Discard or Keep; desktop only; [recovery.md](recovery.md), `recovery_kill`, `rc1-recovery`, `rc2-recovery-import` |
+| Crash recovery: unsaved edits restored after a crash | done | every run, undo and redo is journalled, fit steps with all their settings (test `fits_survive_a_crash_to_the_same_file`, script `fit-recovery`); the next open of the same bytes asks to Restore, Discard or Keep; desktop only; [recovery.md](recovery.md), `recovery_kill`, `rc1-recovery`, `rc2-recovery-import` |
 | Project-level undo after reopen | missing | the history lasts for the session; the journal of [recovery.md](recovery.md) covers only a crash |
 | Graphs made in Exodus kept beside the project | done | `<file>.exodus-graphs` ([companion-graphs.md](companion-graphs.md)) |
 | **Graphs made in Exodus written into the `.opj` / `.opju`** | partial | Save copies a 2D graph window of the file and sets it from the new graph, verified by reading back ([format/new-graphs.md](format/new-graphs.md)); refused, and kept in the companion file, when the file has no graph, curve or error bar to copy; not checked in Origin |
@@ -180,7 +180,7 @@ The 15 missing or partial items worth most, in order.
 | Designation chips X, Y, Z, xEr, yEr, L, N | partial | work; "L" (Label) and "N" (Disregard) are not explained |
 | Sidebar markers | done | A blue dot in Overview marks a window open in another view. Amber takes precedence when a graph has a drawing issue. A ring marks a companion graph. See `sidebar.rs` and `u3-link-x-and-tree-dot-tips`. |
 | Scale segment (Linear, Log10, Ln) | partial | rarer scales (Probability, Reciprocal, Log2) appear only when the axis already has one |
-| Fit chips (Exp 1, Exp 2, Sigmoid, Power) | partial | the formula of each model is not shown on hover |
+| Fit chips | done | hover shows each model's name and formula (`fitview.rs`); script `fit-saved` |
 | Weights segment ("1/σ²: no yEr column") | done | says why it is disabled |
 | Truncated project names | done | `sidebar.rs` builds the full name and folder path for the native and web tooltip. |
 | Truncated pane tab titles | done | `Viewer::tooltip_at` exposes the full window name on hover. |
@@ -260,7 +260,7 @@ The 15 missing or partial items worth most, in order.
 | Matrix: edit cells, set values, dimensions, XY mapping | missing | |
 | Matrix: convert to worksheet and back | missing | |
 | Matrix with values not decoded | partial | left empty with a warning (`17879999__TiO2 DHQ 457nm_final.opj`) |
-| Fit curve books from a fit | done | `fitting.rs` produces Curve and Residuals. Saving depends on the destination folder and workbook support. See `ui6-fit-and-copy`. |
+| Fit curve books from a fit | done | one workbook per fit, sheets Parameters, Curve, Residuals (`fitsave.rs`), also for a graph made here, in the same Save; a removed fit's workbook stays in the file and Save says so; scripts `fit-saved`, `fit-new-graph`, `ui6-fit-and-copy` |
 
 ## Plotting (Plot menu)
 
@@ -323,7 +323,7 @@ The 15 missing or partial items worth most, in order.
 | **Add a plot through Layer Contents** | missing | no dialog; dragging a column is the one way (next rows) |
 | Reorder plots | missing | |
 | Show / hide a plot | done | the graph inspector lists the layer's hidden plots with a Show toggle (undoable); Hide puts a plot into the list; Save shows or hides it in the file (`show_plot`, `hide_plot`); a type change of a plot that is then hidden is not written with it |
-| **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. Several columns at once draw, but Save refuses the second added to one layer in a session (writer: "the template curve is not where the file's walk placed it") |
+| **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. several added plots in one layer save (`plot_edit.rs`, three per layer), with a vertical offset |
 | Change a plot's data columns | missing | |
 | Add / remove / move / resize a layer | missing | |
 | Layer frame size and position | read-only | |
@@ -416,7 +416,7 @@ The 15 missing or partial items worth most, in order.
 | Rename a graph, edit its long name | missing | |
 | Duplicate a graph | missing | |
 | **Graph edits persist for graphs made in Exodus** | done | written to the companion file ([companion-graphs.md](companion-graphs.md) "Load, merge, write") |
-| **Graph edits persist for the file's own graphs** | partial | axis range, scale, step, minor ticks and title are saved into the file; fits last for the session and the close question says so ([saving.md](saving.md) "Graphs") |
+| **Graph edits persist for the file's own graphs** | partial | axis range, scale, step, minor ticks and title are saved into the file, and so are fit curves ([saving.md](saving.md) "Graphs", "Saved fits") |
 
 ## Analysis: mathematics and data manipulation
 
@@ -453,14 +453,12 @@ The 15 missing or partial items worth most, in order.
 | Linear fit | done | `fitmodel.rs`; NIST StRD checked (README) |
 | Polynomial fit, chosen order | done | `ModelKind::Poly` |
 | Exponential decay 1 and 2, Gaussian, Lorentzian, Boltzmann, Power | done | `fitmodel.rs` |
+| Voigt, PsdVoigt1, GaussAmp, LogNormal, Logistic, DoseResp, Hill, ExpGro1, ExpDec3, Sine, Asymptotic1, Hyperbl (Origin's names and parameters) | done | the "More..." chip; `fitlib.rs`, derivatives checked against finite differences, start values found; not compared with Origin's output |
 | Custom formula model with analytic Jacobian | done | `customfit.rs`, [mac-app.md](mac-app.md) "Custom fit model" |
-| Built-in function library (Origin's 200+ functions) | missing | eight models plus Custom |
-| Start values, lock a parameter | done | `fitview.rs` lock, param fields |
-| Parameter bounds (min / max) | partial | the engine has them (`Param::lower` and `upper`, `crates/fit/src/model.rs`); the fit card has no fields for them |
-| Weights: none, 1/σ² from yEr | done | weights segment |
-| Weights: statistical, direct, other | partial | in `crates/fit` (`Weighting`), not offered in the card |
-| Fit on selected points (range) | done | `fitview.rs` "Refit ... on selected points" |
-| Fit on an X range typed in | missing | |
+| Built-in function library (Origin's 200+ functions) | missing | eight models, twelve more under "More..." and Custom |
+| Parameter bounds (min / max) | done | "Bounds" on the fit card; the report says when a value sits at one; script `fit-saved` |
+| Weights: instrumental, statistical, direct | done | four-way switch on the card; those that need the error column are faded without one |
+| Fit on an X range typed in | done | "x from / to" on the card; script `fit-saved` |
 | Residuals graph | done | "Residuals" button |
 | Fit report | done | "Report" button; a note drawn as a report; says how many points were masked and left out |
 | Parameter confidence intervals, covariance and correlation matrices | done | in the fit report and its tooltips (`fitview.rs`) |
@@ -468,13 +466,13 @@ The 15 missing or partial items worth most, in order.
 | Remove a fit | done | "Remove" button, undoable |
 | Convergence badge, honest failures | done | `fitting.rs` `Status` |
 | Tooltips with every digit of a fit number | done | `fitview.rs` `draw_fit_tooltip` |
-| Confidence and prediction bands | missing | |
-| Global / shared-parameter fit over several datasets | partial | `fit_global` in `crates/fit/src/fit.rs`; the app does not use it |
+| Global / shared-parameter fit over several datasets | done | "Global fit" then "share" per parameter; all source plots of the layer; script `fit-saved` |
+| Fit several plots in one go (batch) | done | "Fit all N plots": every source plot of the layer, results in a workbook FitBatch1. No choice of a subset |
 | Fit several plots in one go (batch) | missing | |
 | Fit with X errors (orthogonal distance) | missing | |
-| Implicit fit, surface fit (XYZ) | missing | |
+| Fit compare, AIC / BIC / F-test | partial | AIC and BIC on the card; after a model switch on the same points, the difference and the F-test. No comparison of datasets; the earlier model is not saved with the file |
 | Fit compare (models, datasets), AIC / F-test | missing | |
-| Recalculate fit when data change | partial | marked stale; refit by hand |
+| **Fit results saved into the project** | done | workbook and curve plots saved; reopening restores the card from the Parameters sheet and says when the data changed ([saving.md](saving.md) "Saved fits"). Residual graph and report are made again, not stored. Not opened in Origin |
 | **Fit results saved into the project** | partial | Save checks the curve workbook separately. If the project lacks the destination folder it can refuse that book. Plotted fits and reports last for the session. See `ui6-fit-and-copy`. |
 | Fits stored in the `.opju` read back (Origin's fit reports) | partial | the report tree values are read for link cells (above); no fit object is rebuilt from them |
 | Fitting function builder / organizer | missing | the Custom chip takes one formula |
@@ -493,7 +491,7 @@ The 15 missing or partial items worth most, in order.
 | Correlation coefficients | done | Compare: Pearson, Spearman, Kendall, matrix as a table (no heatmap); chi-square and Fisher exact; script `st2-compare-values` ([statistics.md](statistics.md) "In the app") |
 | Normality tests | done | Describe, "Distribution": four tests, Grubbs and Dixon outliers, Q-Q plot; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Linear regression with stats table | partial | the linear fit report; no ANOVA table output |
-| Linear fit with a fixed intercept (through the origin) | partial | `LinearOptions::intercept` in `crates/fit/src/linear.rs`; the app's linear and polynomial models always fit the intercept |
+| Linear fit with a fixed intercept (through the origin) | done | type a value for the intercept: it is locked at it |
 | Multiple linear regression (several X columns) | partial | `linear_fit` takes several columns; the app fits one X column |
 | Principal component analysis, clustering | partial | Compare: PCA with a score plot, k-means with a graph of the first two columns; no hierarchical clustering; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |
 | Survival analysis, ROC | partial | Compare: Kaplan-Meier, log-rank by a group column, ROC with DeLong; no Cox regression, no comparison of two curves; script `st3-analysis-graphs` ([statistics.md](statistics.md) "In the app") |

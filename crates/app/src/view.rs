@@ -476,6 +476,9 @@ impl Viewer {
         let mut v = Viewer::build(decoded.project, name, reader_warnings, read_ms, placements);
         v.hidden0 = hidden0;
         v.left_in = current_folder;
+        v.fits = crate::fitsave::restore(&mut v.project);
+        v.note_fit_books();
+        v.rows = rows::flatten(&v.project);
         v.open_first_folder();
         v.origin = crate::originview::OriginState::new(previews);
         Ok((v, bytes))
@@ -614,6 +617,9 @@ impl Viewer {
         );
         // Graphs made in Exodus join the tree before the layout file names them.
         v.load_companion(&crate::graphstore::path_for(std::path::Path::new(file)));
+        // A fit on a graph the file could not take is drawn by the graph read just now.
+        v.fits = crate::fitsave::restore(&mut v.project);
+        v.note_fit_books();
         let path = crate::interact::layout_path_for(std::path::Path::new(file));
         // What is on screen now counts as saved: the file is written only once the layout
         // changes, so opening and closing never rewrites (or replaces an ignored) file.

@@ -8,6 +8,7 @@
 //! does not converge from them says so, and every start value can be typed over.
 
 use crate::customfit::CustomModel;
+use crate::fitlib::Func;
 use exodus_fit::{Data, FitSettings, Model, Param, Weighting, fit, linear_fit};
 use std::sync::Arc;
 
@@ -34,6 +35,8 @@ pub enum ModelKind {
     Boltzmann,
     /// Origin's Allometric1: `y = a x^b`.
     Power,
+    /// Origin's other most used functions (`fitlib.rs`).
+    Lib(Func),
     /// A formula the user typed: `y = y0 + A*exp(-x/t)`.
     Custom(Arc<CustomModel>),
 }
@@ -77,6 +80,7 @@ impl ModelKind {
             ModelKind::Lorentz => "Lorentzian".into(),
             ModelKind::Boltzmann => "Boltzmann sigmoid".into(),
             ModelKind::Power => "Power".into(),
+            ModelKind::Lib(f) => f.name().into(),
             ModelKind::Custom(_) => "Custom model".into(),
         }
     }
@@ -92,6 +96,7 @@ impl ModelKind {
             ModelKind::Lorentz => "Lorentz",
             ModelKind::Boltzmann => "Sigmoid",
             ModelKind::Power => "Power",
+            ModelKind::Lib(f) => f.name(),
             ModelKind::Custom(_) => "Custom",
         }
     }
@@ -121,6 +126,7 @@ impl ModelKind {
             ModelKind::Lorentz => "y = y0 + (2A/pi) w/(4 (x - xc)^2 + w^2)".into(),
             ModelKind::Boltzmann => "y = A2 + (A1 - A2)/(1 + exp((x - x0)/dx))".into(),
             ModelKind::Power => "y = a x^b".into(),
+            ModelKind::Lib(f) => f.formula().into(),
             ModelKind::Custom(c) => c.formula(),
         }
     }
@@ -159,6 +165,7 @@ impl ModelKind {
                 p("dx", Unit::X),
             ],
             ModelKind::Power => vec![p("a", Unit::Other), p("b", Unit::Other)],
+            ModelKind::Lib(f) => f.params().iter().map(|&(n, u)| p(n, u)).collect(),
             ModelKind::Custom(c) => c.params().iter().map(|n| p(n, Unit::Typed)).collect(),
         }
     }
@@ -189,6 +196,7 @@ impl ModelKind {
                 a2 + (a1 - a2) * logistic((x - x0) / dx)
             }
             ModelKind::Power => p[0] * x.powf(p[1]),
+            ModelKind::Lib(f) => f.eval(x, p),
             ModelKind::Custom(c) => c.eval(x, p),
         }
     }
@@ -255,6 +263,7 @@ impl ModelKind {
                 out[0] = v;
                 out[1] = p[0] * v * x.ln();
             }
+            ModelKind::Lib(f) => f.jacobian(x, p, out),
             ModelKind::Custom(c) => c.jacobian(x, p, out),
         }
     }
@@ -297,6 +306,7 @@ impl ModelKind {
             }
             ModelKind::Boltzmann => guess_sigmoid(&x, &y),
             ModelKind::Power => guess_power(&x, &y),
+            ModelKind::Lib(f) => f.guess(&x, &y),
             // Nothing is known of a typed formula: every parameter starts at 1, as in Origin.
             ModelKind::Custom(_) => Ok(vec![1.0; n]),
         }
@@ -304,6 +314,9 @@ impl ModelKind {
 
     /// What the model needs of the data, checked before fitting: `None` when it can be fitted.
     pub fn refuses(&self, x: &[f64]) -> Option<String> {
+        if let ModelKind::Lib(f) = self {
+            return f.refuses(x);
+        }
         if *self == ModelKind::Power && x.iter().any(|&v| v <= 0.0) {
             return Some("A power law needs x > 0 at every point".into());
         }
@@ -344,7 +357,7 @@ fn sorted(x: &[f64], y: &[f64]) -> (Vec<f64>, Vec<f64>) {
 }
 
 /// Mean of the first (or last) tenth of `y`, at least one point and at most a third.
-fn end_mean(y: &[f64], last: bool) -> f64 {
+pub(crate) fn end_mean(y: &[f64], last: bool) -> f64 {
     let k = (y.len() / 10).clamp(1, (y.len() / 3).max(1));
     let s = if last { &y[y.len() - k..] } else { &y[..k] };
     s.iter().sum::<f64>() / k as f64
@@ -352,7 +365,7 @@ fn end_mean(y: &[f64], last: bool) -> f64 {
 
 /// Where `y` first crosses `level` walking from index `from` in steps of `dir`, linearly
 /// interpolated.
-fn crossing(x: &[f64], y: &[f64], from: usize, dir: isize, level: f64) -> Option<f64> {
+pub(crate) fn crossing(x: &[f64], y: &[f64], from: usize, dir: isize, level: f64) -> Option<f64> {
     let mut i = from as isize;
     let above = y[from] >= level;
     loop {
@@ -417,14 +430,14 @@ fn guess_exp2(x: &[f64], y: &[f64]) -> Result<Vec<f64>, String> {
     Ok(vec![a / 2.0, t / 3.0, a / 2.0, t * 3.0, y0])
 }
 
-struct Peak {
-    xc: f64,
-    fwhm: f64,
-    height: f64,
-    base: f64,
+pub(crate) struct Peak {
+    pub xc: f64,
+    pub fwhm: f64,
+    pub height: f64,
+    pub base: f64,
 }
 
-fn peak(x: &[f64], y: &[f64]) -> Result<Peak, String> {
+pub(crate) fn peak(x: &[f64], y: &[f64]) -> Result<Peak, String> {
     let (l, r) = (end_mean(y, false), end_mean(y, true));
     let (imax, imin) = (0..y.len()).fold((0, 0), |(a, b), i| {
         (

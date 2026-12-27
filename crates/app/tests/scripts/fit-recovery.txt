@@ -1,0 +1,38 @@
+# file: corpus:10715905__Fig2b.opju
+# A graph made here and a fit on it survive a crash; after Restore one Save writes both, and the
+# fit comes back live.
+motion off
+size 1440 900
+view grid
+open corpus:10715905__Fig2b.opju
+recovery $DIR/journals
+click treerow:3
+rclick head:1
+choose "Plot As > Scatter"
+expect "flash: Graph2"
+click tree:Graph2
+click tool:FocusPage
+click trace:0,0
+click panel:Fit
+click chip:0
+click fitbtn:0
+expect "Fit Linear"
+click toggle:1
+reopen
+recovery $DIR/journals
+expect "Exodus closed before"
+button Restore
+expect "Restored"
+expect edited true asks true
+filesave
+expect edited false asks false
+expectnot cannot take
+verify
+expect "0 differences"
+reopen
+recovery $DIR/journals
+expectnot "Exodus closed before"
+click tree:Graph2
+click trace:0,0
+click panel:Fit
+shot fit-recovery-reopened

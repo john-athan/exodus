@@ -1,0 +1,48 @@
+# file: corpus:10715905__Fig2b.opju
+# A fit on a graph made in Exodus: one Save writes the graph, the curve workbook and the curve,
+# and the fit comes back live. Undoing it then is an unsaved change, and Save says what stays.
+motion off
+size 1440 900
+view grid
+open corpus:10715905__Fig2b.opju
+click treerow:3
+rclick head:1
+choose "Plot As > Scatter"
+expect "flash: Graph2"
+tree
+click tree:Graph2
+click tool:FocusPage
+click trace:0,0
+click panel:Fit
+click chip:0
+click fitbtn:0
+expect "Fit Linear"
+click toggle:1
+filesave
+expect edited false asks false
+expectnot cannot take
+shot fit-new-graph-saved
+verify
+expect "0 differences"
+reopen
+verify
+expect "0 differences"
+expectnot made here
+click tree:Graph2
+click trace:0,0
+click panel:Fit
+shot fit-new-graph-reopened
+# Taking the fit off is a change, and the workbook stays in the file: said on saving.
+click fitbtn:2
+expect "Removed"
+expect edited true asks true
+filesave
+expect "stays in the file"
+expect edited false asks false
+verify
+expect "0 differences"
+reopen
+click tree:Graph2
+click trace:0,0
+click panel:Fit
+shot fit-new-graph-removed

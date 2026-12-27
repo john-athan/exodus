@@ -1517,7 +1517,14 @@ fn custom_fit_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(
     let starts = v
         .target_plot(&t)
         .and_then(|pl| {
-            crate::fitting::points(&v.project, pl, None, crate::fitting::Weights::None).ok()
+            crate::fitting::points(
+                &v.project,
+                pl,
+                None,
+                crate::fitting::Weights::None,
+                (None, None),
+            )
+            .ok()
         })
         .and_then(|pts| ModelKind::Gauss.guess(&pts.x, &pts.y).ok());
     let Some(g) = starts else {

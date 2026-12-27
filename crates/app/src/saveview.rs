@@ -10,8 +10,8 @@
 //!   an existing backup is never replaced (delete it to keep a newer state);
 //! * a file changed on disk since it was read is never overwritten, nor a read-only one;
 //! * the axes of the file's own graphs (range, scale, ticks, title) are written like sheet
-//!   changes; fits are not written into the file, and the close question says so when there
-//!   are some.
+//!   changes, and so are fits (`fitsave.rs`); the close question says what of them is not
+//!   kept.
 
 use crate::inspector::{property, short};
 use crate::paint::{Painter, inset, sans, with_alpha};
@@ -179,6 +179,8 @@ pub struct SaveState {
     pending: Option<Pending>,
     /// Prefix of imports included in the last written document.
     written_imports: usize,
+    /// The fit workbooks the file holds: it keeps them when a fit is removed.
+    fit_books: std::collections::BTreeSet<String>,
     /// `None` for a project made in memory (offscreen checks): nothing to save to.
     pub doc: Option<Document>,
     pub sheet: Option<SaveSheet>,
@@ -289,6 +291,7 @@ impl Viewer {
                             .as_ref()
                             .is_some_and(|g| self.newgraph.in_file.contains(&g.name))
                 })
+                || c.fit.is_some()
         };
         self.save.doc.is_some()
             && (self.history.dirty_with(&file_axes)
@@ -303,13 +306,55 @@ impl Viewer {
         !WEB && self.save.example && !self.newgraph.created.is_empty()
     }
 
+    /// Takes note of the fit workbooks the file holds now.
+    pub(crate) fn note_fit_books(&mut self) {
+        let held = self.fits.records.iter().map(|r| r.curve_book.clone());
+        self.save.fit_books.extend(held);
+        if let Some(i) = self.fits.folder
+            && let Some(f) = self.project.root.folders.get(i)
+        {
+            let tables = f
+                .windows
+                .iter()
+                .filter(|w| w.name().starts_with("FitBatch"));
+            self.save
+                .fit_books
+                .extend(tables.map(|w| w.name().to_string()));
+        }
+        self.fits.written = self.fits.next_id;
+    }
+
+    /// Says which workbooks of removed fits stay in the file: Save can take a curve off a
+    /// graph but not a workbook out of the file.
+    fn fit_left_note(&self) -> Option<String> {
+        let mut here = Vec::new();
+        crate::fitsave::window_names(&self.project.root, &mut here);
+        let left: Vec<&str> = self
+            .save
+            .fit_books
+            .iter()
+            .filter(|name| {
+                if name.starts_with("FitBatch") {
+                    !here.contains(&name.as_str())
+                } else {
+                    !self.fits.records.iter().any(|r| r.curve_book == **name)
+                }
+            })
+            .map(String::as_str)
+            .collect();
+        let (noun, verb) = match left.len() {
+            0 => return None,
+            1 => ("The workbook", "stays"),
+            _ => ("The workbooks", "stay"),
+        };
+        Some(format!(
+            "{noun} {} of a removed fit {verb} in the file: Save takes a curve off its graph but cannot remove a workbook",
+            left.join(", ")
+        ))
+    }
+
     fn session_notes(&self) -> Vec<&'static str> {
         let mut notes = Vec::new();
-        if self.history.has_unwritten_sheet_change()
-            || (!self.fits.records.is_empty() && self.history.any_done(|c| c.fit.is_some()))
-        {
-            notes.push("Fit reports and plotted fits last only for this session. Save checks whether the project can hold the curve workbook.");
-        }
         if self.import.has_unsaved(&self.project) {
             notes.push("Save cannot preserve the date format of imported columns. Resolve the affected columns before saving.");
         }
@@ -651,7 +696,10 @@ impl Viewer {
         if let Some(b) = self.save.backup.take() {
             s.push_str(&format!("; the file as it was is kept as {b}"));
         }
-        if let Some(note) = self.kept_note() {
+        for note in [self.kept_note(), self.fit_left_note()]
+            .into_iter()
+            .flatten()
+        {
             s.push_str(". ");
             s.push_str(&note);
         }
@@ -1093,6 +1141,7 @@ impl Viewer {
         if changed {
             self.graphs.clear();
         }
+        self.note_fit_books();
     }
 
     /// Before a save: each graph made here that the file holds, without automatic values.

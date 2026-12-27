@@ -636,6 +636,23 @@ impl ProjectEdit {
         y: &ColumnRef,
         color: Rgba,
     ) -> Result<usize> {
+        self.add_plot_offset(graph, layer, x, y, color, 0.0)
+    }
+
+    /// [`Self::add_plot`] for a plot drawn `y_offset` above its values, as the curves of a
+    /// stacked graph are.
+    pub fn add_plot_offset(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        x: Option<&ColumnRef>,
+        y: &ColumnRef,
+        color: Rgba,
+        y_offset: f64,
+    ) -> Result<usize> {
+        if !y_offset.is_finite() {
+            return Err(refuse("the plot offset is not a number"));
+        }
         let (wi, l) = self.graph_layer(graph, layer)?;
         let l = l.clone();
         self.no_groups(wi, layer)?;
@@ -659,6 +676,12 @@ impl ProjectEdit {
                 "the layer has no line, scatter, column, bar or area plot to copy the layout of a new one from",
             ));
         };
+        let along = if kind == PlotKind::Bar { &l.y } else { &l.x };
+        if x.is_some() && along.categories.is_some() {
+            return Err(refuse(
+                "the graph's axis is categorical: Origin puts rows on the categories and ignores x values, so a curve with its own x cannot be added",
+            ));
+        }
         let at_plot = l
             .plots
             .iter()
@@ -687,7 +710,7 @@ impl ProjectEdit {
         put(&mut h, CURVE_X, &xid.to_le_bytes(), "x dataset")?;
         put(&mut h, ROWS_BEGIN, &0u32.to_le_bytes(), "row range")?;
         put(&mut h, ROWS_END, &0u32.to_le_bytes(), "row range")?;
-        put(&mut h, Y_OFFSET, &0f64.to_le_bytes(), "plot offset")?;
+        put(&mut h, Y_OFFSET, &y_offset.to_le_bytes(), "plot offset")?;
         put(&mut h, LINE_COLOUR, &rgb, "line colour")?;
         put(&mut h, SYMBOL_COLOUR, &rgb, "symbol colour")?;
         if draws_fill(kind) {
@@ -715,7 +738,7 @@ impl ProjectEdit {
             y: self.with_id(y)?,
             y_error: None,
             x_error: None,
-            y_offset: 0.0,
+            y_offset,
             style,
             rows: None,
             function: None,

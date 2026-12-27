@@ -376,25 +376,31 @@ fn cases() -> Vec<Case> {
             added: 1,
         },
         Case {
-            name: "add two plots".into(),
+            name: "add three plots, one offset".into(),
             run: |e, g, p| {
                 let l = g.layers.iter().position(|l| !l.plots.is_empty())?;
                 let (x, y) = other_column(p, g, l)?;
                 let r = e
                     .add_plot(g.id, l, x.as_ref(), &y, Rgba(10, 120, 200, 255))
-                    .and_then(|_| e.add_plot(g.id, l, x.as_ref(), &y, Rgba(200, 20, 20, 255)));
+                    .and_then(|_| e.add_plot(g.id, l, x.as_ref(), &y, Rgba(200, 20, 20, 255)))
+                    .and_then(|_| {
+                        e.add_plot_offset(g.id, l, x.as_ref(), &y, Rgba(1, 2, 3, 255), 1.5)
+                    });
                 Some((l, r.map(|_| ())))
             },
             holds: |old, new, l| {
                 same_but(old, new, l)?;
                 let (a, b) = (&old.layers[l], &new.layers[l]);
-                if b.plots.len() == a.plots.len() + 2 && b.plots[..a.plots.len()] == a.plots[..] {
+                if b.plots.len() == a.plots.len() + 3
+                    && b.plots[..a.plots.len()] == a.plots[..]
+                    && b.plots.last().is_some_and(|p| p.y_offset == 1.5)
+                {
                     Ok(())
                 } else {
                     Err("the plots before changed or none added".into())
                 }
             },
-            added: 2,
+            added: 3,
         },
     ]
 }

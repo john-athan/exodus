@@ -40,11 +40,24 @@ const LAYER_NAME_LEN: usize = 32;
 const LGS: &str = "_LGS2";
 const LGS_SIZE: usize = 5;
 const LGS_NAME_PREFIX: [u8; 2] = [0xE0, 0x12];
+/// The `.opj` annotation of a sheet's grid styles: an MFC archive that names the sheet once, as
+/// a string with its length in the byte before, between `b0 04 00 00` and `08 00 00 00`. Its
+/// first block holds the size of the second as u32 at 5.
+const GRID: &str = "__LayerGridStyle";
+const GRID_BEFORE: [u8; 4] = [0xB0, 0x04, 0, 0];
+const GRID_AFTER: [u8; 4] = [8, 0, 0, 0];
 /// The extra record of a plain `.opju` worksheet layer (1 075 of 1 075 windows with one layer and
 /// four plain annotations in a file of the corpus have this or a record of import settings).
 const LAYER_EXTRA: [u8; 16] = [
     0x01, 0x09, 0x5F, 0x53, 0x45, 0x50, 0x44, 0x04, 0x02, 0x04, 0, 0, 0, 0, 0, 0,
 ];
+
+/// Whether a layer's extra record holds named entries of its own sheet (how its data was
+/// imported, sparklines, a digitized picture: `01 <n> <name> ...`). A new sheet gets the plain
+/// record ([`LAYER_EXTRA`]) in its place, as a sheet typed by hand has.
+fn own_settings(extra: &[u8]) -> bool {
+    extra != LAYER_EXTRA && extra.first() == Some(&1)
+}
 
 /// A column of a new sheet.
 #[derive(Clone, Debug)]
@@ -198,6 +211,39 @@ fn rename_lgs(b2: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The two blocks of [`GRID`] with the sheet's name `from` replaced by `to`, of any length.
+/// `None` where the block does not have the form described there.
+fn rename_grid(b1: &[u8], b2: &[u8], from: &str, to: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let size = u32::from_le_bytes(b1.get(LGS_SIZE..LGS_SIZE + 4)?.try_into().ok()?);
+    if usize::try_from(size).ok()? != b2.len() || from.is_empty() || from.len() >= 255 {
+        return None;
+    }
+    let mut hits = b2
+        .windows(from.len())
+        .enumerate()
+        .filter(|(_, w)| *w == from.as_bytes())
+        .map(|(i, _)| i);
+    let (at, None) = (hits.next()?, hits.next()) else {
+        return None;
+    };
+    let end = at + from.len();
+    if at < 5
+        || usize::from(b2[at - 1]) != from.len()
+        || b2[at - 5..at - 1] != GRID_BEFORE
+        || b2.get(end..end + 4) != Some(&GRID_AFTER[..])
+        || to.len() >= 255
+    {
+        return None;
+    }
+    let mut out = b2[..at - 1].to_vec();
+    out.push(u8::try_from(to.len()).ok()?);
+    out.extend_from_slice(to.as_bytes());
+    out.extend_from_slice(&b2[end..]);
+    let mut first = b1.to_vec();
+    first[LGS_SIZE..LGS_SIZE + 4].copy_from_slice(&u32::try_from(out.len()).ok()?.to_le_bytes());
+    Some((first, out))
+}
+
 /// A record that holds the sheet name once, as a field with its length in the byte before, with
 /// `to` for `from`: only for a name of the same length, so no size in the record changes.
 fn patch_name(b: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
@@ -259,6 +305,8 @@ struct LayerView {
     axis_empty: bool,
     /// Every record of the layer that may carry a name, as payload (for the leak check).
     blobs: Vec<Vec<u8>>,
+    /// The blocks of [`GRID`] in an `.opj` layer.
+    grid: Option<(Vec<u8>, Vec<u8>)>,
     /// The `_LGS2` blocks (first, second) when the layer has them.
     lgs: Option<(Vec<u8>, Vec<u8>)>,
     name: String,
@@ -297,7 +345,12 @@ impl ProjectEdit {
         match &self.backend {
             Backend::Opju(o, _) => {
                 let n = o.tree().windows.get(w)?.layers.get(l)?;
-                let mut blobs = vec![n.storage.payload.clone(), n.extra.payload.clone()];
+                // A sheet's own settings are not copied, so what they name does not matter.
+                let own = own_settings(&n.extra.payload);
+                let mut blobs = vec![n.storage.payload.clone()];
+                if !own {
+                    blobs.push(n.extra.payload.clone());
+                }
                 let mut lgs = None;
                 let mut ann = Vec::new();
                 for a in &n.annotations {
@@ -316,18 +369,20 @@ impl ProjectEdit {
                 Some(LayerView {
                     header: n.header.payload.clone(),
                     ann,
+                    grid: None,
                     axis_empty: n.axis.iter().all(Vec::is_empty),
                     blobs,
                     lgs,
                     name: String::from_utf8_lossy(&n.name).to_string(),
                     storage_extra_ok: n.storage.payload.is_empty()
-                        && n.extra.payload == LAYER_EXTRA,
+                        && (n.extra.payload == LAYER_EXTRA || own),
                 })
             }
             Backend::Opj(rf) => {
                 let n = rf.windows.get(w)?.layers.get(l)?;
                 let mut blobs = Vec::new();
                 let mut lgs = None;
+                let mut grid = None;
                 let mut ann = Vec::new();
                 for a in &n.annotations {
                     let name = annotation_name(&a.header.payload);
@@ -341,6 +396,9 @@ impl ProjectEdit {
                         blobs.push(b2.payload.clone());
                     }
                     blobs.push(a.block3.payload.clone());
+                    if name == GRID {
+                        grid = Some((a.block1.payload.clone(), b2.payload.clone()));
+                    }
                     ann.push(name);
                 }
                 let hdr = n.header.payload.clone();
@@ -351,6 +409,7 @@ impl ProjectEdit {
                 Some(LayerView {
                     header: hdr,
                     ann,
+                    grid,
                     axis_empty: n.axis_breaks.is_empty() && n.axis_params.iter().all(Vec::is_empty),
                     blobs,
                     lgs,
@@ -402,7 +461,10 @@ impl ProjectEdit {
                 ));
             }
             for b in v.blobs.iter().filter(|b| contains(b, name)) {
-                if patch_name(b, &v.name, new_name).is_none() {
+                let resized = v.grid.as_ref().is_some_and(|(b1, b2)| {
+                    b2 == b && rename_grid(b1, b2, &v.name, new_name).is_some()
+                });
+                if !resized && patch_name(b, &v.name, new_name).is_none() {
                     return Err(format!(
                         "a record of its sheet {:?} names the sheet; it can be renamed only to a name of the same length (here {:?} is not)",
                         v.name, new_name
@@ -704,7 +766,7 @@ impl ProjectEdit {
         sheets: &[NewSheet],
     ) -> Result<WindowId> {
         self.check_text_allowed("a new workbook")?;
-        self.check_structure_allowed()?;
+        self.check_new_window()?;
         if !valid_book_name(name) {
             return Err(refuse(format!(
                 "workbook name {name:?}: a letter, then letters, digits or `_`, at most 18"
@@ -778,6 +840,8 @@ impl ProjectEdit {
             whole: None,
         });
         self.shift_notes(1);
+        // The new window takes the id the first book without one may have now.
+        self.shift_loose(1);
         let f = self.folder_mut(folder)?;
         f.windows
             .insert(pos.min(f.windows.len()), Window::Workbook(wb));
@@ -788,6 +852,7 @@ impl ProjectEdit {
                 self.news = snapshot.1;
                 self.after = snapshot.2;
                 self.layers = snapshot.3;
+                self.shift_loose(-1);
                 self.by_ref = self
                     .cols
                     .iter()
@@ -804,7 +869,7 @@ impl ProjectEdit {
     /// Adds a sheet to the workbook `book` of the file as read.
     pub fn add_sheet(&mut self, book: WindowId, sheet: &NewSheet) -> Result<()> {
         self.check_text_allowed("a new sheet")?;
-        self.check_structure_allowed()?;
+        self.check_new_window()?;
         let b = match self.before.project.root.window(book) {
             Some(Window::Workbook(b)) => b.clone(),
             _ => {
@@ -1057,18 +1122,7 @@ impl ProjectEdit {
         Ok(())
     }
 
-    /// Refused where a new window's number or the tree would not stay right.
-    pub(super) fn check_structure_allowed(&self) -> Result<()> {
-        if self.cols.iter().any(|c| c.loose) {
-            return Err(refuse(
-                "the file holds books of datasets with no window; their ids follow the windows', so a window is not added",
-            ));
-        }
-        self.check_new_window()
-    }
-
-    /// The same without the books that have no window: a new graph renumbers them
-    /// ([`Self::shift_loose`]), which only an edit that changes nothing else may do.
+    /// Refused where a new window or sheet would not keep the numbers or the tree right.
     pub(super) fn check_new_window(&self) -> Result<()> {
         if self.cols.iter().any(|c| c.deleted) {
             return Err(refuse(
@@ -1105,21 +1159,39 @@ impl ProjectEdit {
     }
 
     /// Books of datasets with no window are numbered after the windows and notes: each new
-    /// window moves them up by one, and every graph that plots from them with them.
-    pub(super) fn shift_loose(&mut self, by: u32) {
+    /// window moves them up by one, their columns here and every graph that plots from them
+    /// with them. The file stores none of these numbers.
+    pub(super) fn shift_loose(&mut self, by: i32) {
         let loose: std::collections::BTreeSet<WindowId> = self
             .cols
             .iter()
             .filter(|c| c.loose)
             .map(|c| c.cref.book_id)
             .collect();
-        fn go(f: &mut Folder, by: u32, loose: &std::collections::BTreeSet<WindowId>) {
+        if loose.is_empty() {
+            return;
+        }
+        let moved = |id: WindowId| WindowId(id.0.saturating_add_signed(by));
+        for c in &mut self.cols {
+            if c.loose {
+                c.cref.book_id = moved(c.cref.book_id);
+            }
+        }
+        self.by_ref = self
+            .cols
+            .iter()
+            .enumerate()
+            .map(|(k, c)| (c.cref.clone(), k))
+            .collect();
+        fn go(f: &mut Folder, by: i32, loose: &std::collections::BTreeSet<WindowId>) {
             for w in &mut f.windows {
                 match w {
-                    Window::Workbook(b) if loose.contains(&b.id) => b.id = WindowId(b.id.0 + by),
+                    Window::Workbook(b) if loose.contains(&b.id) => {
+                        b.id = WindowId(b.id.0.saturating_add_signed(by));
+                    }
                     Window::Graph(g) => g.refs_mut(&mut |r| {
                         if loose.contains(&r.book_id) {
-                            r.book_id = WindowId(r.book_id.0 + by);
+                            r.book_id = WindowId(r.book_id.0.saturating_add_signed(by));
                         }
                     }),
                     _ => {}
@@ -1324,6 +1396,16 @@ impl ProjectEdit {
                         r.payload = n;
                     }
                 };
+                if annotation_name(&a.header.payload) == GRID
+                    && from.len() != l.name.len()
+                    && let Block2::Data(b2) = &mut a.block2
+                    && let Some((b1, n)) =
+                        rename_grid(&a.block1.payload, &b2.payload, &from, &l.name)
+                {
+                    a.block1.payload = b1;
+                    b2.payload = n;
+                    continue;
+                }
                 fix(&mut a.block1);
                 if let Block2::Data(b2) = &mut a.block2 {
                     fix(b2);
@@ -1404,12 +1486,18 @@ impl ProjectEdit {
         let header = self.new_layer_header(l.win, l.layer);
         g.bytes.extend(encode::token_record(&header));
         g.bytes.extend(name_bytes(l.name.as_bytes()));
-        for r in [&tl.storage, &tl.extra] {
-            g.bytes.extend_from_slice(&src[r.offset..r.end]);
-        }
+        g.bytes
+            .extend_from_slice(&src[tl.storage.offset..tl.storage.end]);
         g.recs.push(("layer record", header));
         g.recs.push(("layer record", tl.storage.payload.clone()));
-        g.recs.push(("layer record", tl.extra.payload.clone()));
+        if own_settings(&tl.extra.payload) {
+            g.bytes.extend(name_bytes(&LAYER_EXTRA));
+            g.recs.push(("layer record", LAYER_EXTRA.to_vec()));
+        } else {
+            g.bytes
+                .extend_from_slice(&src[tl.extra.offset..tl.extra.end]);
+            g.recs.push(("layer record", tl.extra.payload.clone()));
+        }
         g.recs.push(("sheet name", l.name.as_bytes().to_vec()));
         for a in &tl.annotations {
             let mut recs: Vec<&Rec> = vec![&a.header, &a.storage, &a.block1, &a.block2, &a.block3];

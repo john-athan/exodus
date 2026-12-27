@@ -4,7 +4,7 @@
 //! Run under `tools/re/memcap.sh 8000`. Skips when the corpus is absent
 //! (`EXODUS_REQUIRE_CORPUS=1` makes that a failure).
 
-use exodus_model::{Cell, ColumnData, Designation, MISSING, Window, WindowId};
+use exodus_model::{Cell, ColumnData, Designation, Folder, MISSING, Project, Window, WindowId};
 use exodus_opj::{NewColumn, NewSheet, ProjectEdit, read_project};
 use std::path::PathBuf;
 
@@ -146,6 +146,97 @@ fn check_book(
     Ok(())
 }
 
+/// `back` without the new window `id`, its later numbers moved down by one, is the project
+/// the file held: every window, cell and plot.
+fn rest_unchanged(bytes: &[u8], mut back: Project, id: WindowId) -> Result<(), String> {
+    fn go(f: &mut Folder, new: WindowId) {
+        let down = |i: WindowId| {
+            if i.0 > new.0 { WindowId(i.0 - 1) } else { i }
+        };
+        f.windows.retain(|w| w.id() != new);
+        for w in &mut f.windows {
+            match w {
+                Window::Workbook(b) => b.id = down(b.id),
+                Window::Matrix(m) => m.id = down(m.id),
+                Window::Note(n) => n.id = down(n.id),
+                Window::Graph(g) => {
+                    g.id = down(g.id);
+                    g.refs_mut(&mut |r| r.book_id = down(r.book_id));
+                }
+            }
+        }
+        for s in &mut f.folders {
+            go(s, new);
+        }
+    }
+    go(&mut back.root, id);
+    let before = read_project(bytes).map_err(|e| e.to_string())?.project;
+    if format!("{:?}", before.root) == format!("{:?}", back.root) {
+        Ok(())
+    } else {
+        Err("something beside the new window changed".into())
+    }
+}
+
+/// Every corpus file that holds a book of datasets without a window takes a workbook (with a
+/// sheet name of another length than the one it copies), and nothing else of it changes.
+#[test]
+fn a_workbook_beside_books_without_a_window() {
+    let Some(files) = corpus() else { return };
+    let (mut wrong, mut written, mut refused) = (Vec::new(), [0; 2], 0);
+    let mut why: std::collections::BTreeMap<String, usize> = Default::default();
+    for p in &files {
+        if std::fs::metadata(p).is_ok_and(|m| m.len() > 8 << 20) {
+            continue;
+        }
+        let bytes = std::fs::read(p).unwrap();
+        let Ok(read) = read_project(&bytes) else {
+            continue;
+        };
+        if !read
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("no window"))
+        {
+            continue;
+        }
+        let Ok(mut pe) = ProjectEdit::open(bytes.clone()) else {
+            continue;
+        };
+        let book = vec![sheet("Parameters"), sheet("Sheet2")];
+        match pe.add_workbook("NewBk", "My new book", &[], &book) {
+            Err(e) => {
+                refused += 1;
+                *why.entry(e.to_string().chars().take(110).collect())
+                    .or_insert(0) += 1;
+            }
+            Ok(id) => match pe.to_bytes() {
+                Err(e) => wrong.push(format!("{}: to_bytes: {e}", p.display())),
+                Ok(out) => {
+                    let back = read_project(&out).unwrap().project;
+                    let r = check_book(&back, id, "NewBk", "My new book", &book)
+                        .and_then(|()| rest_unchanged(&bytes, back, id));
+                    match r {
+                        Ok(()) => {
+                            written[usize::from(out.starts_with(b"CPYUA"))] += 1;
+                        }
+                        Err(e) => wrong.push(format!("{}: {e}", p.display())),
+                    }
+                }
+            },
+        }
+    }
+    eprintln!("{why:#?}");
+    eprintln!(
+        "loose: written {} opj, {} opju, refused {refused}, wrong {}",
+        written[0],
+        written[1],
+        wrong.len()
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(written[0] > 0 && written[1] > 0, "nothing was written");
+}
+
 #[test]
 fn new_windows_sample() {
     let Some(files) = corpus() else { return };
@@ -181,15 +272,8 @@ fn new_windows_sample() {
                     Ok(()) => written += 1,
                     Err(e) => wrong.push(format!("{}: {e}", p.display())),
                 }
-                // Every window of the original is still there with the same name.
-                let before = read_project(&bytes).unwrap().project;
-                for w in before.root.all_windows() {
-                    if !matches!(w, Window::Workbook(_)) {
-                        continue;
-                    }
-                    if !matches!(back.root.window(w.id()), Some(x) if x.name() == w.name()) {
-                        wrong.push(format!("{}: window {:?} moved", p.display(), w.name()));
-                    }
+                if let Err(e) = rest_unchanged(&bytes, back, id) {
+                    wrong.push(format!("{}: {e}", p.display()));
                 }
             }
         }

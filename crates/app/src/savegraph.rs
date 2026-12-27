@@ -182,7 +182,8 @@ pub fn steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refuse
     for (w, folder) in windows(now) {
         let Window::Graph(g) = w else { continue };
         here.insert(g.id);
-        if !held.contains(&g.id) {
+        // A residual graph is drawn anew from its fit on opening, so it is not written.
+        if !held.contains(&g.id) && !crate::fitting::is_residual_graph(g) {
             out.push(Step::NewGraph {
                 graph: Box::new(prepared(g)),
                 folder,

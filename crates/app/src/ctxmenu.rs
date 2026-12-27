@@ -51,6 +51,8 @@ pub const MENU_SEP: f64 = 9.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuCmd {
     Connection(exodus_model::Connect),
+    /// A function of the fit card's "More" list.
+    FitFunction(crate::fitlib::Func),
     Filter(crate::studio::Filter),
     // -- worksheet (`sheetview.rs`) --
     Designate(Designation),
@@ -1056,6 +1058,7 @@ impl Viewer {
             MenuCmd::ShowSheet(book, k) => self.show_sheet(book, k),
             MenuCmd::SheetList(book, start, at) => self.sheet_list(book, start, at),
             MenuCmd::Connection(c) => self.change_connection(c),
+            MenuCmd::FitFunction(f) => self.choose_function(f),
             MenuCmd::Filter(f) => {
                 self.studio.filter = f;
                 self.tree_scroll = 0.;

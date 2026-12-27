@@ -27,7 +27,10 @@ Discard and Keep. There is no timer and no copy of the project.
 
 The steps run again through the same code as the first time, so Undo works across a restore.
 Windows are found by kind, name and place among equal names, as ids are given anew by each
-reading. Fit steps are kept as the action (plot and settings) and computed again. An import
+reading. Fit steps are kept as the action (plot, or plots of a global fit or of "fit all", and
+every setting) and computed again, which gives the same numbers: a restored session saves the
+same bytes as one that was not interrupted, apart from creation times. A save writes fits, so
+nothing of them is carried over it. An import
 keeps the workbook or columns it made, so the source file is not read again.
 
 If the file's bytes are no longer the ones the journal was made for, nothing is replayed.
@@ -42,8 +45,6 @@ compile until it is handled.
 
 - Text typed into a cell or field and not yet committed.
 - The window layout, which has its own file ([layout-file.md](layout-file.md)).
-- A fit made before a Save and followed by a cell change before that Save: it is reported as
-  not kept.
 - The undo history after a normal close and reopen.
 
 ## Cost
