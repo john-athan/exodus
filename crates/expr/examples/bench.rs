@@ -31,6 +31,9 @@ impl Columns for Sheet {
     fn value(&self, col: usize, row: usize) -> Option<f64> {
         self.0.get(col)?.get(row).copied()
     }
+    fn rows(&self, col: usize) -> usize {
+        self.0.get(col).map_or(0, Vec::len)
+    }
 }
 
 fn main() {

@@ -16,6 +16,7 @@
 pub mod blob;
 pub mod cellformula;
 pub mod codepage;
+mod colformula;
 pub mod decode;
 pub mod encode;
 pub mod error;

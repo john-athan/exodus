@@ -38,9 +38,10 @@ use exodus_model::{
     Workbook, Worksheet,
 };
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+mod colformula;
 mod graph_edit;
 pub use graph_edit::{AxisSupport, GraphAxis};
 mod newgraph;
@@ -498,6 +499,8 @@ pub struct ProjectEdit {
     news: newwin::News,
     /// New graphs and their folders, written after every other edit (`newgraph.rs`).
     graphs_new: Vec<(exodus_model::Graph, Vec<String>)>,
+    /// Column formulas set or dropped (`colformula.rs`).
+    formulas: colformula::Formulas,
 }
 
 fn find_column<'a>(f: &'a Folder, c: &ColumnRef) -> Option<&'a Column> {
@@ -754,6 +757,7 @@ impl ProjectEdit {
             graph,
             news: newwin::News::default(),
             graphs_new: Vec::new(),
+            formulas: colformula::Formulas::new(),
         })
     }
 
@@ -1569,6 +1573,7 @@ impl ProjectEdit {
             mask: None,
         };
         let i = self.cols.len();
+        self.forget_formula(win, layer, &col.cref.column);
         self.cols.push(col);
         self.by_ref.insert(cref.clone(), i);
         // The sheet's column count, when it counts the columns stored.
@@ -1682,6 +1687,8 @@ impl ProjectEdit {
         }
         self.layers.insert((win, layer), LayerEdit { header: h });
         if self.cols[i].new {
+            let (win, layer) = (self.cols[i].win, self.cols[i].layer);
+            self.forget_formula(win, layer, &c.column);
             self.cols.remove(i);
             self.by_ref = self
                 .cols
@@ -1690,6 +1697,8 @@ impl ProjectEdit {
                 .map(|(k, x)| (x.cref.clone(), k))
                 .collect();
         } else {
+            let (win, layer) = (self.cols[i].win, self.cols[i].layer);
+            self.forget_formula(win, layer, &c.column);
             self.cols[i].deleted = true;
         }
         let s = find_sheet_mut(&mut self.after.root, c)
@@ -1935,6 +1944,7 @@ impl ProjectEdit {
             }
         }
         self.graph_into_opj(&mut rf)?;
+        self.formulas_into_opj(&mut rf)?;
         Ok(rf)
     }
 
@@ -1989,6 +1999,7 @@ impl ProjectEdit {
         }
         self.newwin_into_opju(o, &mut ch)?;
         self.graph_into_opju(t, &mut ch)?;
+        self.formulas_into_opju(t, &mut ch)?;
         let mut new_cols: Vec<&Col> = self.cols.iter().filter(|c| c.new).collect();
         new_cols.sort_by_key(|c| c.ds);
         let last = t
@@ -2559,6 +2570,8 @@ enum Item {
     Label(Vec<u8>),
     /// Value blob bytes, unframed.
     Blob(Vec<u8>),
+    /// A classic record (`<u32 length> 0a <payload> 0a`): the text of some objects.
+    Classic(Vec<u8>),
     /// A group of records written as they are (a new window or sheet, `newwin.rs`).
     Group(newwin::Group),
 }
@@ -2571,6 +2584,14 @@ impl Item {
             Item::Label(p) if p.is_empty() => out.push(0),
             Item::Label(p) => out.extend(encode::raw_record(&encode::tokens(p))),
             Item::Blob(b) => out.extend_from_slice(b),
+            Item::Classic(p) => {
+                out.extend((p.len() as u32).to_le_bytes());
+                out.push(b'\n');
+                if !p.is_empty() {
+                    out.extend_from_slice(p);
+                    out.push(b'\n');
+                }
+            }
             Item::Group(g) => out.extend_from_slice(&g.bytes),
         }
     }
@@ -2578,7 +2599,7 @@ impl Item {
     /// The payload the reader returns for this record.
     fn payload(&self) -> Cow<'_, [u8]> {
         match self {
-            Item::Token(p) | Item::Raw(p) | Item::Blob(p) => Cow::Borrowed(p),
+            Item::Token(p) | Item::Raw(p) | Item::Blob(p) | Item::Classic(p) => Cow::Borrowed(p),
             Item::Label(p) if p.is_empty() => Cow::Borrowed(&[]),
             Item::Label(p) => Cow::Owned(encode::tokens(p)),
             Item::Group(_) => Cow::Borrowed(&[]),
@@ -2725,9 +2746,27 @@ fn flatten<'a>(
         for l in &w.layers {
             for r in [&l.header, &l.storage, &l.extra] {
                 let (s, e, p) = rec(r);
+                // The first object of a layer that had none follows its sheet name in this
+                // list, though its bytes follow the layer's last record.
+                let e = if l.annotations.is_empty() && std::ptr::eq(r, &l.extra) {
+                    usize::MAX
+                } else {
+                    e
+                };
                 push_rec(&mut out, "layer record", s, e, p);
             }
             out.push(("sheet name", Cow::Borrowed(l.name.as_slice())));
+            if l.annotations.is_empty()
+                && let Some(items) = ch.and_then(|c| c.insert.get(&l.extra.end))
+            {
+                for it in items {
+                    if let Item::Group(g) = it {
+                        for (kind, p) in &g.recs {
+                            out.push((kind, Cow::Owned(p.clone())));
+                        }
+                    }
+                }
+            }
             for a in &l.annotations {
                 for r in [&a.header, &a.storage, &a.block1, &a.block2, &a.block3]
                     .into_iter()

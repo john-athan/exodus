@@ -142,10 +142,9 @@ fn errors_carry_span_and_reason() {
         "atan2(a)",
         "atan2 takes 2 arguments, got 1 argument at 0..8",
     );
-    err(
-        "min(a)",
-        "min takes 2 or more arguments, got 1 argument at 0..6",
-    );
+    // One argument is the smallest value of a column, so it parses (see `tests/eval.rs`).
+    assert!(parse("min(a)").is_ok());
+    err("diff(a, b)", "diff: this takes one column at 0..10");
     err(
         "x \u{2212} 1",
         "unexpected character '\u{2212}' at 2..5; the minus sign is '-'",

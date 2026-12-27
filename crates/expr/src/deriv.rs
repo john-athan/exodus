@@ -38,6 +38,10 @@ impl Expr {
             Node::Binary(op, a, b) => bin(*op, a.simplify(), b.simplify(), span),
             Node::Call(f, args) => call(*f, args.iter().map(Expr::simplify).collect(), span),
             Node::Cond(c, a, b) => cond(c.simplify(), a.simplify(), b.simplify(), span),
+            Node::Vector(f, args) => Expr::new(
+                Node::Vector(*f, args.iter().map(Expr::simplify).collect()),
+                span,
+            ),
         }
     }
 }
@@ -190,7 +194,8 @@ impl Diff<'_> {
             return Ok(num(0.0, s));
         }
         Ok(match &e.node {
-            Node::Num(_) | Node::Col(_) | Node::ColAt(..) => num(0.0, s),
+            // Columns are not parameters: nothing that reads one varies with them.
+            Node::Num(_) | Node::Col(_) | Node::ColAt(..) | Node::Vector(..) => num(0.0, s),
             Node::Var(n) => num(if n == self.var { 1.0 } else { 0.0 }, s),
             Node::Unary(UnOp::Neg, a) => neg(self.d(a)?, s),
             Node::Unary(UnOp::Not, _) => num(0.0, s),

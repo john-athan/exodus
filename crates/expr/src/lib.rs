@@ -55,6 +55,7 @@ mod fitmodel;
 mod func;
 mod parse;
 pub mod special;
+mod vector;
 
 pub use ast::{BinOp, ColumnRef, Expr, Node, Span, UnOp};
 pub use column::{ColumnFormula, Columns};
@@ -65,3 +66,4 @@ pub use exodus_model::MISSING;
 pub use fitmodel::FitModel;
 pub use func::Func;
 pub use parse::{Formula, MAX_DEPTH, MAX_LEN, parse, parse_formula};
+pub use vector::VecFn;

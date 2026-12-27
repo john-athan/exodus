@@ -244,7 +244,11 @@ impl Columns for Sheet {
         match col {
             ColumnRef::Name(n) => self.names.iter().position(|m| m == n),
             ColumnRef::Index(i) => (*i >= 1 && *i <= self.cols.len()).then(|| i - 1),
+            ColumnRef::This => Some(1),
         }
+    }
+    fn rows(&self, col: usize) -> usize {
+        self.cols.get(col).map_or(0, Vec::len)
     }
     fn value(&self, col: usize, row: usize) -> Option<f64> {
         self.cols.get(col)?.get(row).copied()
@@ -302,16 +306,81 @@ fn column_formula_errors() {
     let s = sheet();
     let e = ColumnFormula::new("col(Q) + 1", &s).unwrap_err();
     assert_eq!(e.to_string(), "no column Q at 0..6");
-    let e = ColumnFormula::new("A + 1", &s).unwrap_err();
+    let e = ColumnFormula::new("length + 1", &s).unwrap_err();
     assert_eq!(
         e.to_string(),
-        "unknown name A at 0..1; a column is written col(A)"
-    );
-    let e = ColumnFormula::new("j + 1", &s).unwrap_err();
-    assert_eq!(
-        e.to_string(),
-        "unknown name j at 0..1; a column is written col(j)"
+        "unknown name length at 0..6; there is no column length either"
     );
     let f = ColumnFormula::new("i", &s).unwrap();
     assert!(f.eval_rows(&s, 0, 3).is_err());
+}
+
+fn eval(src: &str, first: usize, last: usize) -> Vec<f64> {
+    let s = sheet();
+    ColumnFormula::new(src, &s)
+        .unwrap_or_else(|e| panic!("{src}: {e:?}"))
+        .eval_rows(&s, first, last)
+        .unwrap()
+}
+
+// A = 1, 2, --, 4, 5: four numbers, total 12, mean 3, squared deviations 4+1+1+4 = 10.
+#[test]
+fn column_statistics_leave_missing_values_out() {
+    for (src, want) in [
+        ("total(col(A))", 12.0),
+        ("mean(A)", 3.0),
+        ("average(A)", 3.0),
+        ("sd(A)", (10.0f64 / 3.0).sqrt()),
+        ("StdDev(A)", (10.0f64 / 3.0).sqrt()),
+        ("min(A)", 1.0),
+        ("Max(col(A))", 5.0),
+        ("median(A)", 3.0),
+        // The argument is a whole expression: the numbers of 2*A are 2, 4, 8, 10.
+        ("total(2*A)", 24.0),
+        ("mean(A - mean(A))", 0.0),
+    ] {
+        assert_eq!(eval(src, 1, 2), vec![want, want], "{src}");
+    }
+    // Two values are the row by row smallest, as before.
+    assert_eq!(eval("min(A, 2)", 1, 2), vec![1.0, 2.0]);
+    assert_eq!(eval("A - min(A)", 4, 5), vec![3.0, 4.0]);
+}
+
+#[test]
+fn running_sum_differences_data_and_interpolation() {
+    assert_eq!(eval("sum(A)", 1, 5), vec![1.0, 3.0, MISSING, 7.0, 12.0]);
+    assert_eq!(
+        eval("diff(A)", 1, 5),
+        vec![1.0, MISSING, MISSING, 1.0, MISSING]
+    );
+    assert_eq!(eval("data(1, 2, 0.5)", 1, 4), vec![1.0, 1.5, 2.0, MISSING]);
+    assert_eq!(eval("data(2, 4)", 1, 3), vec![2.0, 3.0, 4.0]);
+    // Through (1, 10), (2, 20), (4, 40), (5, 50): linear, also beyond the ends.
+    let c = "col(\"Long Name\")";
+    assert_eq!(
+        eval(&format!("interp(i*3, A, {c})"), 1, 2),
+        vec![30.0, 60.0]
+    );
+    assert_eq!(eval(&format!("interp(0, A, {c})"), 1, 1), vec![0.0]);
+}
+
+#[test]
+fn origins_ways_to_name_a_column() {
+    assert_eq!(eval("A*2", 1, 2), vec![2.0, 4.0]);
+    assert_eq!(eval("wcol(1)+cell(2, 1)", 1, 1), vec![3.0]);
+    // `This` is the column the formula fills (here B = 0, pi/2, ...).
+    assert_eq!(eval("This*0 + 1", 1, 1), vec![1.0]);
+    let s = sheet();
+    let f = ColumnFormula::new("A + B", &s).unwrap();
+    assert_eq!(f.columns().collect::<Vec<_>>(), vec![0, 1]);
+    assert_eq!(f.input_rows(&s), 5);
+    assert!(!f.positional());
+    assert!(ColumnFormula::new("wcol(1)", &s).unwrap().positional());
+    assert_eq!(
+        ColumnFormula::new("data(1, 9)", &s).unwrap().input_rows(&s),
+        9
+    );
+    for bad in ["sum(1)", "diff(A, B)", "Q + 1", "wcol(0)"] {
+        assert!(ColumnFormula::new(bad, &s).is_err(), "{bad}");
+    }
 }

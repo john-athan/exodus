@@ -4,6 +4,7 @@
 use crate::ast::{BinOp, ColumnRef, Expr, Node, Span, UnOp};
 use crate::error::{Error, closest};
 use crate::func::{Func, pow};
+use crate::vector::{Ready, VecFn, interpolate};
 use exodus_model::MISSING;
 
 const MISSING_BITS: u64 = MISSING.to_bits();
@@ -114,12 +115,16 @@ pub(crate) mod sem {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Op {
+pub(crate) enum Op {
     Const(f64),
     Var(u32),
     Param(u32),
     Col(u32),
     ColAt(u32),
+    /// Vector function `k` in this row.
+    Vector(u32),
+    /// Pop x, push the value of `interp` table `k` there.
+    Interp(u32),
     Neg,
     Not,
     Add,
@@ -148,6 +153,21 @@ pub(crate) trait Inputs {
     /// Column `k` at 1-based row `row` (any value; non-integers and rows
     /// outside the column give MISSING).
     fn col_at(&self, k: usize, row: f64) -> f64;
+    /// The prepared vector function `k`, and the current row from 0.
+    fn vector(&self, k: usize) -> Option<(&Ready, usize)> {
+        let _ = k;
+        None
+    }
+}
+
+/// A vector function of a compiled column formula: its arguments as programs, and the columns
+/// they read (whose lengths say for how many rows the arguments are evaluated).
+#[derive(Clone, Debug)]
+pub(crate) struct VectorCall {
+    pub f: VecFn,
+    pub args: Vec<Vec<Op>>,
+    pub columns: Vec<u32>,
+    pub stack: usize,
 }
 
 struct Slices<'a> {
@@ -195,6 +215,10 @@ pub struct Program {
     stack: usize,
     n_vars: usize,
     n_params: usize,
+    /// Inner calls come before the ones that read them.
+    pub(crate) vectors: Vec<VectorCall>,
+    /// The columns the program reads outside and inside vector functions.
+    pub(crate) columns: Vec<u32>,
 }
 
 const INLINE_STACK: usize = 32;
@@ -226,6 +250,8 @@ pub fn compile(expr: &Expr, scope: &Scope<'_>) -> Result<Program, Error> {
         ops: Vec::new(),
         depth: 0,
         max: 0,
+        vectors: Vec::new(),
+        columns: Vec::new(),
     };
     c.emit(&folded)?;
     Ok(Program {
@@ -233,6 +259,8 @@ pub fn compile(expr: &Expr, scope: &Scope<'_>) -> Result<Program, Error> {
         stack: c.max.max(1),
         n_vars: scope.vars.len(),
         n_params: scope.params.len(),
+        vectors: c.vectors,
+        columns: c.columns,
     })
 }
 
@@ -241,6 +269,8 @@ struct Compiler<'s, 'a> {
     ops: Vec<Op>,
     depth: usize,
     max: usize,
+    vectors: Vec<VectorCall>,
+    columns: Vec<u32>,
 }
 
 impl Compiler<'_, '_> {
@@ -250,14 +280,84 @@ impl Compiler<'_, '_> {
         self.max = self.max.max(self.depth);
     }
 
-    fn column(&self, c: &ColumnRef, span: Span) -> Result<u32, Error> {
+    fn column(&mut self, c: &ColumnRef, span: Span) -> Result<u32, Error> {
         let Some(resolve) = self.scope.columns else {
             return Err(Error::new(span, format!("col({c}) cannot be used here"))
                 .hint("columns are read only in column formulas"));
         };
-        resolve(c)
+        let k = resolve(c)
             .map(|k| k as u32)
-            .ok_or_else(|| Error::new(span, format!("no column {c}")))
+            .ok_or_else(|| Error::new(span, format!("no column {c}")))?;
+        if !self.columns.contains(&k) {
+            self.columns.push(k);
+        }
+        Ok(k)
+    }
+
+    /// A column written without `col(...)`, as Origin allows: `B-D`, `This/2`.
+    fn named_column(&self, name: &str) -> Option<u32> {
+        let resolve = self.scope.columns?;
+        let c = if name.eq_ignore_ascii_case("this") {
+            ColumnRef::This
+        } else {
+            ColumnRef::Name(name.to_string())
+        };
+        resolve(&c).map(|k| k as u32)
+    }
+
+    fn vector(&mut self, f: VecFn, args: &[Expr], span: Span) -> Result<(), Error> {
+        if self.scope.columns.is_none() {
+            return Err(Error::new(
+                span,
+                format!("{} reads a column and cannot be used here", f.name()),
+            ));
+        }
+        // `interp` evaluates its x in each row; the rest of its arguments are whole columns.
+        let (row_args, whole) = args.split_at(usize::from(f == VecFn::Interp).min(args.len()));
+        for a in row_args {
+            self.emit(a)?;
+        }
+        let mut programs = Vec::new();
+        let mut columns = Vec::new();
+        let mut stack = 1;
+        for a in whole {
+            let outer = (
+                std::mem::take(&mut self.ops),
+                self.depth,
+                self.max,
+                std::mem::take(&mut self.columns),
+            );
+            (self.depth, self.max) = (0, 0);
+            self.emit(a)?;
+            programs.push(std::mem::replace(&mut self.ops, outer.0));
+            stack = stack.max(self.max);
+            let read = std::mem::replace(&mut self.columns, outer.3);
+            for k in read {
+                if !columns.contains(&k) {
+                    columns.push(k);
+                }
+                if !self.columns.contains(&k) {
+                    self.columns.push(k);
+                }
+            }
+            (self.depth, self.max) = (outer.1, outer.2);
+        }
+        if columns.is_empty() && f != VecFn::Data {
+            return Err(Error::new(span, format!("{} needs a column", f.name())));
+        }
+        let k = self.vectors.len() as u32;
+        self.vectors.push(VectorCall {
+            f,
+            args: programs,
+            columns,
+            stack,
+        });
+        if f == VecFn::Interp {
+            self.push(Op::Interp(k), 0);
+        } else {
+            self.push(Op::Vector(k), 1);
+        }
+        Ok(())
     }
 
     fn emit(&mut self, e: &Expr) -> Result<(), Error> {
@@ -268,13 +368,18 @@ impl Compiler<'_, '_> {
                     self.push(Op::Var(i as u32), 1);
                 } else if let Some(i) = self.scope.params.iter().position(|v| v == n) {
                     self.push(Op::Param(i as u32), 1);
+                } else if let Some(k) = self.named_column(n) {
+                    if !self.columns.contains(&k) {
+                        self.columns.push(k);
+                    }
+                    self.push(Op::Col(k), 1);
                 } else {
                     let names = self.scope.vars.iter().chain(self.scope.params.iter());
                     let mut err = Error::new(e.span, format!("unknown name {n}"));
                     if let Some(c) = closest(n, names.clone().copied()) {
                         err = err.hint(format!("did you mean {c}?"));
                     } else if self.scope.columns.is_some() {
-                        err = err.hint(format!("a column is written col({n})"));
+                        err = err.hint(format!("there is no column {n} either"));
                     } else {
                         let all: Vec<&str> = names.copied().collect();
                         if !all.is_empty() && all.len() <= 12 {
@@ -342,6 +447,7 @@ impl Compiler<'_, '_> {
                     }
                 }
             }
+            Node::Vector(f, args) => self.vector(*f, args, e.span)?,
             Node::Cond(c, a, b) => {
                 self.emit(c)?;
                 let at = self.ops.len();
@@ -400,6 +506,7 @@ pub(crate) fn fold(e: &Expr) -> Expr {
             }
             Node::Call(*f, args)
         }
+        Node::Vector(f, args) => Node::Vector(*f, args.iter().map(fold).collect()),
         Node::Cond(c, a, b) => {
             let c = fold(c);
             if let Some(Ok(t)) = c.as_num().map(sem::branch) {
@@ -433,6 +540,12 @@ impl Program {
 
     pub(crate) fn n_vars(&self) -> usize {
         self.n_vars
+    }
+
+    /// Runs one argument program of a vector call.
+    pub(crate) fn run_ops<I: Inputs>(ops: &[Op], stack: usize, inp: &I) -> f64 {
+        let mut s = vec![0.0; stack.max(1)];
+        exec(ops, &mut s, inp)
     }
 
     #[inline]
@@ -493,6 +606,20 @@ fn exec<I: Inputs>(ops: &[Op], s: &mut [f64], inp: &I) -> f64 {
                     MISSING
                 } else {
                     inp.col_at(k as usize, r)
+                };
+            }
+            Op::Vector(k) => {
+                s[sp] = match inp.vector(k as usize) {
+                    Some((Ready::Scalar(v), _)) => *v,
+                    Some((Ready::Rows(v), row)) => v.get(row).copied().unwrap_or(MISSING),
+                    _ => f64::NAN,
+                };
+                sp += 1;
+            }
+            Op::Interp(k) => {
+                s[sp - 1] = match inp.vector(k as usize) {
+                    Some((Ready::Table(t), _)) => interpolate(t, s[sp - 1]),
+                    _ => f64::NAN,
                 };
             }
             Op::Neg => s[sp - 1] = sem::unary(UnOp::Neg, s[sp - 1]),

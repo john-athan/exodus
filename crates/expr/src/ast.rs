@@ -1,6 +1,7 @@
 //! The parsed expression tree and its printer.
 
 use crate::func::Func;
+use crate::vector::VecFn;
 use std::fmt;
 
 /// Byte range `start..end` in the source text. Derived nodes (derivatives,
@@ -96,12 +97,15 @@ pub enum ColumnRef {
     Name(String),
     /// `col(2)`: 1-based position in the sheet.
     Index(usize),
+    /// `This`: the column the formula fills.
+    This,
 }
 
 impl fmt::Display for ColumnRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ColumnRef::Index(i) => write!(f, "{i}"),
+            ColumnRef::This => f.write_str("This"),
             ColumnRef::Name(n) if is_identifier(n) => f.write_str(n),
             ColumnRef::Name(n) => write!(f, "\"{n}\""),
         }
@@ -126,6 +130,8 @@ pub enum Node {
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call(Func, Vec<Expr>),
+    /// A function of whole columns: `mean(col(A))`, `sum(A)`.
+    Vector(VecFn, Vec<Expr>),
     /// `cond ? then : else`.
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
 }
@@ -214,7 +220,7 @@ impl Expr {
                 a.walk(f);
                 b.walk(f);
             }
-            Node::Call(_, args) => args.iter().for_each(|a| a.walk(f)),
+            Node::Call(_, args) | Node::Vector(_, args) => args.iter().for_each(|a| a.walk(f)),
             Node::Cond(c, a, b) => {
                 c.walk(f);
                 a.walk(f);
@@ -233,9 +239,12 @@ impl Expr {
     fn prec(&self) -> u8 {
         match &self.node {
             Node::Num(v) if v.is_sign_negative() => PREC_UNARY,
-            Node::Num(_) | Node::Var(_) | Node::Col(_) | Node::ColAt(..) | Node::Call(..) => {
-                PREC_ATOM
-            }
+            Node::Num(_)
+            | Node::Var(_)
+            | Node::Col(_)
+            | Node::ColAt(..)
+            | Node::Call(..)
+            | Node::Vector(..) => PREC_ATOM,
             Node::Unary(..) => PREC_UNARY,
             Node::Binary(op, ..) => op.prec(),
             Node::Cond(..) => PREC_TERNARY,
@@ -250,6 +259,7 @@ impl Expr {
         match &self.node {
             Node::Num(v) => write!(f, "{v:?}")?,
             Node::Var(n) => f.write_str(n)?,
+            Node::Col(ColumnRef::This) => f.write_str("This")?,
             Node::Col(c) => write!(f, "col({c})")?,
             Node::ColAt(c, k) => {
                 write!(f, "col({c})[")?;
@@ -275,6 +285,16 @@ impl Expr {
                 b.write(f, p + 1)?;
             }
             Node::Call(func, args) => {
+                write!(f, "{}(", func.name())?;
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    a.write(f, 0)?;
+                }
+                f.write_str(")")?;
+            }
+            Node::Vector(func, args) => {
                 write!(f, "{}(", func.name())?;
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {

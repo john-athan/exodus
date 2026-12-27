@@ -106,6 +106,9 @@ impl Columns for Sheet {
             b.get(row).copied()
         }
     }
+    fn rows(&self, col: usize) -> usize {
+        [4, 3][col]
+    }
 }
 
 fn same_value(a: f64, b: f64) -> bool {

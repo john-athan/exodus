@@ -91,29 +91,35 @@ fn sentence(text: &str) -> String {
     s
 }
 
-/// The sheet as the engine's [`Columns`]. Column indices are the sheet's.
-pub struct SheetColumns<'a>(pub &'a Worksheet);
+/// The sheet as the engine's [`Columns`], for a formula of column `this`. Column indices are
+/// the sheet's.
+pub struct SheetColumns<'a> {
+    pub ws: &'a Worksheet,
+    pub this: usize,
+}
 
 impl Columns for SheetColumns<'_> {
     fn find(&self, col: &ColumnRef) -> Option<usize> {
+        let columns = &self.ws.columns;
         let i = match col {
             ColumnRef::Index(k) => k.checked_sub(1)?,
-            // A short name first, then a long name: `col(Time)` and `col("Time")` both work.
-            ColumnRef::Name(n) => self
-                .0
-                .columns
+            ColumnRef::This => self.this,
+            // A short name first (Origin reads them in any case), then a long name:
+            // `col(Time)` and `col("Time")` both work.
+            ColumnRef::Name(n) => columns
                 .iter()
                 .position(|c| c.name == *n)
-                .or_else(|| self.0.columns.iter().position(|c| c.long_name == *n))?,
+                .or_else(|| columns.iter().position(|c| c.name.eq_ignore_ascii_case(n)))
+                .or_else(|| columns.iter().position(|c| c.long_name == *n))?,
         };
-        match &self.0.columns.get(i)?.data {
+        match &columns.get(i)?.data {
             ColumnData::Text(_) => None,
             _ => Some(i),
         }
     }
 
     fn value(&self, col: usize, row: usize) -> Option<f64> {
-        match &self.0.columns.get(col)?.data {
+        match &self.ws.columns.get(col)?.data {
             ColumnData::Numeric(v) => v.get(row).copied(),
             ColumnData::Mixed(v) => match v.get(row)? {
                 Cell::Number(x) => Some(*x),
@@ -122,14 +128,22 @@ impl Columns for SheetColumns<'_> {
             ColumnData::Text(_) => None,
         }
     }
+
+    fn rows(&self, col: usize) -> usize {
+        self.ws.columns.get(col).map_or(0, |c| match &c.data {
+            ColumnData::Numeric(v) => v.len(),
+            ColumnData::Mixed(v) => v.len(),
+            ColumnData::Text(v) => v.len(),
+        })
+    }
 }
 
-/// Compiles `src` against the columns the sheet has now.
-pub fn compile(ws: &Worksheet, src: &str) -> Result<ColumnFormula, Diag> {
+/// Compiles `src`, a formula of column `col`, against the columns the sheet has now.
+pub fn compile(ws: &Worksheet, col: usize, src: &str) -> Result<ColumnFormula, Diag> {
     if src.trim().is_empty() {
         return Err(Diag::whole(src, "Type a formula, for example col(A)*2."));
     }
-    ColumnFormula::new(src, &SheetColumns(ws)).map_err(|e| {
+    ColumnFormula::new(src, &SheetColumns { ws, this: col }).map_err(|e| {
         let mut d = Diag::from_error(src, &e);
         // The engine says "no column B" for a Text column too; the sheet knows better.
         if let Some(name) = e.reason.strip_prefix("no column ")
@@ -204,9 +218,9 @@ pub fn plan(
             c.name
         ));
     }
-    let f = compile(ws, src).map_err(|d| d.message)?;
+    let f = compile(ws, col, src).map_err(|d| d.message)?;
     let values = f
-        .eval_rows(&SheetColumns(ws), first, last)
+        .eval_rows(&SheetColumns { ws, this: col }, first, last)
         .map_err(|e| Diag::from_error(src, &e).message)?
         .into_iter()
         .map(value_of)
@@ -254,6 +268,7 @@ mod tests {
             designation: Designation::Y,
             data,
             mask: Default::default(),
+            formula: None,
         }
     }
 
@@ -323,11 +338,11 @@ mod tests {
     #[test]
     fn a_text_column_cannot_be_read_or_written() {
         let ws = sheet();
-        let d = compile(&ws, "col(C)").unwrap_err();
+        let d = compile(&ws, 1, "col(C)").unwrap_err();
         assert_eq!(d.message, "Column C holds text, not numbers.");
         let e = plan(&ws, 2, "1", 1, 2).unwrap_err();
         assert!(e.contains("holds text"), "{e}");
-        let d = compile(&ws, "col(Z)").unwrap_err();
+        let d = compile(&ws, 1, "col(Z)").unwrap_err();
         assert_eq!(d.message, "No column Z.");
     }
 
@@ -335,7 +350,7 @@ mod tests {
     fn an_error_names_its_span_in_characters() {
         let ws = sheet();
         let src = "col(A) + sinn(2)";
-        let d = compile(&ws, src).unwrap_err();
+        let d = compile(&ws, 1, src).unwrap_err();
         assert_eq!(src.get(d.span.clone()), Some("sinn"));
         assert_eq!(d.chars(src), Some(9..13));
         assert!(
@@ -364,7 +379,7 @@ mod tests {
     fn an_empty_formula_asks_for_one() {
         let ws = sheet();
         assert!(
-            compile(&ws, "  ")
+            compile(&ws, 1, "  ")
                 .unwrap_err()
                 .message
                 .contains("Type a formula")

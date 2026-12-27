@@ -1248,7 +1248,7 @@ impl Run {
             let check = self
                 .v
                 .worksheet(f.book_row, f.sheet)
-                .map(|ws| crate::valuesview::Check::of(ws, &f.fields[0].text));
+                .map(|ws| crate::valuesview::Check::of(ws, f.col, &f.fields[0].text));
             let _ = writeln!(
                 s,
                 "  set values: {:?} rows {:?}..{:?} check {:?} refusal {:?}",

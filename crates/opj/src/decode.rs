@@ -754,6 +754,9 @@ impl<'a> Decoder<'a> {
                 self.warnings.extend(notes);
                 let mask = column_mask(info, &data, &mut self.warnings);
                 let (long_name, units, comments) = column_label(&curve.data.payload, self.cp);
+                let formula = crate::colformula::find(&layer.annotations, &col_name, self.cp)
+                    .and_then(|(_, f)| f)
+                    .map(Box::new);
                 let cref = ColumnRef {
                     book: name.to_string(),
                     book_id,
@@ -775,6 +778,7 @@ impl<'a> Decoder<'a> {
                     designation,
                     data,
                     mask,
+                    formula,
                 });
             }
             sheets.push((

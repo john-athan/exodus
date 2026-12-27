@@ -60,11 +60,11 @@ pub enum Check {
 }
 
 impl Check {
-    pub fn of(ws: &Worksheet, text: &str) -> Check {
+    pub fn of(ws: &Worksheet, col: usize, text: &str) -> Check {
         if text.trim().is_empty() {
             return Check::Hint;
         }
-        match formula::compile(ws, text) {
+        match formula::compile(ws, col, text) {
             Ok(_) => Check::Fine,
             Err(d) => Check::Error(d),
         }
@@ -208,7 +208,7 @@ impl Viewer {
         let w = ins.width - 2.0 * INSPECTOR_PAD;
         let panel = crate::sheetview::column_panel(ins);
         let top = panel.fields[0].y - FIELD_LABEL;
-        let note = Check::of(ws, &f.fields[0].text)
+        let note = Check::of(ws, f.col, &f.fields[0].text)
             .line()
             .map_or(0, |(s, _)| self.note_lines(s, w).len());
         let rows = self.note_lines(&self.rows_line(f, ws), w).len();
@@ -304,7 +304,7 @@ impl Viewer {
                 Ok(r) => r,
                 Err(e) => return refuse(self, e, Slot::From),
             };
-        if let Err(d) = formula::compile(ws, &text) {
+        if let Err(d) = formula::compile(ws, f.col, &text) {
             return refuse(self, d.message, Slot::Formula);
         }
         let plan = match formula::plan(ws, f.col, &text, first, last) {
@@ -406,7 +406,7 @@ impl Viewer {
         let label = |p: &mut Painter<'_>, r: Rect, s: &str| {
             p.text(r.x, r.y - 10.0, s, 11.0, false, th.muted, HAlign::Left);
         };
-        let check = Check::of(ws, &f.fields[0].text);
+        let check = Check::of(ws, f.col, &f.fields[0].text);
         let bad = matches!(check, Check::Error(_));
         label(p, panel.formula, "Formula");
         label(p, panel.from, "From row");
@@ -525,6 +525,7 @@ mod tests {
             designation: Designation::Y,
             data: d,
             mask: Default::default(),
+            formula: None,
         };
         Worksheet {
             name: "Sheet1".into(),
@@ -538,15 +539,15 @@ mod tests {
     #[test]
     fn the_line_under_the_field_follows_the_text() {
         let ws = sheet();
-        assert_eq!(Check::of(&ws, "  "), Check::Hint);
-        assert_eq!(Check::of(&ws, "col(A)*2"), Check::Fine);
-        let Check::Error(d) = Check::of(&ws, "col(A) +") else {
+        assert_eq!(Check::of(&ws, 1, "  "), Check::Hint);
+        assert_eq!(Check::of(&ws, 1, "col(A)*2"), Check::Fine);
+        let Check::Error(d) = Check::of(&ws, 1, "col(A) +") else {
             panic!("not an error");
         };
         assert!(d.chars("col(A) +").is_some());
         assert_eq!(Check::Fine.line(), None);
         assert_eq!(Check::Hint.line().map(|l| l.1), Some(false));
-        assert_eq!(Check::of(&ws, "col(Q)").line().map(|l| l.1), Some(true));
+        assert_eq!(Check::of(&ws, 1, "col(Q)").line().map(|l| l.1), Some(true));
     }
 
     #[test]

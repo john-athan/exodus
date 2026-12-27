@@ -3,6 +3,7 @@
 use crate::ast::{BinOp, ColumnRef, Expr, Node, Span, UnOp};
 use crate::error::{Error, closest};
 use crate::func::{ALL, Func};
+use crate::vector::{self, VecFn};
 
 /// Longest accepted source, in bytes.
 pub const MAX_LEN: usize = 65_536;
@@ -445,6 +446,12 @@ impl Parser {
                 if call && name.eq_ignore_ascii_case("col") {
                     return self.column(span);
                 }
+                if call && name.eq_ignore_ascii_case("wcol") {
+                    return self.column_at_position(span);
+                }
+                if call && name.eq_ignore_ascii_case("cell") {
+                    return self.cell(span);
+                }
                 if call {
                     return self.call(&name, span);
                 }
@@ -458,13 +465,15 @@ impl Parser {
     }
 
     fn call(&mut self, name: &str, name_span: Span) -> Result<Expr, Error> {
-        let Some(f) = Func::by_name(name) else {
+        let f = Func::by_name(name);
+        if f.is_none() && VecFn::by_name(name, 1).is_none() {
             let mut e = Error::new(name_span, format!("unknown function {name}"));
-            if let Some(c) = closest(name, ALL.iter().map(|f| f.name())) {
+            let names = ALL.iter().map(|f| f.name());
+            if let Some(c) = closest(name, names.chain(vector::ALL.iter().map(|f| f.name()))) {
                 e = e.hint(format!("did you mean {c}?"));
             }
             return Err(e);
-        };
+        }
         self.bump();
         let mut args = Vec::new();
         if *self.peek() != Tok::RParen {
@@ -480,6 +489,15 @@ impl Parser {
         let end = self.expect(Tok::RParen, "',' or ')'")?;
         let span = name_span.to(end);
         let n = args.len();
+        if let Some(v) = VecFn::by_name(name, n) {
+            if let Some(why) = v.arity_refusal(n) {
+                return Err(Error::new(span, format!("{}: {why}", v.name())));
+            }
+            return Ok(Expr::new(Node::Vector(v, args), span));
+        }
+        let Some(f) = f else {
+            return Err(Error::new(span, format!("{name} takes one column")));
+        };
         let fname = f.name();
         let wrong = |want: &str| {
             Error::new(
@@ -530,6 +548,39 @@ impl Parser {
                 }
                 Ok(Expr::call(f, args, span))
             }
+        }
+    }
+
+    /// `wcol(2)`: Origin's column by position.
+    fn column_at_position(&mut self, start: Span) -> Result<Expr, Error> {
+        self.bump();
+        let col = self.position()?;
+        let end = self.expect(Tok::RParen, "')' after the position")?;
+        Ok(Expr::new(Node::Col(col), start.to(end)))
+    }
+
+    /// `cell(row, column)`: Origin's cell by position.
+    fn cell(&mut self, start: Span) -> Result<Expr, Error> {
+        self.bump();
+        let row = self.ternary()?;
+        self.expect(Tok::Comma, "',' and the column's position")?;
+        let col = self.position()?;
+        let end = self.expect(Tok::RParen, "')'")?;
+        Ok(Expr::new(Node::ColAt(col, Box::new(row)), start.to(end)))
+    }
+
+    /// A column position: a whole number from 1.
+    fn position(&mut self) -> Result<ColumnRef, Error> {
+        let span = self.span();
+        match *self.peek() {
+            Tok::Num(v) if v >= 1.0 && v == v.trunc() && v <= 1e9 => {
+                self.bump();
+                Ok(ColumnRef::Index(v as usize))
+            }
+            _ => Err(Error::new(
+                span,
+                "a column position is a whole number from 1",
+            )),
         }
     }
 

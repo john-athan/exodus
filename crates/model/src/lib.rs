@@ -10,6 +10,8 @@ pub const MISSING: f64 = -1.23456789e-300;
 pub mod formula;
 pub mod host;
 pub mod plotkind;
+mod setformula;
+pub use setformula::SetFormula;
 
 /// True for Origin's missing value, compared bit for bit.
 pub fn is_missing(v: f64) -> bool {
@@ -316,6 +318,8 @@ pub struct Column {
     pub data: ColumnData,
     /// Rows Origin masked in this column (see [`Mask`]).
     pub mask: Mask,
+    /// The formula that fills this column (Origin's F(x)), if it has one.
+    pub formula: Option<Box<SetFormula>>,
 }
 
 /// The rows of one column that Origin masked: left out of fits and statistics, drawn red.
