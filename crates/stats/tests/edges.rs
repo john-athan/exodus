@@ -114,7 +114,7 @@ fn two_values() {
 /// n log n does.
 #[test]
 fn a_million_values() {
-    let n = 1_000_000;
+    let n = 1_000_000usize;
     let x: Vec<f64> = (0..n).map(|i| 1e9 + (i % 1000) as f64).collect();
     let y: Vec<f64> = (0..n).map(|i| ((i * 7919) % 1009) as f64).collect();
     let d = describe(&x, Quantile::Origin, 0.95).unwrap();
