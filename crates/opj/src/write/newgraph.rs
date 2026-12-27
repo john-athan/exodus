@@ -160,6 +160,14 @@ fn not_written(g: &Graph) -> Option<&'static str> {
                 "only lines, and boxes placed by the layer frame, are written in a new graph",
             );
         }
+        if l.plots
+            .iter()
+            .any(|p| p.style.box_form != exodus_model::BoxForm::Box)
+        {
+            return Some(
+                "a box chart drawn as points, means or columns is not written in a new graph",
+            );
+        }
         if !l.tables.is_empty() {
             return Some("a table on a graph is not written in a new graph");
         }

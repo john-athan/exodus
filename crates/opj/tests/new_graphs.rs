@@ -142,6 +142,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                     symbol_fill: None,
                     symbol_edge: None,
                     error_bar: None,
+                    box_form: Default::default(),
                     points: Vec::new(),
                     color_map: None,
                     hatch: None,

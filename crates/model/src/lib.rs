@@ -1234,12 +1234,32 @@ pub struct PlotStyle {
     /// How the plot's error bars are drawn, as their records say; `None` where the plot has
     /// none or the source stores no style.
     pub error_bar: Option<ErrorBar>,
+    /// What a box chart draws; [`BoxForm::Box`] for every other kind.
+    pub box_form: BoxForm,
     /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
     pub points: Vec<PointStyle>,
     /// The levels of a [`PlotKind::ColorMap`] plot.
     pub color_map: Option<ColorMap>,
     /// Lines drawn over the fill of columns and bars; `None` for a plain fill.
     pub hatch: Option<Hatch>,
+}
+
+/// What a [`PlotKind::Box`] plot draws of its column (Origin's box chart "type").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxForm {
+    /// Box from the 25th to the 75th percentile, median line, whiskers within 1.5 IQR.
+    #[default]
+    Box,
+    /// The same box with whiskers at the mean plus and minus one standard deviation.
+    BoxSd,
+    /// Every value as a symbol, no box.
+    Data,
+    /// A column up to the mean, with a standard deviation whisker.
+    Column,
+    /// A symbol at the mean.
+    Mean,
+    /// A symbol at the mean with a standard deviation whisker.
+    MeanSd,
 }
 
 /// How a plot's error bars are drawn.

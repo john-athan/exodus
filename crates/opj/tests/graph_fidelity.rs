@@ -1406,3 +1406,60 @@ fn cyrillic_font_text_reads_windows_1251() {
         g.layers[0].texts
     );
 }
+
+/// Box chart types: a column type shows means with standard deviation whiskers, the data type
+/// shows values, and a box can have whiskers by standard deviation.
+#[test]
+fn box_chart_types() {
+    use exodus_model::BoxForm;
+    let Some(dir) = std::env::var_os("EXODUS_CORPUS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    for (file, graph, form) in [
+        (
+            "15300633__Carbon_Trends_Paper_Data.opju",
+            "Figure5a",
+            BoxForm::Column,
+        ),
+        ("22937353__AchE_docking.opju", "Graph27", BoxForm::Data),
+        ("22937353__AchE_docking.opju", "Graph34", BoxForm::Data),
+        (
+            "23946069__Electrical_parameters.opju",
+            "Graph1",
+            BoxForm::BoxSd,
+        ),
+        ("17948755__ALD_Growth_rate.opju", "Graph1", BoxForm::Mean),
+        (
+            "17948755__Data_and_Graphs.opju",
+            "Figure7e",
+            BoxForm::MeanSd,
+        ),
+        ("20412964__FIGURE 1.opju", "Graph1A", BoxForm::Box),
+    ] {
+        let Ok(bytes) = std::fs::read(dir.join(file)) else {
+            continue;
+        };
+        let d = exodus_opj::read_project(&bytes).expect("reads");
+        let g = d
+            .project
+            .root
+            .all_windows()
+            .into_iter()
+            .find_map(|w| match w {
+                exodus_model::Window::Graph(g) if g.name == graph => Some(g.clone()),
+                _ => None,
+            })
+            .expect(graph);
+        let got: Vec<BoxForm> = g
+            .layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .filter(|p| p.kind == exodus_model::PlotKind::Box)
+            .map(|p| p.style.box_form)
+            .collect();
+        assert!(
+            !got.is_empty() && got.iter().all(|f| *f == form),
+            "{file} {graph} {got:?}"
+        );
+    }
+}

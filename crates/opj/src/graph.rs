@@ -12,10 +12,11 @@ use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use crate::scale_labels::{self, ScaleStyle};
 use crate::virtual_matrix::{Cells, Matrix};
 use exodus_model::{
-    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
-    CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, GridLine,
-    Hatch, Layer, MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle,
-    PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
+    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
+    Categories, CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve,
+    Graph, GridLine, Hatch, Layer, MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind,
+    PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
+    TextLabel, TickDir,
 };
 use std::collections::HashMap;
 
@@ -2583,7 +2584,17 @@ impl Decoder<'_> {
                 }
             };
             let style = match self.plot_style(&ch, kind, gname) {
-                Ok(s) => s,
+                Ok(mut s) => {
+                    if kind == PlotKind::Box {
+                        s.box_form = box_form(&c.data.payload);
+                        // A column type with no fill shows no column: only the values are seen
+                        // (`22937353__AchE_docking` Graph34, fill `fc ff ff ff`).
+                        if s.box_form == BoxForm::Column && s.fill.is_none() {
+                            s.box_form = BoxForm::Data;
+                        }
+                    }
+                    s
+                }
                 Err(_) if hidden => continue,
                 Err(e) => return Err(e),
             };
@@ -3091,6 +3102,35 @@ impl Decoder<'_> {
     }
 }
 
+/// The box chart type from the curve's data record: after the tag `75 11 11 11` stand a u16
+/// count, a u16 one, a u32 size and that many bytes of percentile symbols, then `01 00 00 00`,
+/// `00`, a u32 item count and a first item of length 2: the range code and the type code
+/// (`docs/format/plots.md`, "Box charts"). Records without the item are drawn as a plain box.
+fn box_form(data: &[u8]) -> BoxForm {
+    let item = || {
+        let at = data
+            .windows(4)
+            .position(|w| w == [0x75, 0x11, 0x11, 0x11])?
+            + 4;
+        let size = u32::from_le_bytes(data.get(at + 4..at + 8)?.try_into().ok()?);
+        let rest = data.get(at + 8..)?.get(usize::try_from(size).ok()?..)?;
+        let head = rest.get(..15)?;
+        (head[..5] == [1, 0, 0, 0, 0]
+            && (2..=4).contains(&head[5])
+            && head[6..9] == [0; 3]
+            && head[9..13] == [2, 0, 0, 0])
+        .then(|| (head[13], head[14]))
+    };
+    match item() {
+        Some((_, 3)) => BoxForm::Column,
+        Some((0, 0)) => BoxForm::Data,
+        Some((0x14, 0 | 8)) => BoxForm::MeanSd,
+        Some((_, 0 | 8)) => BoxForm::Mean,
+        Some((5, 1)) => BoxForm::BoxSd,
+        _ => BoxForm::Box,
+    }
+}
+
 /// The style of a plot from its curve header, as the reader makes it (before the layer's element
 /// factor); what the reader would warn about goes to `warn`. The writer derives the style of a
 /// plot it changed with this, so what it writes and what is read back cannot drift apart.
@@ -3280,6 +3320,7 @@ pub(crate) fn derive_plot_style(
         symbol_fill,
         symbol_edge,
         error_bar: None,
+        box_form: BoxForm::default(),
         points: Vec::new(),
         color_map: None,
         hatch,

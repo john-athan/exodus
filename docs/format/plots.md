@@ -53,3 +53,26 @@ Both sizes are drawn times the layer's element factor. Proof of the colour:
 `20623862__Fig. 1a.opju` Figure1a stores automatic, red, black and black for the bars of its
 black, red, blue and green plots, and Origin's thumbnail shows grey bars on the blue and green
 points and red ones on the red.
+
+## Box charts
+
+A box chart curve (type 206) stores what it draws in its data record, not in its header. After
+the tag `75 11 11 11` stand a u16 count, a u16 one, a u32 size and that many bytes of percentile
+symbol settings, then `01 00 00 00`, `00`, a u32 item count (2 to 4) and `02 00 00 00`, a range
+code and a type code. Records without these items (older layouts, `17853876__Figure_4_IOP`,
+`23487298__FA_AA`) are drawn as a plain box.
+
+| Range, type | Drawn as | Seen in, against Origin's preview |
+|---|---|---|
+| any, 3 (fill set) | column to the mean, whisker mean + SD (divided by the count) | `15300633__Carbon_Trends_Paper_Data` Figure5a, Figure5c |
+| any, 3 (no fill, `fc` at 0xC2) | the values | `22937353__AchE_docking` Graph34 |
+| 0, 0 | the values | `22937353__AchE_docking` Graph27 |
+| 0x14, 0 or 8 | mean symbol with SD whiskers | `17948755__Data_and_Graphs` Figure7e |
+| other, 0 or 8 | mean symbol | `17948755__ALD_Growth_rate` Graph1 |
+| 5, 1 | box, whiskers at mean +- SD | `23946069__Electrical_parameters` Graph1 |
+| other, 1 | box, whiskers within 1.5 IQR | `11234499__Figure_3_ALL_Parameters`, `17864264__carrier_Zenodo` Graph54 |
+
+Not decoded: whether values are drawn over a box, the mean mark, the line joining means (seen
+in `17948755`), the coefficient of an SD whisker (the legend of `23946069` says 2 SD, its
+preview shows 1), and Origin's sideways spread of values (ours is fixed by row).
+A filled box whose colour is automatic is outlined in black.

@@ -13,11 +13,12 @@
 //! beyond [`write_atomic`].
 
 use exodus_model::{
-    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
-    CellGrid, ColorMap, ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch,
-    Layer, Notation, NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind, PlotStyle,
-    PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Space, SpaceAxis, Surface, Symbol,
-    Table, TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir, View3d, WindowId,
+    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
+    Categories, CellGrid, ColorMap, ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine,
+    Hatch, Layer, Notation, NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind,
+    PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Space, SpaceAxis, Surface,
+    Symbol, Table, TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir, View3d,
+    WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -202,6 +203,15 @@ names!(Anchor, anchor_name, parse_anchor {
     Frame => "frame",
     Data => "data",
     Page => "page",
+});
+
+names!(BoxForm, box_form_name, parse_box_form {
+    Box => "box",
+    BoxSd => "box-sd",
+    Data => "data",
+    Column => "column",
+    Mean => "mean",
+    MeanSd => "mean-sd",
 });
 
 names!(Connect, connect_name, parse_connect {
@@ -1038,6 +1048,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         symbol_fill,
         symbol_edge,
         error_bar,
+        box_form,
         points,
         color_map,
         hatch,
@@ -1063,6 +1074,9 @@ fn write_plot(w: &mut W, p: &Plot) {
     }
     if let Some(e) = symbol_edge {
         w.line(&format!("symbol-edge {}", num(*e)));
+    }
+    if *box_form != BoxForm::Box {
+        w.line(&format!("box-form {}", box_form_name(*box_form)));
     }
     if let Some(e) = error_bar {
         w.line(&format!(
@@ -2100,6 +2114,12 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    // Written only for a box chart that is not a plain box.
+    let box_form = if p.peek() == Some("box-form") {
+        one_named(p, "box-form", parse_box_form)?
+    } else {
+        BoxForm::Box
+    };
     // Written only for a plot with error bars of a known style.
     let error_bar = if p.peek() == Some("error-bar") {
         let mut a = p.take("error-bar")?;
@@ -2228,6 +2248,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             symbol_fill,
             symbol_edge,
             error_bar,
+            box_form,
             points,
             color_map,
             hatch,
@@ -2439,6 +2460,7 @@ mod tests {
                             dash: vec![4.0, 2.0],
                             connect: Connect::StepVerticalCenter,
                             fill: Some(Rgba(9, 8, 7, 6)),
+                            box_form: BoxForm::MeanSd,
                             points: vec![
                                 PointStyle {
                                     row: 4,

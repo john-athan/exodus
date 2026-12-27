@@ -1165,6 +1165,85 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     a + (b - a) * f
 }
 
+/// The box chart types that draw no box: the values themselves, their mean, or a column up to
+/// the mean. Values are spread sideways by their row so that equal ones stay visible; Origin's
+/// own spread is not decoded.
+fn draw_box_values(
+    items: &mut Vec<Item>,
+    cell: &Cell,
+    plot: &m::Plot,
+    pd: &PlotData,
+    pos: f64,
+    mean: f64,
+    sd: f64,
+) {
+    let at = |x: f64, y: f64| cell.place(pd.swap, x, y);
+    let form = plot.style.box_form;
+    let ink = color(plot.style.color);
+    let width = plot.style.line_width.max(0.5);
+    let radius = if plot.style.symbol_size > 0.0 {
+        plot.style.symbol_size / 2.0
+    } else {
+        3.0
+    };
+    let dot = |items: &mut Vec<Item>, p: Point| {
+        items.push(Item::Path {
+            commands: ellipse_commands(p.x, p.y, radius, radius),
+            stroke: Some(stroke(ink, 0.75)),
+            fill: (!plot.style.symbol_hollow).then_some(ink),
+        });
+    };
+    if form == m::BoxForm::Data {
+        let values = pd.pts.iter().filter(|p| p.y.is_finite());
+        for (i, p) in values.enumerate() {
+            let shift = ((i as f64 * 0.618_034).fract() - 0.5) * 0.3;
+            if let Some(q) = at(pos + shift, p.y) {
+                dot(items, q);
+            }
+        }
+        return;
+    }
+    let column = form == m::BoxForm::Column;
+    if column && let (Some(a), Some(b)) = (at(pos - 0.25, mean), at(pos + 0.25, mean)) {
+        let (mut x0, mut x1, mut y0, mut y1) =
+            (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
+        if pd.swap {
+            (x0, x1) = (x0.min(cell.base_x()), x1.max(cell.base_x()));
+        } else {
+            (y0, y1) = (y0.min(cell.base_y()), y1.max(cell.base_y()));
+        }
+        items.push(Item::Path {
+            commands: rect_commands(x0, y0, x1 - x0, y1 - y0),
+            stroke: plot.style.fill.is_none().then(|| stroke(ink, width)),
+            fill: plot.style.fill.map(color),
+        });
+    }
+    if form != m::BoxForm::Mean {
+        let lo = if column { mean } else { mean - sd };
+        let ends = (
+            at(pos, lo),
+            at(pos, mean + sd),
+            at(pos - 0.1, mean + sd),
+            at(pos + 0.1, mean + sd),
+        );
+        if let (Some(a), Some(b), Some(c), Some(d)) = ends {
+            let mut cmds = line(a, b).to_vec();
+            cmds.extend(line(c, d));
+            if !column && let (Some(e), Some(f)) = (at(pos - 0.1, lo), at(pos + 0.1, lo)) {
+                cmds.extend(line(e, f));
+            }
+            items.push(Item::Path {
+                commands: cmds,
+                stroke: Some(stroke(ink, width)),
+                fill: None,
+            });
+        }
+    }
+    if !column && let Some(p) = at(pos, mean) {
+        dot(items, p);
+    }
+}
+
 /// One box chart: a box from the 25th to the 75th percentile with a line at the median,
 /// whiskers to the furthest values within 1.5 interquartile ranges of the box (Origin's default
 /// "1.5 IQR"; the rule a file stores is not decoded), and the values beyond as outlier symbols.
@@ -1183,19 +1262,34 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
         return;
     }
     v.sort_by(f64::total_cmp);
+    let mean = v.iter().sum::<f64>() / v.len() as f64;
+    // Divided by the count: the column whiskers of `15300633__Carbon_Trends_Paper_Data` Figure5a
+    // (four values) end there, not at the sample standard deviation.
+    let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    if !matches!(plot.style.box_form, m::BoxForm::Box | m::BoxForm::BoxSd) {
+        return draw_box_values(items, cell, plot, pd, pos, mean, sd);
+    }
     let (q1, med, q3) = (
         percentile(&v, 0.25),
         percentile(&v, 0.5),
         percentile(&v, 0.75),
     );
     let reach = 1.5 * (q3 - q1);
-    let lo = v.iter().copied().find(|x| *x >= q1 - reach).unwrap_or(q1);
-    let hi = v
-        .iter()
-        .rev()
-        .copied()
-        .find(|x| *x <= q3 + reach)
-        .unwrap_or(q3);
+    let by_sd = plot.style.box_form == m::BoxForm::BoxSd;
+    let lo = if by_sd {
+        mean - sd
+    } else {
+        v.iter().copied().find(|x| *x >= q1 - reach).unwrap_or(q1)
+    };
+    let hi = if by_sd {
+        mean + sd
+    } else {
+        v.iter()
+            .rev()
+            .copied()
+            .find(|x| *x <= q3 + reach)
+            .unwrap_or(q3)
+    };
     let at = |x: f64, y: f64| cell.place(pd.swap, x, y);
     let (Some(a), Some(b), Some(m), Some(wl), Some(wh)) = (
         at(pos - 0.25, q1),
@@ -1218,7 +1312,17 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
     let (Some(bl), Some(bh)) = (at(pos, q1), at(pos, q3)) else {
         return;
     };
-    let col = color(plot.style.color);
+    // A filled box whose outline is left automatic is outlined in black
+    // (`20412964__FIGURE 1` Graph1A).
+    let outline = match plot.style.fill {
+        Some(f)
+            if (f.0, f.1, f.2) == (plot.style.color.0, plot.style.color.1, plot.style.color.2) =>
+        {
+            m::Rgba(0, 0, 0, 255)
+        }
+        _ => plot.style.color,
+    };
+    let col = color(outline);
     let rect = || {
         rect_commands(
             a.x.min(b.x),
@@ -1245,9 +1349,10 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
         stroke: Some(stroke(col, effective_line_width(&plot.style))),
         fill: None,
     });
+    // A whisker by standard deviation shows no outliers (`23946069__Electrical_parameters`).
     let outliers: Vec<Point> = v
         .iter()
-        .filter(|x| **x < lo || **x > hi)
+        .filter(|x| !by_sd && (**x < lo || **x > hi))
         .filter_map(|y| at(pos, *y))
         .collect();
     if !outliers.is_empty() {
@@ -3174,6 +3279,10 @@ impl<'a> Ctx<'a> {
             m::AxisPosition::Frame => 0.0,
             m::AxisPosition::Offset(f) if f.is_finite() => f * across,
             m::AxisPosition::At(v) => match other.extrapolate(v) {
+                // A line more than a frame away from the frame would be off the page, yet Origin
+                // shows such an axis (`20412964__FIGURE 1` Graph1A stores -7.5 on a range of
+                // -0.1 to 1.3): it stays on the frame.
+                Some(a) if a < -across || a > 2.0 * across => 0.0,
                 // `a` is measured from the left or bottom edge, inward for the near sides.
                 Some(a) if side.far => a - across,
                 Some(a) => -a,
