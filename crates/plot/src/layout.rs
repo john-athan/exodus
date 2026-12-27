@@ -2202,11 +2202,14 @@ impl<'a> Ctx<'a> {
             let text = format!("{}\u{B0}", ticks::auto_labels(&[*a])[0].text);
             self.items.push(Item::Text {
                 at,
-                runs: TickLabel {
-                    text,
-                    exponent: None,
-                }
-                .to_runs(size, lc),
+                runs: in_family(
+                    TickLabel {
+                        text,
+                        exponent: None,
+                    }
+                    .to_runs(size, lc),
+                    layer.x.label_font,
+                ),
                 h: HAlign::Center,
                 v: VAlign::Middle,
                 rotation: 0.0,
@@ -2224,7 +2227,7 @@ impl<'a> Ctx<'a> {
             };
             self.items.push(Item::Text {
                 at: pt(p.x - LABEL_GAP, p.y),
-                runs: l.to_runs(ysize, yc),
+                runs: in_family(l.to_runs(ysize, yc), layer.y.label_font),
                 h: HAlign::Right,
                 v: VAlign::Middle,
                 rotation: 0.0,
@@ -2240,7 +2243,7 @@ impl<'a> Ctx<'a> {
                     } else {
                         TITLE_SIZE
                     },
-                    FontFamily::Sans,
+                    family(layer.y.title_font),
                     color(layer.y.title_color),
                 ),
                 &context,
@@ -2473,7 +2476,7 @@ impl<'a> Ctx<'a> {
             return;
         };
         let size = if t.size > 0.0 { t.size } else { TEXT_SIZE };
-        let style = Style::new(size, FontFamily::Sans, color(t.color));
+        let style = Style::new(size, family(t.font), color(t.color));
         let rotation = if t.rotation.is_finite() {
             t.rotation
         } else {
@@ -2719,7 +2722,7 @@ impl<'a> Ctx<'a> {
         let context = context.to_string();
         let default = if boxed { LEGEND_SIZE } else { TEXT_SIZE };
         let size = if l.size > 0.0 { l.size } else { default };
-        let style = Style::new(size, FontFamily::Sans, color(l.color));
+        let style = Style::new(size, family(l.font), color(l.color));
         // Each row is a list of segments: a sample (or none) and its text.
         let mut entries: Vec<Vec<(Option<Sample>, Vec<TextRun>)>> = Vec::new();
         if l.text.trim().is_empty() {
@@ -3364,7 +3367,7 @@ impl<'a> Ctx<'a> {
                     } else {
                         TITLE_SIZE
                     },
-                    FontFamily::Sans,
+                    family(axis.title_font),
                     color(axis.title_color),
                 ),
                 &context,
@@ -3486,7 +3489,7 @@ impl<'a> Ctx<'a> {
             if axis.format.decimal_comma {
                 label.text = label.text.replace('.', ",");
             }
-            let runs = label.to_runs(size, c);
+            let runs = in_family(label.to_runs(size, c), axis.label_font);
             let (bw, bh) = turned_box(
                 runs_width(self.metrics, &runs),
                 runs_height(self.metrics, &runs),
@@ -3515,7 +3518,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     TITLE_SIZE
                 },
-                FontFamily::Sans,
+                family(axis.title_font),
                 color(axis.title_color),
             ),
             &context,
@@ -3963,10 +3966,27 @@ fn is_log(scale: m::Scale) -> bool {
 fn label_runs(axis: &m::Axis, label: &TickLabel, size: f64) -> Vec<TextRun> {
     let c = color(axis.label_color);
     if axis.categories.is_some() {
-        richtext::parse(&label.text, &Style::new(size, FontFamily::Sans, c)).runs
+        richtext::parse(&label.text, &Style::new(size, family(axis.label_font), c)).runs
     } else {
-        label.to_runs(size, c)
+        in_family(label.to_runs(size, c), axis.label_font)
     }
+}
+
+/// The family a file's font is drawn in: Times New Roman as the serif family, Arial and the
+/// default font as the sans one.
+fn family(font: Option<m::Font>) -> FontFamily {
+    match font {
+        Some(m::Font::TimesNewRoman) => FontFamily::Serif,
+        Some(m::Font::Arial) | None => FontFamily::Sans,
+    }
+}
+
+/// `runs` of a tick label in the axis's font.
+fn in_family(mut runs: Vec<TextRun>, font: Option<m::Font>) -> Vec<TextRun> {
+    for r in &mut runs {
+        r.family = family(font);
+    }
+    runs
 }
 
 /// `v` rounded to five significant digits.

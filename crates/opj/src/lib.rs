@@ -23,6 +23,7 @@ pub mod error;
 pub mod fidelity;
 mod fields;
 mod filter;
+mod font;
 mod fontcp;
 pub mod fpc;
 pub mod framing;

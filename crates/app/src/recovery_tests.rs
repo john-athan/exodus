@@ -211,6 +211,7 @@ fn label() -> exodus_model::TextLabel {
         size: 12.0,
         rotation: 0.0,
         color: exodus_model::Rgba(0, 0, 0, 255),
+        font: None,
         frame: None,
         sample_length: 0.0,
         sample_width: 0.0,

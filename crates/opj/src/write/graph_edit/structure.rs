@@ -578,6 +578,7 @@ impl ProjectEdit {
         }
         put(&mut b1, B1_ROTATION, &0i16.to_le_bytes(), "text rotation")?;
         b1[B1_SIZE] = raw as u8;
+        crate::font::set_text(&mut b1, label.font);
         if !legend {
             b1[B1_FILL..B1_FILL + 4].copy_from_slice(&[0xFC, 0xFF, 0xFF, 0xFF]);
             b1[B1_OUTLINE_WIDTH..B1_OUTLINE_WIDTH + 2].fill(0);
@@ -589,6 +590,7 @@ impl ProjectEdit {
             size,
             rotation: 0.0,
             color: label.color,
+            font: label.font,
             frame: text_frame(&b1),
             sample_length: 0.0,
             sample_width: 0.0,

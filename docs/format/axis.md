@@ -57,9 +57,11 @@ object's header 0x33 and takes any opaque colour. Changing a line's colour first
 present colour into numbers and a title that follow it automatically, so only the line
 changes.
 
-**Not established.** Prefix and suffix of tick labels, and the tick label font: no tick label
-record of the corpus (22 752) holds any text, and no field is known to name a font. Neither is
-offered.
+**Font.** The u16 at 0x17 of record 2 or 4 names the font of the tick labels
+([graph-objects.md](graph-objects.md#fonts)).
+
+**Not established.** Prefix and suffix of tick labels: no tick label record of the corpus
+(22 752) holds any text. Not offered.
 
 Not stored: the labels of the opposite side as a toggle,
 the shown flag of the own line, a factor or title object where the file has none.

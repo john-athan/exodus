@@ -93,6 +93,7 @@ struct RawText {
     size: f64,
     rotation: f64,
     color: Rgba,
+    font: Option<exodus_model::Font>,
     /// The colour is Origin's automatic one (`f7` at header 0x33): an axis title then takes
     /// its axis's colour.
     color_auto: bool,
@@ -309,7 +310,14 @@ struct RawScale {
 
 /// A shown axis title: annotation name (`XB`, `XT`, `YL`, `YR`), text, font size, rectangle
 /// and colour (`None` for the automatic one).
-type Title = (String, String, f64, [f64; 4], Option<Rgba>);
+type Title = (
+    String,
+    String,
+    f64,
+    [f64; 4],
+    Option<Rgba>,
+    Option<exodus_model::Font>,
+);
 
 /// What a layer's annotations say about its axes and legend.
 #[derive(Default)]
@@ -343,11 +351,8 @@ struct LayerTexts {
 }
 
 impl LayerTexts {
-    fn title(&self, name: &str) -> Option<(&str, f64, [f64; 4], Option<Rgba>)> {
-        self.titles
-            .iter()
-            .find(|(n, ..)| n == name)
-            .map(|(_, t, s, r, c)| (t.as_str(), *s, *r, *c))
+    fn title(&self, name: &str) -> Option<&Title> {
+        self.titles.iter().find(|(n, ..)| n == name)
     }
 
     fn factor(&self, name: &str) -> Option<(&str, usize)> {
@@ -622,6 +627,12 @@ fn labels_hidden(params: &[Record], side: AxisSide) -> bool {
         .get(index)
         .and_then(|r| r.payload.get(0x26))
         .is_some_and(|&b| b & 0x40 == 0)
+}
+
+/// The tick label record of the side an axis is drawn on: 4 on the far side, else 2.
+fn label_record(params: &[Record], side: AxisSide) -> Option<&Record> {
+    let far = matches!(side, AxisSide::Top | AxisSide::Right);
+    params.get(if far { 4 } else { 2 })
 }
 
 /// Font size of the tick labels of the side an axis is drawn on: liborigin's
@@ -1151,6 +1162,18 @@ pub(crate) fn symbol_of(code: u8) -> Option<Symbol> {
 }
 
 impl Decoder<'_> {
+    /// Names, once per graph and id, a font that is drawn in the default one instead.
+    fn unknown_font(&mut self, offset: usize, gname: &str, id: u16) {
+        let message = format!("font number {id} is not known; drawn in the default font");
+        if !self
+            .warnings
+            .iter()
+            .any(|w| w.subject == gname && w.message == message)
+        {
+            self.warn(offset, gname, message);
+        }
+    }
+
     /// A text annotation's text, rectangle, size, rotation and colour. Liborigin's fields: the
     /// rectangle at 0x03 of the header and the colour at 0x33, the rotation (tenths of a
     /// degree) at 0x02 and the font size (points) at 0x04 of the first block.
@@ -1168,6 +1191,10 @@ impl Decoder<'_> {
             _ => Rgba::default(),
         };
         let color_auto = h.u8(0x33).is_ok_and(|b| b == 0xF7);
+        let font = crate::font::id_at(&a.block1.payload, crate::font::TEXT_ID);
+        if let Some(id) = crate::font::unknown(&a.block1.payload, crate::font::TEXT_ID) {
+            self.unknown_font(a.header.offset, gname, id);
+        }
         let end = r
             .payload
             .iter()
@@ -1187,6 +1214,7 @@ impl Decoder<'_> {
             size,
             rotation,
             color,
+            font: crate::font::of_id(font),
             color_auto,
             on_page: h.u8(0x28).is_ok_and(|v| v & 0x0F == 1),
             frame: text_frame(&a.block1.payload),
@@ -1468,7 +1496,7 @@ impl Decoder<'_> {
                     }
                     if let Some(t) = self.raw_text(a, gname)? {
                         let c = (!t.color_auto).then_some(t.color);
-                        out.titles.push((name, t.text, t.size, t.rect, c));
+                        out.titles.push((name, t.text, t.size, t.rect, c, t.font));
                     }
                 }
                 n if n.starts_with("_X") && n.ends_with("UserTicks") => {
@@ -2214,9 +2242,12 @@ impl Decoder<'_> {
         let mut title_rects = [None, None];
         let mut title_colours = [None, None];
         for (k, (axis, near, far)) in [(&mut x, xn, xf), (&mut y, yn, yf)].into_iter().enumerate() {
-            if let Some((text, size, rect, c)) = texts.title(near).or(texts.title(far)) {
-                axis.title = text.to_string();
+            if let Some(&(_, ref text, size, rect, c, font)) =
+                texts.title(near).or(texts.title(far))
+            {
+                axis.title.clone_from(text);
                 axis.title_size = size;
+                axis.title_font = font;
                 title_rects[k] = Some(rect);
                 title_colours[k] = c;
             }
@@ -2262,7 +2293,7 @@ impl Decoder<'_> {
                 );
                 continue;
             }
-            let far_title = texts.title(title).map(|(t, ..)| t.to_string());
+            let far_title = texts.title(title).map(|t| t.1.clone());
             // The far title stands above its labels; the near side borrowed it only when it has
             // none of its own (`21128824__Phen_Anth_VIS_repository` Graph21, top-left panel:
             // "Wavenumber" on top, no title below).
@@ -2312,6 +2343,18 @@ impl Decoder<'_> {
         }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
+        for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
+            let Some(r) = label_record(&layer.axis_params[k], axis.side) else {
+                continue;
+            };
+            let id = crate::font::id_at(&r.payload, crate::font::LABEL_ID);
+            axis.label_font = crate::font::of_id(id);
+            if let Some(id) = crate::font::unknown(&r.payload, crate::font::LABEL_ID)
+                && !axis.tick_labels_hidden
+            {
+                self.unknown_font(r.offset, gname, id);
+            }
+        }
         x.label_rotation = label_rotation(&layer.axis_params[0], x.side);
         for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
             let (own, other) = line_widths(&layer.axis_params[k], axis.side);
@@ -2755,6 +2798,7 @@ impl Decoder<'_> {
                 size: t.size,
                 rotation: t.rotation,
                 color: t.color,
+                font: t.font,
                 frame: t.frame,
                 sample_length: t.sample.0,
                 sample_width: t.sample.1,

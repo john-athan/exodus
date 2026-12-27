@@ -483,10 +483,9 @@ The decimal separator is found one way only: a version line written with a comma
 4,3268`, 6 files of the corpus) comes with comma tick labels (`18746519__source data` Graph29
 "0,2" to "0,8", `18565723__Fig. 4d` "0,0" to "2,0"), but a point there says nothing
 (`18803775__QCM_Polymerization` writes `4.3683` and labels TestA "0,15"), so the other files
-keep the point. Not found in the file: per-text font families other than
-by `\f:Name(...)` (block 1 bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans
-texts and differ in some serif ones, but `22643708` figure4c1 draws a serif x title with zeros
-there), the colour map of contours from XYZ columns (type 243), the scale labels' own format
+keep the point. Not found in the file: the default font a text without a font
+field was drawn in (`22643708` figure4c1 draws a serif x title; see
+[graph-objects.md](graph-objects.md#fonts)), the colour map of contours from XYZ columns (type 243), the scale labels' own format
 (ours label every few levels with the fewest decimals that show them; levels below 1e-3 or
 from 1e6 are written as `2.1406E-09`, as `4012308` Graph1 shows), and the dark page of three thumbnails (`14016517` Fig8a and
 Fig8b, `14919799` Graph5), which Origin drew in its dark mode: the stored colours are black on
