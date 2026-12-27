@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.png" width="96" alt="The blue glass peak of the Exodus icon">
+<img src="assets/icon.png" width="96" alt="The Exodus icon: four glass peaks, one behind the other">
 
 # Exodus
 

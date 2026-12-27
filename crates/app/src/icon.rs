@@ -1,5 +1,5 @@
-//! Render the glass peak into a transparent icon grid or a maskable launcher tile.
-//! The source is shared with the welcome artwork in assets/launch.
+//! Cut the glass peaks into a rounded tile on the icon grid, or fill a launcher's own mask.
+//! The picture is rendered by assets/launch/icon.py from the motif of the welcome artwork.
 use crate::brand::Bitmap;
 use crate::paint::{round_path, with_alpha};
 use crate::platform::render_png;
@@ -11,60 +11,78 @@ use std::{
 
 const SIDE: f64 = 1024.0;
 
-/// Mask the mark on its original coordinates before scaling to each display
-/// size. The source has a few faint pixels outside the rounded glass.
-fn glass() -> &'static Bitmap {
-    static GLASS: OnceLock<Bitmap> = OnceLock::new();
-    GLASS.get_or_init(|| {
-        let mut b = Bitmap::from_png(include_bytes!("../../../assets/launch/icon.png"));
-        let n = f64::from(b.width);
-        let radius = 0.213 * n;
+fn picture() -> Bitmap {
+    Bitmap::from_png(include_bytes!("../../../assets/launch/icon.png"))
+}
+
+/// The picture with its corners rounded and a bright rim, as if the tile were cut from
+/// glass too. The corners start turning early, like those of the system's own icons.
+fn tile() -> &'static Bitmap {
+    static TILE: OnceLock<Bitmap> = OnceLock::new();
+    TILE.get_or_init(|| {
+        const BEND: f64 = 2.4;
+        let mut b = picture();
+        let half = f64::from(b.width) * 0.5;
+        let corner = 0.54 * half;
         let pixels = Arc::make_mut(&mut b.rgba);
         for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let x = (i % b.width as usize) as f64 + 0.5;
-            let y = (i / b.width as usize) as f64 + 0.5;
-            let dx = (0.0772 * n + radius - x)
-                .max(x - 0.9031 * n + radius)
-                .max(0.0);
-            let dy = (0.0895 * n + radius - y)
-                .max(y - 0.906 * n + radius)
-                .max(0.0);
-            let coverage = (radius + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
-            p[3] = (f64::from(p[3]) * coverage).round() as u8;
+            let x = ((i % b.width as usize) as f64 + 0.5 - half).abs();
+            let row = (i / b.width as usize) as f64 + 0.5;
+            let y = (row - half).abs();
+            let (dx, dy) = (x - half + corner, y - half + corner);
+            let depth = if dx > 0.0 && dy > 0.0 {
+                corner - (dx.powf(BEND) + dy.powf(BEND)).powf(1.0 / BEND)
+            } else {
+                half - x.max(y)
+            };
+            let from_rim = (depth / half - 0.009) / 0.006;
+            let rim = (0.85 - 0.4 * row / (2.0 * half)) * (-0.5 * from_rim * from_rim).exp();
+            for c in &mut p[..3] {
+                *c = (f64::from(*c) + (255.0 - f64::from(*c)) * rim).round() as u8;
+            }
+            p[3] = ((depth + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
         }
         b
     })
 }
 
+/// A launcher that cuts its own shape gets the picture edge to edge.
 fn scene(maskable: bool) -> Scene {
-    let edge = if maskable { 684.0 } else { 824.0 };
-    let inset = (SIDE - edge) * 0.5;
     let mut items = Vec::new();
-    for (grow, dy, opacity) in [(12.0, 18.0, 0.02), (7.0, 11.0, 0.04), (2.0, 5.0, 0.06)] {
-        let r = Rect {
-            x: inset - grow,
-            y: inset - grow + dy,
-            width: edge + grow * 2.0,
-            height: edge + grow * 2.0,
-        };
-        items.push(Item::Path {
-            commands: round_path(r, edge * 0.258 + grow),
-            stroke: None,
-            fill: Some(with_alpha(Color::BLACK, opacity)),
-        });
+    if maskable {
+        items.push(picture().place(Rect {
+            x: 0.0,
+            y: 0.0,
+            width: SIDE,
+            height: SIDE,
+        }));
+    } else {
+        let edge = 824.0;
+        let inset = (SIDE - edge) * 0.5;
+        for (grow, dy, opacity) in [(12.0, 18.0, 0.02), (7.0, 11.0, 0.04), (2.0, 5.0, 0.06)] {
+            let r = Rect {
+                x: inset - grow,
+                y: inset - grow + dy,
+                width: edge + grow * 2.0,
+                height: edge + grow * 2.0,
+            };
+            items.push(Item::Path {
+                commands: round_path(r, edge * 0.23 + grow),
+                stroke: None,
+                fill: Some(with_alpha(Color::BLACK, opacity)),
+            });
+        }
+        items.push(tile().place(Rect {
+            x: inset,
+            y: inset,
+            width: edge,
+            height: edge,
+        }));
     }
-    let w = edge / (0.9031 - 0.0772);
-    let h = edge / (0.906 - 0.0895);
-    items.push(glass().place(Rect {
-        x: inset - 0.0772 * w,
-        y: inset - 0.0895 * h,
-        width: w,
-        height: h,
-    }));
     Scene {
         width: SIDE,
         height: SIDE,
-        background: maskable.then_some(crate::theme::hex(0xe4edff)),
+        background: maskable.then_some(Color::WHITE),
         items,
     }
 }
@@ -153,14 +171,28 @@ mod tests {
 
     #[test]
     fn launcher_art_fits_the_icon_grid() {
-        let g = glass();
+        let g = tile();
         assert_eq!(g.width, g.height);
         assert!(g.width >= 1024);
-        assert_eq!(g.rgba[3], 0);
-        let i = (g.width as usize / 2) * (g.width as usize + 1) * 4;
+        let alpha = |x: u32, y: u32| g.rgba[(y * g.width + x) as usize * 4 + 3];
+        let (mid, end) = (g.width / 2, g.width - 1);
         assert!(
-            g.rgba[i + 3] >= 250,
-            "centre of the glass is substantially opaque"
+            [(0, 0), (end, 0), (0, end), (end, end)]
+                .iter()
+                .all(|&(x, y)| alpha(x, y) == 0)
+        );
+        assert!(
+            [(mid, mid), (mid, 0), (0, mid), (end, mid), (mid, end)]
+                .iter()
+                .all(|&(x, y)| alpha(x, y) == 255)
+        );
+        assert!(
+            picture()
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[3] == 255)
         );
         assert!(scene(false).background.is_none());
         assert!(scene(true).background.is_some());

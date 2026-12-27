@@ -37,7 +37,7 @@ From a Mac or Linux (a real exe, for Wine and for a look):
     tools/build-windows.sh debug      # console build for the live test
 
 The graphical and console cross-builds have separate output paths. The shared icon comes
-from `assets/launch/icon.png`. Regenerate the nine-size resource with
+from `assets/launch/icon.png`, which `assets/launch/icon.py` renders in Blender. Regenerate the nine-size resource with
 `exodus --windows-icon crates/app/windows/exodus.ico` on a desktop build.
 
 File types: `exodus.exe --register-file-types` registers `.opj` and `.opju` for the current

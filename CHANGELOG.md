@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Changed
+
+- New icon: four sheets of coloured glass cut along a peak, like the artwork on the opening screen. It replaces the plot with axes and markers on the Mac, on Windows and in the browser.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

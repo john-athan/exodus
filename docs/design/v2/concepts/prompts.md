@@ -23,7 +23,7 @@ Right inspector (21% width), a softly lit neat, truly native Mac precision panel
 
 ### [Exodus icon](icon.png)
 
-[Current app icon](../../../../assets/icon.png). The prototype masks the tile to its rounded outline and applies a small shadow in the interface.
+The app used this icon until 0.2.0. The [current one](../../../../assets/icon.png) is rendered by [icon.py](../../../../assets/launch/icon.py). The prototype masks the tile to its rounded outline and applies a small shadow in the interface.
 
 ```text
 Use case: original app icon design for Exodus, a scientific Mac application. Reference image #1 is the existing icon. Reimagine it as a meticulously crafted new icon for a beloved professional tool on the latest macOS. SINGLE square app icon, centered, straight-on orthographic top view, absolutely transparent outside the squircle. No other glyphs or environment or lettering. Icon body occupies 90% of the square with transparent even margins.
