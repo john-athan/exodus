@@ -4,6 +4,7 @@
 //! and Apply writes the present state.
 
 use crate::figure::Placement;
+use crate::ink::Inks;
 use crate::job::Job;
 use crate::layout::INSPECTOR_PAD;
 use crate::paint::{Painter, stroke, with_alpha};
@@ -11,12 +12,12 @@ use crate::peaks::{self, Computed, SHAPES, TableData, Workspace};
 use crate::plotstyleview::PlotTab;
 use crate::process::{BaseMethod, OutCol, Place};
 use crate::processview::{
-    Change, Flow, PageMap, Target, baseline_text, change_baseline, hash, rect, short_number,
+    Change, Flow, PageMap, Target, baseline_text, cased, change_baseline, hash, rect, short_number,
     thinned,
 };
 use crate::textedit::TextEdit;
 use crate::view::{Drag, Viewer};
-use exodus_model::{Column, ColumnData, Designation, Worksheet};
+use exodus_model::{Column, ColumnData, Designation, Window, Worksheet};
 use exodus_scene::{Color, HAlign, Point, Rect};
 use exodus_signal::peakfit::Value;
 use std::collections::HashMap;
@@ -65,50 +66,11 @@ fn nearest(list: &[peaks::Cfg], x: f64) -> Option<usize> {
     })
 }
 
-const PEAK_COLORS: [Color; 6] = [
-    Color {
-        r: 0xD9,
-        g: 0x48,
-        b: 0x2B,
-        a: 255,
-    },
-    Color {
-        r: 0x1F,
-        g: 0x8A,
-        b: 0x5B,
-        a: 255,
-    },
-    Color {
-        r: 0x8B,
-        g: 0x4F,
-        b: 0xC9,
-        a: 255,
-    },
-    Color {
-        r: 0xB8,
-        g: 0x86,
-        b: 0x0B,
-        a: 255,
-    },
-    Color {
-        r: 0x0E,
-        g: 0x86,
-        b: 0xA8,
-        a: 255,
-    },
-    Color {
-        r: 0xC0,
-        g: 0x3D,
-        b: 0x7A,
-        a: 255,
-    },
-];
-const BASE_COLOR: Color = Color {
-    r: 0x6B,
-    g: 0x6B,
-    b: 0x66,
-    a: 255,
-};
+/// Where the whole curve is drawn over a plot area.
+fn overview_rect(clip: Rect) -> Rect {
+    let h = (clip.height * 0.42).clamp(90.0_f64.min(clip.height), 220.0);
+    rect(clip.x + 8.0, clip.y + 8.0, (clip.width - 16.0).max(0.0), h)
+}
 
 impl Viewer {
     /// The plot the workspace is open on, and the key of its state.
@@ -294,6 +256,10 @@ impl Viewer {
 
     fn draw_peak_table(&mut self, p: &mut Painter<'_>, f: &mut Flow, ws: &Workspace, c: &Computed) {
         let th = p.th;
+        let inks = match self.peaks_target().and_then(|(_, t)| t.graph) {
+            Some((row, layer, plot)) => self.inks(row, layer, plot),
+            None => Inks::over(Color::BLACK),
+        };
         let fit = match &c.fit {
             Some(Ok(fit)) if fit.converged && fit.peaks.len() == ws.peaks.len() => Some(fit),
             _ => None,
@@ -318,7 +284,9 @@ impl Viewer {
                 ],
                 None => vec![("Position", short_number(cfg.center))],
             };
-            let h = 20.0 + lines.len() as f64 * 16.0;
+            let away = self.centre_of(k).zip(self.shown_range());
+            let away = away.is_some_and(|(x, (a, b))| x < a || x > b);
+            let h = 20.0 + (lines.len() + usize::from(away)) as f64 * 16.0;
             let b = rect(f.x - 6.0, top, f.w + 12.0, h);
             if on {
                 p.round(b, 8.0, Some(th.inset), None);
@@ -330,7 +298,7 @@ impl Viewer {
                     y: top + 10.0,
                 },
                 4.0,
-                Some(PEAK_COLORS[k % PEAK_COLORS.len()]),
+                Some(inks.peak(k)),
                 None,
             );
             let shape = peaks::shape_name(cfg.shape.unwrap_or(ws.shape));
@@ -344,6 +312,23 @@ impl Viewer {
                 HAlign::Left,
             );
             f.y += 20.0;
+            if away {
+                let note = if on {
+                    "Outside the shown range (on the graph)"
+                } else {
+                    "Outside the shown range: click to see it"
+                };
+                p.text(
+                    f.x + 14.0,
+                    f.y + 7.0,
+                    note,
+                    11.5,
+                    false,
+                    th.warn,
+                    HAlign::Left,
+                );
+                f.y += 16.0;
+            }
             for (name, value) in lines {
                 p.text(
                     f.x + 14.0,
@@ -426,6 +411,96 @@ impl Viewer {
             Some(Picked::Peak(x)) => nearest(&self.space()?.peaks, x),
             _ => None,
         }
+    }
+
+    /// The X range the peak plot's axis shows.
+    fn shown_range(&self) -> Option<(f64, f64)> {
+        let (row, layer, _) = self.peaks_target()?.1.graph?;
+        let Some(Window::Graph(g)) = self.window(row) else {
+            return None;
+        };
+        let x = &g.layers.get(layer)?.x;
+        Some((x.from.min(x.to), x.from.max(x.to)))
+    }
+
+    /// Where peak `k` is: its fitted position, else where it was found or put.
+    fn centre_of(&self, k: usize) -> Option<f64> {
+        let ws = self.space()?;
+        let fitted = match self.peaks_done() {
+            Some((Ok(c), _)) => match &c.fit {
+                Some(Ok(f)) if f.converged && f.peaks.len() == ws.peaks.len() => {
+                    Some(f.peaks[k].center.value)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        fitted.or_else(|| ws.peaks.get(k).map(|p| p.center))
+    }
+
+    /// The chosen peak and its position, when the axis does not show it.
+    pub fn chosen_outside(&self) -> Option<(usize, f64)> {
+        let k = self.picked_peak()?;
+        let x = self.centre_of(k)?;
+        let (a, b) = self.shown_range()?;
+        (x < a || x > b).then_some((k, x))
+    }
+
+    /// The whole curve with its baseline and fit, the shown range shaded and peak `k`
+    /// marked. The graph's axis stays as it is.
+    fn draw_overview(
+        &self,
+        p: &mut Painter<'_>,
+        b: Rect,
+        c: &Computed,
+        inks: &Inks,
+        k: usize,
+        centre: f64,
+    ) {
+        let th = p.th;
+        let (xs, ys) = (c.curve.x(), c.curve.y());
+        p.round(b, 8.0, Some(Color::WHITE), Some(th.line));
+        let ink = Color {
+            r: 0x1D,
+            g: 0x1D,
+            b: 0x20,
+            a: 255,
+        };
+        let title = format!(
+            "Whole curve: peak {} at {} is outside the shown range",
+            k + 1,
+            short_number(centre)
+        );
+        p.text(b.x + 8.0, b.y + 11.0, &title, 11.0, true, ink, HAlign::Left);
+        let area = rect(b.x + 8.0, b.y + 22.0, b.width - 16.0, b.height - 28.0);
+        let (first, last) = (xs[0], xs[xs.len() - 1]);
+        let (lo, hi) = ys.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |r, &y| {
+            (r.0.min(y), r.1.max(y))
+        });
+        let span = |a: f64, b: f64| if b > a { b - a } else { 1.0 };
+        let at_x = |x: f64| area.x + (x - first) / span(first, last) * area.width;
+        let at = |x: f64, y: f64| Point {
+            x: at_x(x),
+            y: area.y + area.height - (y - lo) / span(lo, hi) * area.height,
+        };
+        p.clip(area);
+        if let Some((from, to)) = self.shown_range() {
+            let left = at_x(from).max(area.x);
+            let right = at_x(to).min(area.x + area.width);
+            let shade = rect(left, area.y, (right - left).max(0.0), area.height);
+            p.round(shade, 0.0, Some(with_alpha(inks.baseline, 0.12)), None);
+        }
+        let line = |v: &[f64]| thinned(xs.iter().zip(v).map(|(&x, &y)| Some(at(x, y))));
+        p.path(line(ys), None, Some(stroke(ink, 1.0)));
+        p.path(line(&c.base), None, Some(stroke(inks.baseline, 1.0)));
+        if let Some(Ok(f)) = &c.fit
+            && f.converged
+        {
+            let sum: Vec<f64> = c.base.iter().zip(&f.fitted).map(|(b, f)| b + f).collect();
+            p.path(line(&sum), None, Some(stroke(inks.result, 1.4)));
+        }
+        p.vline(at_x(centre), area.y, area.y + area.height, inks.peak(k));
+        p.unclip();
     }
 
     pub fn peaks_click(&mut self, name: &str) {
@@ -707,6 +782,11 @@ impl Viewer {
         let Some(before) = self.space().cloned() else {
             return false;
         };
+        // The panel with the whole curve lies over the graph: a press on it is not for the data.
+        if self.chosen_outside().is_some() && crate::layout::contains(overview_rect(map.clip), pos)
+        {
+            return true;
+        }
         let close = |a: &Point| (a.x - pos.x).hypot(a.y - pos.y) <= 9.0;
         let (anchors, handles) = self.handles(&map);
         self.curves.peaks.before_drag = Some(before.clone());
@@ -861,6 +941,7 @@ impl Viewer {
             .map(|i| first + (last - first) * i as f64 / steps as f64)
             .collect();
         p.clip(map.clip);
+        let inks = self.inks(row, layer, plot);
         let fit = match &c.fit {
             Some(Ok(f)) => Some(f),
             _ => None,
@@ -871,27 +952,29 @@ impl Viewer {
             _ => with_alpha(color, 0.35),
         };
         if ws.baseline.method != BaseMethod::Zero {
-            p.path(
+            cased(
+                p,
                 map.line(fine.iter().map(|&x| (x, base(x)))),
-                None,
-                Some(stroke(BASE_COLOR, 1.4)),
+                inks.baseline,
+                1.4,
             );
         }
         if let Some(fit) = fit {
             for k in 0..fit.peaks.len() {
-                let color = faint(PEAK_COLORS[k % PEAK_COLORS.len()]);
-                p.path(
+                cased(
+                    p,
                     map.line(fine.iter().map(|&x| (x, base(x) + fit.peak_at(k, x)))),
-                    None,
-                    Some(stroke(color, 1.2)),
+                    faint(inks.peak(k)),
+                    1.2,
                 );
             }
             let sum =
                 |x: f64| base(x) + (0..fit.peaks.len()).map(|k| fit.peak_at(k, x)).sum::<f64>();
-            p.path(
+            cased(
+                p,
                 map.line(fine.iter().map(|&x| (x, sum(x)))),
-                None,
-                Some(stroke(faint(th.accent), 2.0)),
+                faint(inks.result),
+                2.0,
             );
         }
         p.unclip();
@@ -906,12 +989,12 @@ impl Viewer {
                 *at,
                 if on { 7.0 } else { 5.0 },
                 Some(if on { th.accent } else { white }),
-                Some(stroke(BASE_COLOR, 1.6)),
+                Some(stroke(inks.baseline, 1.6)),
             );
         }
         let at_pick = self.picked_peak();
         for (k, at) in handles.iter().enumerate().filter(|a| on_page(a.1)) {
-            let color = PEAK_COLORS[k % PEAK_COLORS.len()];
+            let color = inks.peak(k);
             let tip = Point {
                 x: at.x,
                 y: at.y - 9.0,
@@ -920,6 +1003,10 @@ impl Viewer {
                 p.circle(tip, 10.0, None, Some(stroke(th.accent, 2.0)));
             }
             p.circle(tip, 5.5, Some(color), Some(stroke(white, 1.5)));
+        }
+
+        if let Some((k, centre)) = self.chosen_outside() {
+            self.draw_overview(p, overview_rect(map.clip), c, &inks, k, centre);
         }
 
         // Residuals, under the page, on the graph's own X.
@@ -940,7 +1027,7 @@ impl Viewer {
         let label = if residuals.is_empty() {
             "Residuals: no converged fit".to_string()
         } else {
-            format!("Residuals \u{b1} {most:.2e}")
+            format!("Residuals (data minus fit), strip spans \u{b1} {most:.2e}")
         };
         p.text(
             strip.x + 6.0,

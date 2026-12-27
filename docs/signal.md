@@ -75,9 +75,21 @@ because leaving a sample out would shift everything after it.
 Apply adds ordinary columns at the end of the source sheet. The comments of each column say
 how it was made, for example "Savitzky-Golay, 21 points, order 2, of column B", and the
 warnings stand there too. It is one undo step. A result with its own X (a spectrum, a
-derivative) is plotted in a new graph, which is kept beside the project
-([companion-graphs.md](companion-graphs.md)). The Peaks tab also adds a sheet "Peaks" with
-position, height, area, FWHM and their errors.
+derivative) is plotted in a new graph, which Save writes into the file
+([saving.md](saving.md)). The Peaks tab also adds a sheet "Peaks" with position, height, area,
+FWHM and their errors. All three kinds of step are kept by crash recovery
+([recovery.md](recovery.md)): a restored session saves the bytes of the uninterrupted one,
+apart from the creation times of new graphs (`analysis_recovery_tests.rs`, `.opj` and
+`.opju`).
+
+Undo after a Save is an unsaved change, and the next Save says what it cannot take out of the
+file again: a "Peaks" sheet, a graph, a column that a hidden plot still draws, and a column
+that is not stored last. Redo brings them back.
+
+The preview, the fit, its components and the baseline take colours that stand apart from the
+curve they lie on and from the white page (`ink.rs`), with a white edge. A peak outside the
+shown X range says so in its row; a press on the row shows the whole curve over the graph, and
+the axis stays as it is. The strip below shows data minus fit.
 
 A baseline or fit that did not converge is shown as such and cannot be applied. A fit with
 warnings is applied only through the button "Apply with these warnings".

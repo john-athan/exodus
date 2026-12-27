@@ -518,3 +518,6 @@ The rows limit, the code page and the label rules are also checked while the per
 pastes ([worksheet.md](worksheet.md)), through the writer's own `blob::MAX_ROWS`,
 `write::cell_text_refusal` and `write::label_refusal`, so the editor never holds what Save would
 refuse for those reasons.
+
+A sheet the file holds cannot be taken out of it: after a Save, undoing the step that added one
+(a "Peaks" sheet) is refused on the next Save, by name.

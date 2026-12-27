@@ -165,6 +165,21 @@ filesaveas
 panel $DIR/process.opju
 state
 expect process.opju edited false asks false
+# A step taken back after the save is an unsaved change: a column, then a column with a graph.
+menu Undo
+state
+expect process.opju edited true asks true
+menu Redo
+state
+expect process.opju edited false asks false
+menu Undo
+menu Undo
+state
+expect process.opju edited true asks true
+menu Redo
+menu Redo
+state
+expect process.opju edited false asks false
 open $DIR/process.opju
 click tree:Graph15
 graphinfo

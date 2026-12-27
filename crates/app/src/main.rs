@@ -65,6 +65,7 @@ mod gridsel;
 mod icon;
 mod importsheet;
 mod importview;
+mod ink;
 mod inspector;
 mod interact;
 mod job;

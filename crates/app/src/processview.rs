@@ -7,11 +7,12 @@
 
 use crate::edit::Command;
 use crate::figure::Placement;
+use crate::ink::Inks;
 use crate::interact::ProjectAxes;
 use crate::job::Job;
 use crate::layout::INSPECTOR_PAD;
 use crate::newgraph::{self, GraphChange, XRole};
-use crate::paint::{self, Painter, inset, sans, stroke};
+use crate::paint::{self, Painter, inset, sans, stroke, with_alpha};
 use crate::peaksview::Peaks;
 use crate::platform::Modifiers;
 use crate::plotstyle::{PlotEdit, StyleChange};
@@ -1339,6 +1340,14 @@ impl Viewer {
                             );
                         }
                     }
+                    if let Some((k, x)) = self.chosen_outside() {
+                        let _ = writeln!(
+                            out,
+                            "  whole curve shown: peak {} at {} is outside the shown range",
+                            k + 1,
+                            short_number(x)
+                        );
+                    }
                     for w in c.warnings() {
                         let _ = writeln!(out, "  warning: {w}");
                     }
@@ -1383,12 +1392,33 @@ impl Viewer {
             },
         };
         p.clip(map.clip);
-        p.path(
+        let ink = self.inks(row, layer, plot).result;
+        cased(
+            p,
             map.line(x.iter().copied().zip(out.y[0].values.iter().copied())),
-            None,
-            Some(stroke(p.th.accent, 2.0)),
+            ink,
+            2.0,
         );
         p.unclip();
+    }
+
+    /// The colours that read over one plot.
+    pub fn inks(&self, row: usize, layer: usize, plot: usize) -> Inks {
+        let curve = match self.window(row) {
+            Some(Window::Graph(g)) => g
+                .layers
+                .get(layer)
+                .and_then(|l| l.plots.get(plot))
+                .map(|p| p.style.color),
+            _ => None,
+        };
+        let curve = curve.map_or(Color::BLACK, |c| Color {
+            r: c.0,
+            g: c.1,
+            b: c.2,
+            a: 255,
+        });
+        Inks::over(curve)
     }
 
     /// The mapping from data to the screen of one plot.
@@ -1584,6 +1614,13 @@ fn inverse(m: &AxisMap, along: f64) -> Option<f64> {
         }
     }
     Some(0.5 * (lo + hi))
+}
+
+/// A line with an edge in the page's white, so that it reads where it crosses other lines.
+pub fn cased(p: &mut Painter<'_>, path: Vec<PathCommand>, color: Color, width: f64) {
+    let edge = with_alpha(Color::WHITE, f64::from(color.a) / 255.0);
+    p.path(path.clone(), None, Some(stroke(edge, width + 2.5)));
+    p.path(path, None, Some(stroke(color, width)));
 }
 
 /// Path of screen points: per pixel column the first, lowest, highest and last.

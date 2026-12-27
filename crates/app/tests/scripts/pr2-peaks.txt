@@ -80,6 +80,17 @@ curvesinfo
 expect threshold 10
 curvesinfo
 expect peak 1: centre 1.51045 area 0.193899
+# The second peak lies right of the axis. Its row says so, and a press on it shows the whole
+# curve over the graph; the axis stays.
+click cu:row:1
+settle
+curvesinfo
+expect whole curve shown: peak 2 at 2.29054 is outside the shown range
+shot outside
+click cu:row:0
+settle
+curvesinfo
+expectnot whole curve shown
 shot light
 theme dark
 shot dark
@@ -98,6 +109,13 @@ graphinfo
 expect plot AM: 1599 points drawn
 filesaveas
 panel $DIR/peaks.opju
+state
+expect peaks.opju edited false asks false
+# Taking the applied peaks back after the save is an unsaved change.
+menu Undo
+state
+expect peaks.opju edited true asks true
+menu Redo
 state
 expect peaks.opju edited false asks false
 open $DIR/peaks.opju
