@@ -57,7 +57,9 @@ differences). A check that could not be computed has no statistic.
 
 Rank p values are exact up to 50 values per group (50 differences). The exact distribution is
 that of the observed midranks, so it stays exact with ties; SciPy and R switch to an
-approximation there, or ignore the ties. Above the limit: normal approximation with tie and
+approximation there, or ignore the ties. A two-sided p is twice the smaller tail (at most 1), as in
+SciPy's `permutation_test`; adding up all rank sums at least as far from the mean gives another
+value when ties make the distribution lopsided. Above the limit: normal approximation with tie and
 continuity corrections. The Hodges-Lehmann estimate is left out above 4 million pairs.
 
 ## Several groups
