@@ -524,6 +524,18 @@ impl Run {
             "find" => self.v.find_target(arg),
             // A control of the Process panel or the peak workspace, by its name.
             "cu" => {
+                // Scrolled into view first: the Image panel is taller than a small window.
+                for _ in 0..3 {
+                    self.v.paint();
+                    let r = self.v.curves.rect(arg)?;
+                    let ins = self.v.chrome().inspector?;
+                    let over = (r.y + r.height + 8.0 - (ins.y + ins.height)).max(0.0);
+                    let under = (ins.y - r.y).max(0.0);
+                    if over == 0.0 && under == 0.0 {
+                        break;
+                    }
+                    self.v.panel_scroll(under - over);
+                }
                 self.v.paint();
                 self.v.curves.rect(arg).map(mid)
             }
@@ -1429,6 +1441,24 @@ impl Run {
         }
         if !self.v.newgraph.created.is_empty() {
             let _ = writeln!(s, "  made here: {:?}", self.v.newgraph.created);
+        }
+        for m in self.v.made_matrices() {
+            let b = &m.book;
+            let _ = write!(s, "  matrix made here: {} \"{}\"", b.name, b.label);
+            for sheet in &b.sheets {
+                let present = sheet.values.iter().filter(|v| exodus_image::present(**v));
+                let _ = write!(
+                    s,
+                    " [{} {}x{} x {:?} y {:?} sum {}]",
+                    sheet.name,
+                    sheet.columns,
+                    sheet.rows,
+                    sheet.x,
+                    sheet.y,
+                    present.sum::<f64>()
+                );
+            }
+            let _ = writeln!(s);
         }
         if self.v.save.doc.is_some() {
             let _ = writeln!(

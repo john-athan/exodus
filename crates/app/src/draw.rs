@@ -74,6 +74,7 @@ const HEAVY_ITEMS: usize = 5_000;
 impl Viewer {
     pub fn paint(&mut self) -> Frame {
         self.curves_poll();
+        self.images.picture.shown.clear();
         self.curves_sync();
         // Scenes kept for the plot strip go with it.
         if self.newgraph.strip.is_none() && !self.strip_cache.is_empty() {
@@ -337,6 +338,7 @@ impl Viewer {
             }
             (Some(Kind::Note), Some(t)) if self.report_of(t).is_some() => self.draw_report(p, v, t),
             (Some(Kind::Note), Some(t)) => self.note(p, v.id, v.parts.body, t),
+            (Some(Kind::Matrix), Some(t)) if v.grid.is_none() => self.draw_picture(p, v, t),
             (Some(_), Some(_)) => {}
             _ => self.draw_empty(p, v.parts.body),
         }
@@ -1518,6 +1520,16 @@ impl Viewer {
             Selection::Plot { .. } if self.style.tab == crate::plotstyleview::PlotTab::Peaks => {
                 self.draw_peaks_tab(p, a)
             }
+            // A click into the numbers of a matrix keeps the panel that leads back.
+            Selection::Cells { .. }
+                if self
+                    .ws
+                    .focused()
+                    .current()
+                    .is_some_and(|t| self.matrix_of(t).is_some()) =>
+            {
+                self.draw_image_panel(p, x, &mut y, w)
+            }
             Selection::Cells { .. } => self.inspect_cells(p, a),
             Selection::Object {
                 graph,
@@ -1530,6 +1542,10 @@ impl Viewer {
                 Some(t) => {
                     let properties = self.property_lines(t);
                     self.inspect_window(p, x, &mut y, w, t);
+                    if self.matrix_of(t).is_some() {
+                        self.draw_image_panel(p, x, &mut y, w);
+                    }
+                    self.draw_graph_matrices(p, t, x, &mut y, w);
                     if !properties.is_empty() {
                         y += 8.0;
                         p.hline(x, x + w, y, p.th.line);
@@ -2032,8 +2048,9 @@ impl Viewer {
             Some(Window::Matrix(m)) => {
                 heading(p, x, y, "Matrix", &m.name);
                 let shown = self.sheet_for(t);
+                let several = m.sheets.len() > 1;
                 for (k, s) in m.sheets.iter().enumerate() {
-                    if m.sheets.len() > 1 && k == shown {
+                    if several && k == shown {
                         p.round(
                             r(x - 6.0, *y - 2.0, w + 12.0, 21.0),
                             4.0,

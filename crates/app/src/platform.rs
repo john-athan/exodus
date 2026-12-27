@@ -145,3 +145,30 @@ macro_rules! keys {
     };
 }
 pub(crate) use keys;
+
+/// A picture file's numbers: width, height and one channel (grey) or three (red, green, blue).
+pub type Channels = (usize, usize, Vec<Vec<f64>>);
+
+/// Reads a PNG, JPEG or TIFF for its stored values, through the system's ImageIO.
+#[cfg(target_os = "macos")]
+pub fn picture_values(file: &[u8]) -> Result<Channels, String> {
+    exodus_platform_mac::decode_image(file).map(|d| (d.width, d.height, d.channels))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn picture_values(_file: &[u8]) -> Result<Channels, String> {
+    Err("reading picture files needs the Mac build for now".into())
+}
+
+/// A picture reduced for the screen: width, height, RGBA, and its full size.
+pub type PictureView = (usize, usize, Vec<u8>, (usize, usize));
+
+#[cfg(target_os = "macos")]
+pub fn picture_view(file: &[u8], max_side: usize) -> Option<PictureView> {
+    exodus_platform_mac::decode_preview(file, max_side).ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn picture_view(_file: &[u8], _max_side: usize) -> Option<PictureView> {
+    None
+}

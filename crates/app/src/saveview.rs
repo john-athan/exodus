@@ -327,6 +327,10 @@ impl Viewer {
                             .any(|g| self.newgraph.in_file.contains(&g.name))
                 })
                 || c.fit.is_some()
+                // A matrix made here is written by Save only.
+                || c.graph
+                    .as_ref()
+                    .is_some_and(|g| !g.matrices.is_empty() || g.rescale.is_some())
                 // By the step, not by comparing `staged` with the file: a structural step
                 // carries the edits made before it, and its bytes stay the base after both
                 // are undone.
@@ -336,6 +340,7 @@ impl Viewer {
             && (self.history.dirty_with(&file_axes)
                 || self.import.created_since(self.save.written_imports)
                 || self.newgraph.failed
+                || self.images.failed
                 || self.example_graphs_need_copy())
     }
 
@@ -982,6 +987,22 @@ impl Viewer {
     /// the sheets with refused changes are left out instead of refusing everything. Returns
     /// how many edits went in and how many changes were left out.
     fn write(
+        &mut self,
+        target: &Path,
+        destination: ProjectTarget,
+        without: bool,
+        close_after: bool,
+    ) -> Result<Option<(usize, usize)>, SaveSheet> {
+        let out = self.write_project(target, destination, without, close_after)?;
+        // Matrices made here go beside the file, once the file itself is as it should be.
+        let changed = !WEB && out.is_some() && self.persist_matrices(target);
+        Ok(match out {
+            Some((0, left)) if changed => Some((1, left)),
+            out => out,
+        })
+    }
+
+    fn write_project(
         &mut self,
         target: &Path,
         destination: ProjectTarget,

@@ -20,6 +20,7 @@ All notable changes to this project are documented here. Format loosely follows
 - More on the fit card: bounds, an X range, confidence and prediction bands, statistical and direct weights, twelve more functions such as Voigt, Hill and log-normal, one fit for every plot of a layer, and global fits with shared parameters.
 - Process, a new tab for a selected curve: smooth, differentiate, integrate, interpolate, normalize, average, subtract, divide, take the spectrum or remove a baseline. The result is previewed on the graph while you change the settings, and Apply writes it into new columns that say how they were made.
 - Peaks, a new tab: a baseline, the peaks found and a fit of all of them, live on the graph. Drag baseline points and peaks, click to add a peak, mix peak shapes, hold values or set bounds.
+- Matrices and images are drawn as pictures over their axis values. Measure a line profile or a region, smooth, remove a background, find and count objects, crop, turn, bin, compare two pictures. Results are new matrices and tables, the original stays. PNG, JPG and TIFF files open as matrices on the Mac.
 - Worksheet tables, polygons and polylines on graphs are drawn; a table follows the cells of its workbook. A legend keeps its other entries when the sample of one is not known.
 - Quality control: control charts with Nelson's rules, and process capability with confidence intervals.
 - A comparison of groups makes a graph with significance brackets, with stars or p values. A histogram can carry its density curve, and correlations are shown as colours.

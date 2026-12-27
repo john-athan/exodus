@@ -636,6 +636,8 @@ impl Viewer {
             index: f.windows.len(),
             books: Vec::new(),
             graphs: vec![s.graph],
+            matrices: Vec::new(),
+            rescale: None,
         };
         let cmd = Command {
             tree: None,
@@ -749,6 +751,24 @@ impl Viewer {
             {
                 self.show_result(row);
             }
+            return;
+        }
+        if let Some(first) = change.matrices.first() {
+            if forward {
+                for m in &change.matrices {
+                    if !self.images.made.contains(&m.name) {
+                        self.images.made.push(m.name.clone());
+                    }
+                }
+                if change.folder == self.folder
+                    && let Some(&row) = index.get(&(change.path(), true))
+                {
+                    self.show_result(row);
+                }
+            } else {
+                self.images.picture.numbers.remove(&first.id);
+            }
+            self.images.picture.mark = None;
             return;
         }
         let Some(name) = change.graphs.first().map(|g| g.name.clone()) else {

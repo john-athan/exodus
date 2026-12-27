@@ -92,7 +92,7 @@ The 15 missing or partial items worth most, in order.
 | Excel workbook windows inside a project | missing | not handled by the reader: such a window is not shown as a workbook |
 | Origin column data filters stored in files | missing | where a sheet stores a filter is not known, no corpus file holds one; a filtered column would show and plot all its rows ([format/filter.md](format/filter.md)) |
 | Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | partial | Delimited text in `.dat` files works. Binary instrument formats need separate readers. |
-| Import images into a matrix | missing | Origin File > Import > Image |
+| Import images into a matrix | partial | PNG, JPEG and TIFF through File > Import or a drop, on the Mac: the stored samples (16-bit grey without loss), colour as three sheets, no question asked; palette images, partly transparent ones and builds other than the Mac are refused. Kept beside the file, not in it (`imageimport.rs`, `platform-mac/src/decode.rs`; script `im1-image-panel`) |
 | Re-import / data connectors | partial | an imported book, sheet or run of appended columns remembers its file, size, modification time and import settings in the layout file; the window looks at them when Exodus becomes the active app again and after events (never on a clock, so an idle window stays asleep) and, when one changed, shows a bar "<file> changed on disk" with Re-import and Dismiss; also Re-import from and Show Source in the book, tab and sheet tab menus; the same import code writes the new data into the columns the import made (names, designations, formats kept; new columns appended, missing ones left empty with a note, masks past the new rows dropped), one Undo step; a missing file says so; no web (no paths), no folders or Data Connector dialog; script `i6-reimport` |
 | Export a book or sheet as CSV / ASCII | done | File > Export Sheet as CSV or TSV (sheet or selection), sheet tab and cell menus, Edit > Copy With Labels, `exodus --csv` for every sheet; [worksheet.md](worksheet.md) "Export"; script `sh1-export-sheet` |
 | **Export a graph as PNG from the window** | done | Toolbar Export or Cmd-E shows the page preview, print size, pixel dimensions, smallest text and drawing warnings. PNG defaults to 114 mm at 600 dpi. See `e1-export-graph`, `ui2-figure-style` and the light and dark browser exports. |
@@ -260,8 +260,8 @@ The 15 missing or partial items worth most, in order.
 | Hide columns | missing | where the file marks a hidden column is not established |
 | Freeze panes | missing | |
 | Worksheet query, filter rows | missing | |
-| Matrix: show its values | read-only | `table.rs` (matrix grid not editable) |
-| Matrix: edit cells, set values, dimensions, XY mapping | missing | |
+| Matrix: show its values | done | a picture with row and column positions and a value scale, grey or colour (`imageview.rs`), or the grid of numbers (`table.rs`, not editable). The pixels of an image matrix are drawn from the file ([format/matrix-images.md](format/matrix-images.md)); script `im1-image-panel` |
+| Matrix: edit cells, set values, dimensions, XY mapping | missing | only the pixel size of a matrix made in Exodus can be typed |
 | Matrix: convert to worksheet and back | missing | |
 | Matrix with values not decoded | partial | left empty with a warning (`17879999__TiO2 DHQ 457nm_final.opj`) |
 | Fit curve books from a fit | done | one workbook per fit, sheets Parameters, Curve, Residuals (`fitsave.rs`), also for a graph made here, in the same Save; a removed fit's workbook stays in the file and Save says so; scripts `fit-saved`, `fit-new-graph`, `ui6-fit-and-copy` |
@@ -511,7 +511,10 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Image windows / image processing | missing | |
+| Image: line profile, region statistics, histogram | done | Image panel of a matrix or of a graph that shows one; drag a line or a box; results added as workbooks, profile and histogram with a graph (`imagepanel.rs`, `crates/image/tests/known.rs`; script `im1-image-panel`) |
+| Image: filters, background, threshold, objects, geometry, arithmetic, FFT | done | live preview; Apply makes a new matrix or a table that says how it was made, one undo step; the matrix read is never changed; missing values stay missing (`crates/image`; script `im1-image-panel` covers Gaussian and turn) |
+| Image: keep made matrices in the Origin file | missing | the writer cannot add a matrix window; Save keeps them in `<file>.exodus-matrices` ([companion-graphs.md](companion-graphs.md)), bit for bit |
+| Image windows: hue, saturation, artistic filters, layers, video, DICOM | missing | not wanted |
 | Gadgets: Quick Fit, Integrate, Statistics, Cluster, Rise Time | missing | a QuickFit gadget in a file is not drawn |
 | Region of interest on a graph | partial | a drag box selects points; no persistent ROI |
 | Notes windows: show text | read-only | `draw.rs` `note` |

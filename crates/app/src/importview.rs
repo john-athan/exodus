@@ -175,6 +175,16 @@ impl Viewer {
 
     /// File > Import... or files dropped: opens the sheet on these files (those it can read).
     pub fn open_import(&mut self, paths: Vec<PathBuf>) {
+        // Pictures become matrices at once: there is nothing to choose.
+        let (pictures, paths): (Vec<_>, Vec<_>) = paths
+            .into_iter()
+            .partition(|p| crate::imageimport::is_picture(p));
+        if !pictures.is_empty() {
+            self.import_pictures(&pictures);
+            if paths.is_empty() {
+                return;
+            }
+        }
         let total = paths.len();
         let mut files: Vec<PathBuf> = paths
             .into_iter()
@@ -182,7 +192,7 @@ impl Viewer {
             .collect();
         if files.is_empty() {
             self.flash = Some(
-                "Nothing to import: Exodus imports .csv, .tsv, .txt, .dat, .xls and .xlsx files"
+                "Nothing to import: Exodus imports .csv, .tsv, .txt, .dat, .xls, .xlsx, .png, .jpg and .tif files"
                     .into(),
             );
             return;

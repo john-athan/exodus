@@ -11,6 +11,7 @@ into papers, so every boundary below exists to make one kind of silent error imp
 | `scene` | The display list (paths, rich text, clips) and the text-metrics trait | nothing |
 | `fit` | Nonlinear and linear least squares, statistics | nothing |
 | `signal` | Curve maths, smoothing, Fourier methods, baselines, peak finding and multi peak fitting as pure functions over slices ([docs](docs/signal.md), "In the app") | `fit` |
+| `image` | Image and matrix processing as pure functions over a grid of values: profile, statistics, filters, background, threshold, objects, geometry, Fourier power spectrum | `model`, `signal` |
 | `stats` | [Statistics](docs/statistics.md): descriptive values, tests, comparisons, distribution checks, relations, control charts, ROC, survival; pure functions | `fit` |
 | `expr` | Formulas: parsing, evaluation, symbolic derivatives; user fit models and column formulas | `model`, `fit` |
 | `opj` | Reading and writing `.opj` and `.opju` | `model` |

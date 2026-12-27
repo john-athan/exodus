@@ -5,7 +5,8 @@
 
 use crate::fitting::{FitBook, LayerState, State, Target};
 use exodus_model::{
-    ColumnRef, Folder, Graph, Project, SetFormula, Window, WindowId, Workbook, Worksheet,
+    ColumnRef, Folder, Graph, MatrixBook, Project, SetFormula, Window, WindowId, Workbook,
+    Worksheet,
 };
 use exodus_opj::TreeEdit;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,14 @@ pub struct MadeGraph {
     pub folder: Vec<String>,
     pub index: usize,
     pub graph: Graph,
+}
+
+/// A matrix made here, and where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MadeMatrix {
+    pub folder: Vec<String>,
+    pub index: usize,
+    pub book: MatrixBook,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +39,7 @@ pub struct Fits {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub graphs: Vec<MadeGraph>,
+    pub matrices: Vec<MadeMatrix>,
     pub fits: Option<Fits>,
     pub formulas: Vec<(ColumnRef, SetFormula)>,
 }
@@ -187,11 +197,41 @@ pub fn detach(
     for id in made {
         remove_window(&mut clean.root, id);
     }
+    // A matrix is the file's when the file has one of its name.
+    let filed: BTreeSet<&str> = windows(file)
+        .iter()
+        .filter(|(w, ..)| matches!(w, Window::Matrix(_)))
+        .map(|(w, ..)| w.name())
+        .collect();
+    let mut ids = Vec::new();
+    for (w, folder, index) in windows(&clean) {
+        if let Window::Matrix(m) = w
+            && !filed.contains(m.name.as_str())
+        {
+            ids.push(m.id);
+            session.matrices.push(MadeMatrix {
+                folder,
+                index,
+                book: m.clone(),
+            });
+        }
+    }
+    for id in ids {
+        remove_window(&mut clean.root, id);
+    }
     (clean, session)
 }
 
 /// Puts `session` back into what was read from the file.
 pub fn attach(project: &mut Project, fits: &mut FitBook, session: &Session) {
+    for m in &session.matrices {
+        let f = match folder_named(&mut project.root, &m.folder) {
+            Some(f) => f,
+            None => &mut project.root,
+        };
+        let at = m.index.min(f.windows.len());
+        f.windows.insert(at, Window::Matrix(m.book.clone()));
+    }
     for m in &session.graphs {
         let root = &mut project.root;
         let f = match folder_named(root, &m.folder) {
@@ -233,7 +273,10 @@ pub fn attach(project: &mut Project, fits: &mut FitBook, session: &Session) {
 impl Session {
     /// Whether nothing is held beside the file.
     pub fn is_empty(&self) -> bool {
-        self.graphs.is_empty() && self.fits.is_none() && self.formulas.is_empty()
+        self.graphs.is_empty()
+            && self.matrices.is_empty()
+            && self.fits.is_none()
+            && self.formulas.is_empty()
     }
 
     pub fn graph(&self, id: WindowId) -> Option<&MadeGraph> {
@@ -266,6 +309,7 @@ impl Session {
             .graphs
             .iter()
             .map(|m| m.graph.id)
+            .chain(self.matrices.iter().map(|m| m.book.id))
             .chain(
                 self.fits
                     .iter()
@@ -329,25 +373,32 @@ impl Session {
                 }
             }
         };
-        for m in &mut out.graphs {
-            match op {
-                TreeEdit::FolderName { path, name } => {
-                    let old = folders(path);
-                    if m.folder.starts_with(&old) && !old.is_empty() {
-                        m.folder[old.len() - 1].clone_from(name);
-                    }
+        let moved = |folder: &mut Vec<String>| match op {
+            TreeEdit::FolderName { path, name } => {
+                let old = folders(path);
+                if folder.starts_with(&old) && !old.is_empty() {
+                    folder[old.len() - 1].clone_from(name);
                 }
-                TreeEdit::MoveFolder { path, to } => {
-                    let old = folders(path);
-                    if m.folder.starts_with(&old) && !old.is_empty() {
-                        let mut new = folders(to);
-                        new.push(old[old.len() - 1].clone());
-                        new.extend_from_slice(&m.folder[old.len()..]);
-                        m.folder = new;
-                    }
-                }
-                _ => {}
             }
+            TreeEdit::MoveFolder { path, to } => {
+                let old = folders(path);
+                if folder.starts_with(&old) && !old.is_empty() {
+                    let mut new = folders(to);
+                    new.push(old[old.len() - 1].clone());
+                    new.extend_from_slice(&folder[old.len()..]);
+                    *folder = new;
+                }
+            }
+            _ => {}
+        };
+        for m in &mut out.matrices {
+            moved(&mut m.folder);
+            if let Some(id) = to(m.book.id) {
+                m.book.id = id;
+            }
+        }
+        for m in &mut out.graphs {
+            moved(&mut m.folder);
             m.graph.refs_mut(&mut |r| follow(r));
             if let Some(id) = to(m.graph.id) {
                 m.graph.id = id;

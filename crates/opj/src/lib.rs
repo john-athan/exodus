@@ -34,6 +34,7 @@ mod graph_table;
 mod inflate;
 pub mod kinds;
 pub mod mask;
+mod matrix_picture;
 pub mod opju;
 mod opju_attrs;
 pub mod opju_placement;
@@ -220,6 +221,14 @@ pub fn read_thumbnails(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         return Ok(opju_thumbs::thumbnails(Opju::parse(bytes)?.tree()));
     }
     Ok(Vec::new())
+}
+
+pub use matrix_picture::MatrixPicture;
+
+/// The pictures stored with the matrix windows named in `matrices` (image matrices, whose
+/// value block can be empty). A window without one is left out.
+pub fn read_matrix_pictures(bytes: &[u8], matrices: &[String]) -> Result<Vec<MatrixPicture>> {
+    matrix_picture::matrix_pictures(bytes, matrices)
 }
 
 /// The record tree of `.opj` or `.opju` bytes in the `.opj` record types: what the decoder

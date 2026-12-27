@@ -140,6 +140,7 @@ unsafe extern "C" {
     ) -> *const c_void;
     fn CFNumberCreate(alloc: *const c_void, kind: isize, value: *const c_void) -> *const c_void;
     fn CFDataCreateMutable(alloc: *const c_void, capacity: isize) -> *mut c_void;
+    fn CFDataCreate(alloc: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
     fn CFDataGetLength(data: *const c_void) -> isize;
     fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
     static kCFTypeDictionaryKeyCallBacks: Opaque;
@@ -161,6 +162,17 @@ unsafe extern "C" {
         bitmap_info: u32,
     ) -> *mut c_void;
     fn CGBitmapContextGetData(ctx: *mut c_void) -> *mut c_void;
+    fn CGImageGetWidth(image: *const c_void) -> usize;
+    fn CGImageGetHeight(image: *const c_void) -> usize;
+    fn CGImageGetBitsPerComponent(image: *const c_void) -> usize;
+    fn CGImageGetBitsPerPixel(image: *const c_void) -> usize;
+    fn CGImageGetBytesPerRow(image: *const c_void) -> usize;
+    fn CGImageGetBitmapInfo(image: *const c_void) -> u32;
+    fn CGImageGetColorSpace(image: *const c_void) -> *const c_void;
+    fn CGImageGetDecode(image: *const c_void) -> *const f64;
+    fn CGImageGetDataProvider(image: *const c_void) -> *const c_void;
+    fn CGDataProviderCopyData(provider: *const c_void) -> *const c_void;
+    fn CGColorSpaceGetModel(space: *const c_void) -> i32;
     fn CGBitmapContextGetBytesPerRow(ctx: *mut c_void) -> usize;
     fn CGBitmapContextCreateImage(ctx: *mut c_void) -> *const c_void;
     fn CGDataConsumerCreateWithCFData(data: *mut c_void) -> *const c_void;
@@ -251,6 +263,12 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn CGImageDestinationAddImage(dest: *mut c_void, image: *const c_void, props: *const c_void);
     fn CGImageDestinationFinalize(dest: *mut c_void) -> bool;
+    fn CGImageSourceCreateWithData(data: *const c_void, options: *const c_void) -> *const c_void;
+    fn CGImageSourceCreateImageAtIndex(
+        source: *const c_void,
+        index: usize,
+        options: *const c_void,
+    ) -> *const c_void;
 }
 
 const kCFStringEncodingUTF8: u32 = 0x0800_0100;
@@ -662,6 +680,111 @@ fn dpi_properties(dpi: f64) -> Result<Cf, Error> {
         },
         "CFDictionaryCreate",
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Picture files
+// ---------------------------------------------------------------------------------------------
+
+/// The first picture of a file, decoded but not yet read.
+pub struct Picture {
+    image: Cf,
+}
+
+/// The stored samples of a picture, and how they lie in its bytes.
+pub struct Samples {
+    pub bytes: Vec<u8>,
+    pub bits_per_component: usize,
+    pub bits_per_pixel: usize,
+    pub bytes_per_row: usize,
+    /// `CGBitmapInfo`: alpha place (low 5 bits), floating point (0x100), byte order (0x7000).
+    pub info: u32,
+    /// `CGColorSpaceModel`: 0 grey, 1 RGB, 2 CMYK, 5 indexed.
+    pub model: i32,
+    /// The picture asks for its samples to be mapped through a decode array.
+    pub mapped: bool,
+}
+
+impl Picture {
+    /// PNG, JPEG, TIFF or another format ImageIO reads.
+    pub fn open(file: &[u8]) -> Result<Picture, Error> {
+        let len = isize::try_from(file.len()).map_err(|_| Error::Platform("file too large"))?;
+        // SAFETY: the pointer and length describe the live `file`; the bytes are copied.
+        let data = Cf::own(
+            unsafe { CFDataCreate(ptr::null(), file.as_ptr(), len) },
+            "CFDataCreate",
+        )?;
+        // SAFETY: `data` is live; the source retains it.
+        let source = Cf::own(
+            unsafe { CGImageSourceCreateWithData(data.ptr(), ptr::null()) },
+            "CGImageSourceCreateWithData",
+        )?;
+        // SAFETY: `source` is live; a file without a picture gives null.
+        let image = Cf::own(
+            unsafe { CGImageSourceCreateImageAtIndex(source.ptr(), 0, ptr::null()) },
+            "CGImageSourceCreateImageAtIndex",
+        )?;
+        Ok(Picture { image })
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        // SAFETY: plain queries on a live image.
+        unsafe {
+            (
+                CGImageGetWidth(self.image.ptr()),
+                CGImageGetHeight(self.image.ptr()),
+            )
+        }
+    }
+
+    pub fn samples(&self) -> Result<Samples, Error> {
+        let i = self.image.ptr();
+        // SAFETY: plain queries on a live image; the colour space and provider it returns are
+        // borrowed from it and only used while `self` is alive.
+        let (space, provider, mapped) = unsafe {
+            (
+                CGImageGetColorSpace(i),
+                CGImageGetDataProvider(i),
+                !CGImageGetDecode(i).is_null(),
+            )
+        };
+        if space.is_null() || provider.is_null() {
+            return Err(Error::Platform("CGImage without colour space or data"));
+        }
+        // SAFETY: `provider` is live; the call returns an owned copy of its bytes.
+        let data = Cf::own(
+            unsafe { CGDataProviderCopyData(provider) },
+            "CGDataProviderCopyData",
+        )?;
+        // SAFETY: plain queries on a live image and its colour space.
+        unsafe {
+            Ok(Samples {
+                bytes: cf_data_bytes(&data),
+                bits_per_component: CGImageGetBitsPerComponent(i),
+                bits_per_pixel: CGImageGetBitsPerPixel(i),
+                bytes_per_row: CGImageGetBytesPerRow(i),
+                info: CGImageGetBitmapInfo(i),
+                model: CGColorSpaceGetModel(space),
+                mapped,
+            })
+        }
+    }
+
+    /// Draws the picture, upright, into a fresh bitmap of `width` by `height`: to look at.
+    pub fn draw_into(&self, width: usize, height: usize) -> Result<Bitmap, Error> {
+        let bitmap = Bitmap::new(width, height)?;
+        let at = CGRect {
+            origin: CGPoint { x: 0.0, y: 0.0 },
+            size: CGSize {
+                width: width as f64,
+                height: height as f64,
+            },
+        };
+        // SAFETY: the context and the image are live for the call; a bitmap context draws an
+        // image with its first row at the top of its memory.
+        unsafe { CGContextDrawImage(bitmap.ctx.mut_ptr(), at, self.image.ptr()) }
+        Ok(bitmap)
+    }
 }
 
 /// A copy of the bytes of a CFData.

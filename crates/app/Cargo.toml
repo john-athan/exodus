@@ -23,6 +23,7 @@ exodus-fit = { path = "../fit" }
 exodus-signal = { path = "../signal" }
 exodus-expr = { path = "../expr" }
 exodus-import = { path = "../import" }
+exodus-image = { path = "../image" }
 exodus-stats = { path = "../stats" }
 exodus-shell = { path = "../shell" }
 

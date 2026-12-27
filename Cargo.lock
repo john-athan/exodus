@@ -8,6 +8,7 @@ version = "0.2.1"
 dependencies = [
  "exodus-expr",
  "exodus-fit",
+ "exodus-image",
  "exodus-import",
  "exodus-model",
  "exodus-opj",
@@ -32,6 +33,14 @@ dependencies = [
 [[package]]
 name = "exodus-fit"
 version = "0.1.0"
+
+[[package]]
+name = "exodus-image"
+version = "0.1.0"
+dependencies = [
+ "exodus-model",
+ "exodus-signal",
+]
 
 [[package]]
 name = "exodus-import"

@@ -461,16 +461,18 @@ impl Viewer {
     pub fn curves_poll(&mut self) -> bool {
         let a = self.curves.job.poll();
         let b = self.curves.peaks.job.poll();
-        a || b
+        let c = self.images.job.poll();
+        a || b || c
     }
 
     /// Waits for all background work (scripts).
     pub fn curves_settle(&mut self) {
         loop {
             self.curves_sync();
-            if !self.curves.pending() {
+            if !self.curves.pending() && !self.images.job.pending() {
                 break;
             }
+            self.images.job.wait();
             self.curves.job.wait();
             self.curves.peaks.job.wait();
         }
@@ -759,6 +761,10 @@ impl Viewer {
     }
 
     pub fn curves_click(&mut self, name: &str) {
+        if let Some(name) = name.strip_prefix("img:") {
+            self.image_click(name);
+            return;
+        }
         if self.style.tab == PlotTab::Peaks && matches!(self.sel, Selection::Plot { .. }) {
             self.peaks_click(name);
             return;
@@ -982,7 +988,11 @@ impl Viewer {
             self.curves.refusal = Some(format!("\"{text}\" is not a number"));
             return;
         }
-        if self.style.tab == PlotTab::Peaks && matches!(self.sel, Selection::Plot { .. }) {
+        if let Some(name) = name.strip_prefix("img:") {
+            if let Some(v) = value {
+                self.set_param(name, v);
+            }
+        } else if self.style.tab == PlotTab::Peaks && matches!(self.sel, Selection::Plot { .. }) {
             self.peaks_typed(&name, value);
         } else if let Some(v) = value {
             self.change_param(&name, Change::Typed(v));
@@ -1024,6 +1034,9 @@ impl Viewer {
 
     pub fn curves_tip(&self, pos: Point) -> Option<String> {
         let name = self.curves.hit(pos)?;
+        if let Some(name) = name.strip_prefix("img:") {
+            return Some(self.image_tip(name));
+        }
         Some(tip(name, self))
     }
 
@@ -1217,6 +1230,8 @@ impl Viewer {
                     folder,
                     books: Vec::new(),
                     graphs: vec![g],
+                    matrices: Vec::new(),
+                    rescale: None,
                 }));
             }
             (Place::Overlay, None) => {}

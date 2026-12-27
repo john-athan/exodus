@@ -20,7 +20,7 @@ rendered offscreen. Items that act on a window go to `App::menu_state` and `App:
 | Item | Key | Does |
 |---|---|---|
 | Open..., Open Recent | Cmd-O | Open panel for .opj and .opju; the system's recent list |
-| Import... | Cmd-I | Open panel for data files (.csv .tsv .txt .dat .tab .xlsx .xlsm .xls), then the import sheet |
+| Import... | Cmd-I | Open panel for data files (.csv .tsv .txt .dat .tab .xlsx .xlsm .xls), then the import sheet; pictures (.png .jpg .jpeg .tif .tiff) become matrices at once |
 | Save | Cmd-S | Writes supported project changes into the file, or explains why nothing was written ([saving.md](saving.md), "In the app") |
 | Save As... | Shift-Cmd-S | Save panel for the file's own extension; the window then shows the new file, its layout and graphs files copied beside it |
 | Close Tab | Cmd-W | Closes the open tab; with none, the window (the title says so) |
@@ -112,6 +112,9 @@ Scripts: `export pdf|svg|png|tiff MM [DPI] PATH`, `menu ExportGraph`, `click exp
 exercise the system panel separately from the export writer.
 
 ## Import
+
+A PNG, JPEG or TIFF file becomes a matrix without a sheet: the stored samples, colour as three
+sheets (`imageimport.rs`, `platform-mac/src/decode.rs`). Data files open the import sheet:
 
 File > Import... and dropping a data file on a project open the import sheet. `importsheet.rs`
 draws the paged preview, which scrolls separately from the footer. `importview.rs` applies

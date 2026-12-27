@@ -166,7 +166,7 @@ lines and XYZ contours, the digitizer.
 | EDF/BDF (biosignals), WAV/sound files | missing | skip | outside the audience |
 | SigmaPlot `.jnb`, KaleidaGraph `.qda`, Minitab, SAS, SPSS, Stata | missing | skip | rival tools; their users export CSV |
 | ODBC / SQL databases, Database Import | missing | skip | not the scientific-figure workflow |
-| Import images into a matrix (Image > Import) | missing | need | low priority; for image plots and digitizing |
+| Import images into a matrix (Image > Import) | partial | have | PNG, JPG and TIFF, 16 bit gray without loss, on the Mac |
 | Import video, sound | missing | skip | outside the audience |
 | Partial import (rows, columns, every nth line) | missing | rethink | import whole, then a live row filter; files are small next to memory |
 
@@ -248,14 +248,14 @@ lines and XYZ contours, the digitizer.
 | Matrices whose values are not decoded | partial | file-only | left empty with a warning; must be decoded |
 | Edit matrix cells, Set Matrix Values | missing | need | low priority |
 | Matrix dimensions and XY mapping | missing | need | needed for correct image and contour axes |
-| Several matrix objects per sheet, image matrices (RGB) | missing | file-only | |
+| Several matrix objects per sheet, image matrices (RGB) | partial | file-only | the stored picture of an image matrix is drawn |
 | Convert worksheet to matrix: direct, regular XYZ | missing | need | for heatmaps from tabular data |
 | XYZ gridding (random XYZ to matrix: Kriging, Shepard, Renka-Cline, TPS) | missing | need | contour from scattered points; one method (triangulation plus linear) first |
 | Convert matrix to worksheet (XYZ, columns) | missing | need | |
 | Virtual matrix (a worksheet range used as a matrix) | read-only | file-only | graphs from one are drawn (`CellGrid`), and follow the cells; making one is missing |
-| Matrix operations: transpose, flip, rotate 90, shrink, expand, crop, inverse | missing | skip | image-processing work; do it upstream |
-| Matrix interpolation, smoothing | missing | skip | same |
-| Matrix profiles (row, column, arbitrary line) | missing | need | low priority; reading a line through a map is common in spectroscopy imaging |
+| Matrix operations: transpose, flip, rotate 90, shrink, expand, crop, inverse | partial | have | turn, flip, crop, bin; no inverse |
+| Matrix interpolation, smoothing | partial | have | Gaussian, mean, median; no interpolation to more points |
+| Matrix profiles (row, column, arbitrary line) | done | have | drag a line on the picture; with a width |
 
 ### Export of data
 
@@ -370,7 +370,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Heatmap with labels, split tiles, cell borders | missing | file-only | |
 | Heatmap from XY data with binning | missing | need | follows from the 2D histogram / hexbin row |
 | Polar contour, polar heatmap, ternary contour | missing | file-only | |
-| Profile plots (contour profile, image profile) | missing | need | low priority; see matrix profiles |
+| Profile plots (contour profile, image profile) | done | have | see matrix profiles |
 | Streamlines, vector overlay on contour | missing | skip | fluid dynamics niche |
 | Heatmap with dendrogram, correlation plot | partial | rethink | correlation matrix as colours in the inspector; not yet a graph of the project |
 
@@ -755,18 +755,18 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Image windows in a project (image data mode of a matrix) | missing | file-only | draw the picture, keep it on save |
-| Import images (PNG, JPG, TIFF, BMP, GIF frames, DICOM, FITS, GeoTIFF) | missing | need | PNG, JPG, TIFF through the system's ImageIO, into a matrix or as a picture on a graph |
-| Image plot with real axes (pixel size, origin) | missing | need | microscopy and diffraction images with calibrated axes |
-| Line profile across an image or matrix, ROI profiles | missing | need | low priority |
-| ROI tools, ROI statistics, ROI manager (2023b+) | missing | rethink | the graph selection over an image plot gives mean, sum, area in the inspector |
+| Image windows in a project (image data mode of a matrix) | done | have | the stored picture, kept on save |
+| Import images (PNG, JPG, TIFF, BMP, GIF frames, DICOM, FITS, GeoTIFF) | partial | have | PNG, JPG, TIFF through the system's ImageIO; the others skip |
+| Image plot with real axes (pixel size, origin) | partial | have | a matrix is drawn as a picture over its axis values; pixel size can be typed for a matrix made here |
+| Line profile across an image or matrix, ROI profiles | done | have |  |
+| ROI tools, ROI statistics, ROI manager (2023b+) | partial | rethink | drag a box: mean, sum, spread, area and histogram in the inspector; no list of regions |
 | Adjust: brightness, contrast, gamma, levels, histogram equalization, invert, hue, saturation | missing | skip | ImageJ / Fiji is the tool; Exodus draws the result |
-| Conversion: grayscale, binary, threshold, RGB split / merge (Pro) | missing | skip | same |
-| Geometric: crop, rotate, flip, resize, shear, trim | missing | skip | crop maybe later for figures; otherwise same |
-| Spatial filters: average, Gaussian, median, edge, sharpen, unsharp mask, user filter | missing | skip | same |
-| Arithmetic: image math, background subtraction, morphological filters, pixel logic (Pro) | missing | skip | same |
-| Object counting, particle analysis, brain atlas, NIfTI, video data Apps (Pro) | missing | skip | |
-| Image histogram, image information | missing | skip | |
+| Conversion: grayscale, binary, threshold, RGB split / merge (Pro) | partial | have | threshold, fixed or by Otsu; no colour channels |
+| Geometric: crop, rotate, flip, resize, shear, trim | partial | have | crop, quarter turns, flips, bin; values are never interpolated |
+| Spatial filters: average, Gaussian, median, edge, sharpen, unsharp mask, user filter | partial | have | the three that smooth, equal to SciPy to the last digits, gaps included; no sharpening |
+| Arithmetic: image math, background subtraction, morphological filters, pixel logic (Pro) | partial | have | plane and rolling ball background, subtract and divide by another matrix |
+| Object counting, particle analysis, brain atlas, NIfTI, video data Apps (Pro) | partial | have | connected objects with area, centre, diameter, mean; the rest skip |
+| Image histogram, image information | done | have | of the region or the whole picture |
 | Digitizer: extract data points from a picture of a graph | missing | need | reusing old published figures is common; calibrate two points per axis on a pasted image, click or auto-trace curves |
 
 ## Export and publishing

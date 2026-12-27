@@ -17,8 +17,8 @@
 
 use exodus_model::{
     Axis, AxisLine, AxisSide, Categories, Column, ColumnData, ColumnRef, Designation, Folder,
-    Graph, Layer, Plot, PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol, TextLabel,
-    TickDir, Window, WindowId, Workbook, is_missing,
+    Graph, Layer, MatrixBook, Plot, PlotKind, PlotStyle, Project, Rect, Rgba, Scale, Symbol,
+    TextLabel, TickDir, Window, WindowId, Workbook, is_missing,
 };
 use std::ops::Range;
 
@@ -603,7 +603,23 @@ pub struct GraphChange {
     pub books: Vec<Workbook>,
     /// The graphs, after the books.
     pub graphs: Vec<Graph>,
+    /// Matrix windows made in Exodus (`imagepanel.rs`), in place of books and graphs.
+    pub matrices: Vec<MatrixBook>,
+    /// New positions for the pixels of a matrix made here, in place of added windows.
+    pub rescale: Option<Rescale>,
 }
+
+/// The positions of the first and last column, and of the first and last row, of one sheet of a
+/// matrix, before and after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rescale {
+    pub matrix: String,
+    pub sheet: usize,
+    pub before: Positions,
+    pub after: Positions,
+}
+
+pub type Positions = ((f64, f64), (f64, f64));
 
 fn folder_mut<'a>(project: &'a mut Project, path: &[usize]) -> Option<&'a mut Folder> {
     let mut f = &mut project.root;
@@ -613,11 +629,32 @@ fn folder_mut<'a>(project: &'a mut Project, path: &[usize]) -> Option<&'a mut Fo
     Some(f)
 }
 
+impl Rescale {
+    fn apply(&self, root: &mut Folder, forward: bool) -> Result<(), String> {
+        fn find<'a>(f: &'a mut Folder, name: &str) -> Option<&'a mut MatrixBook> {
+            for w in &mut f.windows {
+                if let Window::Matrix(m) = w
+                    && m.name == name
+                {
+                    return Some(m);
+                }
+            }
+            f.folders.iter_mut().find_map(|s| find(s, name))
+        }
+        let sheet = find(root, &self.matrix)
+            .and_then(|m| m.sheets.get_mut(self.sheet))
+            .ok_or_else(|| format!("{} is not there", self.matrix))?;
+        (sheet.x, sheet.y) = if forward { self.after } else { self.before };
+        Ok(())
+    }
+}
+
 impl GraphChange {
     /// The windows the step adds, in order.
     fn windows(&self) -> Vec<Window> {
         let books = self.books.iter().cloned().map(Window::Workbook);
         books
+            .chain(self.matrices.iter().cloned().map(Window::Matrix))
             .chain(self.graphs.iter().cloned().map(Window::Graph))
             .collect()
     }
@@ -626,6 +663,9 @@ impl GraphChange {
     /// their places are these, so a step out of order fails loudly instead of removing another
     /// window.
     pub fn apply(&self, project: &mut Project, forward: bool) -> Result<(), String> {
+        if let Some(r) = &self.rescale {
+            return r.apply(&mut project.root, forward);
+        }
         let windows = self.windows();
         let name = windows.first().map_or("", Window::name).to_string();
         let Some(f) = folder_mut(project, &self.folder) else {
@@ -1076,6 +1116,8 @@ mod tests {
                 name: "Graph1".into(),
                 ..Graph::default()
             }],
+            matrices: Vec::new(),
+            rescale: None,
         };
         ch.apply(&mut p, true).unwrap();
         assert!(matches!(&p.root.folders[0].windows[1], Window::Graph(g) if g.name == "Graph1"));
@@ -1104,6 +1146,8 @@ mod tests {
             folder: vec![0],
             index: 1,
             graphs: vec![Graph::default()],
+            matrices: Vec::new(),
+            rescale: None,
         };
         // Folders and windows elsewhere stay; windows after it in its folder move.
         assert_eq!(ch.moved_path(&[0], false, true), Some(vec![0]));

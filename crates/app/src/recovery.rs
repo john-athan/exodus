@@ -13,7 +13,8 @@ use crate::fitmodel::ModelKind;
 use crate::fitting::{Action, Spec, Swap, Target, Weights};
 use crate::importview::Made;
 use crate::interact::ProjectAxes;
-use crate::newgraph::GraphChange;
+use crate::matrixstore::Stored;
+use crate::newgraph::{GraphChange, Rescale};
 use crate::plotstyle::{PlotEdit, StyleChange};
 use crate::saveview::Button;
 use crate::sheetedit::{Meta, Op, SheetChange};
@@ -1175,24 +1176,65 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
             put_sheet(e, ws);
         }
     }
-    // 1: a graph. 2: new workbooks (an analysis result), with or without one.
+    // 1: a graph. 2: new workbooks (an analysis result), with or without one. 3: matrices made
+    // here. 4: new positions for the pixels of a matrix.
     e.u8(graph.as_ref().map_or(0, |g| {
-        if g.books.is_empty() && g.graphs.len() == 1 {
+        if g.rescale.is_some() {
+            4
+        } else if !g.matrices.is_empty() {
+            3
+        } else if g.books.is_empty() && g.graphs.len() == 1 {
             1
         } else {
             2
         }
     }));
-    if let Some(g) = graph {
+    'step: {
+        let Some(g) = graph else {
+            break 'step;
+        };
         let GraphChange {
             folder,
             index: _,
             books,
             graphs,
+            matrices,
+            rescale,
         } = &**g;
         e.size(folder.len());
         for &i in folder {
             e.size(i);
+        }
+        if let Some(Rescale {
+            matrix,
+            sheet,
+            before,
+            after,
+        }) = rescale
+        {
+            e.str(matrix);
+            e.size(*sheet);
+            for ((a, b), (c, d)) in [before, after] {
+                for v in [a, b, c, d] {
+                    e.u64(v.to_bits());
+                }
+            }
+            break 'step;
+        }
+        if !matrices.is_empty() {
+            let stored: Vec<Stored> = matrices
+                .iter()
+                .map(|m| Stored {
+                    folder: Vec::new(),
+                    book: m.clone(),
+                })
+                .collect();
+            let bytes = crate::matrixstore::encode(&stored);
+            e.size(bytes.len());
+            for b in bytes {
+                e.u8(b);
+            }
+            break 'step;
         }
         if !books.is_empty() || graphs.len() != 1 {
             e.size(books.len());
@@ -1487,6 +1529,87 @@ fn get_added(d: &mut Dec<'_>, v: &Viewer, with_books: bool, forward: bool) -> R<
         index,
         books,
         graphs,
+        matrices: Vec::new(),
+        rescale: None,
+    })
+}
+
+/// The matrices a step added (`imagepanel.rs`), in the form of their companion file.
+fn get_matrices(d: &mut Dec<'_>, v: &Viewer, forward: bool) -> R<GraphChange> {
+    let folder = (0..d.count(8)?).map(|_| d.size()).collect::<R<Vec<_>>>()?;
+    let n = d.count(1)?;
+    let mut matrices: Vec<_> = crate::matrixstore::decode(d.take(n)?)?
+        .into_iter()
+        .map(|s| s.book)
+        .collect();
+    let first = matrices.first().ok_or("the step adds no window")?;
+    let windows = &folder_at(&v.project, &folder)?.windows;
+    let index = if forward {
+        let all = v.project.root.all_windows();
+        if let Some(m) = matrices
+            .iter()
+            .find(|m| all.iter().any(|w| w.name().eq_ignore_ascii_case(&m.name)))
+        {
+            return Err(format!("a window called {} is there already", m.name));
+        }
+        let next = v.project.next_window_id().0;
+        for (m, id) in matrices.iter_mut().zip(next..) {
+            m.id = WindowId(id);
+        }
+        windows.len()
+    } else {
+        let index = windows
+            .iter()
+            .position(|w| w.name() == first.name)
+            .ok_or_else(|| format!("{} is not there", first.name))?;
+        for (k, m) in matrices.iter_mut().enumerate() {
+            m.id = windows
+                .get(index + k)
+                .filter(|w| w.name() == m.name)
+                .ok_or_else(|| format!("{} is not there", m.name))?
+                .id();
+        }
+        index
+    };
+    Ok(GraphChange {
+        folder,
+        index,
+        books: Vec::new(),
+        graphs: Vec::new(),
+        matrices,
+        rescale: None,
+    })
+}
+
+fn get_rescale(d: &mut Dec<'_>, v: &Viewer) -> R<GraphChange> {
+    let folder = (0..d.count(8)?).map(|_| d.size()).collect::<R<Vec<_>>>()?;
+    let matrix = d.str()?;
+    let sheet = d.size()?;
+    let mut n = [0.0; 8];
+    for x in &mut n {
+        *x = f64::from_bits(d.u64()?);
+    }
+    let found = v
+        .project
+        .root
+        .all_windows()
+        .iter()
+        .any(|w| matches!(w, Window::Matrix(m) if m.name == matrix && sheet < m.sheets.len()));
+    if !found {
+        return Err(format!("the matrix {matrix} is not there"));
+    }
+    Ok(GraphChange {
+        folder,
+        index: 0,
+        books: Vec::new(),
+        graphs: Vec::new(),
+        matrices: Vec::new(),
+        rescale: Some(Rescale {
+            matrix,
+            sheet,
+            before: ((n[0], n[1]), (n[2], n[3])),
+            after: ((n[4], n[5]), (n[6], n[7])),
+        }),
     })
 }
 
@@ -1577,7 +1700,12 @@ fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Dec
     }
     let added = d.u8()?;
     if added != 0 {
-        cmd.graph = Some(Box::new(get_added(d, v, added == 2, forward)?));
+        cmd.graph = Some(Box::new(match added {
+            1 | 2 => get_added(d, v, added == 2, forward)?,
+            3 => get_matrices(d, v, forward)?,
+            4 => get_rescale(d, v)?,
+            _ => return Err("unknown kind of added window".into()),
+        }));
     }
     if d.u8()? != 0 {
         let graph = get_row(d, v)?;

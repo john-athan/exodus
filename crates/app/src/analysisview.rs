@@ -1390,6 +1390,8 @@ impl Viewer {
                 sheets,
             }],
             graphs,
+            matrices: Vec::new(),
+            rescale: None,
         };
         let drawn = change
             .graphs

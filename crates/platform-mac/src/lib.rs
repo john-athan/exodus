@@ -8,6 +8,7 @@
 #![deny(unsafe_code)]
 
 mod app;
+mod decode;
 mod draw;
 #[allow(unsafe_code)]
 mod ffi;
@@ -22,6 +23,7 @@ pub use app::{
     Action, App, Appearance, Cursor, Event, Fonts, Frame, Layer, Mapping, MenuState, Modifiers,
     MouseButton, Performed, Redraw, Request, ScrollPhase, Size, TitleDoubleClick,
 };
+pub use decode::{Decoded, decode_image, decode_preview};
 pub use draw::LayerCache;
 pub use exodus_shell as shell;
 pub use ffi::{media_time, reduce_motion};

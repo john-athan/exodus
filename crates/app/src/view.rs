@@ -91,6 +91,8 @@ pub enum Drag {
     },
     /// An anchor, peak or the threshold slider of the peak workspace.
     Curves(crate::peaksview::Held),
+    /// A line or box being dragged on the picture of a matrix.
+    Picture,
     LineWidth {
         row: usize,
         key: crate::trace::Key,
@@ -289,6 +291,8 @@ pub struct Viewer {
     pub fit_custom: crate::fitview::CustomDraft,
     /// The Process panel and the peak workspace (`processview.rs`, `peaksview.rs`).
     pub curves: crate::processview::Curves,
+    /// Pictures of matrices and the Image panel (`imageview.rs`, `imagepanel.rs`).
+    pub images: crate::imagepanel::Images,
     /// The formula field of the card being typed into.
     pub formula_edit: Option<crate::fitview::FormulaEdit>,
     /// The Set Column Values form of the column inspector.
@@ -560,6 +564,7 @@ impl Viewer {
             fit_draft: crate::fitview::Draft::default(),
             fit_custom: crate::fitview::CustomDraft::default(),
             curves: Default::default(),
+            images: Default::default(),
             formula_edit: None,
             set_values: None,
             param_edit: None,
@@ -627,6 +632,7 @@ impl Viewer {
             bytes,
         );
         // Graphs made in Exodus join the tree before the layout file names them.
+        v.load_matrices(std::path::Path::new(file));
         v.load_companion(&crate::graphstore::path_for(std::path::Path::new(file)));
         // A fit on a graph the file could not take is drawn by the graph read just now.
         v.fits = crate::fitsave::restore(&mut v.project);
@@ -1020,6 +1026,7 @@ impl Viewer {
                 None => Vec::new(),
             };
             let grid = match kind {
+                Some(Kind::Matrix) if tab.is_some_and(|t| self.shows_picture(t)) => None,
                 Some(Kind::Workbook | Kind::Matrix) => {
                     let book = tab.expect("kind implies a tab");
                     let sheet = self.sheet_for(book);
@@ -1574,6 +1581,9 @@ impl Viewer {
             self.press_grid(key, sheet, g, pos, mods, clicks);
             return;
         }
+        if v.tab.is_some_and(|t| self.press_picture(t, pos)) {
+            return;
+        }
         let Some(tab) = v.tab else { return };
         if self.rows[tab].kind != Kind::Graph || !layout::contains(v.parts.body, pos) {
             return;
@@ -1723,6 +1733,7 @@ impl Viewer {
             Drag::Wipe { .. } => self.adjust_divider(pos),
             Drag::LineWidth { .. } => self.preview_width(pos),
             Drag::Curves(held) => self.drag_curves(held, pos),
+            Drag::Picture => self.drag_picture(pos),
             Drag::Pending { src, from, .. } => {
                 if (pos.x - from.x).hypot(pos.y - from.y) > 5.0 {
                     self.drag = Drag::Moving { src, at: pos };
@@ -1794,6 +1805,10 @@ impl Viewer {
             self.preview_width(pos)
         }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
+        if matches!(drag, Drag::Picture) {
+            self.drag_picture(pos);
+            self.finish_picture();
+        }
         match drag {
             Drag::LineWidth {
                 row, key, value, ..
@@ -2174,6 +2189,7 @@ impl Viewer {
     pub(crate) fn cancel_drag(&mut self) {
         match self.drag {
             Drag::Curves(_) => self.cancel_curves_drag(),
+            Drag::Picture => self.images.picture.mark = None,
             Drag::Wipe { start, .. } => self.studio.compare.split = start,
             Drag::Object { .. } => self.cancel_object_drag(),
             Drag::Handle { .. } => self.revert_live(),
@@ -2622,6 +2638,7 @@ impl App for Viewer {
         self.motion.animating()
             || self.analysis_pending()
             || self.curves.pending()
+            || self.images.job.pending()
             || self.tree_running().is_some()
     }
 
@@ -2748,8 +2765,9 @@ pub fn open_files(files: &[&str]) -> i32 {
     let docs = Documents {
         name: "Exodus".into(),
         extensions: EXTENSIONS.iter().map(|e| e.to_string()).collect(),
-        import_extensions: exodus_import::EXTENSIONS
+        import_extensions: crate::imageimport::EXTENSIONS
             .iter()
+            .chain(exodus_import::EXTENSIONS.iter())
             .map(|e| e.to_string())
             .collect(),
         initial,

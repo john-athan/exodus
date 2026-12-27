@@ -155,3 +155,24 @@ companion also warns that new graphs in this session have no writable destinatio
 ## Not yet
 
 A template for a similar graph.
+
+## Matrices made here
+
+Exodus cannot add a matrix window to an Origin file. A matrix made from the Image panel or
+imported from a picture is kept beside the project in `<file>.exodus-matrices`, written by Save
+only (not while working, unlike the graphs file) and read when the project is opened. The
+journal of recovery carries the steps that were not saved.
+
+The file is binary so that every value comes back bit for bit. Numbers are little endian,
+lengths are 8 bytes, a text is its length and its UTF-8 bytes.
+
+| Part | Content |
+|---|---|
+| Start | the line `exodus-matrices 1` |
+| Count | number of matrix windows |
+| Each window | folder names from the root (count, texts), window name, label, number of sheets |
+| Each sheet | name, rows, columns, x from and to, y from and to, then rows x columns values of 8 bytes, row by row |
+
+A file that cannot be read is named in the warnings and never written over. A window whose name
+the Origin file now uses gets a new name. Sizes are checked against the bytes present before
+anything is allocated; the limit is 1 GB (`crates/app/src/matrixstore.rs`).

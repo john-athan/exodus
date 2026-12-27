@@ -66,6 +66,9 @@ mod gridscroll;
 mod gridsel;
 #[cfg(not(target_arch = "wasm32"))]
 mod icon;
+mod imageimport;
+mod imagepanel;
+mod imageview;
 mod importsheet;
 mod importview;
 mod ink;
@@ -75,6 +78,7 @@ mod job;
 mod layout;
 mod layoutfile;
 mod links;
+mod matrixstore;
 mod menus;
 #[allow(dead_code)]
 mod motion;

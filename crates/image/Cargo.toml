@@ -1,0 +1,14 @@
+[package]
+name = "exodus-image"
+version = "0.1.0"
+description = "Image and matrix processing of Exodus: pure functions over a grid of measured values"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+exodus-model = { path = "../model" }
+exodus-signal = { path = "../signal" }
+
+[lints]
+workspace = true

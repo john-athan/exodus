@@ -1,0 +1,117 @@
+# file: corpus:22643708__AlGaAs_data.opju
+# A matrix of the file is drawn as a picture and measured: a line profile and a smoothed copy,
+# each added as one step. Save keeps the new matrix beside the file, which stays as it was.
+# Undo after the save is an unsaved change. Steps a killed window had not saved come back.
+# A picture file becomes a matrix without a question.
+motion off
+size 1440 900
+open corpus:22643708__AlGaAs_data.opju
+recovery $DIR/journals
+click treerow:14
+menu ToggleInspector
+settle
+shot im1-matrix
+click cu:img:drag:1
+drag 350 322 480 326
+settle
+shot im1-profile
+theme dark
+shot im1-profile-dark
+theme light
+click cu:img:add-profile
+expect "flash: Added Profile of MBook31"
+click treerow:14
+click cu:img:drag:0
+drag 360 305 450 345
+settle
+state
+shot im1-region
+click cu:img:add-stats
+expect "flash: Added Statistics of MBook31"
+click treerow:14
+click cu:img:op:0
+settle
+shot im1-preview
+click cu:img:apply
+settle
+state
+expect Gaussian smoothing, sigma 2 px, of MBook31
+expect [MSheet1 523x190 x (-0.566, 2.566)
+filesave
+expect Saved
+state
+expect edited false asks false
+verify
+expect 0 differences
+menu Undo
+state
+expect edited true asks true
+menu Redo
+state
+expect edited false asks false
+reopen
+tree
+expect "Matrix MBook1"
+# Not saved, then killed: a turn, on the matrix that was saved.
+recovery $DIR/journals
+click treerow:39
+menu ToggleInspector
+settle
+shot im1-reopened
+click cu:img:op:8
+settle
+click cu:img:apply
+settle
+state
+expect Turned 90 degrees clockwise, of MBook1
+expect [MSheet1 190x523
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 1 change was saved"
+button Restore
+menu ToggleInspector
+state
+expect Turned 90 degrees clockwise, of MBook1
+expect [MSheet1 190x523
+expect edited true asks true
+filesave
+expect Saved
+# A picture file: the export of a graph, read back as a matrix.
+click treerow:15
+export png 60 100 $DIR/graph.png
+import $DIR/graph.png
+state
+expect "Imported from graph.png, red, green and blue as three sheets"
+tree
+shot im1-imported
+theme dark
+shot im1-imported-dark
+theme light
+# A pixel size typed for it gives its rows and columns real positions: an undo step.
+click cu:img:pixel
+type 0.5\r
+state
+expect [Red 236x181 x (0.0, 117.5) y (0.0, 90.0)
+menu Undo
+state
+expect [Red 236x181 x (0.0, 235.0) y (0.0, 180.0)
+menu Undo
+state
+expectnot "Imported from graph.png"
+# A change of the file's own tree carries the matrices made here along.
+rclick tree:fig2a
+choose Rename
+type Spectra\r
+state
+expect Gaussian smoothing, sigma 2 px, of MBook31
+tree
+expect Spectra
+expect Turned 90 degrees clockwise, of MBook1
+menu Undo
+state
+expect Gaussian smoothing, sigma 2 px, of MBook31
+rclick treerow:39
+choose Delete
+state
+expect Delete MBook1 refused: the window is not in the file
+shot im1-delete-made
