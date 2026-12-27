@@ -48,6 +48,8 @@ pub enum PlotTab {
     #[default]
     Style,
     Fit,
+    Process,
+    Peaks,
 }
 
 /// Whose colour the swatches set, for a plot whose symbols can differ from its line.
@@ -107,6 +109,8 @@ pub struct StyleUi {
 pub enum Ctl {
     TabStyle,
     TabFit,
+    TabProcess,
+    TabPeaks,
     /// A plot type, by place in [`PlotType::ALL`].
     Kind(usize),
     ColorOf(ColorOf),
@@ -134,6 +138,8 @@ impl Ctl {
         let i: usize = n.parse().unwrap_or(0);
         Some(match k {
             "tab" if n == "fit" => Ctl::TabFit,
+            "tab" if n == "process" => Ctl::TabProcess,
+            "tab" if n == "peaks" => Ctl::TabPeaks,
             "tab" => Ctl::TabStyle,
             "type" => Ctl::Kind(i),
             "colorof" if n == "symbols" => Ctl::ColorOf(ColorOf::Symbols),
@@ -160,7 +166,7 @@ impl Ctl {
 
 /// Where everything of the panel sits.
 pub struct Panel {
-    pub tabs: [Rect; 2],
+    pub tabs: [Rect; 4],
     pub type_label: f64,
     pub types: Vec<Rect>,
     pub color_label: f64,
@@ -199,7 +205,8 @@ pub fn panel(ins: Rect, used: usize, two: bool) -> Panel {
     let w = ins.width - 2.0 * INSPECTOR_PAD;
     let ty = tabs_top(ins.y + INSPECTOR_PAD);
     let half = ((w - GAP) / 2.0).floor();
-    let tabs = [r(x, ty, half, 24.0), r(x + half + GAP, ty, half, 24.0)];
+    let quarter = w / 4.0;
+    let tabs = std::array::from_fn(|i| r(x + i as f64 * quarter, ty, quarter, 24.0));
     let mut y = content_top(ins.y + INSPECTOR_PAD);
     let type_label = y;
     y += 18.0;
@@ -489,12 +496,18 @@ impl Viewer {
     }
 
     fn style_visible(&self, c: Ctl) -> bool {
-        matches!(c, Ctl::TabStyle | Ctl::TabFit) || self.style.tab == PlotTab::Style
+        matches!(
+            c,
+            Ctl::TabStyle | Ctl::TabFit | Ctl::TabProcess | Ctl::TabPeaks
+        ) || self.style.tab == PlotTab::Style
     }
 
     /// Every control and its box.
     pub fn style_controls(&self, pn: &Panel) -> Vec<(Ctl, Rect)> {
-        let mut v = vec![(Ctl::TabStyle, pn.tabs[0]), (Ctl::TabFit, pn.tabs[1])];
+        let mut v: Vec<(Ctl, Rect)> = [Ctl::TabStyle, Ctl::TabFit, Ctl::TabProcess, Ctl::TabPeaks]
+            .into_iter()
+            .zip(pn.tabs)
+            .collect();
         if let Some([a, b]) = pn.color_of {
             v.push((Ctl::ColorOf(ColorOf::Line), a));
             v.push((Ctl::ColorOf(ColorOf::Symbols), b));
@@ -550,7 +563,9 @@ impl Viewer {
     pub fn style_refusal(&self, ctl: Ctl) -> Option<String> {
         let t = self.style_targets()?;
         let prop = match ctl {
-            Ctl::TabStyle | Ctl::TabFit | Ctl::ColorOf(_) => return None,
+            Ctl::TabStyle | Ctl::TabFit | Ctl::TabProcess | Ctl::TabPeaks | Ctl::ColorOf(_) => {
+                return None;
+            }
             Ctl::Kind(_) => Prop::Kind,
             Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => {
                 if self.colors_symbols() {
@@ -607,6 +622,8 @@ impl Viewer {
         Some(match ctl {
             Ctl::TabStyle => "Colour, line and symbol of this plot.".into(),
             Ctl::TabFit => "Fit a curve to this plot.".into(),
+            Ctl::TabProcess => "Smooth, differentiate, spectrum and more, with a live preview.".into(),
+            Ctl::TabPeaks => "Baseline, peaks and their fit on the graph.".into(),
             Ctl::Kind(i) => format!(
                 "{}: draw {} as this type. Colour and width stay.{many}",
                 PlotType::ALL.get(i)?.name(),
@@ -1047,6 +1064,8 @@ impl Viewer {
         match ctl {
             Ctl::TabStyle => self.style.tab = PlotTab::Style,
             Ctl::TabFit => self.style.tab = PlotTab::Fit,
+            Ctl::TabProcess => self.style.tab = PlotTab::Process,
+            Ctl::TabPeaks => self.style.tab = PlotTab::Peaks,
             Ctl::Kind(i) => {
                 if let Some(&k) = PlotType::ALL.get(i) {
                     self.style_kind(k);
@@ -1250,10 +1269,16 @@ impl Viewer {
         let ty = tabs_top(y0);
         let seg = r(x, ty, w, 24.0);
         p.round(crate::paint::inset(seg, -2.), 9., Some(th.inset), None);
-        let half = w / 2.0;
-        for (i, name) in ["Style", "Fit"].iter().enumerate() {
+        let half = w / 4.0;
+        let tabs = [
+            ("Style", PlotTab::Style),
+            ("Fit", PlotTab::Fit),
+            ("Process", PlotTab::Process),
+            ("Peaks", PlotTab::Peaks),
+        ];
+        for (i, (name, tab)) in tabs.iter().enumerate() {
             let cell = r(x + i as f64 * half, ty, half, 24.0);
-            let on = (i == 0) == (self.style.tab == PlotTab::Style);
+            let on = self.style.tab == *tab;
             crate::inspector::segment(p, crate::paint::inset(cell, 0.5), on, false);
             p.text(
                 cell.x + half / 2.0,

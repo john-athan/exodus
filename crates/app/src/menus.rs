@@ -42,6 +42,9 @@ impl Viewer {
         if self.search.focused {
             return Some(&self.search.edit);
         }
+        if let Some((_, e)) = &self.curves.edit {
+            return Some(e);
+        }
         if let Some(e) = &self.style.edit {
             return Some(&e.edit);
         }
@@ -62,6 +65,9 @@ impl Viewer {
     pub fn field_mut(&mut self) -> Option<&mut TextEdit> {
         if self.search.focused {
             return Some(&mut self.search.edit);
+        }
+        if let Some((_, e)) = self.curves.edit.as_mut() {
+            return Some(e);
         }
         if let Some(e) = self.style.edit.as_mut() {
             return Some(&mut e.edit);
@@ -93,6 +99,8 @@ impl Viewer {
             (self.search_field_box(), self.search.edit.clone())
         } else if let Some(e) = self.analysis.edit.clone() {
             (self.analysis.edit_at?, e)
+        } else if let Some((n, e)) = self.curves.edit.clone() {
+            (self.curves.rect(&n)?, e)
         } else if let Some(s) = self.style.edit.clone() {
             (self.style_field_box()?, s.edit)
         } else if let Some(p) = self.param_edit.clone() {
@@ -224,6 +232,8 @@ impl Viewer {
             Action::AddText => on(self.graph_in_focus() && self.is_idle_for_keys()),
             Action::Find => on(true),
             Action::Describe | Action::Compare => on(self.cells_in_focus().is_some()),
+            Action::Process => on(self.can_analyse(false)),
+            Action::Peaks => on(self.can_analyse(true)),
             Action::Save | Action::SaveAs => on(self.save.doc.is_some()),
         }
     }
@@ -394,6 +404,8 @@ impl Viewer {
             Action::Find => self.search_open(),
             Action::Describe => self.open_analysis(crate::analysisview::Tab::Describe),
             Action::Compare => self.open_analysis(crate::analysisview::Tab::Compare),
+            Action::Process => self.analyse(false),
+            Action::Peaks => self.analyse(true),
             Action::Save => self.save_document(false),
             Action::SaveAs => self.save_as(false),
         }

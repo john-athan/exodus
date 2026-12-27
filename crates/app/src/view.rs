@@ -30,7 +30,7 @@ pub const KEY_Z: u16 = 6;
 const KEY_0: u16 = 29;
 const KEY_I: u16 = 34;
 const KEY_BACKSLASH: u16 = 42;
-const KEY_ESC: u16 = 53;
+pub(crate) const KEY_ESC: u16 = 53;
 const KEY_TAB: u16 = 48;
 const KEY_LEFT: u16 = 123;
 const KEY_RIGHT: u16 = 124;
@@ -89,6 +89,8 @@ pub enum Drag {
         page: Rect,
         start: f64,
     },
+    /// An anchor, peak or the threshold slider of the peak workspace.
+    Curves(crate::peaksview::Held),
     LineWidth {
         row: usize,
         key: crate::trace::Key,
@@ -283,6 +285,8 @@ pub struct Viewer {
     pub fit_draft: crate::fitview::Draft,
     /// The typed fit model of the card: its text, start values, and where it is shown.
     pub fit_custom: crate::fitview::CustomDraft,
+    /// The Process panel and the peak workspace (`processview.rs`, `peaksview.rs`).
+    pub curves: crate::processview::Curves,
     /// The formula field of the card being typed into.
     pub formula_edit: Option<crate::fitview::FormulaEdit>,
     /// The Set Column Values form of the column inspector.
@@ -550,6 +554,7 @@ impl Viewer {
             fits: crate::fitting::FitBook::default(),
             fit_draft: crate::fitview::Draft::default(),
             fit_custom: crate::fitview::CustomDraft::default(),
+            curves: Default::default(),
             formula_edit: None,
             set_values: None,
             param_edit: None,
@@ -1069,6 +1074,11 @@ impl Viewer {
     pub fn placement(&self, pane: PaneId, row: usize, body: Rect) -> Option<Placement> {
         let g = self.graphs.get(&row)?;
         g.scene.as_ref()?;
+        // The peak workspace keeps its residuals under the page.
+        let body = Rect {
+            height: (body.height - self.strip_height(row)).max(1.0),
+            ..body
+        };
         let fit = Placement::fit(g.width, g.height, body, layout::PAGE_MARGIN);
         Some(match self.zooms.get(&(pane, row)) {
             // A zoom at or below the fit is the fit: centred, nothing to pan.
@@ -1337,6 +1347,16 @@ impl Viewer {
         }
         // A click anywhere but the open field applies what was typed there. A refusal stays
         // on screen under its field; the field itself closes.
+        if self.curves.edit.is_some() {
+            let on_field = self
+                .curves
+                .hit(pos)
+                .is_some_and(|n| self.curves.edit.as_ref().is_some_and(|(e, _)| e == n));
+            if on_field {
+                return;
+            }
+            self.commit_curves_edit();
+        }
         if self.param_edit.is_some() {
             if self.param_field().is_some_and(|r| layout::contains(r, pos)) {
                 self.place_param_caret(pos);
@@ -1401,6 +1421,18 @@ impl Viewer {
             && layout::contains(ins, pos)
         {
             if self.press_panel(ins, pos, mods.shift) {
+                return;
+            }
+            if self.press_curves_panel(pos) {
+                if let Some(crate::peaksview::Held::Slider(track)) = self
+                    .curves
+                    .rect("slider")
+                    .filter(|r| layout::contains(*r, pos))
+                    .map(crate::peaksview::Held::Slider)
+                {
+                    self.drag = Drag::Curves(crate::peaksview::Held::Slider(track));
+                    self.slide_sensitivity(track, pos.x);
+                }
                 return;
             }
             let ins = self.detail_contents(ins);
@@ -1530,6 +1562,13 @@ impl Viewer {
         }
         let Some(tab) = v.tab else { return };
         if self.rows[tab].kind != Kind::Graph || !layout::contains(v.parts.body, pos) {
+            return;
+        }
+        if !mods.cmd
+            && !mods.alt
+            && let Some(pl) = self.placement(v.id, tab, v.parts.body)
+            && self.press_peaks(tab, pos, pl)
+        {
             return;
         }
         // Option-drag draws a rectangle to zoom the axes to.
@@ -1669,6 +1708,7 @@ impl Viewer {
         match self.drag.clone() {
             Drag::Wipe { .. } => self.adjust_divider(pos),
             Drag::LineWidth { .. } => self.preview_width(pos),
+            Drag::Curves(held) => self.drag_curves(held, pos),
             Drag::Pending { src, from, .. } => {
                 if (pos.x - from.x).hypot(pos.y - from.y) > 5.0 {
                     self.drag = Drag::Moving { src, at: pos };
@@ -2115,6 +2155,7 @@ impl Viewer {
     /// Escape and interruptions such as a second finger arriving.
     pub(crate) fn cancel_drag(&mut self) {
         match self.drag {
+            Drag::Curves(_) => self.cancel_curves_drag(),
             Drag::Wipe { start, .. } => self.studio.compare.split = start,
             Drag::Object { .. } => self.cancel_object_drag(),
             Drag::Handle { .. } => self.revert_live(),
@@ -2151,6 +2192,7 @@ impl Viewer {
             || self.analysis_key(text, key, mods)
             || self.style_key(text, key, mods)
             || self.fmt_key(text, key, mods)
+            || self.curves_key(text, key, mods)
             || self.param_key(text, key, mods)
             || self.formula_key(text, key, mods)
             || self.form_key(text, key, mods)
@@ -2534,13 +2576,19 @@ impl App for Viewer {
     fn animating(&self) -> bool {
         // Source files are looked at on events and when the application is activated, never
         // by a clock: an idle window does not wake.
-        self.motion.animating() || self.analysis_pending()
+        // A preview computed in the background is picked up by the frame clock.
+        self.motion.animating() || self.analysis_pending() || self.curves.pending()
     }
 
     fn advance(&mut self, now: f64) -> Redraw {
         let moved = self.motion.tick(now);
+        let arrived = self.curves_poll();
         let moved = self.analysis_poll() || moved;
-        if moved { Redraw::Yes } else { Redraw::No }
+        if moved || arrived {
+            Redraw::Yes
+        } else {
+            Redraw::No
+        }
     }
 
     fn text_field(&mut self) -> Option<Rect> {
@@ -2739,6 +2787,13 @@ impl Viewer {
         let chrome = self.chrome();
         if chrome.shielded(pos) {
             return None;
+        }
+        if !self.curves.hits.is_empty()
+            && let Some(ins) = chrome.inspector
+            && layout::contains(ins, pos)
+            && let Some(t) = self.curves_tip(pos)
+        {
+            return Some(t);
         }
         if self.studio.traces.palette {
             return self.panel_description(self.palette_target(pos)?);

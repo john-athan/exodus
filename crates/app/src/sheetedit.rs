@@ -362,6 +362,8 @@ pub struct SheetChange {
     pub book: String,
     pub sheet_name: String,
     pub ops: Vec<Op>,
+    /// A sheet added to the workbook in the same step (the table of a peak fit).
+    pub new_sheet: Option<Box<Worksheet>>,
 }
 
 fn splice(data: &mut ColumnData, start: usize, remove: usize, insert: &ColumnData) -> bool {

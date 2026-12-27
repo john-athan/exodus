@@ -940,6 +940,7 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
             book,
             sheet_name,
             ops,
+            new_sheet,
         } = &**s;
         put_window(e, &v.project, *book_id)?;
         e.size(*sheet);
@@ -948,6 +949,10 @@ fn put_command(e: &mut Enc, v: &Viewer, cmd: &Command) -> R<()> {
         e.size(ops.len());
         for op in ops {
             put_op(e, op);
+        }
+        e.u8(u8::from(new_sheet.is_some()));
+        if let Some(ws) = new_sheet {
+            put_sheet(e, ws);
         }
     }
     // 1: a graph. 2: new workbooks (an analysis result), with or without one.
@@ -1244,6 +1249,26 @@ fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Dec
         let book = d.str()?;
         let sheet_name = d.str()?;
         let ops = (0..d.count(1)?).map(|_| get_op(d)).collect::<R<Vec<_>>>()?;
+        let new_sheet = match d.u8()? {
+            0 => None,
+            _ => Some(Box::new(get_sheet(d)?)),
+        };
+        if let Some(added) = &new_sheet {
+            let Some(Window::Workbook(b)) = v.window(book_row) else {
+                return Err("its workbook is not there".into());
+            };
+            let there = if forward {
+                b.sheets.iter().all(|s| s.name != added.name)
+            } else {
+                b.sheets.last().is_some_and(|s| s.name == added.name)
+            };
+            if !there {
+                return Err(format!(
+                    "the sheet {} is not as this step left it",
+                    added.name
+                ));
+            }
+        }
         let ws = v
             .worksheet(book_row, sheet)
             .filter(|w| w.name == sheet_name)
@@ -1256,6 +1281,7 @@ fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Dec
             book,
             sheet_name,
             ops,
+            new_sheet,
         }));
     }
     let added = d.u8()?;
@@ -1924,12 +1950,21 @@ impl Viewer {
         step(&mut self.history, &mut store)
     }
 
+    fn track_added_sheet(&mut self, cmd: &Command) {
+        if let Some(s) = &cmd.sheet
+            && let Some(added) = &s.new_sheet
+        {
+            self.history.track_import(s.book_id, &added.name);
+        }
+    }
+
     /// One record of a journal, carried out.
     fn replay(&mut self, tag: u8, label: &str, d: &mut Dec<'_>) -> R<()> {
         match tag {
             RUN => match get_command(d, self, label, true)? {
                 Decoded::Fit(a) => self.replay_fit(a, label)?,
                 Decoded::Command(cmd) => {
+                    self.track_added_sheet(&cmd);
                     let done = (*cmd).clone();
                     self.history_step(|h, s| {
                         h.run(s, *cmd);
@@ -1942,7 +1977,11 @@ impl Viewer {
                 let back = tag == UNDO;
                 // A step from before the journal started is put on its stack first.
                 if d.u8()? != 0 {
-                    match get_command(d, self, label, !back)? {
+                    let decoded = get_command(d, self, label, !back)?;
+                    if let Decoded::Command(cmd) = &decoded {
+                        self.track_added_sheet(cmd);
+                    }
+                    match decoded {
                         Decoded::Command(cmd) if back => {
                             // Done before the journal started: the file holds the graph it made.
                             if let Some(g) = cmd.graph.as_ref().and_then(|g| g.graph.as_ref()) {

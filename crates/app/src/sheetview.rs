@@ -1481,6 +1481,7 @@ impl Viewer {
             book,
             sheet_name,
             ops,
+            new_sheet: None,
         };
         let cmd = Command {
             label: label.to_string(),
@@ -2126,6 +2127,13 @@ impl Viewer {
         let x = ins.x + INSPECTOR_PAD;
         let w = ins.width - 2.0 * INSPECTOR_PAD;
         let mut y = ins.y + INSPECTOR_PAD;
+        if self.cells_panel_open() {
+            let title = self.current_op().map_or("Curve operations", |o| o.name());
+            heading(p, x, &mut y, "Process", title);
+            self.draw_process(p, crate::processview::Flow { x, w, y });
+            return;
+        }
+        let process = self.selected_y_column().is_some();
         let block = sel.block(ws.rows, ws.columns.len());
         let name = block_name(&ws.as_sheet(), &block, sel.shape);
         if sel.shape == Shape::Columns {
@@ -2241,7 +2249,18 @@ impl Viewer {
                 y = bottom;
             } else {
                 // Formulas: the button opens the form in place of the fields above.
-                let sv = panel.set_values;
+                let mut sv = panel.set_values;
+                if process {
+                    // Beside it: the curve operations of a Y column.
+                    let gap = 6.0;
+                    let right = Rect {
+                        x: sv.x + sv.width * 0.64 + gap,
+                        width: sv.width * 0.36 - gap,
+                        ..sv
+                    };
+                    self.an_button(p, "process", right, "Process...", (false, true));
+                    sv.width *= 0.64;
+                }
                 p.round(sv, 6.0, Some(th.field), Some(th.line));
                 p.text(
                     sv.x + sv.width / 2.0,

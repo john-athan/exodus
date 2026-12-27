@@ -103,6 +103,19 @@ impl AxisStore for ProjectAxes<'_> {
     }
 
     fn apply_sheet(&mut self, change: &crate::sheetedit::SheetChange, forward: bool) {
+        // A sheet the step added (a peak table) goes with it.
+        if let Some(added) = &change.new_sheet
+            && let Some(Window::Workbook(b)) = self
+                .rows
+                .get(change.book_row)
+                .and_then(|r| rows::window_mut(self.project, r))
+        {
+            if forward {
+                b.sheets.push((**added).clone());
+            } else if b.sheets.last().is_some_and(|s| s.name == added.name) {
+                b.sheets.pop();
+            }
+        }
         let sheet = self
             .rows
             .get(change.book_row)
@@ -451,9 +464,11 @@ impl Viewer {
             self.style_undone();
         }
         if let Some(s) = &cmd.sheet {
-            self.sheet_changed(s.book_row);
+            // By id: a graph added or taken away in the same step moves the rows.
+            let row = self.row_of(s.book_id).unwrap_or(s.book_row);
+            self.sheet_changed(row);
             // What changed comes into view: its book turns to its sheet.
-            self.reveal_sheet(s.book_row, s.sheet);
+            self.reveal_sheet(row, s.sheet);
         }
         self.relayout(&cmd.graphs());
         self.resync_sources();

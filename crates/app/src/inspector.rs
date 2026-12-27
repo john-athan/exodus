@@ -20,6 +20,8 @@ pub enum Control {
     Back,
     More,
     Fit,
+    Process,
+    Peaks,
     Color,
     Width,
     Edit(Ctl),
@@ -373,9 +375,11 @@ impl Viewer {
                 buttons.push((Trace(t.key), rect(x - 10., y, width + 20., h - 2.)));
             }
         }
-        let half = (width - 6.) / 2.;
-        buttons.push((More, rect(x + 3., rule + 22., half, 29.)));
-        buttons.push((Fit, rect(x + 3. + half, rule + 22., half, 29.)));
+        let quarter = (width - 6.) / 4.;
+        for (i, c) in [More, Fit, Process, Peaks].into_iter().enumerate() {
+            let at = x + 3. + i as f64 * quarter;
+            buttons.push((c, rect(at, rule + 22., quarter, 29.)));
+        }
         buttons.push((Color, rect(right - 117., rule + 70., 117., 34.)));
         buttons.push((
             Width,
@@ -477,6 +481,8 @@ impl Viewer {
             }
             Details => "Graph details, axes and hidden plots".into(),
             Fit => "Fit a curve to this plot".into(),
+            Process => "Smooth, differentiate, spectrum and more, with a live preview".into(),
+            Peaks => "Baseline, peaks and their fit on the graph".into(),
             More => "Edit plot type, symbols, line style and visibility".into(),
             Back => "Back to plots".into(),
             Source => "Show the data below the figure (S)".into(),
@@ -584,27 +590,23 @@ impl Viewer {
         let button = |c| pn.button(c).unwrap();
         p.hline(x, right, rule, th.line);
         p.round(rect(x, rule + 19., w, 35.), 9., Some(th.inset), None);
-        for (c, s) in [(More, "Style"), (Fit, "Fit")] {
+        for (c, s) in [
+            (More, "Style"),
+            (Fit, "Fit"),
+            (Process, "Process"),
+            (Peaks, "Peaks"),
+        ] {
             let b = button(c);
             segment(p, b, c == More, self.picked(c));
             p.text(
                 mid(b).x,
                 mid(b).y,
                 s,
-                13.,
+                12.5,
                 c == More,
                 th.text,
                 HAlign::Center,
             );
-            if c == More {
-                p.symbol(
-                    Symbol::More,
-                    b.x + b.width - 13.,
-                    mid(b).y,
-                    13.,
-                    if self.picked(c) { th.link } else { th.muted },
-                )
-            }
         }
         let color = button(Color);
         p.text(
@@ -1102,6 +1104,8 @@ impl Viewer {
                         self.style_feedback()
                     }
                     Fit => self.style_do(Ctl::TabFit),
+                    Process => self.style_do(Ctl::TabProcess),
+                    Peaks => self.style_do(Ctl::TabPeaks),
                     More => self.studio.traces.advanced = true,
                     _ => {}
                 }

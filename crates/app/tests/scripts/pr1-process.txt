@@ -1,0 +1,175 @@
+# file: example:
+# Process: every operation previews live on a PL spectrum, Escape writes nothing, Apply is one
+# undo step, and the written columns and plots are saved and read back.
+motion off
+size 1440 900
+click tree:Graph15
+click trace:0,4
+click panel:process
+click cu:op:0
+settle
+curvesinfo
+expect process: Savitzky-Golay of AC
+curvesinfo
+expect | Savitzky-Golay, 21 points, order 2, of column AC
+click cu:op:1
+settle
+curvesinfo
+expect process: Moving average of AC
+curvesinfo
+expect | Moving average, 11 points, of column AC
+click cu:op:2
+settle
+curvesinfo
+expect process: Median of AC
+curvesinfo
+expect | Median filter, 5 points, of column AC
+click cu:op:3
+settle
+curvesinfo
+expect process: LOWESS of AC
+curvesinfo
+expect | LOWESS, fraction 0.1, 3 robust passes, of column AC
+click cu:op:5
+settle
+curvesinfo
+expect process: Differentiate of AC
+curvesinfo
+expect | Derivative by central differences, of column AC
+click cu:op:6
+settle
+curvesinfo
+expect process: Integrate of AC
+curvesinfo
+expect | Cumulative trapezoid integral, of column AC
+click cu:op:7
+settle
+curvesinfo
+expect process: Interpolate of AC
+curvesinfo
+expect | monotone interpolation onto the X of column N, of column AC
+click cu:op:8
+settle
+curvesinfo
+expect process: Normalize of AC
+curvesinfo
+expect | Divided by its maximum, of column AC
+click cu:op:9
+settle
+curvesinfo
+expect process: Average of AC
+curvesinfo
+expect | Mean of columns AC, N, Q, U, Y, AG
+click cu:op:10
+settle
+curvesinfo
+expect process: Subtract of AC
+curvesinfo
+expect | Column AC minus column N
+click cu:op:11
+settle
+curvesinfo
+expect process: Divide of AC
+curvesinfo
+expect | Column AC divided by column N
+click cu:op:13
+settle
+curvesinfo
+expect process: Baseline of AC
+curvesinfo
+expect | arPLS baseline, lambda 1e5, of column AC
+# What needs even X says so and offers nothing to write.
+click cu:op:4
+settle
+curvesinfo
+expect preview error: X is not evenly spaced
+click cu:op:12
+settle
+curvesinfo
+expect preview error: X is not evenly spaced
+click cu:apply
+state
+expect edited false asks false
+key esc
+state
+expect edited false asks false
+# A parameter typed and stepped.
+click cu:op:0
+click cu:window
+key a cmd
+type 51
+key return
+click cu:order+
+settle
+curvesinfo
+expect Savitzky-Golay, 51 points, order 3, of column AC
+shot light
+theme dark
+shot dark
+theme light
+click cu:apply
+settle
+state
+expect flash: Savitzky-Golay of column AC: column AJ
+menu Undo
+state
+expect edited false asks false
+menu Redo
+state
+expect undo: Some("Savitzky-Golay of column AC")
+# Onto an even grid, then the spectrum of the result: its own X and a new graph.
+# The Style tab of the card, to get back to the plot list.
+click 1192 196
+click trace:0,4
+click panel:process
+click cu:op:7
+click cu:onto:1
+settle
+curvesinfo
+expect 1599 evenly spaced values
+click cu:apply
+settle
+state
+expect column AC: columns AK, AL
+# The Style tab of the card, to get back to the plot list.
+click 1192 196
+click trace:0,7
+click panel:process
+click cu:op:12
+settle
+curvesinfo
+expect Amplitude spectrum, Hann window, mean removed, of column AL
+click cu:psd:1
+settle
+curvesinfo
+expect Power density spectrum
+shot spectrum
+click cu:apply
+settle
+state
+expect made here: ["Graph16"]
+# The same from the worksheet: a selected Y column.
+click tree:Book1
+click head:1
+click cu:process
+click cu:op:5
+settle
+curvesinfo
+expect Derivative by central differences, of column B
+shot sheet
+click cu:apply
+settle
+state
+expect undo: Some("Differentiate of column B")
+filesaveas
+panel $DIR/process.opju
+state
+expect process.opju edited false asks false
+open $DIR/process.opju
+click tree:Graph15
+graphinfo
+expect plot AJ: 1599 points drawn
+click tree:Graph16
+graphinfo
+expect points drawn
+shot reopened

@@ -35,6 +35,8 @@
 //! | `menu ACTION` | a menu item: Undo Redo Cut Copy Paste SelectAll ToggleInspector FitPage ZoomIn ZoomOut CloseTab Plot Describe Compare AddText (or "Add Text") (Save and Save As are left out: they would write the file opened) |
 //! | `paste TEXT`, `pastefile PATH`, `pastegen ROWS COLS` | Paste with that pasteboard (`\t`, `\n` escapes) |
 //! | `analysisinfo` | waits for Describe or Compare and logs the result as text |
+//! | `settle` | waits for previews computed in the background |
+//! | `curvesinfo` | logs the open Process panel or peak workspace: the operation, what the preview would write and warns of, the baseline, the peaks and their fit, and every control's name |
 //! | `noteinfo` | logs the focused note's wrapped lines (`note line: TEXT` each), the widest, and the pane's room |
 //! | `graphinfo` | logs the focused graph's layer ranges and, per plot, its points drawn or why none |
 //! | `axisinfo` | logs every axis of the focused graph: range, number format, decimals, factor, sizes, tick directions and length, the opposite axis, the grids and the number of breaks |
@@ -69,7 +71,7 @@
 //! | `expectnot TEXT` | fails the line if TEXT is in the window's state now |
 //!
 //! Targets `T`: `X Y` in points, or one token: `title` (the title strip, left of centre), `tree:NAME` (first tree row whose text starts
-//! with NAME), `treerow:K`, `cell:R,C`, `head:C`, `rownum:R` (focused grid), `frame:FX,FY`
+//! with NAME), `treerow:K`, `cu:NAME` (a control of the Process panel or peak workspace, as `curvesinfo` lists them), `cell:R,C`, `head:C`, `rownum:R` (focused grid), `frame:FX,FY`
 //! (fractions of the focused graph's first layer frame), `axis:x|y`, `treetri:NAME` (the disclosure triangle of a folder row), `treedot:K` (where tree row K's dot sits), `tab:P,I`, `pane:P,FX,FY`, `desk:NAME,PART` (a window of the desk: title, body, min, max, left, right, bottom, corner, or its chip on the shelf),
 //! `center:FX,FY`, `menu:TITLE` (context menu item), `field:from|to|step|minor|title`,
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
@@ -270,6 +272,8 @@ fn action_of(name: &str) -> Option<Action> {
         "Describe" => Action::Describe,
         "Compare" => Action::Compare,
         "Find" => Action::Find,
+        "Process" => Action::Process,
+        "Peaks" => Action::Peaks,
         _ => return None,
     })
 }
@@ -481,6 +485,11 @@ impl Run {
                 None
             }
             "search" => self.v.search_target(arg),
+            // A control of the Process panel or the peak workspace, by its name.
+            "cu" => {
+                self.v.paint();
+                self.v.curves.rect(arg).map(mid)
+            }
             "trace" | "panel" => {
                 self.v.paint();
                 let ins = self.v.chrome().inspector?;
@@ -2288,6 +2297,15 @@ impl Run {
                 self.shot(&name)?;
             }
             "state" => self.state(),
+            "settle" => {
+                self.v.curves_settle();
+                self.v.paint();
+            }
+            "curvesinfo" => {
+                self.v.paint();
+                let t = self.v.curves_info();
+                self.log.push_str(&t);
+            }
             "describe" => {
                 self.v.pane_views();
                 self.note(&format!("  selection: {}", self.v.describe_workspace()));

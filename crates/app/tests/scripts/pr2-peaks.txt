@@ -1,0 +1,108 @@
+# file: example:
+# The peak workspace on the graph: baseline anchors dragged, added and removed, peaks added
+# and removed, a held position, the threshold slider, one Apply, undo, save and reopen.
+motion off
+size 1440 900
+click tree:Graph15
+click trace:0,4
+click panel:peaks
+settle
+curvesinfo
+expect peaks: 2 fresh true
+curvesinfo
+expect peak 1: centre 1.51045 area 0.193899 fwhm 0.239663 Gauss
+# Anchors start on the curve's baseline, over what the axis shows.
+click cu:base:3
+settle
+curvesinfo
+expect baseline Anchors anchors 6
+# Drag the third anchor up: the fit follows.
+drag 595 352 595 336
+settle
+curvesinfo
+expect baseline Anchors anchors 6
+curvesinfo
+expectnot peak 1: centre 1.51045 area 0.193899
+# Escape during a drag puts the anchor back where the drag started.
+down 595 336
+move 595 300
+key esc
+up 595 300
+settle
+# Backspace removes the anchor last pressed.
+click 595 336
+key delete
+settle
+curvesinfo
+expect anchors 5
+click cu:base:0
+settle
+# A click on the graph adds a peak. This one sits on top of a found one: the fit does not
+# converge, the panel says so and Apply writes nothing.
+click 774 286
+settle
+curvesinfo
+expect peaks: 3 fresh true
+curvesinfo
+expect blocked: The fit did not converge
+click cu:apply
+settle
+state
+expect edited false asks false
+# Backspace removes the added peak.
+key delete
+settle
+curvesinfo
+expect peaks: 2 fresh true
+# A position held by typing it. The found place is not searched a second time.
+click cu:row:0
+click cu:pos
+key a cmd
+type 1.5
+key return
+settle
+curvesinfo
+expect peak 1: centre 1.5 area
+curvesinfo
+expectnot peaks: 3
+# The slider and the steps set the threshold in units of the noise.
+click cu:slider
+settle
+curvesinfo
+expect threshold 32
+click cu:sens-
+settle
+curvesinfo
+expect threshold 25
+click cu:reset
+settle
+curvesinfo
+expect threshold 10
+curvesinfo
+expect peak 1: centre 1.51045 area 0.193899
+shot light
+theme dark
+shot dark
+theme light
+click cu:apply
+settle
+state
+expect flash: Peaks of column AC: columns AJ, AK, AL, AM
+expect undo: Some("Peaks of column AC")
+menu Undo
+state
+expect edited false asks false
+menu Redo
+click tree:Graph15
+graphinfo
+expect plot AM: 1599 points drawn
+filesaveas
+panel $DIR/peaks.opju
+state
+expect peaks.opju edited false asks false
+open $DIR/peaks.opju
+click tree:Graph15
+graphinfo
+expect plot AM: 1599 points drawn
+click tree:Book1
+shot sheet

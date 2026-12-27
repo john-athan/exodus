@@ -735,13 +735,21 @@ impl Viewer {
                 y + 16.0
             }
             Selection::Plot { .. } => {
-                // The Style tab has no fit card.
-                if self.style.tab == crate::plotstyleview::PlotTab::Style {
+                // Only the Fit tab has the fit card.
+                if self.style.tab != crate::plotstyleview::PlotTab::Fit {
                     return None;
                 }
                 crate::plotstyleview::content_top(y0)
             }
-            Selection::Rows { .. } => y0 + layout::HEADING_H + 20.0 + 16.0,
+            // Under the header: the measures of the selected range (two points or more).
+            Selection::Rows { rows, .. } => {
+                let measures = if rows.len() > 1 {
+                    Viewer::MEASURES_H
+                } else {
+                    0.0
+                };
+                y0 + layout::HEADING_H + 20.0 + 16.0 + measures
+            }
             Selection::Cells { .. } | Selection::Object { .. } => return None,
             Selection::None => y0 + layout::HEADING_H + 21.0 + 16.0,
         })

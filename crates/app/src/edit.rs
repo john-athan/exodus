@@ -873,6 +873,7 @@ mod tests {
                         ..Meta::default()
                     },
                 }],
+                new_sheet: None,
             })),
             graph: None,
             style: None,

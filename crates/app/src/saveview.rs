@@ -2560,6 +2560,7 @@ mod tests {
                     old: Meta::default(),
                     new: Meta::default(),
                 }],
+                new_sheet: None,
             })),
             graph: None,
             style: None,

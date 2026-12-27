@@ -27,6 +27,8 @@ pub fn selector(action: Action) -> &'static str {
         Action::Find => "exodusFind:\0",
         Action::Describe => "exodusDescribe:\0",
         Action::Compare => "exodusCompare:\0",
+        Action::Process => "exodusProcess:\0",
+        Action::Peaks => "exodusPeaks:\0",
     }
 }
 

@@ -17,6 +17,7 @@ dependencies = [
  "exodus-plot",
  "exodus-scene",
  "exodus-shell",
+ "exodus-signal",
  "exodus-stats",
 ]
 

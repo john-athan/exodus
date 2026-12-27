@@ -20,6 +20,7 @@ exodus-scene = { path = "../scene" }
 exodus-opj = { path = "../opj" }
 exodus-plot = { path = "../plot" }
 exodus-fit = { path = "../fit" }
+exodus-signal = { path = "../signal" }
 exodus-expr = { path = "../expr" }
 exodus-import = { path = "../import" }
 exodus-stats = { path = "../stats" }

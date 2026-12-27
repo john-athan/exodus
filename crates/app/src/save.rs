@@ -913,6 +913,7 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
         }
     }
     new_book_steps(base, now, &mut out);
+    removed_sheets(base, now, &mut out);
     let (steps, bad) = graph_steps(base, now);
     out.steps.extend(steps);
     out.unwritable.extend(bad);
@@ -921,6 +922,30 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
     out.steps.extend(steps);
     out.unwritable.extend(bad);
     out
+}
+
+/// A sheet of the file that the window no longer has (a peak table taken back after a save):
+/// the writer cannot take a sheet out, so the save says so.
+fn removed_sheets(base: &Project, now: &Project, out: &mut Plan) {
+    let mut all = Vec::new();
+    books(&base.root, &mut all);
+    for ob in all.iter().filter(|b| !b.id.is_none()) {
+        let Some(Window::Workbook(nb)) = now.root.window(ob.id) else {
+            continue;
+        };
+        for os in ob.sheets.iter().skip(nb.sheets.len()) {
+            out.unwritable.push((
+                (ob.id, ob.name.clone(), os.name.clone()),
+                Refused {
+                    subject: format!("{}, {}", ob.name, os.name),
+                    change: "sheet removed".into(),
+                    why:
+                        "a sheet the file holds cannot be removed from it yet; redo brings it back"
+                            .into(),
+                },
+            ));
+        }
+    }
 }
 
 /// Workbooks made in the window, and sheets added to the file's workbooks.
@@ -1510,10 +1535,7 @@ pub fn apply(pe: &mut ProjectEdit, plan: &Plan, skip: &BTreeSet<usize>) -> Vec<(
             change: PlotChange::Add(p),
             ..
         } => new_column(p),
-        Step::NewGraph { graph, .. } => graph
-            .layers
-            .iter()
-            .any(|l| l.plots.iter().any(new_column)),
+        Step::NewGraph { graph, .. } => graph.layers.iter().any(|l| l.plots.iter().any(new_column)),
         _ => false,
     };
     let waits = (0..plan.steps.len()).any(|i| !skip.contains(&i) && draws_new(&plan.steps[i]));

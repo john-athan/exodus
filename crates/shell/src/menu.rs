@@ -243,6 +243,17 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     action: Action::Compare,
                     key: None,
                 },
+                Item::Separator,
+                Item::App {
+                    title: "Process...",
+                    action: Action::Process,
+                    key: None,
+                },
+                Item::App {
+                    title: "Peaks...",
+                    action: Action::Peaks,
+                    key: None,
+                },
             ],
         },
         Menu {

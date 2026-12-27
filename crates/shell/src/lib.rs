@@ -286,10 +286,14 @@ pub enum Action {
     Describe,
     /// Analysis > Compare Columns: tests on the selected columns in the inspector.
     Compare,
+    /// Analysis > Process: smooth, differentiate and more, on a plot or a Y column.
+    Process,
+    /// Analysis > Peaks: baseline, peaks and their fit on the graph.
+    Peaks,
 }
 
 impl Action {
-    pub const ALL: [Action; 20] = [
+    pub const ALL: [Action; 22] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -310,6 +314,8 @@ impl Action {
         Action::Find,
         Action::Describe,
         Action::Compare,
+        Action::Process,
+        Action::Peaks,
     ];
 }
 

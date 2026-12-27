@@ -73,6 +73,8 @@ const HEAVY_ITEMS: usize = 5_000;
 
 impl Viewer {
     pub fn paint(&mut self) -> Frame {
+        self.curves_poll();
+        self.curves_sync();
         // Scenes kept for the plot strip go with it.
         if self.newgraph.strip.is_none() && !self.strip_cache.is_empty() {
             self.strip_cache.clear();
@@ -710,7 +712,15 @@ impl Viewer {
         if glide.is_none() && !width_preview {
             p.keep_page(gv.serial, page);
         }
+        self.draw_process_overlay(p, t, pl);
         p.unclip();
+        self.draw_peaks_overlay(p, t, pl, {
+            let h = self.strip_height(t);
+            Rect {
+                height: (body.height - h).max(1.0),
+                ..body
+            }
+        });
         p.path(
             paint::rect_path(inset(page, -0.5)),
             None,
@@ -1401,6 +1411,7 @@ impl Viewer {
     fn inspector_panel(&mut self, p: &mut Painter<'_>, a: Rect) {
         self.style.hits.borrow_mut().clear();
         self.analysis.hits.clear();
+        self.curves.hits.clear();
         p.clip(a);
         if let Some(panel) = self.plot_panel(a) {
             self.studio.details = Default::default();
@@ -1414,6 +1425,7 @@ impl Viewer {
                 self.style.hits.borrow_mut().clear();
                 self.stat_hits.clear();
                 self.analysis.hits.clear();
+                self.curves.hits.clear();
                 self.draw_details(p, self.detail_contents(a));
             }
             let d = &self.studio.details;
@@ -1488,9 +1500,21 @@ impl Viewer {
             Selection::Axis { graph, layer, kind } => {
                 self.inspect_axis(p, a, AxisId { graph, layer, kind }, card)
             }
+            Selection::Rows { book, sheet, rows } if card => {
+                self.draw_card_header(p, a);
+                let y = a.y + layout::INSPECTOR_PAD + layout::HEADING_H + 20.0 + 10.0;
+                let mut flow = crate::processview::Flow { x, w, y };
+                self.draw_measures(p, &mut flow, book, &sheet, &rows);
+            }
             _ if card => self.draw_card_header(p, a),
             Selection::Rows { book, sheet, rows } => {
                 self.inspect_rows(p, x, &mut y, w, book, &sheet, &rows)
+            }
+            Selection::Plot { .. } if self.style.tab == crate::plotstyleview::PlotTab::Process => {
+                self.draw_process_tab(p, a)
+            }
+            Selection::Plot { .. } if self.style.tab == crate::plotstyleview::PlotTab::Peaks => {
+                self.draw_peaks_tab(p, a)
             }
             Selection::Cells { .. } => self.inspect_cells(p, a),
             Selection::Object {
@@ -1689,7 +1713,7 @@ impl Viewer {
 
     #[allow(clippy::too_many_arguments)]
     fn inspect_rows(
-        &self,
+        &mut self,
         p: &mut Painter<'_>,
         x: f64,
         y: &mut f64,
@@ -1706,6 +1730,9 @@ impl Viewer {
                 crate::view::shown_name(&self.project, book, w.name())
             });
         heading(p, x, y, "Points", &format!("{name} \u{b7} {sheet}"));
+        let mut flow = crate::processview::Flow { x, w, y: *y };
+        self.draw_measures(p, &mut flow, book, sheet, rows);
+        *y = flow.y;
         p.text(
             x,
             *y + 2.0,
