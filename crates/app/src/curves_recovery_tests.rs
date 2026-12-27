@@ -1,5 +1,7 @@
-//! The analysis steps (Process, a spectrum with its graph, Peaks) across a crash and a save.
+//! A fit, a smoothed column plotted, an interpolation, a Peaks sheet and a spectrum graph
+//! saved in one go: read back, and the same after a crash and Restore.
 
+use exodus_model::{Project, Window};
 use std::path::Path;
 
 /// The steps of a session on one corpus file.
@@ -13,7 +15,12 @@ const OPJ: Session = Session {
     steps: "\
 click tree:grownoSDS
 click trace:0,0
-click panel:process
+click panel:Fit
+click chip:0
+click fitbtn:0
+expect flash: Fit
+click tree:grownoSDS
+click style:tab:process
 click cu:op:0
 settle
 click cu:apply
@@ -55,7 +62,12 @@ const OPJU: Session = Session {
     steps: "\
 click tree:Figure3d
 click trace:0,0
-click panel:process
+click panel:Fit
+click chip:0
+click fitbtn:0
+expect flash: Fit
+click tree:Figure3d
+click style:tab:process
 click cu:op:0
 settle
 click cu:apply
@@ -121,6 +133,36 @@ fn is_time(bytes: &[u8], at: usize) -> bool {
     })
 }
 
+struct Parts {
+    graphs: usize,
+    books: usize,
+    plots: usize,
+    peaks_sheet: bool,
+}
+
+fn parts(p: &Project) -> Parts {
+    let mut out = Parts {
+        graphs: 0,
+        books: 0,
+        plots: 0,
+        peaks_sheet: false,
+    };
+    for w in p.root.all_windows() {
+        match w {
+            Window::Graph(g) => {
+                out.graphs += 1;
+                out.plots += g.layers.iter().map(|l| l.plots.len()).sum::<usize>();
+            }
+            Window::Workbook(b) => {
+                out.books += 1;
+                out.peaks_sheet |= b.sheets.iter().any(|s| s.name == "Peaks");
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[test]
 fn a_restored_session_saves_the_bytes_of_the_uninterrupted_one() {
     let Some(corpus) = std::env::var_os("EXODUS_CORPUS") else {
@@ -138,16 +180,28 @@ fn a_restored_session_saves_the_bytes_of_the_uninterrupted_one() {
         let _ = std::fs::remove_dir_all(&root);
         let save =
             format!("filesaveas\npanel $DIR/out.{ext}\nexpect out.{ext} edited false\nstate\n");
+        // Opened again, the file holds what the window shows.
+        let save = format!("{save}open $DIR/out.{ext}\nverify\nexpect 0 differences\n");
         let whole = root.join("whole");
         run(&whole, &source, ext, &format!("{}{save}", s.steps));
         let crashed = root.join("crashed");
         let script = format!(
             "recovery $DIR/journals\n{}reopen\nrecovery $DIR/journals\nbutton Restore\n\
-             expect Restored 4 changes\n{save}",
+             expect Restored 5 changes\n{save}",
             s.steps
         );
         run(&crashed, &source, ext, &script);
         let a = std::fs::read(whole.join(format!("out.{ext}"))).unwrap();
+        let back = exodus_opj::read_project(&a).unwrap().project;
+        let opened = exodus_opj::read_project(&std::fs::read(&source).unwrap())
+            .unwrap()
+            .project;
+        let (now, before) = (parts(&back), parts(&opened));
+        // The spectrum's graph, the fit's workbook and the Peaks sheet went in with the rest.
+        assert_eq!(now.graphs, before.graphs + 1, "{ext}");
+        assert!(now.books > before.books, "{ext}: no fit workbook");
+        assert!(now.peaks_sheet, "{ext}");
+        assert!(now.plots >= before.plots + 5, "{ext}: {} plots", now.plots);
         let b = std::fs::read(crashed.join(format!("out.{ext}"))).unwrap();
         assert_eq!(a.len(), b.len(), "{ext}");
         let other: Vec<usize> = (0..a.len())

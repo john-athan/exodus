@@ -1,0 +1,59 @@
+# file: synth:40x4
+# Process and column formulas: a live formula column can be smoothed; the result is an
+# ordinary column, and a formula that reads it follows an edit of it and its Undo.
+motion off
+size 1800 900
+click head:2
+click setvalues
+key a cmd
+type col(B)*2
+key return
+cell 0 2
+expect Number(2e-1
+click head:2
+click cu:process
+click cu:op:0
+settle
+click cu:apply
+settle
+state
+cell 0 4
+expect Number(1.999998860051259e-1
+click head:4
+click head:3
+click setvalues
+key a cmd
+type col(E)+1
+key return
+cell 0 3
+expect Number(1.199999886005126e0
+click cell:0,4
+type 1000\r
+cell 0 4
+expect Number(1e3 
+cell 0 3
+expect Number(1.001e3
+menu Undo
+cell 0 4
+expect Number(1.999998860051259e-1
+cell 0 3
+expect Number(1.199999886005126e0
+click cell:0,1
+type 7\r
+cell 0 2
+expect Number(1.4e1
+cell 0 4
+expect Number(1.999998860051259e-1
+menu Undo
+menu Undo
+menu Undo
+state
+cell 0 3
+expect Number(3.0000000000000004e-1
+menu Redo
+menu Redo
+cell 0 4
+expect Number(1.999998860051259e-1
+cell 0 3
+expect Number(1.199999886005126e0
+shot end

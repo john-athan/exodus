@@ -4,6 +4,7 @@
 
 use crate::analysis::{self, Bins, Options, Plot, Question, Report, Shape, TestId, Var};
 use crate::edit::Command;
+use crate::job::Job;
 use crate::layout::{INSPECTOR_PAD, contains};
 use crate::newgraph::{self, GraphChange};
 use crate::numfmt;
@@ -17,7 +18,6 @@ use exodus_model::{Column, Connect, Designation, PlotKind, Window, Workbook, Wor
 use exodus_scene::{HAlign, Point, Rect};
 use exodus_shell::{Modifiers, Request};
 use exodus_stats::{Alternative, Correlation, Posthoc};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// Above this many cells the work goes to a thread.
 const THREAD_CELLS: usize = 4_000;
@@ -114,92 +114,6 @@ struct Out {
     report: Option<Result<Report, String>>,
     distribution: Option<Report>,
     about: String,
-}
-
-/// One result at a time: computed at once when small, on a thread when not. While a thread
-/// runs, a newer request waits for it, so a dragged selection does not start one per step.
-pub struct Job<K, T> {
-    value: Option<(K, T)>,
-    running: Option<(K, Receiver<T>)>,
-}
-
-impl<K, T> Default for Job<K, T> {
-    fn default() -> Self {
-        Job {
-            value: None,
-            running: None,
-        }
-    }
-}
-
-impl<K: Clone + PartialEq, T: Send + 'static> Job<K, T> {
-    /// The value for `key`, or `None` while it is computed. `make` copies what the work needs.
-    pub fn get<F: FnOnce() -> T + Send + 'static>(
-        &mut self,
-        key: &K,
-        large: bool,
-        make: impl FnOnce() -> F,
-    ) -> Option<&T> {
-        self.poll();
-        let have = self.value.as_ref().is_some_and(|v| v.0 == *key);
-        if !have && self.running.is_none() {
-            let work = make();
-            if large && exodus_model::host::threads() > 1 {
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    // The window may be gone by now; then nobody wants the result.
-                    let _ = tx.send(work());
-                });
-                self.running = Some((key.clone(), rx));
-            } else {
-                self.value = Some((key.clone(), work()));
-            }
-        }
-        self.value.as_ref().filter(|v| v.0 == *key).map(|v| &v.1)
-    }
-
-    /// The last value computed, for whatever key.
-    pub fn last(&self) -> Option<&T> {
-        self.value.as_ref().map(|v| &v.1)
-    }
-
-    pub fn pending(&self) -> bool {
-        self.running.is_some()
-    }
-
-    /// Takes a finished thread's result. Returns whether one arrived.
-    pub fn poll(&mut self) -> bool {
-        let Some((key, rx)) = &self.running else {
-            return false;
-        };
-        match rx.try_recv() {
-            Ok(v) => {
-                self.value = Some((key.clone(), v));
-                self.running = None;
-                true
-            }
-            Err(TryRecvError::Empty) => false,
-            // The thread died: its panic is on stderr. Forget it, so the panel says so.
-            Err(TryRecvError::Disconnected) => {
-                self.running = None;
-                true
-            }
-        }
-    }
-
-    /// Drops what is held, so nothing keyed by a tree row outlives a renumbering.
-    pub fn clear(&mut self) {
-        *self = Job::default();
-    }
-
-    /// Waits for the thread (scripts and tests).
-    pub fn wait(&mut self) {
-        if let Some((key, rx)) = self.running.take()
-            && let Ok(v) = rx.recv()
-        {
-            self.value = Some((key, v));
-        }
-    }
 }
 
 #[derive(Default)]

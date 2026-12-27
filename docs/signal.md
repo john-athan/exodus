@@ -79,7 +79,7 @@ derivative) is plotted in a new graph, which Save writes into the file
 ([saving.md](saving.md)). The Peaks tab also adds a sheet "Peaks" with position, height, area,
 FWHM and their errors. All three kinds of step are kept by crash recovery
 ([recovery.md](recovery.md)): a restored session saves the bytes of the uninterrupted one,
-apart from the creation times of new graphs (`analysis_recovery_tests.rs`, `.opj` and
+apart from the creation times of new graphs (`curves_recovery_tests.rs`, `.opj` and
 `.opju`).
 
 Undo after a Save is an unsaved change, and the next Save says what it cannot take out of the

@@ -68,7 +68,7 @@ pub struct Curves {
     pub others: Vec<CurveRef>,
     /// The panel is open for this column of a sheet (book, sheet, column).
     pub cells: Option<(WindowId, String, String)>,
-    pub job: Job<(u64, Result<Out, String>)>,
+    pub job: Job<u64, (u64, Result<Out, String>)>,
     /// The input of the preview now wanted.
     pub key: u64,
     pub peaks: Peaks,
@@ -314,12 +314,12 @@ impl Viewer {
     }
 
     /// Whether Analysis > Process (or Peaks, on a graph only) has something to work on.
-    pub fn can_analyse(&self, peaks: bool) -> bool {
+    pub fn can_open_curves(&self, peaks: bool) -> bool {
         self.menu_plot().is_some() || !peaks && self.selected_y_column().is_some()
     }
 
     /// Analysis > Process... and Peaks...
-    pub fn analyse(&mut self, peaks: bool) {
+    pub fn open_curves(&mut self, peaks: bool) {
         match self.menu_plot() {
             Some((row, layer, plot)) => {
                 self.click_plot(row, layer, plot, false);
@@ -432,7 +432,7 @@ impl Viewer {
         let others: Vec<CurveRef> = self.curves.others.clone();
         let key = hash((format!("{op:?}{:?}{others:?}", t.curve), self.data_rev));
         self.curves.key = key;
-        if self.curves.job.fresh(key).is_some() || self.curves.job.pending() {
+        if self.curves.job.fresh(&key).is_some() || self.curves.job.pending() {
             return;
         }
         let src = self.series(&t.curve);
@@ -444,7 +444,7 @@ impl Viewer {
             Op::Lowess { .. } | Op::Median { .. } | Op::Baseline { .. }
         );
         let heavy = n > if slow { HEAVY / 5 } else { HEAVY };
-        self.curves.job.want(key, heavy, move || {
+        self.curves.job.get(&key, heavy, move || {
             move || {
                 let out = src.and_then(|s| process::run(&op, &s, &read?));
                 (key, out)
@@ -454,7 +454,7 @@ impl Viewer {
 
     /// The preview of what is chosen now, computed.
     pub fn preview(&self) -> Option<&Result<Out, String>> {
-        self.curves.job.fresh(self.curves.key).map(|v| &v.1)
+        self.curves.job.fresh(&self.curves.key).map(|v| &v.1)
     }
 
     /// Takes what background work has finished; true when something new is to be drawn.
@@ -1120,7 +1120,7 @@ impl Viewer {
             columns.push(col);
         }
         let start = ws.columns.len();
-        let ops = columns
+        let ops: Vec<sheetedit::Op> = columns
             .iter()
             .enumerate()
             .map(|(k, c)| sheetedit::Op::InsertColumn {
@@ -1221,6 +1221,13 @@ impl Viewer {
             }
             (Place::Overlay, None) => {}
         }
+        // As for any edit of the sheet: what the file cannot hold is refused, and formulas
+        // that read a column by the name one of these takes compute in the same step.
+        if let Some(why) = self.computed_refusal(row, sheet, &ops) {
+            return Err(why);
+        }
+        let (ops, formulas) = self.follow_formulas(row, sheet, ops);
+        self.sheet_warning = formulas;
         let change = SheetChange {
             book_row: row,
             sheet,
@@ -1883,6 +1890,13 @@ mod tests {
         let built = crate::save::build(bytes.clone(), &v.project, &v.computed).unwrap();
         assert!(built.refused.is_empty(), "{:?}", built.refused.len());
         let back = exodus_opj::read_project(&built.bytes).unwrap().project;
+        // A result is an ordinary column: numbers, no formula that could write over them.
+        let formulas = back.root.all_windows().into_iter().filter_map(|w| match w {
+            exodus_model::Window::Workbook(b) => Some(&b.sheets[0].columns),
+            _ => None,
+        });
+        let written: Vec<_> = formulas.flatten().filter(|c| c.name == "AJ").collect();
+        assert!(!written.is_empty() && written.iter().all(|c| c.formula.is_none()));
 
         let source = exodus_opj::read_project(&bytes).unwrap().project;
         let (x, y) = (

@@ -303,11 +303,12 @@ the style the reader derives from the patched bytes.
 | Hidden plots listed, shown | `hidden_plots`, `show_plot` | 40 hide and show again, identical to the original | 13: error bars would return, styled points |
 | Plot added from columns | `add_plot` | 21 | 3: styled points, no plot to copy |
 
-`add_plot` plots no column added in the same pass. For a plot of a new column (a result of
-Process or Peaks) Save writes the columns, reads those bytes back and adds the plot in a
-second pass (`save.rs` `apply`); the read-back check compares the result of both. The plot
-takes the Y offset of the curve it came from (`add_plot_at`). Origin itself has not opened
-such a file.
+`add_plot` plots no column the file does not hold yet. Whatever plots one (a column added
+now, a fit's workbook, a result of Process or Peaks, a spectrum's graph) waits for a second
+pass: Save writes the data, reads those bytes back and then adds the plots, with the layer
+texts (`save.rs` `apply`). The read-back check compares the result of both. A plot takes the
+Y offset of the curve it came from (`add_plot_offset`). Origin itself has not opened such a
+file.
 
 `crates/opj/tests/plot_edit.rs` runs them (40 files, 3 graphs each, `tools/re/memcap.sh 8000`): 0
 wrong, every record outside the layer's curves identical, every curve data record untouched.
@@ -325,8 +326,8 @@ A fit is ordinary Origin data, written with `add_workbook` and `add_plot_offset`
 * the model, weights, source columns, rows, x range, bands and global sharing as `key: value`
   lines in the comments of the first Parameters column, under the line `Exodus fit 1`.
 
-The workbook goes into the folder of the graph that draws it. A plot of a workbook made in the
-same session is written in a second pass, once the file holds the columns. On opening,
+The workbook goes into the folder of the graph that draws it. Its plots wait for the second
+pass described above. On opening,
 `fitsave::restore` looks for such workbooks whose curve a graph draws, runs the fit again from
 the saved values and shows the card; if the result differs, the card says the data changed. The
 file is not modified by this. The residual graph and the report are made again and not stored.

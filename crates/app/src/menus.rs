@@ -232,8 +232,8 @@ impl Viewer {
             Action::AddText => on(self.graph_in_focus() && self.is_idle_for_keys()),
             Action::Find => on(true),
             Action::Describe | Action::Compare => on(self.cells_in_focus().is_some()),
-            Action::Process => on(self.can_analyse(false)),
-            Action::Peaks => on(self.can_analyse(true)),
+            Action::Process => on(self.can_open_curves(false)),
+            Action::Peaks => on(self.can_open_curves(true)),
             Action::Save | Action::SaveAs => on(self.save.doc.is_some()),
         }
     }
@@ -404,8 +404,8 @@ impl Viewer {
             Action::Find => self.search_open(),
             Action::Describe => self.open_analysis(crate::analysisview::Tab::Describe),
             Action::Compare => self.open_analysis(crate::analysisview::Tab::Compare),
-            Action::Process => self.analyse(false),
-            Action::Peaks => self.analyse(true),
+            Action::Process => self.open_curves(false),
+            Action::Peaks => self.open_curves(true),
             Action::Save => self.save_document(false),
             Action::SaveAs => self.save_as(false),
         }

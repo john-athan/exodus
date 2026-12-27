@@ -117,6 +117,7 @@ asynchronous saves.
 | `rc1-recovery`, `rc2-recovery-import` | [crash recovery](recovery.md): the question, Restore, undo across it, a save in between, a file changed on disk, an imported workbook restored and saved |
 | `pr1-process` | every operation of Process previews on a PL spectrum of the example, Escape writes nothing, Apply is one undo step; even grid then spectrum into a new graph; a worksheet column; Save and reopen; Undo after Save is an unsaved change |
 | `pr2-peaks` | the peak workspace: anchors dragged and removed, a peak added and removed, a fit that does not converge cannot be applied, a held position, the threshold, a peak outside the shown range, Apply, undo, Save and reopen, Undo after Save |
+| `pr3-process-formulas` | a live formula column is smoothed; a formula that reads the result follows an edit of it, Undo and Redo |
 | `x1-plot-style` | a plot's colour, width, symbol and size change from the inspector, one undo, Save and reopen read them back (`plotstyle` logs the styles) |
 | `m1-masked-points` | masked points: the graph inspector counts them (`graphinfo`), a fit leaves them out and its report says "N points masked, excluded" (`noteinfo` logs `note line:` each), cells of masked rows are red (`shown`) |
 | `z1-plot-edit-opju`, `z1-plot-edit-opj` | plot type (scatter, line + symbol, step), hollow symbols, no line, a hidden plot shown (Undo and Redo), a plot hidden, a column header dragged onto a graph pane (`dragcol`, `hidden`, `hiddenrow:L,K`, `style:type:K`); one undo step each, Save and reopen read them back |

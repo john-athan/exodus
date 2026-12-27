@@ -52,7 +52,7 @@ pub struct Peaks {
     /// One workspace per curve, kept while the project is open.
     pub spaces: HashMap<String, Workspace>,
     pub picked: Option<Picked>,
-    pub job: Job<Done>,
+    pub job: Job<u64, Done>,
     key: u64,
     /// The workspace as it was before the drag, for Escape.
     before_drag: Option<Workspace>,
@@ -100,7 +100,7 @@ impl Viewer {
         let ws = self.curves.peaks.spaces.entry(key.clone()).or_default();
         let input = hash((&key, ws.input(), self.data_rev));
         self.curves.peaks.key = input;
-        if self.curves.peaks.job.fresh(input).is_none() && !self.curves.peaks.job.pending() {
+        if self.curves.peaks.job.fresh(&input).is_none() && !self.curves.peaks.job.pending() {
             let ws = ws.clone();
             let src = self.series(&t.curve);
             let n = src.as_ref().map_or(0, |s| s.y.len());
@@ -108,7 +108,7 @@ impl Viewer {
             // but the smallest are computed behind the frame.
             let heavy = n > 300;
             let key = key.clone();
-            self.curves.peaks.job.want(input, heavy, move || {
+            self.curves.peaks.job.get(&input, heavy, move || {
                 move || {
                     let done = src.and_then(|s| peaks::compute(&s, &ws)).map(Arc::new);
                     (key, done)
@@ -116,7 +116,7 @@ impl Viewer {
             });
         }
         // The peaks the search found become the handles.
-        if let Some((_, Ok(done))) = self.curves.peaks.job.fresh(input) {
+        if let Some((_, Ok(done))) = self.curves.peaks.job.fresh(&input) {
             let list = done.peaks.clone();
             if let Some(ws) = self.curves.peaks.spaces.get_mut(&key) {
                 ws.peaks = list;
@@ -128,8 +128,13 @@ impl Viewer {
     /// choices.
     pub fn peaks_done(&self) -> Option<(&Result<Arc<Computed>, String>, bool)> {
         let key = self.peaks_target()?.0;
-        let (of, done) = self.curves.peaks.job.value()?;
-        let fresh = self.curves.peaks.job.fresh(self.curves.peaks.key).is_some();
+        let (of, done) = self.curves.peaks.job.last()?;
+        let fresh = self
+            .curves
+            .peaks
+            .job
+            .fresh(&self.curves.peaks.key)
+            .is_some();
         (*of == key).then_some((done, fresh))
     }
 
