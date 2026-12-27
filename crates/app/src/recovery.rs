@@ -19,8 +19,8 @@ use crate::saveview::Button;
 use crate::sheetedit::{Meta, Op, SheetChange};
 use crate::view::Viewer;
 use exodus_model::{
-    Axis, Cell, Column, ColumnData, Designation, Folder, Graph, Layer, Mask, Plot, Project, Window,
-    WindowId, Workbook, Worksheet,
+    Axis, Cell, Column, ColumnData, Designation, Folder, Graph, Layer, Mask, Plot, Project,
+    SetFormula, Window, WindowId, Workbook, Worksheet,
 };
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -283,6 +283,7 @@ fn put_column(e: &mut Enc, c: &Column) {
         designation,
         data,
         mask,
+        formula,
     } = c;
     e.str(name);
     e.str(long_name);
@@ -291,6 +292,7 @@ fn put_column(e: &mut Enc, c: &Column) {
     put_designation(e, *designation);
     put_data(e, data);
     put_mask(e, mask);
+    put_formula(e, formula.as_deref());
 }
 
 fn get_column(d: &mut Dec<'_>) -> R<Column> {
@@ -302,7 +304,49 @@ fn get_column(d: &mut Dec<'_>) -> R<Column> {
         designation: get_designation(d)?,
         data: get_data(d)?,
         mask: get_mask(d)?,
+        formula: get_formula(d)?,
     })
+}
+
+/// A column formula with what the file does not store: whether Exodus computes it, so a
+/// restored formula is live again, and whether Save can write it.
+fn put_formula(e: &mut Enc, f: Option<&SetFormula>) {
+    e.u8(u8::from(f.is_some()));
+    let Some(SetFormula {
+        formula,
+        script,
+        rows,
+        live,
+        unsaved,
+    }) = f
+    else {
+        return;
+    };
+    e.str(formula);
+    e.str(script);
+    e.u8(u8::from(rows.is_some()));
+    if let Some((first, last)) = rows {
+        e.size(*first);
+        e.size(*last);
+    }
+    e.u8(u8::from(*live));
+    e.u8(u8::from(*unsaved));
+}
+
+fn get_formula(d: &mut Dec<'_>) -> R<Option<Box<SetFormula>>> {
+    if d.u8()? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(SetFormula {
+        formula: d.str()?,
+        script: d.str()?,
+        rows: match d.u8()? {
+            0 => None,
+            _ => Some((d.size()?, d.size()?)),
+        },
+        live: d.u8()? != 0,
+        unsaved: d.u8()? != 0,
+    })))
 }
 
 fn put_sheet(e: &mut Enc, ws: &Worksheet) {
@@ -363,6 +407,12 @@ fn put_op(e: &mut Enc, op: &Op) {
             e.size(*at);
             put_column(e, column);
         }
+        Op::Formula { col, old, new } => {
+            e.u8(5);
+            e.size(*col);
+            put_formula(e, old.as_deref());
+            put_formula(e, new.as_deref());
+        }
     }
 }
 
@@ -395,6 +445,11 @@ fn get_op(d: &mut Dec<'_>) -> R<Op> {
         4 => Op::RemoveColumn {
             at: d.size()?,
             column: get_column(d)?,
+        },
+        5 => Op::Formula {
+            col: d.size()?,
+            old: get_formula(d)?,
+            new: get_formula(d)?,
         },
         _ => return Err("unknown worksheet change".into()),
     })
@@ -450,6 +505,18 @@ fn check_ops(ws: &Worksheet, ops: &[Op], forward: bool) -> R<()> {
             Op::InsertColumn { at, column } | Op::RemoveColumn { at, column } => {
                 let inserts = matches!(op, Op::InsertColumn { .. }) == forward;
                 if !inserts && ws.columns.get(*at).map(|c| &c.name) != Some(&column.name) {
+                    return differs();
+                }
+            }
+            Op::Formula { col, old, new } => {
+                let want = if forward { old } else { new };
+                // Not `live`: after a save the window may compute a formula that a reading of
+                // the saved file does not.
+                let text = |f: &Option<Box<SetFormula>>| f.as_deref().map(SetFormula::stored);
+                if !ws.columns.get(*col).is_some_and(|c| {
+                    // A formula the file cannot hold is not in the file read again.
+                    text(&c.formula) == text(want) || want.as_deref().is_some_and(|w| w.unsaved)
+                }) {
                     return differs();
                 }
             }

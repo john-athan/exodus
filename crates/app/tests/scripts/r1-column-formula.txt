@@ -46,6 +46,15 @@ filesave
 expect Saved 16936200__selectivity.opj
 verify
 expect 0 differences
+# Taking back a saved formula step is a change again.
+menu Undo
+menu Undo
+state
+expect edited true asks true
+menu Redo
+menu Redo
+state
+expect edited false asks false
 reopen
 dclick treerow:3
 click head:10

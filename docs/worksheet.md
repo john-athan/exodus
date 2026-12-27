@@ -262,6 +262,8 @@ refused; a loop already in the file is reported and computes nothing. A value ty
 computed column stays until the cells the formula reads change, and the window says so. A
 formula that names a column by position stops recalculating when columns are added or removed.
 Not followed: a formula that reads a cell formula of another book that the same edit changes.
+Formula steps are in the crash journal ([recovery.md](recovery.md)), with whether the column is
+computed, so a restored formula recalculates again (`r2-column-formula-recovery`).
 Code: `formula.rs`, `colcalc.rs` (pure, tested), `valuesview.rs`, `colformview.rs`.
 
 ## Speed

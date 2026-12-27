@@ -310,6 +310,17 @@ impl Viewer {
         if self.import.has_unsaved(&self.project) {
             notes.push("Save cannot preserve the date format of imported columns. Resolve the affected columns before saving.");
         }
+        let unsaved_formula = self.project.root.all_windows().iter().any(|w| match w {
+            Window::Workbook(b) => b
+                .sheets
+                .iter()
+                .flat_map(|s| &s.columns)
+                .any(|c| c.formula.as_deref().is_some_and(|f| f.unsaved)),
+            _ => false,
+        });
+        if unsaved_formula {
+            notes.push("Some column formulas last only for this session: the file cannot hold them. Their values are saved.");
+        }
         if !self.newgraph.created.is_empty() && !self.example_graphs_need_copy() {
             if self.newgraph.frozen.is_some() {
                 notes.push("The existing graphs file could not be read. New graphs last only for this session. Export them before closing.");
