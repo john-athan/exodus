@@ -420,6 +420,7 @@ impl Viewer {
         }
         let before = self.motion_before(&event);
         let r = self.handle_event(event);
+        self.recovery_flush();
         self.ws.settle();
         self.search_sync();
         self.motion_after(before);

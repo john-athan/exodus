@@ -1,0 +1,98 @@
+# file: corpus:10715905__Fig2b.opju
+# RC1: edits are journalled as they happen. A window that goes away without saving (here the
+# file is opened again) is asked about on the next open; Restore carries the steps out again,
+# Undo works across them, and after Save there is nothing left to ask.
+size 1400 900
+view grid
+open corpus:10715905__Fig2b.opju
+recovery $DIR/journals
+click treerow:3
+click cell:2,1
+type 4242\r
+rclick head:1
+choose "Plot As > Scatter"
+expect "flash: Graph2"
+# A second cell, then the graph's neighbour is undone and redone.
+click treerow:3
+dclick cell:3,1
+type 17\r
+menu Undo
+menu Redo
+menu Undo
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 2 changes were saved"
+shot rc1-ask
+theme dark
+shot rc1-ask-dark
+theme light
+button Restore
+expect "Restored 2 changes"
+tree
+expect "Graph2"
+click treerow:3
+click cell:2,1
+cell 2 1
+expect "Number(4.242e3 bits"
+cell 3 1
+expectnot "Number(1.7e1 bits"
+# The undone step is still there to redo, and the restored ones undo.
+menu Redo
+cell 3 1
+expect "Number(1.7e1 bits"
+menu Undo
+menu Undo
+menu Undo
+menu Undo
+cell 2 1
+expectnot "Number(4.242e3 bits"
+menu Redo
+menu Redo
+menu Redo
+cell 2 1
+expect "Number(4.242e3 bits"
+# Going away again after a restore loses nothing either: the redone step counts too.
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 3 changes were saved"
+button Restore
+click treerow:3
+click cell:2,1
+cell 2 1
+expect "Number(4.242e3 bits"
+filesave
+expect "Saved"
+reopen
+recovery $DIR/journals
+expectnot "Exodus closed"
+click treerow:3
+click cell:2,1
+cell 2 1
+expect "Number(4.242e3 bits"
+# A change made after a save, and undone past it, is recovered too.
+type 5\r
+filesave
+menu Undo
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 1 change was saved"
+button Restore
+click treerow:3
+click cell:2,1
+cell 2 1
+expect "Number(4.242e3 bits"
+menu Redo
+cell 2 1
+expect "Number(5e0 bits"
+menu Undo
+# The file changes on disk: nothing is replayed.
+reopen
+disk append
+reopen
+recovery $DIR/journals
+expect "changed on disk"
+shot rc1-changed
+button Forget
+reopen
+recovery $DIR/journals
+expectnot "changed on disk"

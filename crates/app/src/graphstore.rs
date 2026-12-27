@@ -313,6 +313,36 @@ pub fn print(graphs: &[Stored]) -> String {
     w.out
 }
 
+/// One layer in the same text, for the crash journal (`recovery.rs`): axes, plots, texts.
+pub(crate) fn print_layer(l: &Layer) -> String {
+    let mut w = W {
+        out: String::new(),
+        depth: 0,
+    };
+    write_layer(&mut w, l);
+    w.out
+}
+
+/// Reads what [`print_layer`] wrote.
+pub(crate) fn parse_layer(text: &str) -> Result<Layer, String> {
+    let mut lines = Vec::new();
+    for (k, l) in text.lines().enumerate() {
+        if let Some(toks) = tokens(l, k + 1)? {
+            lines.push(Line { no: k + 1, toks });
+        }
+    }
+    let mut p = P {
+        lines,
+        i: 0,
+        version: VERSION,
+    };
+    let layer = read_layer(&mut p)?;
+    if p.i < p.lines.len() {
+        return p.err("lines after the layer");
+    }
+    Ok(layer)
+}
+
 fn write_graph(w: &mut W, g: &Graph) {
     // The id is the window's in this session: a graph made here gets a fresh one on load.
     let Graph {

@@ -119,7 +119,7 @@ impl Viewer {
         p.y.sheet == "Curve" && self.fits.records.iter().any(|r| r.curve_book == p.y.book)
     }
 
-    fn graph_name_of(&self, row: usize) -> Option<(WindowId, String)> {
+    pub(crate) fn graph_name_of(&self, row: usize) -> Option<(WindowId, String)> {
         match self.window(row)? {
             Window::Graph(g) => Some((g.id, g.name.clone())),
             _ => None,

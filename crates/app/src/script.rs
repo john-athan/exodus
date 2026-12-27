@@ -2632,6 +2632,17 @@ impl Run {
                 self.requests();
             }
             "requests" => self.requests(),
+            // A crash journal in DIR, as the application keeps one; `crash` then ends the
+            // process as a crash would (nothing is flushed or closed).
+            "recovery" => {
+                let dir = rest.first().ok_or("recovery DIR")?;
+                self.v.attach_recovery(std::path::PathBuf::from(dir));
+            }
+            // The log so far is printed: a killed process writes no log file.
+            "crash" => {
+                eprint!("{}", self.log);
+                crash()
+            }
             "disk" => {
                 let what = rest
                     .first()
@@ -3117,6 +3128,7 @@ fn exec(run: &mut Run, lines: &[Vec<String>], errors: &mut usize) {
         }
         let t0 = Instant::now();
         let r = run.line(toks);
+        run.v.recovery_flush();
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         let shown = toks.join(" ");
         let shown: String = shown.chars().take(100).collect();
@@ -3128,6 +3140,15 @@ fn exec(run: &mut Run, lines: &[Vec<String>], errors: &mut usize) {
             }
         }
     }
+}
+
+/// Ends the process at once: SIGKILL where there is `kill`.
+fn crash() -> ! {
+    #[cfg(unix)]
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &std::process::id().to_string()])
+        .status();
+    std::process::abort();
 }
 
 pub fn run(file: &str, script: &str, dir: &str) -> i32 {

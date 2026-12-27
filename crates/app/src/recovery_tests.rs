@@ -1,0 +1,533 @@
+use super::*;
+use crate::edit::{Field, with_field};
+use crate::rows::Kind;
+use crate::saveview::{Button, SaveSheet};
+use crate::sheetedit::{self, Value};
+use exodus_model::PlotKind;
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+fn corpus_file(name: &str) -> Option<PathBuf> {
+    let dir = std::env::var_os("EXODUS_CORPUS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads/opju-corpus"))
+        })?;
+    Some(dir.join(name)).filter(|p| p.exists())
+}
+
+/// A writable copy in a folder of its own, and the journal folder beside it.
+fn scratch(tag: &str, file: &Path) -> (PathBuf, PathBuf) {
+    let d = std::env::temp_dir().join(format!("exodus-recovery-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let to = d.join(file.file_name().unwrap());
+    std::fs::copy(file, &to).unwrap();
+    (to, d.join("journals"))
+}
+
+fn open(file: &Path, journals: &Path) -> Viewer {
+    let mut v = Viewer::open_with_layout(&file.to_string_lossy()).unwrap();
+    v.motion.off = true;
+    v.attach_recovery(journals.to_path_buf());
+    v
+}
+
+/// The project as text: equal text is an equal project, a NaN included.
+fn shot(v: &Viewer) -> String {
+    format!("{:?}", v.project.root)
+}
+
+fn books(v: &Viewer) -> Vec<(usize, usize)> {
+    (0..v.rows.len())
+        .filter_map(|r| match v.window(r) {
+            Some(Window::Workbook(b)) => Some((0..b.sheets.len()).map(move |s| (r, s))),
+            _ => None,
+        })
+        .flatten()
+        .filter(|&(r, s)| !v.worksheet(r, s).unwrap().columns.is_empty())
+        .collect()
+}
+
+fn plots(v: &Viewer) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for r in (0..v.rows.len()).filter(|&r| v.rows[r].kind == Kind::Graph) {
+        let Some(Window::Graph(g)) = v.window(r) else {
+            continue;
+        };
+        for (li, l) in g.layers.iter().enumerate() {
+            out.extend((0..l.plots.len()).map(|p| (r, li, p)));
+        }
+    }
+    out
+}
+
+/// One edit of a kind chosen by `rng`, through the calls the window makes.
+fn edit(v: &mut Viewer, rng: &mut Rng) {
+    let sheets = books(v);
+    let graphs = plots(v);
+    let (book, sheet) = sheets[rng.below(sheets.len())];
+    let ws = v.worksheet(book, sheet).unwrap().clone();
+    let col = rng.below(ws.columns.len());
+    let rows = sheetedit::rows(&ws);
+    let number = rng.below(1000) as f64 / 8.0;
+    match rng.below(14) {
+        0 | 1 => {
+            let values = vec![
+                Value::Number(number),
+                Value::Missing,
+                Value::Number(-number),
+            ];
+            if let Ok(ops) = sheetedit::set_cells(&ws, col, rng.below(rows + 3), &values, true) {
+                v.run_sheet(book, sheet, ops, "Edit cells");
+            }
+        }
+        2 => {
+            let ops = sheetedit::insert_rows(&ws, rng.below(rows + 1), 1 + rng.below(3));
+            v.run_sheet(book, sheet, ops, "Insert rows");
+        }
+        3 if rows > 1 => {
+            let at = rng.below(rows - 1);
+            v.run_sheet(
+                book,
+                sheet,
+                sheetedit::delete_rows(&ws, at..at + 1),
+                "Delete row",
+            );
+        }
+        4 => {
+            let ops = sheetedit::insert_columns(col + 1, 1, &v.taken_names(book, sheet));
+            v.run_sheet(book, sheet, ops, "Insert column");
+        }
+        5 if ws.columns.len() > 2 => {
+            let ops = sheetedit::delete_columns(&ws, col..col + 1);
+            v.run_sheet(book, sheet, ops, "Delete column");
+        }
+        6 => {
+            let mut meta = sheetedit::meta(&ws.columns[col]);
+            meta.long_name = format!("name \"{number}\"\nsecond line");
+            v.run_sheet(book, sheet, sheetedit::set_meta(&ws, col, meta), "Label");
+        }
+        7 if !graphs.is_empty() => {
+            let (graph, layer, _) = graphs[rng.below(graphs.len())];
+            let id = AxisId {
+                graph,
+                layer,
+                kind: if rng.below(2) == 0 {
+                    AxisKind::X
+                } else {
+                    AxisKind::Y
+                },
+            };
+            let axis = v.axis_of(id).unwrap().clone();
+            if let Ok(after) = with_field(&axis, Field::Title, &format!("axis {number}")) {
+                v.run_axis(id, after, "title", crate::layout::Slot::Field(Field::Title));
+            }
+        }
+        8 if !graphs.is_empty() => {
+            let (row, layer, plot) = graphs[rng.below(graphs.len())];
+            let Some(Window::Graph(g)) = v.window(row) else {
+                return;
+            };
+            let before = g.layers[layer].plots[plot].style.clone();
+            let mut after = before.clone();
+            after.line_width = 0.5 + rng.below(8) as f64;
+            let edits = vec![PlotEdit::Style {
+                plot,
+                before: Box::new(before),
+                after: Box::new(after),
+            }];
+            v.style_commit(row, layer, edits, "Line width", None);
+        }
+        9 if !graphs.is_empty() => {
+            let (row, layer, plot) = graphs[rng.below(graphs.len())];
+            let Some(Window::Graph(g)) = v.window(row) else {
+                return;
+            };
+            let was = Box::new(g.layers[layer].plots[plot].clone());
+            v.style_commit(row, layer, vec![PlotEdit::Hide { plot, was }], "Hide", None);
+        }
+        10 if !graphs.is_empty() => {
+            let (row, layer, _) = graphs[rng.below(graphs.len())];
+            let Some(Window::Graph(g)) = v.window(row) else {
+                return;
+            };
+            let before = crate::objects::Objects::of(&g.layers[layer]);
+            let mut after = before.clone();
+            after.texts.push(exodus_model::TextLabel {
+                text: format!("note {number}"),
+                x: 0.5,
+                y: 0.25,
+                size: 12.0,
+                ..after.texts.first().cloned().unwrap_or_else(label)
+            });
+            v.objects_commit(row, layer, before, after, "Add text");
+        }
+        11 => {
+            let n = ws.columns.len();
+            v.select_cells(
+                book,
+                sheet,
+                crate::gridsel::GridSel::columns(col, (col + 1).min(n - 1)),
+            );
+            v.plot_as(PlotKind::Scatter);
+            v.newgraph.strip = None;
+        }
+        12 if !graphs.is_empty() => {
+            let (row, layer, plot) = graphs[rng.below(graphs.len())];
+            let Some((graph_id, graph)) = v.graph_name_of(row) else {
+                return;
+            };
+            let target = Target {
+                graph,
+                graph_id,
+                layer,
+                plot,
+            };
+            let spec = Spec::new(ModelKind::Linear, Weights::None, None);
+            v.run_fit(target, spec, "Linear fit".into());
+        }
+        _ => {
+            let redo = rng.below(3) == 0;
+            v.undo(redo);
+        }
+    }
+}
+
+fn label() -> exodus_model::TextLabel {
+    exodus_model::TextLabel {
+        text: String::new(),
+        x: 0.0,
+        y: 0.0,
+        size: 12.0,
+        rotation: 0.0,
+        color: exodus_model::Rgba(0, 0, 0, 255),
+        frame: None,
+        sample_length: 0.0,
+        sample_width: 0.0,
+    }
+}
+
+fn restore(v: &mut Viewer) {
+    assert!(
+        matches!(v.save.sheet, Some(SaveSheet::Recovery(Ask::Restore { .. }))),
+        "{:?} {:?}",
+        v.save.sheet,
+        v.status_note
+    );
+    v.press_button(Button::Restore);
+    assert_eq!(v.save.sheet, None, "{:?}", v.status_note);
+}
+
+/// The project after each number of undos, from none to all (redone again afterwards; none
+/// of it journalled, as the journal is not flushed here).
+fn unwound(v: &mut Viewer) -> Vec<String> {
+    let n = v.history.done().count();
+    let mut out = vec![shot(v)];
+    for _ in 0..n {
+        v.undo(false);
+        out.push(shot(v));
+    }
+    for _ in 0..n {
+        v.undo(true);
+    }
+    out
+}
+
+const FILES: [&str; 4] = [
+    "10715905__Fig2b.opju",
+    "20181598__I-V.opju",
+    "5004700__3._Figure_4BC.opj",
+    "17948755__Material_characterization.opju",
+];
+
+#[test]
+fn random_edits_replay_to_the_same_project() {
+    for (k, name) in FILES.iter().enumerate() {
+        let Some(source) = corpus_file(name) else {
+            eprintln!("corpus absent: skipping {name}");
+            continue;
+        };
+        for seed in 1..=4u64 {
+            let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (seed * 977 + k as u64));
+            let (file, journals) = scratch(&format!("random-{k}-{seed}"), &source);
+            let mut v = open(&file, &journals);
+            for _ in 0..60 {
+                edit(&mut v, &mut rng);
+                v.recovery_flush();
+            }
+            let states = unwound(&mut v);
+            // Whether closing would lose anything: if not, nothing needs to be offered.
+            let lost = v.needs_asking();
+            drop(v);
+            let mut v = open(&file, &journals);
+            if v.save.sheet.is_none() {
+                assert!(!lost, "{name} seed {seed}: nothing offered");
+                continue;
+            }
+            restore(&mut v);
+            assert!(
+                shot(&v) == states[0],
+                "{name} seed {seed}: not the same project"
+            );
+            // Undo works across the restore, back to the last state that was safe on disk.
+            for (k, state) in unwound(&mut v).iter().enumerate() {
+                assert!(*state == states[k], "{name} seed {seed}: undo {k} differs");
+            }
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        }
+    }
+}
+
+/// Window ids are given anew by each reading of a file.
+fn without_ids(s: &str) -> String {
+    let mut parts = s.split("WindowId(");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for p in parts {
+        out.push_str("WindowId(");
+        out.push_str(p.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
+/// Saves in the middle: the journal then starts from the saved file, and steps from before
+/// the save that are undone after it are kept too. A restore never gets another project: it
+/// restores everything, or says which step it cannot.
+#[test]
+fn edits_around_a_save_replay_to_the_same_cells() {
+    let (mut restored, mut saved) = (0, 0);
+    for (k, name) in FILES.iter().enumerate() {
+        let Some(source) = corpus_file(name) else {
+            continue;
+        };
+        for seed in 1..=4u64 {
+            let mut rng = Rng(0x2545_f491_4f6c_dd1d ^ (seed * 131 + k as u64));
+            let (file, journals) = scratch(&format!("save-{k}-{seed}"), &source);
+            let mut v = open(&file, &journals);
+            for _ in 0..3 {
+                // Cells, rows and labels of the file's own sheets: what Save writes.
+                for _ in 0..6 {
+                    let (book, sheet) = books(&v)[0];
+                    let ws = v.worksheet(book, sheet).unwrap().clone();
+                    let col = rng.below(ws.columns.len());
+                    let row = rng.below(sheetedit::rows(&ws).max(1));
+                    let values = [Value::Number(rng.below(1000) as f64)];
+                    if let Ok(ops) = sheetedit::set_cells(&ws, col, row, &values, true) {
+                        v.run_sheet(book, sheet, ops, "Edit cells");
+                    }
+                    if rng.below(4) == 0 {
+                        v.undo(false);
+                    }
+                    v.recovery_flush();
+                }
+                v.save_document(false);
+                if v.save.sheet.is_some() {
+                    v.press_button(Button::Ok);
+                } else {
+                    saved += 1;
+                }
+                v.recovery_flush();
+                for _ in 0..rng.below(5) {
+                    v.undo(false);
+                    v.recovery_flush();
+                }
+            }
+            let now = without_ids(&shot(&v));
+            drop(v);
+            let mut v = open(&file, &journals);
+            if v.save.sheet.is_some() {
+                v.press_button(Button::Restore);
+                assert_eq!(v.save.sheet, None, "{name} seed {seed}");
+                restored += 1;
+            }
+            assert!(
+                without_ids(&shot(&v)) == now,
+                "{name} seed {seed}: not the same project"
+            );
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        }
+    }
+    if corpus_file(FILES[0]).is_some() {
+        assert!(restored > 0 && saved > 0, "{restored} {saved}");
+    }
+}
+
+fn type_cell(v: &mut Viewer, x: f64) {
+    let (book, sheet) = books(v)[0];
+    let ws = v.worksheet(book, sheet).unwrap().clone();
+    let ops = sheetedit::set_cells(&ws, 0, 0, &[Value::Number(x)], true).unwrap();
+    assert!(v.run_sheet(book, sheet, ops, "Edit cell"));
+    v.recovery_flush();
+}
+
+fn journal_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_half_written_record_is_dropped_and_the_rest_kept() {
+    let Some(source) = corpus_file(FILES[0]) else {
+        return;
+    };
+    let (file, journals) = scratch("tail", &source);
+    let mut v = open(&file, &journals);
+    type_cell(&mut v, 1.5);
+    let after_one = shot(&v);
+    type_cell(&mut v, 2.5);
+    drop(v);
+    let path = journal_files(&journals).remove(0);
+    let full = std::fs::read(&path).unwrap();
+    for cut in [1, 9, 40] {
+        std::fs::write(&path, &full[..full.len() - cut]).unwrap();
+        let mut v = open(&file, &journals);
+        restore(&mut v);
+        assert!(shot(&v) == after_one, "cut {cut}");
+        // The damaged end is cut off, so what is typed next is read again.
+        type_cell(&mut v, 3.5);
+        let now = shot(&v);
+        drop(v);
+        let mut v = open(&file, &journals);
+        restore(&mut v);
+        assert!(shot(&v) == now, "cut {cut}");
+    }
+    // Flipped bits fail the checksum.
+    let mut bad = full.clone();
+    let at = bad.len() - 3;
+    bad[at] ^= 0x10;
+    std::fs::write(&path, &bad).unwrap();
+    let mut v = open(&file, &journals);
+    restore(&mut v);
+    assert!(shot(&v) == after_one);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn two_windows_of_one_file_have_journals_of_their_own() {
+    let Some(source) = corpus_file(FILES[0]) else {
+        return;
+    };
+    let (file, journals) = scratch("two", &source);
+    let mut a = open(&file, &journals);
+    let mut b = open(&file, &journals);
+    type_cell(&mut a, 1.0);
+    type_cell(&mut b, 2.0);
+    type_cell(&mut b, 3.0);
+    assert_eq!(journal_files(&journals).len(), 2);
+    // A third window sees both held and asks about neither.
+    assert_eq!(open(&file, &journals).save.sheet, None);
+    drop((a, b));
+    let mut c = open(&file, &journals);
+    restore(&mut c);
+    // The other one is offered to the next window.
+    let mut d = open(&file, &journals);
+    restore(&mut d);
+    assert!(shot(&c) != shot(&d));
+    // Closing without saving, by choice, leaves nothing.
+    for v in [&mut c, &mut d] {
+        assert!(!v.request_close());
+        v.press_button(Button::DontSave);
+    }
+    assert!(journal_files(&journals).is_empty());
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_change_that_cannot_be_kept_is_named_and_the_journal_is_not_thrown_away() {
+    let Some(source) = corpus_file(FILES[0]) else {
+        return;
+    };
+    let (file, journals) = scratch("lost", &source);
+    let mut v = open(&file, &journals);
+    type_cell(&mut v, 1.5);
+    let after_one = shot(&v);
+    let record = Enc::record(LOST, "Something new").0;
+    v.history.noted.push(Noted::Extra(record));
+    v.recovery_flush();
+    type_cell(&mut v, 2.5);
+    drop(v);
+    let mut v = open(&file, &journals);
+    v.press_button(Button::Restore);
+    let Some(SaveSheet::Recovery(Ask::Report { lines })) = &v.save.sheet else {
+        panic!("no report: {:?}", v.save.sheet);
+    };
+    assert!(lines[0].contains("Something new"), "{lines:?}");
+    assert!(shot(&v) == after_one);
+    assert!(
+        journal_files(&journals)
+            .iter()
+            .any(|p| p.extension().is_some_and(|e| e == "incomplete"))
+    );
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+/// `cargo test --release -p exodus-app measured_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measured_cost_per_edit_and_for_a_large_paste() {
+    use std::time::Instant;
+    let Some(source) = corpus_file(FILES[0]) else {
+        return;
+    };
+    let (file, journals) = scratch("cost", &source);
+    let mut v = open(&file, &journals);
+    type_cell(&mut v, 0.5);
+    let mut spent = Vec::new();
+    for i in 0..1000 {
+        let (book, sheet) = books(&v)[0];
+        let ws = v.worksheet(book, sheet).unwrap();
+        let ops =
+            sheetedit::set_cells(ws, 0, 0, &[Value::Number(f64::from(i) + 0.25)], true).unwrap();
+        v.run_sheet(book, sheet, ops, "Edit cell");
+        let t = Instant::now();
+        v.recovery_flush();
+        spent.push(t.elapsed().as_secs_f64() * 1e6);
+    }
+    spent.sort_by(f64::total_cmp);
+    println!(
+        "one cell: median {:.1} us, 99th {:.1} us",
+        spent[500], spent[990]
+    );
+    let (book, sheet) = books(&v)[0];
+    let ws = v.worksheet(book, sheet).unwrap();
+    let values: Vec<Value> = (0..1_000_000)
+        .map(|i| Value::Number(f64::from(i)))
+        .collect();
+    let ops = sheetedit::set_cells(ws, 0, 0, &values, true).unwrap();
+    let t = Instant::now();
+    v.run_sheet(book, sheet, ops, "Paste");
+    let run = t.elapsed().as_secs_f64() * 1e3;
+    let t = Instant::now();
+    v.recovery_flush();
+    let flush = t.elapsed().as_secs_f64() * 1e3;
+    let size = std::fs::metadata(&journal_files(&journals)[0])
+        .unwrap()
+        .len();
+    println!(
+        "paste of 1e6 cells: the edit {run:.1} ms, its journal {flush:.1} ms, journal {size} bytes"
+    );
+    drop(v);
+    let t = Instant::now();
+    let mut v = open(&file, &journals);
+    let opened = t.elapsed().as_secs_f64() * 1e3;
+    let t = Instant::now();
+    restore(&mut v);
+    println!(
+        "open with that journal {opened:.0} ms, restore {:.0} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}

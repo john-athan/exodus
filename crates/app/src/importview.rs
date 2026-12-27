@@ -349,6 +349,7 @@ impl Viewer {
                 problems.extend(t.problems.iter().map(|p| format!("{tag}: {p}")));
             }
         }
+        let mark = self.import.made.len();
         let dest = self.import_dest();
         let multi = self.import_multi();
         if loaded.is_empty() {
@@ -386,6 +387,7 @@ impl Viewer {
                 }
             },
         };
+        self.note_imported(mark);
         self.reader_warnings.extend(problems.iter().cloned());
         let n = problems.len();
         self.flash = Some(if n == 0 {
@@ -425,7 +427,11 @@ impl Viewer {
 
     /// Adds `books` to the folder on show and brings the tree, the panes and the history up to
     /// date; the first new book opens in the focused pane.
-    fn add_books(&mut self, books: Vec<Workbook>, folder_path: &[usize]) -> Vec<WindowId> {
+    pub(crate) fn add_books(
+        &mut self,
+        books: Vec<Workbook>,
+        folder_path: &[usize],
+    ) -> Vec<WindowId> {
         let old_rows = std::mem::take(&mut self.rows);
         let mut ids = Vec::new();
         {

@@ -76,6 +76,19 @@ pub fn detach_download() {
     detach();
 }
 
+/// Where this user's crash journals are kept (`recovery.rs`); `None` where none are kept
+/// (the web).
+pub fn recovery_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join("Library/Application Support"));
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let base: Option<std::path::PathBuf> = None;
+    base.map(|b| b.join("Exodus").join("Recovery"))
+}
+
 /// The window controls occupy the top left of the content area on macOS.
 pub const INSET_WINDOW_BUTTONS: bool = cfg!(target_os = "macos");
 /// A browser tab supplies its own menu, file destinations and export formats.

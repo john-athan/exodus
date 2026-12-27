@@ -75,6 +75,8 @@ pub enum SaveSheet {
     Downloaded {
         name: String,
     },
+    /// Changes a crashed window left, or what became of restoring them (`recovery.rs`).
+    Recovery(crate::recovery::Ask),
 }
 
 /// The buttons of the sheets.
@@ -96,14 +98,33 @@ pub enum Button {
     ConfirmCopy,
     Download,
     Retry,
+    /// Carry out the changes a crash journal holds.
+    Restore,
+    /// Remove the crash journal.
+    Forget,
+    /// Leave the crash journal for the next time.
+    Later,
 }
 
 impl Button {
+    /// The tooltip of a recovery button.
+    pub(crate) fn tip(self) -> Option<&'static str> {
+        match self {
+            Button::Restore => Some("Carry out the unsaved steps again; nothing is saved yet"),
+            Button::Forget => Some("Remove the journal; the unsaved steps are gone for good"),
+            Button::Later => Some("Leave the journal and ask again the next time"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn title(self) -> &'static str {
         match self {
             Button::ConfirmCopy => "I Kept the Copy",
             Button::Download => "Download a Copy",
             Button::Retry => "Retry",
+            Button::Restore => "Restore",
+            Button::Forget => "Discard",
+            Button::Later => "Keep",
             Button::Save => "Save",
             Button::SaveCopy => "Save a Copy…",
             Button::DontSave => "Don\u{2019}t Save",
@@ -309,6 +330,9 @@ impl Viewer {
         }
         if self.save.close_ok {
             return true;
+        }
+        if matches!(self.save.sheet, Some(SaveSheet::Recovery(_))) {
+            self.press_button(Button::Later);
         }
         match self.save.sheet {
             // The question is open already: its answer decides.
@@ -999,6 +1023,13 @@ impl Viewer {
             }
         };
         let (buttons, default, hint): (Vec<Button>, Button, &str) = match sheet {
+            SaveSheet::Recovery(ask) => {
+                let (lines, buttons, default, hint) = ask.sheet(&name);
+                for (i, l) in lines.iter().enumerate() {
+                    para(l, i == 0, i > 0, &mut text);
+                }
+                (buttons, default, hint)
+            }
             SaveSheet::Review { original, picker } => {
                 para("Save Project", true, false, &mut text);
                 facts.push(("Project", name.clone()));
@@ -1395,6 +1426,7 @@ impl Viewer {
             Some(SaveSheet::Review { .. }) => Symbol::Save,
             Some(SaveSheet::Downloaded { .. }) => Symbol::Done,
             Some(SaveSheet::Close) => Symbol::Info,
+            Some(SaveSheet::Recovery(crate::recovery::Ask::Restore { .. })) => Symbol::Info,
             _ => Symbol::Warning,
         };
         p.clip(g.clip);
@@ -1498,6 +1530,12 @@ impl Viewer {
         }
     }
 
+    /// The tooltip under `p` while a sheet is open.
+    pub(crate) fn save_sheet_tip(&self, p: Point) -> Option<String> {
+        let g = self.sheet_geom()?;
+        self.save_hit(&g, p)?.tip().map(str::to_string)
+    }
+
     fn save_hit(&self, g: &SheetGeom, p: Point) -> Option<Button> {
         if matches!(self.save.sheet, Some(SaveSheet::Review { .. })) && inside(g.close, p) {
             return Some(Button::Cancel);
@@ -1517,6 +1555,15 @@ impl Viewer {
                 let g = self.sheet_geom()?;
                 let close = matches!(self.save.sheet, Some(SaveSheet::Close));
                 let dont = g.buttons.iter().any(|(b, _)| *b == Button::DontSave);
+                let later = g.buttons.iter().any(|(b, _)| *b == Button::Restore)
+                    || g.buttons.iter().any(|(b, _)| *b == Button::Later);
+                let esc = if close {
+                    Button::Cancel
+                } else if later {
+                    Button::Later
+                } else {
+                    Button::Ok
+                };
                 let current = g
                     .buttons
                     .iter()
@@ -1525,8 +1572,8 @@ impl Viewer {
                     KEY_RETURN | KEY_ENTER | 49 => {
                         Some(current.map_or(g.default, |i| g.buttons[i].0))
                     }
-                    KEY_ESC => Some(if close { Button::Cancel } else { Button::Ok }),
-                    KEY_PERIOD if mods.cmd => Some(if close { Button::Cancel } else { Button::Ok }),
+                    KEY_ESC => Some(esc),
+                    KEY_PERIOD if mods.cmd => Some(esc),
                     KEY_D if mods.cmd && close && dont => Some(Button::DontSave),
                     48 | 123 | 124 => {
                         let back = matches!(*key, 123) || (*key == 48 && mods.shift);
@@ -1622,7 +1669,11 @@ impl Viewer {
             }
             Button::Save => self.save_document(matches!(sheet, Some(SaveSheet::Close))),
             Button::SaveCopy => self.save_copy(),
+            Button::Restore => self.recovery_restore(),
+            Button::Forget => self.recovery_discard(),
+            Button::Later => self.recovery_later(),
             Button::DontSave | Button::Discard => {
+                self.recovery_close();
                 self.save.close_ok = true;
                 self.save.requests.push(Request::Close);
             }

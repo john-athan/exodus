@@ -81,6 +81,7 @@ mod plotstyleview;
 mod preview;
 mod probe;
 mod projectreport;
+mod recovery;
 mod reimport;
 mod rows;
 mod save;

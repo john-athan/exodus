@@ -867,6 +867,48 @@ impl Viewer {
                 return refuse(self, e.to_string());
             }
         };
+        self.adopt_stored(stored);
+        self.newgraph.saved = text;
+        self.rows = rows::flatten(&self.project);
+        self.file_ranges = crate::bandzoom::file_ranges(&self.project, &self.rows);
+        self.graphs.clear();
+        self.folder = self.opening_folder();
+        self.ws = self.arrange_folder(&self.folder);
+    }
+
+    /// Makes the graphs made here those of companion text `text` (a restore starts from the
+    /// graphs as they were when its journal began). What names tree rows starts over.
+    pub(crate) fn replace_companion(&mut self, text: &str) -> Result<(), String> {
+        let stored = if text.is_empty() {
+            Vec::new()
+        } else {
+            graphstore::parse(text).map_err(|e| e.to_string())?
+        };
+        fn strip(f: &mut exodus_model::Folder, made: &[String]) {
+            f.windows
+                .retain(|w| !matches!(w, Window::Graph(g) if made.contains(&g.name)));
+            f.folders.iter_mut().for_each(|s| strip(s, made));
+        }
+        let made = std::mem::take(&mut self.newgraph.created);
+        strip(&mut self.project.root, &made);
+        self.adopt_stored(stored);
+        self.rows = rows::flatten(&self.project);
+        self.file_ranges = crate::bandzoom::file_ranges(&self.project, &self.rows);
+        self.graphs.clear();
+        self.zooms.clear();
+        self.scroll.clear();
+        self.linked_x.clear();
+        self.collapsed.clear();
+        self.shelved.clear();
+        self.other_view.clear();
+        self.sel = crate::selection::Selection::None;
+        self.anchor = None;
+        self.folder = self.opening_folder();
+        self.ws = self.arrange_folder(&self.folder);
+        Ok(())
+    }
+
+    fn adopt_stored(&mut self, stored: Vec<Stored>) {
         for s in stored {
             let Stored { folder, mut graph } = s;
             // A reference keeps its book id only while that window still has the name it
@@ -916,12 +958,6 @@ impl Viewer {
                  it shows the first of them"
             ));
         }
-        self.newgraph.saved = text;
-        self.rows = rows::flatten(&self.project);
-        self.file_ranges = crate::bandzoom::file_ranges(&self.project, &self.rows);
-        self.graphs.clear();
-        self.folder = self.opening_folder();
-        self.ws = self.arrange_folder(&self.folder);
     }
 
     /// The companion text for the graphs made here, `None` when there are none.

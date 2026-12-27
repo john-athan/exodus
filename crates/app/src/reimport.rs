@@ -793,6 +793,7 @@ impl Viewer {
                 .unwrap_or_else(|| format!("{file}: the sheet refused the data")));
         }
         let book = WindowId(src.window.id);
+        let mark = self.import.made.len();
         for (name, date) in added {
             if date {
                 self.date_cols
@@ -805,6 +806,7 @@ impl Viewer {
                 });
             }
         }
+        self.note_imported(mark);
         let at = self.history.done().count();
         let label = self.history.undo_label().unwrap_or(&label).to_string();
         let l = &mut self.import.links[k];

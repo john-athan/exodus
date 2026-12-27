@@ -352,6 +352,8 @@ pub struct Viewer {
     pub newgraph: crate::plotstrip::NewGraphs,
     /// The file and what is unsaved in it (`saveview.rs`).
     pub save: crate::saveview::SaveState,
+    /// The crash journal of this window (`recovery.rs`); `None` where none is kept.
+    pub recovery: Option<crate::recovery::Recovery>,
     /// The export sheet and its last settings (`exportview.rs`).
     pub export: crate::exportview::ExportState,
     /// The import sheet and what imports made (`importview.rs`).
@@ -576,6 +578,7 @@ impl Viewer {
             motion: crate::animate::Motion::default(),
             newgraph: crate::plotstrip::NewGraphs::default(),
             save: crate::saveview::SaveState::default(),
+            recovery: None,
             export: crate::exportview::ExportState::default(),
             import: crate::importview::ImportState::default(),
             computed: crate::links::Computed::default(),
@@ -2507,6 +2510,7 @@ impl App for Viewer {
         self.search_sync();
         self.motion_after(before);
         self.persist_layout();
+        self.recovery_flush();
         done
     }
 
@@ -2542,11 +2546,14 @@ impl App for Viewer {
     }
 
     fn project_delivered(&mut self, operation: u32, result: exodus_shell::Delivery) -> Redraw {
-        self.delivery_done(operation, result)
+        let redraw = self.delivery_done(operation, result);
+        self.recovery_flush();
+        redraw
     }
 
     fn save_panel_done(&mut self, path: Option<PathBuf>, open: &[PathBuf]) -> Redraw {
         self.panel_done(path, open);
+        self.recovery_flush();
         Redraw::Yes
     }
 }
@@ -2575,6 +2582,18 @@ const SAMPLE_GRAPH: &str = "Graph15";
 /// The file name extensions Exodus opens.
 pub const EXTENSIONS: [&str; 2] = ["opj", "opju"];
 
+/// A window of the running application: it keeps a crash journal (scripts and checks do not).
+fn recoverable(mut v: Viewer) -> Viewer {
+    if let Some(dir) = crate::platform::recovery_dir() {
+        v.attach_recovery(dir);
+    }
+    v
+}
+
+fn open_recoverable(file: &str) -> Result<Viewer, String> {
+    Viewer::open_with_layout(file).map(recoverable)
+}
+
 /// Opens each of `files` in a window of its own and runs until the last window is closed (or
 /// the application quits). Files opened later (File > Open, Open Recent, the Finder, the Dock,
 /// a drop on a window) get windows of their own. From a shell, a file that cannot be read
@@ -2583,7 +2602,7 @@ pub const EXTENSIONS: [&str; 2] = ["opj", "opju"];
 pub fn open_files(files: &[&str]) -> i32 {
     let mut initial: Vec<(PathBuf, Box<dyn App>)> = Vec::new();
     for file in files {
-        match Viewer::open_with_layout(file) {
+        match open_recoverable(file) {
             Ok(v) => initial.push((PathBuf::from(file), Box::new(v))),
             Err(e) => {
                 crate::platform::startup_error(&e);
@@ -2611,13 +2630,13 @@ pub fn open_files(files: &[&str]) -> i32 {
     let open = |target: exodus_shell::Open<'_>| -> Result<Box<dyn App>, String> {
         use exodus_shell::Open;
         Ok(match target {
-            Open::File(p) => Box::new(Viewer::open_with_layout(&p.to_string_lossy())?),
+            Open::File(p) => Box::new(open_recoverable(&p.to_string_lossy())?),
             Open::Welcome => Box::new(crate::welcome::Home::new()),
             #[cfg(not(target_arch = "wasm32"))]
-            Open::Example => Box::new(Viewer::example(
+            Open::Example => Box::new(recoverable(Viewer::example(
                 "Urbach.opju",
                 include_bytes!("../../../web/example.opju").to_vec(),
-            )?),
+            )?)),
             #[cfg(target_arch = "wasm32")]
             Open::Example => return Err("The browser supplies the example.".into()),
         })
@@ -2678,6 +2697,12 @@ impl Viewer {
 
     /// Offer hover text only for controls that can receive the next press.
     pub fn tooltip_at(&mut self, pos: Point) -> Option<String> {
+        if matches!(
+            self.save.sheet,
+            Some(crate::saveview::SaveSheet::Recovery(_))
+        ) {
+            return self.save_sheet_tip(pos);
+        }
         if self.context_menu.is_some()
             || self.drag != Drag::None
             || self.studio.guide

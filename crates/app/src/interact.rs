@@ -414,25 +414,10 @@ impl Viewer {
         };
         match done {
             Some(cmd) => {
-                if cmd.fit.is_some() {
-                    self.fits_changed();
-                }
-                if let Some(g) = &cmd.graph {
-                    self.graph_changed(g, redo);
-                }
-                if cmd.style.is_some() {
-                    self.style_undone();
-                }
-                if let Some(s) = &cmd.sheet {
-                    self.sheet_changed(s.book_row);
-                    // What changed comes into view: its book turns to its sheet.
-                    self.reveal_sheet(s.book_row, s.sheet);
-                }
-                self.relayout(&cmd.graphs());
+                self.after_command(&cmd, redo);
                 // The ranges glide back (or forward again), and what changed lights up.
                 self.glide_changes(&cmd.changes, redo);
                 self.mark_command(&cmd, redo);
-                self.resync_sources();
                 let verb = if redo { "Redid" } else { "Undid" };
                 self.flash = Some(format!("{verb} {}", cmd.label));
             }
@@ -444,6 +429,27 @@ impl Viewer {
                 })
             }
         }
+    }
+
+    /// What follows a step carried out on the project by the history: the tree, selections,
+    /// computed cells and layouts catch up (`forward`: run or redone, else undone).
+    pub(crate) fn after_command(&mut self, cmd: &Command, forward: bool) {
+        if cmd.fit.is_some() {
+            self.fits_changed();
+        }
+        if let Some(g) = &cmd.graph {
+            self.graph_changed(g, forward);
+        }
+        if cmd.style.is_some() {
+            self.style_undone();
+        }
+        if let Some(s) = &cmd.sheet {
+            self.sheet_changed(s.book_row);
+            // What changed comes into view: its book turns to its sheet.
+            self.reveal_sheet(s.book_row, s.sheet);
+        }
+        self.relayout(&cmd.graphs());
+        self.resync_sources();
     }
 
     /// The scales the inspector's segmented control offers for `axis`: the three common

@@ -155,6 +155,17 @@ pub(crate) enum Saved {
     Lost,
 }
 
+/// What the history did, for the crash journal (`recovery.rs`), by entry number.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Noted {
+    Run(u64),
+    Undo(u64),
+    Redo(u64),
+    Saved,
+    /// A record of something done outside the history (an import).
+    Extra(Vec<u8>),
+}
+
 /// The undo and redo stacks, and where the last save was in them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
@@ -164,6 +175,8 @@ pub struct History {
     saved: Saved,
     /// The sheets (book id, sheet name) the file holds; `None`: every sheet counts as the file's.
     file_sheets: Option<BTreeSet<(exodus_model::WindowId, String)>>,
+    /// Steps not yet taken by the crash journal.
+    pub noted: Vec<Noted>,
 }
 
 impl History {
@@ -239,6 +252,39 @@ impl History {
         self.drop_redo();
         self.next += 1;
         self.undo.push(Entry { id: self.next, cmd });
+        self.noted.push(Noted::Run(self.next));
+    }
+
+    /// The command recorded as entry `id`, done or undone.
+    pub fn get(&self, id: u64) -> Option<&Command> {
+        let mut all = self.undo.iter().chain(&self.redo);
+        all.find(|e| e.id == id).map(|e| &e.cmd)
+    }
+
+    /// The done commands with their entry numbers, oldest first.
+    pub fn entries(&self) -> impl Iterator<Item = (u64, &Command)> {
+        self.undo.iter().map(|e| (e.id, &e.cmd))
+    }
+
+    /// The numbers of every entry, done or undone.
+    pub fn ids(&self) -> impl Iterator<Item = u64> {
+        self.undo.iter().chain(&self.redo).map(|e| e.id)
+    }
+
+    /// A step the file already holds, put back on the undo stack (a restore that then takes
+    /// it back): the saved state is the one after it.
+    pub fn preload_done(&mut self, cmd: Command) {
+        self.next += 1;
+        self.undo.push(Entry { id: self.next, cmd });
+        if self.saved == Saved::Start {
+            self.saved = Saved::After(self.next);
+        }
+    }
+
+    /// A step the file does not hold, put on the redo stack (a restore that then redoes it).
+    pub fn preload_undone(&mut self, cmd: Command) {
+        self.next += 1;
+        self.redo.push(Entry { id: self.next, cmd });
     }
 
     /// Drops what could be redone. When the saved state is among it, the saved state can no
@@ -304,12 +350,14 @@ impl History {
     /// dirty_with treats an unreachable mark exactly as a lost saved state.
     pub(crate) fn mark_saved_at(&mut self, mark: Saved) {
         self.saved = mark;
+        self.noted.push(Noted::Saved);
     }
 
     /// Undoes the last command and returns it.
     pub fn undo(&mut self, store: &mut dyn AxisStore) -> Option<&Command> {
         let e = self.undo.pop()?;
         apply(store, &e.cmd, false);
+        self.noted.push(Noted::Undo(e.id));
         self.redo.push(e);
         self.redo.last().map(|e| &e.cmd)
     }
@@ -343,6 +391,7 @@ impl History {
     pub fn redo(&mut self, store: &mut dyn AxisStore) -> Option<&Command> {
         let e = self.redo.pop()?;
         apply(store, &e.cmd, true);
+        self.noted.push(Noted::Redo(e.id));
         self.undo.push(e);
         self.undo.last().map(|e| &e.cmd)
     }

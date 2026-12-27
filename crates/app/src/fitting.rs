@@ -882,6 +882,9 @@ pub struct State {
 /// One undoable fit step.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Swap {
+    /// The plot whose fit the step made, redid or removed (the crash journal keeps the step as
+    /// that action).
+    pub target: Target,
     pub before: State,
     pub after: State,
 }
@@ -1399,7 +1402,11 @@ pub fn apply(
         }
     }
     let after = State::capture(project, book, &layers);
-    Ok(Swap { before, after })
+    Ok(Swap {
+        target: target.clone(),
+        before,
+        after,
+    })
 }
 
 /// Removes fit `target`: its curve, its windows, its record. One undoable step.
@@ -1428,7 +1435,11 @@ pub fn remove(project: &mut Project, book: &mut FitBook, target: &Target) -> Opt
         });
     }
     let after = State::capture(project, book, &layers);
-    Some(Swap { before, after })
+    Some(Swap {
+        target: target.clone(),
+        before,
+        after,
+    })
 }
 
 /// The legend text without the line of plot `k` (counted from 1); later plots move up one.
