@@ -1643,9 +1643,7 @@ impl Decoder<'_> {
                 self.warn(
                     layer.header.offset,
                     gname,
-                    format!(
-                        "label variable {u} not resolved from the stored objects; kept as text"
-                    ),
+                    format!("label variable {u} not resolved from the stored objects; left out"),
                 );
             }
         }

@@ -29,6 +29,7 @@ pub mod framing;
 mod function;
 mod graph;
 mod graph3d;
+mod graph_codes;
 mod graph_points;
 mod graph_poly;
 mod graph_table;
@@ -121,6 +122,7 @@ impl Opj {
         } else {
             Default::default()
         };
+        graph_codes::attach(&mut project, &mut d.warnings, || self.to_bytes());
         graph_table::attach(
             &mut project,
             std::mem::take(&mut d.tables),

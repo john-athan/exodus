@@ -150,10 +150,30 @@ impl Reports {
         self.sheets.is_empty()
     }
 
+    /// The tree of a sheet. Origin adds a letter to a book's name when its project is appended
+    /// to one that has the name, and leaves the links as they were: `[Book6]FitPeaks12` is
+    /// sheet FitPeaks12 of `Book6A` in `19114867__PL`. Taken only when no report is in a book
+    /// of the written name and one such book has the sheet.
+    fn sheet(&self, book: &str, sheet: &str) -> Option<&Node> {
+        if let Some(t) = self.sheets.get(&(book.to_string(), sheet.to_string())) {
+            return Some(t);
+        }
+        if self.sheets.keys().any(|k| k.0 == book) {
+            return None;
+        }
+        let mut found = self.sheets.iter().filter(|((b, s), _)| {
+            s == sheet
+                && b.strip_prefix(book)
+                    .is_some_and(|x| x.len() == 1 && x.as_bytes()[0].is_ascii_lowercase())
+        });
+        let one = found.next()?.1;
+        found.next().is_none().then_some(one)
+    }
+
     /// The value a link shows, or `None` when the file has no tree for its sheet or the tree
     /// has no such node.
     pub fn resolve(&self, link: &LinkRef) -> Option<Resolved> {
-        let tree = self.sheets.get(&(link.book.clone(), link.sheet.clone()))?;
+        let tree = self.sheet(&link.book, &link.sheet)?;
         let mut path = link.path.as_slice();
         let last = path.last()?.as_str();
         let special = matches!(
@@ -566,6 +586,23 @@ fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_book_is_found_only_when_one_fits() {
+        let node = |name: &str| Node {
+            name: name.into(),
+            ..Node::default()
+        };
+        let mut r = Reports::default();
+        let key = |b: &str, s: &str| (b.to_string(), s.to_string());
+        r.sheets.insert(key("book6a", "fit1"), node("a"));
+        assert_eq!(r.sheet("book6", "fit1").map(|n| n.name.as_str()), Some("a"));
+        assert!(r.sheet("book6", "fit2").is_none());
+        r.sheets.insert(key("book6b", "fit1"), node("b"));
+        assert!(r.sheet("book6", "fit1").is_none());
+        r.sheets.insert(key("book6", "other"), node("c"));
+        assert!(r.sheet("book6", "fit1").is_none());
+    }
 
     const XML: &str = r#"<OriginStorage><Calculation AnalysisName="FitLinear" Label="Linear Fit (1)"><Notes Label="Notes"><Equation Label="Equation">y = Intercept + Slope*x</Equation></Notes><Parameters><Intercept Label="?$OP:A=1" SubHeader0="Intercept"><Value Label="Value">8.5</Value><Error>0.25</Error></Intercept></Parameters><RegStats><C1><RSqCOD Label="R-Square (COD)">0.9</RSqCOD></C1></RegStats></Calculation></OriginStorage>"#;
 

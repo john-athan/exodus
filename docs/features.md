@@ -409,6 +409,7 @@ The 15 missing or partial items worth most, in order.
 | Brackets, polygons, polylines | partial | Polygons and polylines drawn ([format/graph-objects.md](format/graph-objects.md) "Polygons and polylines"); read only, a change to a polyline's piece is refused. A polygon stored white on white stays warned. Brackets warned, not drawn |
 | Embedded PNG pictures | read-only | [format/opju.md](format/opju.md) "Embedded PNG pictures" |
 | Embedded EMF, BMP, DIB pictures | missing | warned, not drawn |
+| Report values in graph texts (`%([Book]Sheet,@WL,node)`, `$(..., %9.5E)`) | done | [format/graph-objects.md](format/graph-objects.md) "Report values in texts"; script `gt2-report-texts`. A report whose label is in no sheet (Graph95A of `19114867__PL`) and the date `$(@D,D0)` are left out with a warning |
 | Embedded worksheet tables on a graph | read-only | Grid sizes and merged cells from the object, cells from its hidden workbook, report links as their values ([format/graph-objects.md](format/graph-objects.md) "Tables"; test `graph_table`). Cell styles are not read; a title or unit row marks the graph approximate; a table without its workbook is not drawn. A cell edit in that workbook shows in the table; a report value is as read |
 | Insert an image into a graph | missing | |
 | Panel letters, date/time stamp, page title | missing | |

@@ -265,6 +265,30 @@ fn scale_labels(cs: &m::ColorScale, map: &m::ColorMap) -> Vec<(usize, String)> {
     picked.into_iter().map(|(i, v)| (i, text(v))).collect()
 }
 
+/// The first label code of Origin's in `text` that nothing resolved: `$(...)` or
+/// `%([...)`, with their nested parentheses.
+fn unresolved_code(text: &str) -> Option<(usize, usize)> {
+    let at = [text.find("$("), text.find("%([")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let mut depth = 0usize;
+    for (i, c) in text[at..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((at, at + i + 1));
+                }
+            }
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 fn rect_commands(x: f64, y: f64, w: f64, h: f64) -> Vec<PathCommand> {
     vec![
         PathCommand::MoveTo(pt(x, y)),
@@ -1672,6 +1696,11 @@ impl<'a> Ctx<'a> {
                     format!("{tag} cannot be resolved from the layer's first plot, kept as text"),
                 ),
             }
+        }
+        // A code left here has no value: the raw code would be read as part of the text.
+        while let Some((at, end)) = unresolved_code(&out) {
+            self.warn(context, format!("{} has no value; left out", &out[at..end]));
+            out.replace_range(at..end, "");
         }
         out
     }
