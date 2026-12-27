@@ -26,6 +26,20 @@ menu Redo
 expect edited false asks false
 verify
 expect 0 differences
+# What was automatic when the graph was made comes back with Redo and must be writable again.
+click tree:Book1
+click cell:0,1
+type 5\r
+filesave
+expect flash: Saved 1482093__R0-2.opj
+expect edited false asks false
+verify
+expect 0 differences
+# An undone graph is still an unsaved change after a crash.
+menu Undo
+menu Undo
+expect edited true asks true
+recovery $DIR/journals
 reopen
 expectnot made here
 tree

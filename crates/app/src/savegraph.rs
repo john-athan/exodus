@@ -157,6 +157,18 @@ fn prepared(g: &Graph) -> Graph {
     g
 }
 
+/// A graph made here that the file holds by now, as it can be written again: Undo and Redo bring
+/// back what was automatic when it was made, and the file has no automatic.
+pub fn settled(g: &Graph) -> Graph {
+    let mut g = prepared(g);
+    for a in g.layers.iter_mut().flat_map(|l| [&mut l.x, &mut l.y]) {
+        if a.format.notation == Notation::Auto {
+            a.format.notation = Notation::Decimal;
+        }
+    }
+    g
+}
+
 /// A step for each graph the file does not hold, and what cannot be written: a graph of the
 /// file that the window no longer has.
 pub fn steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refused)>) {

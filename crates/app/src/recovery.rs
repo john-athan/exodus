@@ -1863,7 +1863,13 @@ impl Viewer {
                 // A step from before the journal started is put on its stack first.
                 if d.u8()? != 0 {
                     match get_command(d, self, label, !back)? {
-                        Decoded::Command(cmd) if back => self.history.preload_done(*cmd),
+                        Decoded::Command(cmd) if back => {
+                            // Done before the journal started: the file holds the graph it made.
+                            if let Some(g) = cmd.graph.as_ref().and_then(|g| g.graph.as_ref()) {
+                                self.newgraph.in_file.insert(g.name.clone());
+                            }
+                            self.history.preload_done(*cmd);
+                        }
                         Decoded::Command(cmd) => self.history.preload_undone(*cmd),
                         Decoded::Fit(a) => return self.replay_fit(a, label),
                     }

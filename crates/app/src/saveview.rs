@@ -898,6 +898,7 @@ impl Viewer {
         close_after: bool,
     ) -> Result<Option<(usize, usize)>, SaveSheet> {
         let own = destination == ProjectTarget::Original;
+        self.settle_saved_graphs();
         let doc = self.save.doc.as_ref().ok_or_else(|| SaveSheet::Failed {
             title: "Nothing was saved".into(),
             message: "This window has no file.".into(),
@@ -1091,6 +1092,23 @@ impl Viewer {
         }
         if changed {
             self.graphs.clear();
+        }
+    }
+
+    /// Before a save: each graph made here that the file holds, without automatic values.
+    fn settle_saved_graphs(&mut self) {
+        for row in 0..self.rows.len() {
+            let id = self.window_id(row);
+            let Some(Window::Graph(g)) = self.project.root.window_mut(id) else {
+                continue;
+            };
+            if self.newgraph.in_file.contains(&g.name) {
+                let settled = crate::savegraph::settled(g);
+                if *g != settled {
+                    *g = settled;
+                    self.graphs.clear();
+                }
+            }
         }
     }
 
