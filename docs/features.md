@@ -68,7 +68,8 @@ The 15 missing or partial items worth most, in order.
 | New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is kept beside the file; no empty book, matrix or note |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
-| Project-level undo after reopen | missing | the history lasts for the session |
+| Crash recovery: unsaved edits restored after a crash | done | every run, undo and redo is journalled; the next open of the same bytes asks to Restore, Discard or Keep; desktop only; [recovery.md](recovery.md), `recovery_kill`, `rc1-recovery`, `rc2-recovery-import` |
+| Project-level undo after reopen | missing | the history lasts for the session; the journal of [recovery.md](recovery.md) covers only a crash |
 | Graphs made in Exodus kept beside the project | done | `<file>.exodus-graphs` ([companion-graphs.md](companion-graphs.md)) |
 | **Graphs made in Exodus written into the `.opju`** | missing | only in the companion file ([companion-graphs.md](companion-graphs.md) "Not yet") |
 | Window layout of each folder kept between sessions | done | layout file ([layout-file.md](layout-file.md)) |

@@ -440,7 +440,14 @@ impl Viewer {
         if let Some(g) = &cmd.graph {
             self.graph_changed(g, forward);
         }
-        if cmd.style.is_some() {
+        if let Some(s) = &cmd.style {
+            // Save compares only the texts marked as changed: a restored step marks them too.
+            if s.edits
+                .iter()
+                .any(|e| matches!(e, crate::plotstyle::PlotEdit::Objects { .. }))
+            {
+                crate::objects::mark_touched(self.window_id(s.graph), s.layer);
+            }
             self.style_undone();
         }
         if let Some(s) = &cmd.sheet {

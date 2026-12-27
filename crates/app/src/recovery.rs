@@ -5,7 +5,7 @@
 //!
 //! The journal lies in the application's own folder, never beside the user's file. A record is
 //! `length, checksum, payload`; a half written last record fails the check and is dropped.
-//! Windows name their records by their own slot, held with a file lock.
+//! Each window of the app holds a journal of its own, by a file lock.
 
 use crate::edit::{AxisId, Change, Command, History, Noted};
 use crate::figure::AxisKind;
@@ -1142,6 +1142,8 @@ fn summary(records: &[(&[u8], usize)]) -> (usize, Vec<String>) {
                 }
             }
             NOTE => {}
+            // The date marks of an import or re-import belong to that step.
+            IMPORT if label.starts_with("Dates from ") => {}
             _ => done.push(label),
         }
     }

@@ -449,6 +449,8 @@ index). On the 241 files of 2026-12-05,
 liborigin read all 81 saved `.opj` files, found the written long name in 81, and differs from our
 reader in exactly the columns it already differed in on the originals.
 
+Edits not yet saved are also journalled for [crash recovery](recovery.md).
+
 ## Refused before saving
 
 The rows limit, the code page and the label rules are also checked while the person types or

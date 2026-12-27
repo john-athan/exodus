@@ -37,13 +37,21 @@ pub enum Which {
     Text(usize),
 }
 
-/// The layers (by graph id) whose texts or legend the person changed. Save compares only those:
-/// a layer's texts also hold point labels, which follow the cells and are not edits.
-static TOUCHED: std::sync::Mutex<std::collections::BTreeSet<(exodus_model::WindowId, usize)>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+// The layers (by graph id) whose texts or legend the person changed. Save compares only those:
+// a layer's texts also hold point labels, which follow the cells and are not edits.
+// One per thread: the windows run on one thread, and each test on its own.
+thread_local! {
+    static TOUCHED: std::cell::RefCell<std::collections::BTreeSet<(exodus_model::WindowId, usize)>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
 
 fn touched(id: exodus_model::WindowId, layer: usize) -> bool {
-    TOUCHED.lock().is_ok_and(|t| t.contains(&(id, layer)))
+    TOUCHED.with_borrow(|t| t.contains(&(id, layer)))
+}
+
+/// Says that the texts or legend of a layer were changed by the person.
+pub(crate) fn mark_touched(id: exodus_model::WindowId, layer: usize) {
+    TOUCHED.with_borrow_mut(|t| t.insert((id, layer)));
 }
 
 /// The texts and the legend of one layer: what an undo step swaps.
@@ -285,9 +293,7 @@ impl Viewer {
         if before == after {
             return false;
         }
-        if let Ok(mut t) = TOUCHED.lock() {
-            t.insert((self.window_id(row), layer));
-        }
+        mark_touched(self.window_id(row), layer);
         let cmd = Command {
             label: label.to_string(),
             changes: Vec::new(),
@@ -1088,10 +1094,7 @@ mod tests {
     }
 
     fn ops(old: &Layer, new: &Layer) -> Vec<TextOp> {
-        TOUCHED
-            .lock()
-            .expect("lock")
-            .insert((Graph::default().id, 0));
+        mark_touched(Graph::default().id, 0);
         text_steps(&Graph::default(), 0, old, new)
             .into_iter()
             .filter_map(|s| match s {

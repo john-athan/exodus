@@ -11,6 +11,7 @@ and targets are listed at the top of `crates/app/src/script.rs`.
 `open corpus:NAME` copies a corpus file into the output folder and opens the copy; `filesave`,
 `filesaveas`, `panel PATH`, `button NAME`, `verify` and `reopen` then drive File > Save on that
 copy and compare the file read back with the window. `$DIR` in a line is the output folder.
+`recovery DIR` keeps a [crash journal](recovery.md) in `DIR` and `crash` kills the process.
 Every command that writes refuses a path under `~/Downloads`; the corpus is only read.
 
 ## Mac window and system dialogs
@@ -105,6 +106,7 @@ asynchronous saves.
 | `u5-note-wrap` | a note wraps to its pane (`noteinfo`) |
 | `e1-export-graph` | the export sheet's chips, typed width, save panel request and `export` for each format; Copy Graph |
 | `u6-warning-click` | a warning naming a window opens it, switching folders (`warnings`, `warning:K` targets) |
+| `rc1-recovery`, `rc2-recovery-import` | [crash recovery](recovery.md): the question, Restore, undo across it, a save in between, a file changed on disk, an imported workbook restored and saved |
 | `x1-plot-style` | a plot's colour, width, symbol and size change from the inspector, one undo, Save and reopen read them back (`plotstyle` logs the styles) |
 | `m1-masked-points` | masked points: the graph inspector counts them (`graphinfo`), a fit leaves them out and its report says "N points masked, excluded" (`noteinfo` logs `note line:` each), cells of masked rows are red (`shown`) |
 | `z1-plot-edit-opju`, `z1-plot-edit-opj` | plot type (scatter, line + symbol, step), hollow symbols, no line, a hidden plot shown (Undo and Redo), a plot hidden, a column header dragged onto a graph pane (`dragcol`, `hidden`, `hiddenrow:L,K`, `style:type:K`); one undo step each, Save and reopen read them back |

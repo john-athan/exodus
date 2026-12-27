@@ -531,3 +531,41 @@ fn measured_cost_per_edit_and_for_a_large_paste() {
     );
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
+
+/// Save compares only the texts marked as changed; a restored text must be written too.
+#[test]
+fn a_restored_text_is_saved() {
+    let Some(source) = corpus_file(FILES[3]) else {
+        return;
+    };
+    let (file, journals) = scratch("text", &source);
+    let mut v = open(&file, &journals);
+    let (row, layer, _) = plots(&v)[0];
+    let Some(Window::Graph(g)) = v.window(row) else {
+        panic!("a graph");
+    };
+    let before = crate::objects::Objects::of(&g.layers[layer]);
+    let mut after = before.clone();
+    after.texts.push(exodus_model::TextLabel {
+        text: "Restored".into(),
+        x: 0.5,
+        y: 0.25,
+        ..label()
+    });
+    assert!(v.objects_commit(row, layer, before, after, "Add text"));
+    v.recovery_flush();
+    drop(v);
+    // A new process has nothing marked.
+    let saved = std::thread::spawn(move || {
+        let mut v = open(&file, &journals);
+        restore(&mut v);
+        v.save_document(false);
+        assert_eq!(v.save.sheet, None);
+        drop(v);
+        let v = Viewer::open_with_layout(&file.to_string_lossy()).unwrap();
+        let found = shot(&v).contains("\"Restored\"");
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        found
+    });
+    assert!(saved.join().unwrap());
+}
