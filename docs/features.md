@@ -33,10 +33,10 @@ The 15 missing or partial items worth most, in order.
 6. ~~Export a graph from the window~~: done for PNG, SVG, desktop PDF and TIFF, and Copy Graph (`e1-export-graph`).
 7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
 8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); open: tick label font, axis colour and width, prefix and suffix.
-9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: dragging a column adds one, and hiding takes one off; open: Layer Contents, a second added plot per layer and session in Save, changing a plot's columns.
+9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: dragging a column adds one, and hiding takes one off; open: Layer Contents, changing a plot's columns.
 10. ~~Context menu on the graph, the tree and tabs~~: done 2026-12-07 for the tree, worksheet, sheet tabs, pane tabs, graph page, plots, axes, texts, legend and notes (`c1` to `c8` scripts, [mac-app.md](mac-app.md) "Context menus"); open: Rename, Duplicate and Delete (items 11 and the rows below), Paste on a graph page.
 11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
-12. **Write fit results into the project (curve, report, parameters table)**: fits last for the session; a paper needs them saved with the data.
+12. ~~Write fit results into the project (curve, report, parameters table)~~: done 2026-12-27 for the curve, bands and parameters, which come back as a live fit ([saving.md](saving.md) "Saved fits"); open: the report note and the residual graph.
 13. ~~Scroll the grid of panes in a folder with many views~~: done 2026-12-06 (`g1-folder-grid-scrolls`).
 14. **Sort, normalize, and simple column math (Data, Column menus)**: everyday preparation before plotting; only Set Column Values exists.
 15. **Multi-peak and baseline fitting (peak analyzer)**: spectra in this field are fitted with several peaks on a baseline; one-model fits only today.
@@ -468,12 +468,9 @@ The 15 missing or partial items worth most, in order.
 | Tooltips with every digit of a fit number | done | `fitview.rs` `draw_fit_tooltip` |
 | Global / shared-parameter fit over several datasets | done | "Global fit" then "share" per parameter; all source plots of the layer; script `fit-saved` |
 | Fit several plots in one go (batch) | done | "Fit all N plots": every source plot of the layer, results in a workbook FitBatch1. No choice of a subset |
-| Fit several plots in one go (batch) | missing | |
 | Fit with X errors (orthogonal distance) | missing | |
 | Fit compare, AIC / BIC / F-test | partial | AIC and BIC on the card; after a model switch on the same points, the difference and the F-test. No comparison of datasets; the earlier model is not saved with the file |
-| Fit compare (models, datasets), AIC / F-test | missing | |
 | **Fit results saved into the project** | done | workbook and curve plots saved; reopening restores the card from the Parameters sheet and says when the data changed ([saving.md](saving.md) "Saved fits"). Residual graph and report are made again, not stored. Not opened in Origin |
-| **Fit results saved into the project** | partial | Save checks the curve workbook separately. If the project lacks the destination folder it can refuse that book. Plotted fits and reports last for the session. See `ui6-fit-and-copy`. |
 | Fits stored in the `.opju` read back (Origin's fit reports) | partial | the report tree values are read for link cells (above); no fit object is rebuilt from them |
 | Fitting function builder / organizer | missing | the Custom chip takes one formula |
 

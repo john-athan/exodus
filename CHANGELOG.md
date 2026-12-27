@@ -16,6 +16,8 @@ All notable changes to this project are documented here. Format loosely follows
 - Origin files with a single graph or workbook (`.ogg`, `.oggu`, `.ogw`, `.ogwu`) open and save.
 - Column formulas are kept in the project file. Exodus shows the formula Origin stored for a column, and the column follows when you edit the data it reads.
 - Statistics in the inspector: describe columns or groups, or say what your data are and get the fitting test recommended, with its assumptions beside the result. t-tests, ANOVA, rank tests, pairwise comparisons, correlation, counts, PCA, clusters, ROC and survival. A result can be added to the project as a worksheet, with a graph where one helps.
+- Fits are saved in the project file, with their curve, parameters and residuals in a workbook, and are live again when you open the file. This also works for graphs made in Exodus.
+- More on the fit card: bounds, an X range, confidence and prediction bands, statistical and direct weights, twelve more functions such as Voigt, Hill and log-normal, one fit for every plot of a layer, and global fits with shared parameters.
 - A warning when an analysis report says that its data had a filter, since Exodus shows all rows.
 
 ### Fixed
@@ -24,6 +26,7 @@ All notable changes to this project are documented here. Format loosely follows
 - Heatmaps no longer show fine lines between their cells.
 - Deleting a column that a heatmap reads is refused with that reason, instead of leaving the heatmap without its data.
 - Boxes and bars drawn on a heatmap lie on it, not behind it.
+- Workbooks can be added to projects that hold datasets without a window.
 
 ## [0.2.1] - 2026-12-27
 

@@ -34,10 +34,10 @@ share is checked against the rows below):
 | Make a 2D graph | 12 | 40 % | 5 | six types with live previews; not saved into the `.opju`, no multi-panel, no histogram |
 | Edit a graph's look (styles, texts, legend, axis format) | 18 | 15 % | 3 | axis range, scale, ticks, title, number format, sizes, tick direction and length, opposite axis, grid lines, reverse, rescale, breaks |
 | Get the figure out (export, copy) | 10 | 15 % | 1.5 | SVG and PNG from the command line only |
-| Fit curves | 10 | 50 % | 5 | solid core verified on NIST; no peaks, bounds, bands, library |
+| Fit curves | 10 | 80 % | 8 | solid core verified on NIST; bounds, bands, global and batch fits; no X errors, no several peaks |
 | Process data (smooth, baseline, derivative, integrate, normalize) | 7 | 3 % | 0 | formulas only |
 | Statistics beyond the descriptive | 4 | 5 % | 0 | descriptive only |
-| Save the work back into the project | 4 | 50 % | 2 | sheets and axes, with proof; graphs made, fits, styles not |
+| Save the work back into the project | 4 | 75 % | 3 | sheets, axes, styles, graphs made and fits, with proof; layers and windows not |
 | **Total** | **100** | | **about 35, rounded down to 30** | rounded down because the missing pieces (export, styles, texts) are the ones that finish a figure: today most sessions cannot end with a figure leaving Exodus |
 
 By rows of this file: 88 have, 234 need, 93 rethink, 59 file-only, 136 skip. Of the rows that
@@ -95,7 +95,7 @@ lines and XYZ contours, the digitizer.
 | Save graph value edits (axes) into the file | partial | need | axis range, scale, step, minor ticks, title saved; writer can do colour, width, dash, symbol, texts but the app cannot edit them yet |
 | Save new and deleted graph objects (plots, texts, layers) | missing | need | refused today; blocks every structural graph edit ([saving.md](saving.md) "Structural edits") |
 | Save new graphs into the `.opju` itself | missing | need | kept in `<file>.exodus-graphs` beside the project; Origin users never see them |
-| Save fits (curve, report, parameters) into the project | missing | need | fits last for the session |
+| Save fits (curve, report, parameters) into the project | partial | need | curve, bands and parameters are saved and come back as a live fit; the report note and the residual graph are made again |
 | Save note, matrix edits | missing | need | notes and matrices are not editable yet |
 | Save verification (read back, refusal sheet with reasons) | done | have | Origin has nothing like it; a core reason to trust Exodus |
 | Refuse to overwrite a file changed on disk | done | have | Origin overwrites silently |
@@ -628,41 +628,41 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 |---|---|---|---|
 | Fit a selected plot from the inspector | done | have | the fit card |
 | Linear fit with full statistics | done | have | NIST StRD checked; QR with pivoting, double-double fallback |
-| Linear fit with fixed intercept or slope | partial | need | the engine has `LinearOptions::intercept`; the card offers no switch |
+| Linear fit with fixed intercept or slope | done | have | type a value, it is locked |
 | Polynomial fit, chosen order | done | have | |
 | Multiple linear regression (several X columns) | partial | need | `linear_fit` takes any number of columns; no UI |
 | Linear fit with X errors (York), Deming, orthogonal regression (Pro) | missing | need | physics data often has X errors |
 | Robust regression (Pro) | missing | skip | rare in this audience |
 | Nonlinear fit, Levenberg-Marquardt | done | have | MINPACK-style; honest termination states |
 | Built-in models: ExpDec1, ExpDec2, Gauss, Lorentz, Boltzmann, Allometric (power) | done | have | eight chips plus Custom |
-| Origin's function library (about 200: Voigt, PseudoVoigt, Pearson VII, Asym2Sig, LogNormal, GaussAmp, Hill, DoseResp, Sine, Rational, Hyperbola, ExpGrow, Logistic, Michaelis-Menten...) | missing | need | add the 30 most used by name, Origin's parameter names and conventions, so reports compare |
+| Origin's function library (about 200: Voigt, PseudoVoigt, Pearson VII, Asym2Sig, LogNormal, GaussAmp, Hill, DoseResp, Sine, Rational, Hyperbola, ExpGrow, Logistic, Michaelis-Menten...) | partial | need | 20 built in, twelve of them under "More..." with Origin's names and parameters; Pearson VII, Asym2Sig and rational functions are missing |
 | Custom formula model with analytic Jacobian | done | have | better than Origin's numeric derivatives |
 | Fitting Function Builder / Organizer (`.fdf` files, categories) | missing | rethink | a typed model saved with a name in the user's model list; no organizer window, no files to manage |
 | Fit functions in Origin C or Python, fit with ODE or integral | missing | skip | needs a code runtime; out of scope |
 | Start values, lock (fix) parameters | done | have | |
 | Automatic start values (Origin's parameter initialization code) | done | have | per built-in model, e.g. peaks from the data's extremum |
-| Parameter bounds (lower, upper) | partial | need | the engine has `Param::lower/upper` and reports `AtLowerBound`; the card offers none |
+| Parameter bounds (lower, upper) | done | have | on the fit card; the report says when a value sits at a bound |
 | Linear constraints between parameters, derived parameters | missing | need | low priority; derived values with propagated error matter (FWHM from w) |
 | Weights: none, instrumental 1/sigma^2 | done | have | |
-| Weights: statistical, direct, arbitrary column | partial | need | engine has them; card offers two |
+| Weights: statistical, direct, arbitrary column | partial | need | statistical and direct are on the card; any other column is not |
 | Fit on selected points | done | have | |
-| Fit on a typed X range | missing | need | small |
+| Fit on a typed X range | done | have | |
 | Masked points excluded from fits | done | need | the report says how many were left out |
 | Residual plot | done | have | |
 | Residual analysis plots (histogram, normal probability, vs order, lag) | missing | need | low priority |
 | Fit report (parameters, SE, t, p, CI, covariance, correlation, R^2, adj R^2, RSS) | done | have | rounding by the error's second digit; every digit on hover |
-| Confidence and prediction bands on the graph | missing | need | the covariance is there; drawing the band is small |
+| Confidence and prediction bands on the graph | done | have | saved with the fit; a prediction band needs an unweighted fit |
 | Find X / find Y from the fit curve | missing | need | standard-curve reading |
-| Global fit with shared parameters over several datasets (Pro) | partial | need | `fit_global` with parameter maps is in `crates/fit`; no UI |
-| Fit several plots one by one with one model (batch) | missing | need | the same card over a selection of plots, results as a table |
+| Global fit with shared parameters over several datasets (Pro) | done | have | every plot of the layer; "share" per parameter |
+| Fit several plots one by one with one model (batch) | partial | need | every plot of the layer, results in a workbook; no choice of a subset |
 | Concatenate / replicate fit | missing | rethink | the global fit with every parameter shared |
 | Implicit fit (circle, ellipse; Pro) | missing | skip | rare |
 | Surface fit, XYZ and matrix (Pro) | missing | need | low priority; 2D Gaussian spots |
 | Orthogonal distance regression (Pro) | missing | need | with the X-error row above |
-| Fit compare: two models on one dataset, one model on two datasets; rank models by AIC, BIC, F-test (Pro) | missing | rethink | show AIC and the F-test against the previous model on the card every time a model is switched; no compare dialog |
+| Fit compare: two models on one dataset, one model on two datasets; rank models by AIC, BIC, F-test (Pro) | partial | rethink | AIC and BIC on the card, and the F-test against the previous model after a switch; two datasets are not compared |
 | Recalculate fit when data change (Auto, Manual) | partial | rethink | marked stale today; a live fit that refits on change, with the stale badge only when refitting fails |
-| Fit results saved into the project as Origin's report sheet | missing | need | features.md Next 12 |
-| Fits stored in the file read back as fits | partial | file-only | report trees read for link cells; rebuild the fit card from them so a reopened project shows its fits |
+| Fit results saved into the project as Origin's report sheet | partial | need | saved as a workbook with parameters, curve and residuals, not as Origin's report tree |
+| Fits stored in the file read back as fits | partial | file-only | those made in Exodus come back live; Origin's own reports are read for link cells only |
 | Simulate curve from a model | missing | rethink | function plot with a model (Graph types) |
 | Dose-response, IC50 / EC50 lines, enzyme kinetics, standard curve (Pro, life science) | missing | skip | life-science GUI mode; the Hill model in the library covers the fit |
 | Fit ODE, piecewise fit, sequential fit, neural network regression (Pro Apps) | missing | skip | |
