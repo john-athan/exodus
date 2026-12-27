@@ -629,6 +629,25 @@ fn corpus_edits_read_back_as_edited() {
     );
 }
 
+/// Deleting a column that a heatmap of cells reads is refused before anything is written: the
+/// file would keep a heatmap of a column that is gone.
+#[test]
+fn a_heatmap_column_is_not_deleted() {
+    let Some(files) = corpus_files() else { return };
+    let mut tried = 0;
+    for p in files.iter().filter(|p| {
+        p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("20121878__Fig 4"))
+    }) {
+        let mut e = ProjectEdit::open(std::fs::read(p).unwrap()).unwrap();
+        let (last, _) = all_columns(e.project()).pop().unwrap();
+        let why = e.delete_column(&last).unwrap_err().to_string();
+        assert!(why.contains("is part of the heatmap in"), "{why}");
+        tried += 1;
+    }
+    assert!(tried > 0, "the heatmap files are missing");
+}
+
 /// A refusal message without the column and file it names, to count refusals by kind.
 fn reason(m: &str) -> String {
     let m = m.rsplit("edit refused: ").next().unwrap_or(m);

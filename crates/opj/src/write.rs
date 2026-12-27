@@ -1672,6 +1672,12 @@ impl ProjectEdit {
                 users - own
             )));
         }
+        // A heatmap of cells names a block of the sheet, not each dataset.
+        if let Some(graph) = heatmap_of(&self.after.root, c) {
+            return Err(refuse(format!(
+                "column {c:?} is part of the heatmap in {graph}"
+            )));
+        }
         let (win, layer) = (self.cols[i].win, self.cols[i].layer);
         let idx = self.sheet_cols(c.book_id, &c.sheet);
         let mut h = self.layer_header(win, layer);
@@ -2847,6 +2853,21 @@ fn flatten<'a>(
         folder(r, &mut out, new, &mut 0);
     }
     out
+}
+
+/// The name of a graph with a heatmap that reads column `c`.
+fn heatmap_of<'a>(f: &'a Folder, c: &ColumnRef) -> Option<&'a str> {
+    let reads = |g: &exodus_model::Graph| {
+        let mut plots = g.layers.iter().flat_map(|l| &l.plots);
+        plots.any(|p| p.cells.is_some() && p.columns().any(|r| r == c))
+    };
+    f.windows
+        .iter()
+        .find_map(|w| match w {
+            Window::Graph(g) if reads(g) => Some(g.name.as_str()),
+            _ => None,
+        })
+        .or_else(|| f.folders.iter().find_map(|f| heatmap_of(f, c)))
 }
 
 #[cfg(test)]

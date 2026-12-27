@@ -181,11 +181,11 @@ lines and XYZ contours, the digitizer.
 | Long name, units, comments | done | have | inspector |
 | User-defined parameter rows (`D1`, `D2`...) | missing | file-only | values in them feed cell formulas (`B[D2]`); show them read-only, keep them |
 | Sparklines row | missing | rethink | a sparkline belongs in the inspector next to the column's statistics, not as a header row of every sheet |
-| Column formula row F(x)= (stored Set Column Values) | missing | need | read it, show it, recompute live; today Set Column Values is session-only |
+| Column formula row F(x)= (stored Set Column Values) | done | need | read, shown, written and live ([format/column-formula.md](format/column-formula.md)); refused in files with a search index and in files with no formula to copy the layout from |
 | Set Column Values with a formula | done | have | `col(A)`, `col("Time")`, `col(2)[k]`, `i`; compiled as typed with errors underlined |
 | Set Column Values "Before Formula Scripts" (LabTalk pre-script) | missing | rethink | let-bindings inside the formula (`let m = mean(col(A)); col(A) - m`) instead of a second script language |
 | Formula functions: Origin's few hundred LabTalk functions | partial | need | `expr` has 32 (exp, log, trig, hyperbolic, gamma, erf, digamma, round, mod, ismissing...); add column statistics, random, date and string functions as demanded |
-| Auto Recalculate of column formulas (green lock, Manual, Auto) | missing | rethink | every formula is live: a dependency graph recomputes what changed; no lock icons and no "None" mode |
+| Auto Recalculate of column formulas (green lock, Manual, Auto) | partial | rethink | formulas set here, and file formulas that give the stored values, recompute in the same step as the edit; the file's own mode is not identified |
 | Cell formulas (`=A1*2`) and cell links (`cell://`): read and recompute | done | have | recomputed after each edit across books |
 | Cell formulas and links: edit | missing | need | refused at edit time because the writer cannot change them yet |
 | Report links into analysis report trees | done | have | 150,094 of 174,177 corpus links resolve |
@@ -342,11 +342,11 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Grouped box chart | missing | need | by a group column |
 | Box + data points (jitter), half box, raincloud | missing | need | the modern default for small n |
 | Violin, half violin, split violin | missing | need | |
-| Histogram (auto bins, bin options) | missing | need | the most basic statistical plot |
+| Histogram (auto bins, bin options) | partial | need | from Describe, with four bin rules; a column graph, not a plot type of its own |
 | Stacked, grouped, overlaid histograms; histogram + distribution curve | missing | need | low priority after the plain histogram |
 | Marginal histograms / marginal box | missing | skip | composition of two charts on the figure canvas |
 | Kernel density, 2D kernel density | missing | need | low priority |
-| Probability plot, Q-Q plot, P-P plot, CDF plot | missing | need | residual checks after a fit |
+| Probability plot, Q-Q plot, P-P plot, CDF plot | partial | need | Q-Q against the normal distribution |
 | Interval plot, means plot, statistics bars | missing | rethink | a column + error bar plot made from a group column with mean and SD/SE/CI chosen in the inspector |
 | Pareto chart (binned, raw, grouped) | missing | skip | quality engineering |
 | Control charts, run chart, multi-vari, variability, main effects, interaction plots | missing | skip | SPC and DOE; outside the audience |
@@ -724,26 +724,26 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | Statistics on Columns / Rows written to a sheet | missing | need | an "insert as table" action on the inspector |
 | Graphical Summary (2026) | missing | skip | a dashboard of the inspector's numbers |
 | Statistics by group (a group column) | missing | need | mean and SD per group feeds every bar chart in a paper |
-| Correlation coefficient: Pearson, Spearman, Kendall, partial (Pro) | missing | need | Pearson and Spearman first |
-| Normality tests: Shapiro-Wilk, Kolmogorov-Smirnov, Lilliefors, Anderson-Darling, D'Agostino | missing | need | Shapiro-Wilk first |
-| Outlier tests: Grubbs, Dixon Q | missing | need | low priority |
+| Correlation coefficient: Pearson, Spearman, Kendall, partial (Pro) | partial | need | Pearson, Spearman, Kendall and a matrix; no partial correlation |
+| Normality tests: Shapiro-Wilk, Kolmogorov-Smirnov, Lilliefors, Anderson-Darling, D'Agostino | done | need | [statistics.md](statistics.md) |
+| Outlier tests: Grubbs, Dixon Q | done | need |  |
 | Distribution fit (Pro) | missing | skip | |
-| One-sample, two-sample (Student, Welch), paired t-test | missing | need | the most used tests; the fit crate already has `t_cdf`, `t_quantile` |
+| One-sample, two-sample (Student, Welch), paired t-test | done | need | Welch is recommended first; the checks stand beside the result |
 | t-test on summarized data, t-tests on rows (Pro) | missing | skip | |
-| Variance tests (chi-square, F), equal variance (Levene, Brown-Forsythe, Bartlett) | missing | need | low priority; Levene before ANOVA |
-| One / two proportion tests, Poisson rate, chi-square goodness of fit, contingency chi-square, Fisher exact (Pro) | missing | skip | counting statistics; a stats package |
-| One-way ANOVA (with Welch) | missing | need | |
-| Two-way ANOVA | missing | need | low priority |
-| Three-way, repeated measures, MANOVA, ANCOVA, linear mixed effects (Pro) | missing | skip | statistics-package territory |
-| Means comparison: Tukey, Bonferroni, Holm, Dunnett, Games-Howell, Scheffe, Fisher LSD | missing | need | Tukey and Holm-Bonferroni with the ANOVA; feeds significance brackets |
-| Nonparametric: Mann-Whitney, Wilcoxon signed rank, Kruskal-Wallis, Friedman, sign test, 2-sample KS, Mood's median (Pro) | missing | need | Mann-Whitney, Wilcoxon, Kruskal-Wallis; the rest skip |
+| Variance tests (chi-square, F), equal variance (Levene, Brown-Forsythe, Bartlett) | partial | need | F, Levene, Brown-Forsythe, Bartlett; no chi-square test of one variance |
+| One / two proportion tests, Poisson rate, chi-square goodness of fit, contingency chi-square, Fisher exact (Pro) | partial | need | goodness of fit, contingency chi-square and Fisher exact; no proportion or Poisson tests |
+| One-way ANOVA (with Welch) | done | need |  |
+| Two-way ANOVA | done | need | type III, unbalanced data |
+| Three-way, repeated measures, MANOVA, ANCOVA, linear mixed effects (Pro) | partial | need | one-way repeated measures; the others need a linear model engine |
+| Means comparison: Tukey, Bonferroni, Holm, Dunnett, Games-Howell, Scheffe, Fisher LSD | done | need | does not feed significance brackets yet |
+| Nonparametric: Mann-Whitney, Wilcoxon signed rank, Kruskal-Wallis, Friedman, sign test, 2-sample KS, Mood's median (Pro) | partial | need | all but Mood's median; exact p with ties |
 | Significance plot from test results (2027) | missing | rethink | a test run on groups offers to put brackets with stars on the selected chart in one click |
 | General linear regression, best subset, logistic, Poisson, probit regression (Pro) | missing | skip | |
-| PCA (Pro) | missing | skip | spectroscopy users sometimes need it; still a statistics-package task |
+| PCA (Pro) | partial | need | loadings, scores and a graph; no biplot |
 | Cluster analysis (k-means, hierarchical), discriminant analysis, PLS, factor analysis (Pro) | missing | skip | |
 | Decision tree, random forest, SVM, other machine learning Apps (Pro) | missing | skip | |
-| Survival: Kaplan-Meier, Cox, Weibull, life data, reliability (Pro) | missing | skip | medical and engineering reliability |
-| ROC curve (Pro) | missing | skip | |
+| Survival: Kaplan-Meier, Cox, Weibull, life data, reliability (Pro) | partial | need | Kaplan-Meier and log-rank; no Cox, Weibull or reliability |
+| ROC curve (Pro) | done | need | with DeLong interval |
 | Power and sample size (Pro) | missing | skip | |
 | SPC, control charts, process capability, Gage R&R, acceptance sampling (Pro) | missing | skip | quality engineering |
 | Design of experiments, Taguchi, Monte Carlo (Pro) | missing | skip | |

@@ -14,12 +14,15 @@ All notable changes to this project are documented here. Format loosely follows
 - Unsaved edits survive a crash. Exodus writes down every edit as you make it; the next time you open the file it offers to restore them, and Undo works across the restore.
 - Save writes graphs you made in Exodus into the project file, `.opj` and `.opju`. A graph the file cannot take stays in the companion file, and the save says why.
 - Origin files with a single graph or workbook (`.ogg`, `.oggu`, `.ogw`, `.ogwu`) open and save.
+- Column formulas are kept in the project file. Exodus shows the formula Origin stored for a column, and the column follows when you edit the data it reads.
+- Statistics in the inspector: describe columns or groups, or say what your data are and get the fitting test recommended, with its assumptions beside the result. t-tests, ANOVA, rank tests, pairwise comparisons, correlation, counts, PCA, clusters, ROC and survival. A result can be added to the project as a worksheet, with a graph where one helps.
 - A warning when an analysis report says that its data had a filter, since Exodus shows all rows.
 
 ### Fixed
 
 - Shaded regions keep the transparency set in Origin instead of covering the graph in solid colour.
 - Heatmaps no longer show fine lines between their cells.
+- Deleting a column that a heatmap reads is refused with that reason, instead of leaving the heatmap without its data.
 - Boxes and bars drawn on a heatmap lie on it, not behind it.
 
 ## [0.2.1] - 2026-12-27
