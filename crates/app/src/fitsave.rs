@@ -738,6 +738,20 @@ mod tests {
                     }
                 };
                 let mut back = exodus_opj::read_project(&built.bytes).unwrap().project;
+                // The legend names the fit in the file as it does in the window.
+                let legend = |p: &Project| match p.root.window(g.id) {
+                    Some(Window::Graph(g)) => g.layers[0].legend.as_ref().map(|l| l.text.clone()),
+                    _ => None,
+                };
+                if legend(&back) != legend(&project) {
+                    wrong.push(format!(
+                        "{} {}: legend {:?}, in the window {:?}",
+                        f.file_name().unwrap().to_string_lossy(),
+                        g.name,
+                        legend(&back),
+                        legend(&project)
+                    ));
+                }
                 let restored = restore(&mut back);
                 let wanted = &book.records[0].outcome().unwrap().params;
                 match restored.records.as_slice() {

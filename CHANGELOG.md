@@ -25,6 +25,7 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Fixed
 
+- A saved fit keeps its entry in the legend of the graph.
 - Shaded regions keep the transparency set in Origin instead of covering the graph in solid colour.
 - Heatmaps no longer show fine lines between their cells.
 - Deleting a column that a heatmap reads is refused with that reason, instead of leaving the heatmap without its data.

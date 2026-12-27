@@ -336,6 +336,12 @@ fn renumber(
     Ok(out)
 }
 
+/// The lines `new` has after all of `old`, with the line break before them.
+fn added_lines<'a>(old: &str, new: &'a str) -> Option<&'a str> {
+    let lines = new.strip_prefix(old.trim_end())?;
+    (lines.starts_with(['\n', '\r']) && !lines.trim().is_empty()).then_some(lines)
+}
+
 /// Text the reader replaces for display: written, it would read back as something else.
 const SUBSTITUTED: [&str; 2] = ["%(page.longname$)", "$("];
 
@@ -850,19 +856,49 @@ impl ProjectEdit {
                 "{s} is replaced when the file is read; the text would read back otherwise"
             )));
         }
-        let (shown_file, new_file) = if plots {
-            (
-                self.to_file_numbers(graph, wi, layer, shown)?,
-                self.to_file_numbers(graph, wi, layer, text)?,
-            )
-        } else {
-            (shown.to_string(), text.to_string())
+        let to_file = |t: &str| match plots {
+            true => self.to_file_numbers(graph, wi, layer, t),
+            false => Ok(t.to_string()),
         };
-        if self.graph.text_of(&old) != shown_file {
+        let stored = self.graph.text_of(&old);
+        let new_file = if to_file(shown).is_ok_and(|t| t == stored) {
+            to_file(text)?
+        } else if let Some(lines) = added_lines(shown, text) {
+            // The stored text differs from the one shown, but only lines at its end are new:
+            // what is stored stays as it is and the lines follow it.
+            // Lines the file holds for curves the graph does not have are not shown. One at the
+            // end would run into the new line, one for the new curve would show it twice.
+            let lines = to_file(lines)?;
+            let last = |t: &str| {
+                t.trim_end()
+                    .lines()
+                    .last()
+                    .map(|l| l.trim_end().to_string())
+            };
+            let count = |t: &str| t.trim_end().lines().count();
+            let ends_hidden = count(&stored) != count(shown)
+                && last(&stored) != to_file(shown).ok().and_then(|t| last(&t));
+            let twice = lines.trim().lines().any(|l| {
+                let symbol = l.trim().split_inclusive(')').next().unwrap_or_default();
+                symbol.starts_with("\\l(") && stored.contains(symbol)
+            });
+            if ends_hidden || twice {
+                return Err(refuse(
+                    "the stored text has a line that is not shown, for a curve the graph does not have; the new line would read back otherwise",
+                ));
+            }
+            format!("{}{lines}", stored.trim_end())
+        } else if let Some(kept) = added_lines(text, shown)
+            .and_then(|lines| to_file(lines).ok())
+            .and_then(|lines| stored.trim_end().strip_suffix(lines.trim_end()))
+        {
+            // The same the other way round: lines at the end go.
+            kept.to_string()
+        } else {
             return Err(refuse(
                 "the stored text is not the one shown (plot numbers or values are filled in for display); writing it would lose them",
             ));
-        }
+        };
         let opj = matches!(self.backend, Backend::Opj(_));
         let bytes = if opj {
             let b = self.graph.cp.encode(&new_file).ok_or_else(|| {
@@ -1387,5 +1423,24 @@ mod tests {
         assert_eq!(s.dash, vec![4.0 * 1.5 * 0.5, 2.0 * 1.5 * 0.5]);
         assert_eq!(s.symbol_size, 4.0);
         assert_eq!(s.symbol_edge, Some(8.0 * 40.0 / 200.0));
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::added_lines;
+
+    #[test]
+    fn lines_added_at_the_end() {
+        assert_eq!(
+            added_lines("\\l(1) a", "\\l(1) a\n\\l(2) b"),
+            Some("\n\\l(2) b")
+        );
+        // Blanks at the end of the old text do not matter.
+        assert_eq!(added_lines("a\r\n", "a\nb"), Some("\nb"));
+        // The last line grew, nothing was added, or something else changed.
+        assert_eq!(added_lines("a", "ab"), None);
+        assert_eq!(added_lines("a", "a\n"), None);
+        assert_eq!(added_lines("a\nb", "c\nb\nd"), None);
     }
 }

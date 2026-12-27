@@ -68,6 +68,7 @@ asynchronous saves.
 | `st5-analysis-recovery` | Added results come back after Restore; Undo after a save counts as unsaved and Redo does not. |
 | `ui6-fit-and-copy` | A style edit and a fit of a stacked plot save together and read back. |
 | `fit-saved` | Fits with bounds, x range, bands, a further function, a global fit and a fit of all plots, each saved, reopened and verified; screenshots light and dark. |
+| `fit-saved-legend` | A saved fit keeps its line in the legend, in a graph whose stored legend text is not the one shown. |
 | `fit-new-graph` | A graph made here and a fit on it in one Save; reopened live; the fit removed again, which is a change and says which workbook stays. |
 | `fit-recovery` | The same graph and fit, lost in a crash, restored and saved. |
 | `ui7-measurement-copy` | Edit a measurement from Source in its workbook. Check the figure readout through undo, redo, Save a Copy and reopening. |

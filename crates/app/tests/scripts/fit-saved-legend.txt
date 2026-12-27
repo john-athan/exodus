@@ -1,0 +1,26 @@
+# file: corpus:19100422__Supplementary.opju
+# A saved fit keeps its line in the legend, here of a graph whose stored legend text is not the
+# one shown: only the new line is added to it.
+motion off
+size 1440 900
+open corpus:19100422__Supplementary.opju
+click tree:Graph2
+click tool:FocusPage
+texts
+expectnot Linear fit
+click plotrow:0,0
+click trace:0,0
+click panel:Fit
+click chip:0
+click fitbtn:0
+filesaveas
+panel $DIR/legend.opju
+state
+expect legend.opju edited false
+open $DIR/legend.opju
+click tree:Graph2
+texts
+expect Linear fit
+verify
+expect 0 differences
+shot reopened

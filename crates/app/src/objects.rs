@@ -37,8 +37,9 @@ pub enum Which {
     Text(usize),
 }
 
-// The layers (by graph id) whose texts or legend the person changed. Save compares only those:
-// a layer's texts also hold point labels, which follow the cells and are not edits.
+// The layers (by graph id) whose texts the person changed. Save compares texts only there: a
+// layer's texts also hold point labels, which follow the cells and are not edits. The legend
+// holds none and is compared always, whoever changed it (a fit adds a line to it).
 // One per thread: the windows run on one thread, and each test on its own.
 thread_local! {
     static TOUCHED: std::cell::RefCell<std::collections::BTreeSet<(exodus_model::WindowId, usize)>> =
@@ -1007,9 +1008,36 @@ pub fn text_steps(g: &Graph, li: usize, old: &Layer, new: &Layer) -> Vec<Step> {
         layer: li,
         op,
     };
-    if !touched(g.id, li) {
-        return Vec::new();
+    let by_hand = touched(g.id, li);
+    let mut out = if by_hand {
+        label_steps(&step, old, new)
+    } else {
+        Vec::new()
+    };
+    match (&old.legend, &new.legend) {
+        (Some(_), None) => out.push(step(TextOp::DeleteLegend)),
+        (None, Some(n)) => out.push(step(TextOp::AddLegend(n.clone()))),
+        (Some(o), Some(n)) => {
+            // A fit's line follows the text without the blanks at its end; a fit taken back
+            // brings them again, and they are no edit.
+            let blanks_only = o.text.trim_end() == n.text.trim_end();
+            if o.text != n.text && (by_hand || !blanks_only) {
+                out.push(step(TextOp::LegendText(n.text.clone())));
+            }
+            if !same_place(o, n) {
+                out.push(step(TextOp::LegendMove(n.x, n.y)));
+            }
+            if !same_size(o.size, n.size) {
+                out.push(step(TextOp::LegendSize(n.size)));
+            }
+        }
+        (None, None) => {}
     }
+    out
+}
+
+/// The steps for the free texts of a layer.
+fn label_steps(step: &dyn Fn(TextOp) -> Step, old: &Layer, new: &Layer) -> Vec<Step> {
     let mut deletes = Vec::new();
     let mut changes = Vec::new();
     let mut adds = Vec::new();
@@ -1052,22 +1080,6 @@ pub fn text_steps(g: &Graph, li: usize, old: &Layer, new: &Layer) -> Vec<Step> {
     }
     out.extend(changes);
     out.extend(adds);
-    match (&old.legend, &new.legend) {
-        (Some(_), None) => out.push(step(TextOp::DeleteLegend)),
-        (None, Some(n)) => out.push(step(TextOp::AddLegend(n.clone()))),
-        (Some(o), Some(n)) => {
-            if o.text != n.text {
-                out.push(step(TextOp::LegendText(n.text.clone())));
-            }
-            if !same_place(o, n) {
-                out.push(step(TextOp::LegendMove(n.x, n.y)));
-            }
-            if !same_size(o.size, n.size) {
-                out.push(step(TextOp::LegendSize(n.size)));
-            }
-        }
-        (None, None) => {}
-    }
     out
 }
 
@@ -1091,6 +1103,26 @@ mod tests {
             legend,
             ..Layer::default()
         }
+    }
+
+    /// A fit adds its line without the person touching the legend: it is written all the same.
+    /// Point labels, which follow the cells, are not.
+    #[test]
+    fn a_legend_changed_by_a_fit_is_written() {
+        let old = layer(vec![t("label", 0.1)], Some(t("\\l(1) %(1)", 0.6)));
+        let new = layer(
+            vec![t("label 2", 0.1)],
+            Some(t("\\l(1) %(1)\n\\l(2) %(2)", 0.6)),
+        );
+        let steps = text_steps(&Graph::default(), 0, &old, &new);
+        assert!(
+            matches!(
+                steps.as_slice(),
+                [Step::Text { op: TextOp::LegendText(l), .. }] if l.ends_with("\\l(2) %(2)")
+            ),
+            "{} steps",
+            steps.len()
+        );
     }
 
     fn ops(old: &Layer, new: &Layer) -> Vec<TextOp> {
