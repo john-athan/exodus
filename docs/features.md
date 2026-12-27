@@ -65,13 +65,13 @@ The 15 missing or partial items worth most, in order.
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
 | New empty project | missing | no File > New; the app only opens files |
-| New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is kept beside the file; no empty book, matrix or note |
+| New workbook, matrix, graph, note in a project | partial | a workbook made here (import, fit curves) and a new sheet are saved into the `.opj` / `.opju` ([format/new-windows.md](format/new-windows.md)); a new graph from columns (Plot strip) is written by Save ([format/new-graphs.md](format/new-graphs.md)); no empty book, matrix or note |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
 | Crash recovery: unsaved edits restored after a crash | done | every run, undo and redo is journalled; the next open of the same bytes asks to Restore, Discard or Keep; desktop only; [recovery.md](recovery.md), `recovery_kill`, `rc1-recovery`, `rc2-recovery-import` |
 | Project-level undo after reopen | missing | the history lasts for the session; the journal of [recovery.md](recovery.md) covers only a crash |
 | Graphs made in Exodus kept beside the project | done | `<file>.exodus-graphs` ([companion-graphs.md](companion-graphs.md)) |
-| **Graphs made in Exodus written into the `.opju`** | missing | only in the companion file ([companion-graphs.md](companion-graphs.md) "Not yet") |
+| **Graphs made in Exodus written into the `.opj` / `.opju`** | partial | Save copies a 2D graph window of the file and sets it from the new graph, verified by reading back ([format/new-graphs.md](format/new-graphs.md)); refused, and kept in the companion file, when the file has no graph, curve or error bar to copy; not checked in Origin |
 | Window layout of each folder kept between sessions | done | layout file ([layout-file.md](layout-file.md)) |
 | Project properties / description | missing | `Project::description` is read, not shown |
 | Print, Page Setup, Print Preview | missing | no print path |

@@ -250,7 +250,8 @@ impl Viewer {
     /// offered).
     pub fn fmt_support(&mut self, id: AxisId) -> Option<AxisSupport> {
         let graph = self.window_id(id.graph);
-        self.save.axis_support(graph, id.layer, graph_axis(id.kind))
+        self.save
+            .axis_support(&self.project, graph, id.layer, graph_axis(id.kind))
     }
 
     fn fmt_layout(&self, ins: Rect, id: AxisId) -> Option<Layout> {

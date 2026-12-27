@@ -1423,6 +1423,7 @@ impl Viewer {
         let name = self.worksheet(book_row, sheet)?.name.clone();
         let id = self.window_id(book_row);
         let mut pe = exodus_opj::ProjectEdit::open(doc.bytes.clone()).ok()?;
+        let id = crate::savegraph::file_id(&pe.original().project, &self.project, id);
         let r = if delete {
             pe.delete_rows(id, &name, at, n)
         } else {

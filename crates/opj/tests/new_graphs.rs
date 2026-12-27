@@ -146,6 +146,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                 },
                 rows: None,
                 function: None,
+                cells: None,
             }],
             legend: Some(TextLabel {
                 text: "\\l(1) %(1)".into(),
@@ -260,6 +261,9 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
                     t.refused += 1;
                     let why = e.to_string();
                     let why = why.split(": record ").next().unwrap_or(&why).to_string();
+                    if !t.reasons.contains_key(&why) {
+                        println!("first refused: {file} {kind}: {why}");
+                    }
                     *t.reasons.entry(why).or_insert(0) += 1;
                     continue;
                 }

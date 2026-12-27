@@ -312,7 +312,7 @@ wrong, every record outside the layer's curves identical, every curve data recor
 the name, ids, long name, sheet names, columns, datasets and the tree entry set. In the app Save
 writes a workbook made in the window (an import, a fit curve book) and a sheet added to a file's
 workbook; the window then takes the ids the file gave. Not written: date formats of imported
-date columns (they come back as day numbers and Save says so), new graphs, fit reports. Test:
+date columns (they come back as day numbers and Save says so), fit reports. Test:
 `crates/opj/tests/new_windows.rs`, the script `n1-new-workbook-saved`. Origin itself has not
 opened such a file.
 
@@ -342,6 +342,22 @@ before and after the object was deleted):
 - whether Origin keeps a deleted curve's dataset or its book column link.
 
 The corpus holds no such pair today.
+
+## New graphs
+
+A graph made here that the file does not hold is a step of its own, planned last, so it may
+plot columns the same save adds (`crates/app/src/savegraph.rs`, `Step::NewGraph`,
+[format/new-graphs.md](format/new-graphs.md)).
+
+| Rule | Why |
+|---|---|
+| A graph the file cannot take does not stop the save | it is safe in the companion file; the save sheet and the message after Save name it and the reason |
+| A written graph leaves the companion file and is shown as the file holds it | one place holds each graph |
+| Undoing the creation of a graph after it was saved refuses the next save until it is redone | removing a window from a file is not written |
+| The window keeps its window ids; they are renamed into the file's for every comparison with the file | the file numbers windows, then notes, then books without a window |
+| An automatic major step is sent as the step the window draws; automatic labels beyond 1e6 or below 1e-3 are sent as scientific | the file has no automatic for them here |
+
+The save sheet tries the save to learn which graphs stay behind.
 
 ## In the app
 

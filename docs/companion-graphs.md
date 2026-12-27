@@ -1,9 +1,9 @@
 # Graphs made in exodus: the companion file
 
-Exodus can make a graph from worksheet columns (Plot menu, Cmd-P). It cannot yet write a
-window into an `.opju`, so it keeps those graphs next to the project in
-`<project file>.exodus-graphs`, for `R0-2.opju` that is `R0-2.opju.exodus-graphs`. The
-Origin file is never touched. Code: `crates/app/src/graphstore.rs` (format),
+Exodus can make a graph from worksheet columns (Plot menu, Cmd-P). Save writes it into the
+`.opj` / `.opju` ([format/new-graphs.md](format/new-graphs.md)). Until then, and for a graph
+the file cannot take, it is kept next to the project in `<project file>.exodus-graphs`, for
+`R0-2.opju` that is `R0-2.opju.exodus-graphs`. Code: `crates/app/src/graphstore.rs` (format),
 `crates/app/src/newgraph.rs` (what a new graph holds), `crates/app/src/plotstrip.rs` (the
 window side).
 
@@ -144,7 +144,7 @@ companion also warns that new graphs in this session have no writable destinatio
   the tree. A folder that no longer exists puts the graph at the root; a name the Origin file
   already uses gets the next free `Graph<n>`.
 - The tree marks these graphs with a small ring on the right of the row; hovering it says
-  "Made in Exodus: not in the Origin file yet" and names the file.
+  "Made in Exodus: Save writes it into the file" and names the companion file.
 - The file is written whenever Exodus saves its window layout and the text changed (a graph
   made, edited, undone), through a temporary file renamed over the old one, and only while
   graphs made in Exodus exist. Undoing the last of them deletes the file.
@@ -154,4 +154,4 @@ companion also warns that new graphs in this session have no writable destinatio
 
 ## Not yet
 
-A template for a similar graph and embedding a newly created graph in the Origin file itself.
+A template for a similar graph.

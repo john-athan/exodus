@@ -162,6 +162,7 @@ struct Pending {
     imports: usize,
     bytes: Vec<u8>,
     shown: Option<Project>,
+    graphs: Vec<String>,
     close_after: bool,
     without: bool,
     destination: ProjectTarget,
@@ -188,6 +189,11 @@ pub struct SaveState {
     pub panel: Option<Purpose>,
     /// The sheets the last copy without refused changes left as the file has them.
     pub left_out: Vec<String>,
+    /// The graphs made here the last save (or the review of one) found the file cannot take,
+    /// each with the reason.
+    pub kept: Vec<String>,
+    /// The graphs made here that the last copy without refused changes holds.
+    copied_graphs: Vec<String>,
     /// The backup the last write kept, said with the save's own message (which the next
     /// action clears), not as a lasting status note.
     pub backup: Option<String>,
@@ -207,6 +213,7 @@ impl SaveState {
     /// `None` where there is no file to ask.
     pub fn axis_support(
         &mut self,
+        project: &Project,
         graph: exodus_model::WindowId,
         layer: usize,
         axis: exodus_opj::GraphAxis,
@@ -220,7 +227,9 @@ impl SaveState {
             .axis_pe
             .get_or_insert_with(|| exodus_opj::ProjectEdit::open(doc.bytes.clone()).ok())
             .as_mut()?;
-        let s = pe.axis_support(graph, layer, axis);
+        // A graph or note written this session has another id in the file.
+        let in_file = crate::savegraph::file_id(&pe.original().project, project, graph);
+        let s = pe.axis_support(in_file, layer, axis);
         self.axis_support.insert(key, s.clone());
         Some(s)
     }
@@ -473,7 +482,7 @@ impl Viewer {
         self.save.axis_support.clear();
         // Reinstall computed values only if they belong to the still-visible revision.
         if current && let Some(shown) = pending.shown {
-            self.adopt_recomputed(&shown)
+            self.adopt_written(&shown, &pending.graphs)
         }
         self.history.mark_saved_at(pending.mark);
         let mut message = if download {
@@ -518,6 +527,18 @@ impl Viewer {
             return;
         }
         let (writable, picker) = crate::platform::project_access();
+        // Which graphs made here the file cannot take is known only by trying.
+        self.save.kept.clear();
+        if !self.newgraph.created.is_empty()
+            && let Some(doc) = &self.save.doc
+            && let Ok(built) = save::build(doc.bytes.clone(), &self.project, &self.computed)
+        {
+            self.save.kept = built
+                .kept
+                .iter()
+                .map(|r| format!("{}: {}", r.subject, r.why))
+                .collect();
+        }
         self.studio.drawer = None;
         self.save.focus = None;
         self.save.over = None;
@@ -558,7 +579,12 @@ impl Viewer {
             Ok(None) => {}
             Ok(Some((0, _))) => {
                 self.history.mark_saved();
-                self.flash = Some(format!("{} has no changes to save", self.doc_name()));
+                let mut said = format!("{} has no changes to save", self.doc_name());
+                if let Some(note) = self.kept_note() {
+                    said.push_str(". ");
+                    said.push_str(&note);
+                }
+                self.flash = Some(said);
                 self.finish(close_after);
             }
             Ok(_) => {
@@ -606,6 +632,10 @@ impl Viewer {
         let mut s = what.to_string();
         if let Some(b) = self.save.backup.take() {
             s.push_str(&format!("; the file as it was is kept as {b}"));
+        }
+        if let Some(note) = self.kept_note() {
+            s.push_str(". ");
+            s.push_str(&note);
         }
         for note in self.session_notes() {
             s.push_str(". ");
@@ -766,7 +796,7 @@ impl Viewer {
 
     /// Writes the window's layout and graphs made here beside a copy at `to`, without moving
     /// the window to it. Every file is tried; returns what failed.
-    fn companions_for_copy(&self, from: &Path, to: &Path) -> Vec<String> {
+    fn companions_for_copy(&self, from: &Path, to: &Path, written: &[String]) -> Vec<String> {
         let mut failed = Vec::new();
         let mut put = |dst: PathBuf, text: Option<String>| {
             let r = match text {
@@ -798,7 +828,7 @@ impl Viewer {
                     Err(e) => failed.push(format!("{}: {e}", dst.display())),
                 }
             } else {
-                put(dst, self.companion_text());
+                put(dst, self.companion_text_without(written));
             }
         }
         failed
@@ -811,7 +841,8 @@ impl Viewer {
         match self.write(target, ProjectTarget::Download, true, false) {
             Ok(None) => {}
             Ok(Some((_, left))) => {
-                let failed = self.companions_for_copy(&from, target);
+                let written = std::mem::take(&mut self.save.copied_graphs);
+                let failed = self.companions_for_copy(&from, target, &written);
                 // The count the sheet gave (changes that cannot be written); the sheets left
                 // out with them are named, not counted again.
                 let kept = std::mem::take(&mut self.save.left_out);
@@ -901,6 +932,11 @@ impl Viewer {
                 items: built.refused,
             });
         }
+        self.save.kept = built
+            .kept
+            .iter()
+            .map(|r| format!("{}: {}", r.subject, r.why))
+            .collect();
         if own && built.steps == 0 {
             return Ok(Some((0, 0)));
         }
@@ -913,6 +949,7 @@ impl Viewer {
                 imports: self.import.made.len(),
                 bytes: built.bytes,
                 shown: built.shown,
+                graphs: built.graphs,
                 close_after,
                 without,
                 destination,
@@ -972,8 +1009,16 @@ impl Viewer {
             self.save.axis_pe = None;
             self.save.axis_support.clear();
             if let Some(shown) = built.shown {
-                self.adopt_recomputed(&shown);
+                self.adopt_written(&shown, &built.graphs);
             }
+            // Beside the document's own file the companion now lacks what the file holds; a
+            // Save As writes it beside the new file (`move_companions`).
+            if own {
+                self.persist_graphs();
+            }
+        }
+        if without {
+            self.save.copied_graphs = built.graphs;
         }
         self.save.backup = backup_note;
         Ok(Some((steps, left)))
@@ -983,6 +1028,9 @@ impl Viewer {
     /// written file (`save::Built::shown`): an edit of the cells they read changes them, in
     /// this book or another.
     fn adopt_recomputed(&mut self, shown: &Project) {
+        // The file's window ids can differ from the window's (`savegraph.rs`).
+        let aligned = crate::savegraph::align(shown, &self.project);
+        let shown = aligned.as_ref().unwrap_or(shown);
         for row in 0..self.rows.len() {
             let id = self.window_id(row);
             let Some(Window::Workbook(new)) = shown.root.window(id) else {
@@ -997,6 +1045,51 @@ impl Viewer {
             old.sheets.clone_from(&new.sheets);
             self.sheet_changed(row);
         }
+    }
+
+    /// The window after a write: recomputed cells, and each graph made here that the file
+    /// now holds, as the file holds it.
+    fn adopt_written(&mut self, shown: &Project, graphs: &[String]) {
+        self.adopt_recomputed(shown);
+        let aligned = crate::savegraph::align(shown, &self.project);
+        let shown = aligned.as_ref().unwrap_or(shown);
+        let mut changed = false;
+        for row in 0..self.rows.len() {
+            let id = self.window_id(row);
+            let Some(Window::Graph(new)) = shown.root.window(id) else {
+                continue;
+            };
+            if !graphs.contains(&new.name) {
+                continue;
+            }
+            if let Some(Window::Graph(old)) = self.project.root.window_mut(id)
+                && old.name == new.name
+            {
+                old.clone_from(new);
+                self.newgraph.created.retain(|n| *n != new.name);
+                self.newgraph.in_file.insert(new.name.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.graphs.clear();
+        }
+    }
+
+    /// What the file cannot take of the graphs made here, for the save sheet and the message.
+    fn kept_note(&self) -> Option<String> {
+        if self.save.kept.is_empty() {
+            return None;
+        }
+        let where_ = if self.newgraph.path.is_some() && self.newgraph.frozen.is_none() {
+            "stay in the companion file"
+        } else {
+            "last only for this session"
+        };
+        Some(format!(
+            "Graphs that {where_}, since this file cannot take them: {}",
+            self.save.kept.join("; ")
+        ))
     }
 
     // -- the sheets ----------------------------------------------------------------------
@@ -1057,12 +1150,7 @@ impl Viewer {
                     para(note, false, false, &mut text);
                 }
                 if self.example_graphs_need_copy() {
-                    para(
-                        "Save a copy to keep new graphs in a companion file beside the project.",
-                        false,
-                        false,
-                        &mut text,
-                    );
+                    para("Save a copy to keep new graphs.", false, false, &mut text);
                 } else if self.newgraph.failed {
                     para(
                         "The graphs file could not be updated. Save will try again.",
@@ -1070,12 +1158,11 @@ impl Viewer {
                         false,
                         &mut text,
                     );
-                } else if !self.newgraph.created.is_empty()
-                    && self.newgraph.path.is_some()
-                    && self.newgraph.frozen.is_none()
-                {
+                } else if let Some(note) = self.kept_note() {
+                    para(&note, false, false, &mut text);
+                } else if !self.newgraph.created.is_empty() {
                     para(
-                        "Include the companion graphs file when sharing graphs created in Exodus.",
+                        "Save writes the graphs made here into the project file.",
                         false,
                         false,
                         &mut text,
@@ -1201,7 +1288,7 @@ impl Viewer {
                 }
                 if self.example_graphs_need_copy() {
                     para(
-                        "Saving a copy keeps new graphs in a companion file beside it.",
+                        "Saving a copy keeps the new graphs.",
                         false,
                         true,
                         &mut text,
@@ -1859,6 +1946,7 @@ mod tests {
             imports: v.import.made.len(),
             bytes: built.bytes,
             shown: built.shown,
+            graphs: Vec::new(),
             close_after: true,
             without: false,
             destination: ProjectTarget::Copy,

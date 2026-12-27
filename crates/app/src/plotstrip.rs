@@ -54,6 +54,8 @@ pub struct NewGraphs {
     pub strip: Option<Strip>,
     /// Names of the graphs made in Exodus, in the order they were made.
     pub created: Vec<String>,
+    /// Names of those a save has written into the file since.
+    pub in_file: std::collections::BTreeSet<String>,
     /// The companion file; `None` keeps them for the session only (offscreen renders).
     pub path: Option<PathBuf>,
     /// The companion text last read or written.
@@ -478,11 +480,11 @@ impl Viewer {
             y += lines.len() as f64 * 17. + 8.;
         }
         let info = if self.save.example && !crate::platform::WEB {
-            "Save a copy of the example to keep new graphs in a companion file beside it."
+            "Save a copy of the example to keep new graphs."
         } else if self.newgraph.frozen.is_some() || self.newgraph.path.is_none() {
             "The new graph stays in this session. Export it to keep a figure."
         } else {
-            "Exodus keeps new graphs in a companion file beside the project."
+            "Save writes a new graph into the project file."
         };
         let storage = paint::wrap_width(info, width, &|txt| {
             self.ui.width(&sans(txt, 12., false, Color::BLACK))
@@ -653,7 +655,7 @@ impl Viewer {
         let kept = if self.example_graphs_need_copy() {
             "save a copy to keep this graph"
         } else if self.newgraph.path.is_some() && self.newgraph.frozen.is_none() {
-            "kept beside the project, not in the Origin file yet"
+            "kept beside the project until Save writes it into the file"
         } else {
             "not saved: kept for this session"
         };
@@ -708,7 +710,7 @@ impl Viewer {
         self.rows = new_rows;
         let name = change.graph.name.clone();
         if forward {
-            if !self.newgraph.created.contains(&name) {
+            if !self.newgraph.created.contains(&name) && !self.newgraph.in_file.contains(&name) {
                 self.newgraph.created.push(name);
             }
             let Some(&row) = index.get(&(change.path(), true)) else {
@@ -962,10 +964,16 @@ impl Viewer {
 
     /// The companion text for the graphs made here, `None` when there are none.
     pub(crate) fn companion_text(&self) -> Option<String> {
+        self.companion_text_without(&[])
+    }
+
+    /// The same without the graphs named in `written`.
+    pub(crate) fn companion_text_without(&self, written: &[String]) -> Option<String> {
         let stored: Vec<Stored> = self
             .newgraph
             .created
             .iter()
+            .filter(|n| !written.contains(n))
             .filter_map(|n| {
                 let mut path = Vec::new();
                 let g = find_graph(&self.project.root, n, &mut path)?;
@@ -1067,7 +1075,7 @@ impl Viewer {
             _ => "kept for this session only".to_string(),
         };
         let lines = [
-            "Made in Exodus: not in the Origin file yet".to_string(),
+            "Made in Exodus: Save writes it into the file".to_string(),
             where_,
         ];
         let w = lines

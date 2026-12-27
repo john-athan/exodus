@@ -154,19 +154,23 @@ fn not_written(g: &Graph) -> Option<&'static str> {
         if !l.pictures.is_empty() {
             return Some("pictures on a graph are not written");
         }
-        if l.color_scale.is_some() || l.plots.iter().any(|p| p.kind == PlotKind::ColorMap) {
+        if l.color_scale.is_some()
+            || l.plots
+                .iter()
+                .any(|p| p.kind == PlotKind::ColorMap || p.cells.is_some())
+        {
             return Some("a colour-mapped plot is not written in a new graph");
         }
         if l.polar.is_some() {
             return Some("polar axes are not written in a new graph");
         }
         for a in [&l.x, &l.y] {
-            if a.opposite_labels.is_some() {
+            if a.opposite_labels.is_some() || a.label_formula.is_some() {
                 return Some("tick labels computed by a formula are not written in a new graph");
             }
             if matches!(
                 a.categories,
-                Some(Categories::Names(_) | Categories::AtValues { .. })
+                Some(Categories::Names(_) | Categories::AtValues { .. } | Categories::Cells)
             ) {
                 return Some("an axis labelled with these names is not written in a new graph");
             }
@@ -815,10 +819,10 @@ impl ProjectEdit {
         l: usize,
         t: &TextLabel,
         name: &str,
-        legend: bool,
         frame: [i16; 4],
         unit: f64,
     ) -> Result<Ann> {
+        let legend = name == "Legend";
         if t.text.trim().is_empty() {
             return Err(no("an empty text is not an object: the reader drops it"));
         }
@@ -960,7 +964,7 @@ impl ProjectEdit {
             out.push(a);
         }
         if let Some(t) = &want.legend {
-            out.push(self.label(w, l, t, "Legend", true, frame, unit)?);
+            out.push(self.label(w, l, t, "Legend", frame, unit)?);
         }
         for (i, t) in want.texts.iter().enumerate() {
             let name = if i == 0 {
@@ -968,7 +972,7 @@ impl ProjectEdit {
             } else {
                 format!("Text{i}")
             };
-            out.push(self.label(w, l, t, &name, false, frame, unit)?);
+            out.push(self.label(w, l, t, &name, frame, unit)?);
         }
         if out.is_empty() {
             return Err(no("a layer without any object is not written"));
@@ -1371,10 +1375,12 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
                 // The usual legend box is the copied legend's own.
                 (None, _) if legend => t.frame = u.frame,
                 (None, Some(f)) if f.border.is_none() && f.fill.is_none() => t.frame = u.frame,
-                (Some(a), Some(b)) if (a.width - b.width).abs() <= 0.002 => {
-                    if a.border == b.border && a.fill == b.fill {
-                        t.frame = u.frame;
-                    }
+                (Some(a), Some(b))
+                    if (a.width - b.width).abs() <= 0.002
+                        && a.border == b.border
+                        && a.fill == b.fill =>
+                {
+                    t.frame = u.frame;
                 }
                 _ => {}
             }

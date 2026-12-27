@@ -1,0 +1,27 @@
+# file: corpus:20181598__I-V.opju
+# G2 (.opju): a graph made from columns is written into the project file by Save, not into a companion
+# file, and reopens as a graph of the file. Nothing stays in a companion file.
+motion off
+open corpus:20181598__I-V.opju
+size 1440 900
+click tree:Book1
+click head:1
+menu Plot
+key 3
+key return
+expect made here: ["Graph
+tree
+shot g2-made
+filesave
+expect flash: Saved 20181598__I-V.opju
+expectnot made here
+expectnot cannot take
+expect edited false asks false
+verify
+expect 0 differences
+reopen
+expectnot made here
+tree
+shot g2-reopened
+theme dark
+shot g2-reopened-dark

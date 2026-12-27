@@ -77,6 +77,11 @@ pub enum Step {
         book_id: WindowId,
         sheet: Worksheet,
     },
+    /// A graph the file does not hold, in the folder `folder` (`savegraph.rs`).
+    NewGraph {
+        graph: Box<Graph>,
+        folder: Vec<String>,
+    },
     /// One field of an axis of a graph the file holds.
     Axis {
         graph: String,
@@ -186,6 +191,7 @@ impl Step {
             | Step::AddColumn { book_id, .. }
             | Step::NewSheet { book_id, .. } => *book_id,
             Step::NewBook { .. } => WindowId::NONE,
+            Step::NewGraph { graph, .. } => graph.id,
             Step::Values { col, .. }
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
@@ -205,6 +211,7 @@ impl Step {
             | Step::DeleteRows { book, sheet, .. }
             | Step::AddColumn { book, sheet, .. } => (book, sheet),
             Step::NewBook { book, .. } => (book, ""),
+            Step::NewGraph { graph, .. } => (&graph.name, ""),
             Step::NewSheet { book, sheet, .. } => (book, &sheet.name),
             Step::Values { col, .. }
             | Step::Designation { col, .. }
@@ -227,6 +234,7 @@ impl Step {
         };
         let col = |c: &ColumnRef| format!("Column {} in {place}", c.column);
         match self {
+            Step::NewGraph { .. } => (place.clone(), "new graph".into()),
             Step::InsertRows { at, count, .. } => (
                 place.clone(),
                 format!("{} inserted at row {}", rows_text(*count), at + 1),
@@ -878,6 +886,10 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
     let (steps, bad) = graph_steps(base, now);
     out.steps.extend(steps);
     out.unwritable.extend(bad);
+    // Last, so that they may plot what the steps before add.
+    let (steps, bad) = crate::savegraph::steps(base, now);
+    out.steps.extend(steps);
+    out.unwritable.extend(bad);
     out
 }
 
@@ -912,51 +924,6 @@ fn new_book_steps(base: &Project, now: &Project, out: &mut Plan) {
         }
     }
     go(&now.root, &mut Vec::new(), base, out);
-}
-
-/// `shown` with each workbook made in the window given the id the written file gave it (the
-/// book of the same name that no other book of the window holds).
-fn adopt_ids(shown: &mut Project, back: &Project) {
-    let known =
-        |id: WindowId| !id.is_none() && matches!(back.root.window(id), Some(Window::Workbook(_)));
-    fn claim(f: &Folder, known: &dyn Fn(WindowId) -> bool, taken: &mut BTreeSet<WindowId>) {
-        for w in &f.windows {
-            if let Window::Workbook(b) = w
-                && known(b.id)
-            {
-                taken.insert(b.id);
-            }
-        }
-        for s in &f.folders {
-            claim(s, known, taken);
-        }
-    }
-    fn give(
-        f: &mut Folder,
-        back: &Project,
-        known: &dyn Fn(WindowId) -> bool,
-        taken: &mut BTreeSet<WindowId>,
-    ) {
-        for w in &mut f.windows {
-            if let Window::Workbook(b) = w
-                && !known(b.id)
-                && let Some(Window::Workbook(bb)) = back
-                    .root
-                    .all_windows()
-                    .into_iter()
-                    .find(|x| matches!(x, Window::Workbook(y) if y.name == b.name && !taken.contains(&y.id)))
-            {
-                taken.insert(bb.id);
-                b.id = bb.id;
-            }
-        }
-        for s in &mut f.folders {
-            give(s, back, known, taken);
-        }
-    }
-    let mut taken = BTreeSet::new();
-    claim(&shown.root, &known, &mut taken);
-    give(&mut shown.root, back, &known, &mut taken);
 }
 
 /// The steps of one sheet, from its columns in the file (`old`) to those in the window
@@ -1086,7 +1053,8 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         | Step::NewSheet { .. }
         | Step::Axis { .. }
         | Step::Plot { .. }
-        | Step::Text { .. } => false,
+        | Step::Text { .. }
+        | Step::NewGraph { .. } => false,
     });
     for s in shared {
         let (subject, change) = s.describe();
@@ -1155,6 +1123,7 @@ fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
 /// Carries out one step. `Ok(false)` when there was nothing left to write.
 fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
     let r = match step {
+        Step::NewGraph { graph, folder } => pe.add_graph(graph, folder).map(|_| ()),
         Step::InsertRows {
             book_id,
             sheet,
@@ -1442,8 +1411,14 @@ pub struct Built {
     pub left_out: Vec<SheetKey>,
     pub steps: usize,
     /// The project as Origin shows the written file, when every change went in: the window's,
-    /// with the cells the file stores as formulas or links recomputed (see [`finish`]).
+    /// with the cells the file stores as formulas or links recomputed (see [`finish`]) and
+    /// the new graphs as the file holds them. Its window ids are the file's.
     pub shown: Option<Project>,
+    /// Graphs made here that the file could not take, with the reason: they stay where they
+    /// are and do not stop the save.
+    pub kept: Vec<Refused>,
+    /// The names of the graphs made here that are in the file now.
+    pub graphs: Vec<String>,
 }
 
 fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
@@ -1461,7 +1436,8 @@ fn open(bytes: Vec<u8>) -> Result<ProjectEdit, String> {
 /// file ([`recomputed`]) comes with the bytes.
 fn finish(
     pe: &ProjectEdit,
-    now: &Project,
+    unaligned: &Project,
+    added: &[String],
     skip: &BTreeSet<SheetKey>,
 ) -> Result<Result<Written, Vec<SheetKey>>, String> {
     let out = pe.to_bytes().map_err(|e| plain(&edit_message(&e)))?;
@@ -1470,9 +1446,12 @@ fn finish(
     let stored = exodus_opj::read_project_stored(&out)
         .map_err(unread)?
         .project;
-    let mut shown = recomputed(now, &back, &stored);
-    adopt_ids(&mut shown, &back);
-    let rest = plan(&back, &shown);
+    let now = crate::savegraph::align(unaligned, &back);
+    let mut shown = recomputed(now.as_ref().unwrap_or(unaligned), &back, &stored);
+    take_graphs(&mut shown, &back, added);
+    let mut rest = plan(&back, &shown);
+    // What is left out as a graph was said by the writer already.
+    rest.steps.retain(|s| !matches!(s, Step::NewGraph { .. }));
     let wrong: BTreeSet<SheetKey> = rest
         .steps
         .iter()
@@ -1484,6 +1463,19 @@ fn finish(
         return Ok(Ok((out, shown)));
     }
     Ok(Err(wrong.into_iter().collect()))
+}
+
+/// Puts each graph named in `added` into `shown` as the written file holds it.
+fn take_graphs(shown: &mut Project, back: &Project, added: &[String]) {
+    for w in back.root.all_windows() {
+        let Window::Graph(g) = w else { continue };
+        if !added.contains(&g.name) {
+            continue;
+        }
+        if let Some(Window::Graph(mine)) = shown.root.window_mut(g.id) {
+            mine.clone_from(g);
+        }
+    }
 }
 
 /// The written bytes, and the project as Origin shows them ([`recomputed`]).
@@ -1572,42 +1564,83 @@ pub fn build(
     let mut pe = open(bytes.clone())?;
     let as_read = computed.as_in(now, &pe.original().project);
     let now = as_read.as_ref().unwrap_or(now);
+    let aligned = crate::savegraph::align(now, &pe.original().project);
+    let now = aligned.as_ref().unwrap_or(now);
     let plan = plan(&pe.original().project, now);
-    let refused = apply(&mut pe, &plan, &BTreeSet::new());
+    let mut refused = apply(&mut pe, &plan, &BTreeSet::new());
+    let (kept, graphs) = graphs_kept(&plan, &mut refused);
+    let steps = plan.steps.len() - kept.len();
     let mut out: Vec<Refused> = plan.unwritable.iter().map(|u| u.1.clone()).collect();
     out.extend(
         refused
             .into_iter()
             .map(|(i, why)| refusal(&plan.steps[i], &why)),
     );
-    if !out.is_empty() || plan.steps.is_empty() {
+    if !out.is_empty() || steps == 0 {
         return Ok(Built {
             bytes,
             refused: out,
             left_with: 0,
             left_out: Vec::new(),
-            steps: plan.steps.len(),
+            steps,
             shown: None,
+            kept,
+            graphs: Vec::new(),
         });
     }
-    match finish(&pe, now, &BTreeSet::new())? {
+    match finish(&pe, now, &graphs, &BTreeSet::new())? {
         Ok((written, shown)) => Ok(Built {
             bytes: written,
             refused: out,
             left_with: 0,
             left_out: Vec::new(),
-            steps: plan.steps.len(),
+            steps,
             shown: Some(shown),
+            kept,
+            graphs,
         }),
         Err(wrong) => Ok(Built {
             bytes,
             refused: wrong.iter().map(misread).collect(),
             left_with: 0,
             left_out: Vec::new(),
-            steps: plan.steps.len(),
+            steps,
             shown: None,
+            kept,
+            graphs: Vec::new(),
         }),
     }
+}
+
+/// Takes the refused new graphs out of `refused` (they do not stop a save), and names the
+/// graphs that are written.
+fn graphs_kept(plan: &Plan, refused: &mut Vec<(usize, String)>) -> (Vec<Refused>, Vec<String>) {
+    let mut kept = Vec::new();
+    refused.retain(|(i, why)| {
+        let Step::NewGraph { graph, .. } = &plan.steps[*i] else {
+            return true;
+        };
+        let why = why
+            .split_once("edit refused: ")
+            .map_or(why.as_str(), |x| x.1);
+        kept.push(Refused {
+            subject: graph.name.clone(),
+            change: "new graph".into(),
+            why: why.to_string(),
+        });
+        false
+    });
+    let graphs = plan
+        .steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::NewGraph { graph, .. } if !kept.iter().any(|k| k.subject == graph.name) => {
+                Some(graph.name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    (kept, graphs)
 }
 
 fn refusal(step: &Step, why: &str) -> Refused {
@@ -1629,6 +1662,8 @@ pub fn build_without(
     let first = open(bytes.to_vec())?;
     let as_read = computed.as_in(now, &first.original().project);
     let now = as_read.as_ref().unwrap_or(now);
+    let aligned = crate::savegraph::align(now, &first.original().project);
+    let now = aligned.as_ref().unwrap_or(now);
     let plan = plan(&first.original().project, now);
     drop(first);
     let mut bad: BTreeSet<SheetKey> = plan.unwritable.iter().map(|(k, _)| k.clone()).collect();
@@ -1638,12 +1673,13 @@ pub fn build_without(
             .filter(|&i| bad.contains(&plan.steps[i].key()))
             .collect();
         let mut pe = open(bytes.to_vec())?;
-        let refused = apply(&mut pe, &plan, &skip);
+        let mut refused = apply(&mut pe, &plan, &skip);
+        let (kept, graphs) = graphs_kept(&plan, &mut refused);
         if refused.is_empty() {
-            let written = if skip.len() == plan.steps.len() {
+            let written = if skip.len() + kept.len() == plan.steps.len() {
                 bytes.to_vec()
             } else {
-                match finish(&pe, now, &bad)? {
+                match finish(&pe, now, &graphs, &bad)? {
                     Ok((w, _)) => w,
                     Err(wrong) => {
                         // Leave those sheets out too and build again.
@@ -1676,8 +1712,10 @@ pub fn build_without(
                 left_with: reasons.len() - cannot,
                 refused: reasons,
                 left_out: bad.into_iter().collect(),
-                steps: plan.steps.len() - skip.len(),
+                steps: plan.steps.len() - skip.len() - kept.len(),
                 shown: None,
+                kept,
+                graphs,
             });
         }
         for (i, why) in refused {
@@ -2162,7 +2200,9 @@ mod tests {
             name: "FitCurve1".into(),
             ..Default::default()
         }));
-        adopt_ids(&mut shown, &back);
+        if let Some(p) = crate::savegraph::align(&shown, &back) {
+            shown = p;
+        }
         assert!(
             matches!(shown.root.windows.last(), Some(Window::Workbook(b)) if b.id == WindowId(77))
         );

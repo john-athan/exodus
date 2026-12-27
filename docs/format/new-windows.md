@@ -1,5 +1,7 @@
 # New workbooks and sheets
 
+New graph windows: [new-graphs.md](new-graphs.md).
+
 How `ProjectEdit::add_workbook` and `add_sheet` (`crates/opj/src/write/newwin.rs`) make a window
 the file does not hold. Nothing here was opened in Origin; the proof is the read-back and, for
 `.opj`, liborigin's layout.

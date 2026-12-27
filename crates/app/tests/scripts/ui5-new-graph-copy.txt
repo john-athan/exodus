@@ -1,5 +1,5 @@
 # file: example:
-# New graphs in the native sample get a companion on Save a Copy.
+# New graphs in the native sample are written into the file on Save a Copy.
 # Until then the window must offer to save on close. Undo removes the risk.
 motion off
 size 1440 900
@@ -12,7 +12,7 @@ expect made here: ["Graph16"]
 expect edited true asks true
 close
 expect close: asks
-expect companion file
+expect Saving a copy keeps the new graphs
 key esc
 key z cmd
 expect edited false asks false

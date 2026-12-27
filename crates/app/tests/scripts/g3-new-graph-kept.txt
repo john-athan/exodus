@@ -1,0 +1,27 @@
+# file: corpus:10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_not_fit.opju
+# G3: a file with no graph to copy cannot take a new one. The save sheet and Save say so, and
+# the graph stays in the companion file.
+motion off
+open corpus:10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_not_fit.opju
+size 1440 900
+view grid
+tree
+click tree:Book1
+click head:1
+menu Plot
+key 1
+key return
+expect made here: [Graph
+click tool:Save
+expect stay in the companion file
+expect no 2D graph to copy
+shot g3-review
+theme dark
+shot g3-review-dark
+key esc
+filesave
+expect no 2D graph to copy
+expect made here: [Graph
+shot g3-saved
+reopen
+expect made here: [Graph

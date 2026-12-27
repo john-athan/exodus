@@ -85,6 +85,7 @@ mod recovery;
 mod reimport;
 mod rows;
 mod save;
+mod savegraph;
 mod saveview;
 #[cfg(not(target_arch = "wasm32"))]
 mod script;

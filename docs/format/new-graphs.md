@@ -1,0 +1,81 @@
+# New graph windows
+
+How `ProjectEdit::add_graph` (`crates/opj/src/write/newgraph.rs`) writes a graph the file does
+not hold. Ids, the folder tree entry, offsets and the thumbnail table are as in
+[new-windows.md](new-windows.md).
+
+## The copy
+
+There is no built-in template. The new window is a copy of a 2D graph window of the same file,
+and every field the writer understands is set from the wanted graph. Every other byte stays as
+the copied window has it. Candidates are graph windows with at least as many layers as wanted
+and no polar axes or colour scale; an exact layer count, titles and a legend, and few objects
+rank first, and up to eight are tried.
+
+| Part | From |
+|---|---|
+| Window header: page size, name, ids, dates, long name | the wanted graph |
+| Layer header: frame, ranges, scales, major step, minor ticks, element factor 1, layer id | the wanted graph |
+| X and y axis records: lines, ticks, position, labels, categories, grids, colours | the wanted graph |
+| Axis breaks | none |
+| Z axis records, layer storage, layer tail | the copy |
+| Annotations | the copied layer's hidden page state, then titles, legend and texts built from objects of the file |
+| Curves | one record per plot and error bar, copied from a curve of the same file |
+| Thumbnail | none |
+
+A window without a thumbnail ends in an empty raw tail record and has no entry in the
+thumbnail table. The corpus stores graph windows that way: of the graph window tails of every
+third corpus file, 979 hold a PNG and 39 are empty. The copied window's thumbnail would show
+another graph, so it is never kept.
+
+The hidden annotations kept from the copied layer are `3D`, `_202`, `_203`, `_206`, `_208`,
+`_220`, `_226`, `_231`, `_232`, `__BCO2`, `__FRAMESRCDATAINFOS` and `__LayerInfoStorage`; none
+names a book. Every other object of the copied layer is dropped.
+
+A title is copied from an axis title object of the same name (`XB`, `XT`, `YL`, `YR`), the
+copied layer's first. Old `.opj` files store these with a 26 byte first block; their text,
+size, colour and place are all the writer sets there. A legend or free text is copied from a
+plain text, legend or title of the file.
+
+## Refused
+
+Before anything is written, with the reason:
+
+- no 2D graph to copy (with enough layers);
+- no curve to copy for the plot type (line, scatter, column, bar and area records serve each
+  other; a box chart needs a box chart);
+- no error bar curve of the same direction (233 is an x error, 231 a y error);
+- no axis title object of the wanted side;
+- function plots, colour maps and heatmaps, polar axes, shapes, pictures, colour scales,
+  single point styles, rotated text, formula tick labels, date axes, names given as axis
+  labels, transparency;
+- an axis or grid colour outside Origin's 24 (the first plot's colour is the automatic one);
+- a plotted column of a dataset without a worksheet window;
+- the cases [new-windows.md](new-windows.md) refuses for any new window (a name search index
+  and others). Books of datasets without a window are not refused: their ids are positions
+  after the notes, and nothing in the file holds them.
+
+## The check
+
+The written file is read back. The new graph is compared with the wanted one field by field
+(`graph_differs`); fields the file stores rounded match within that rounding (page units,
+1/500 pt, whole font sizes). A field with no stored form of "automatic" takes what the file
+holds: the major step (the app sends the step it draws; else 1, 2 or 5 times a power of ten),
+the title distance, the decimal separator. Every other window must compare equal to the
+model, and the records of every other window must be byte for byte the ones before.
+
+## Measured
+
+`crates/opj/tests/new_graphs.rs`, over corpus files of at most 8 MB that hold a worksheet
+window with two number columns: 7 `.opj` and 100 `.opju` files, a line, scatter, line and
+symbol and column graph each.
+
+| | written | refused | wrong |
+|---|---|---|---|
+| `.opj` | 28 | 0 | 0 |
+| `.opju` | 316 | 84 | 0 |
+| scatter with y error bars | 8 | 69 | 0 |
+
+The refusals are, most often: no 2D graph to copy, a file ending in a search index, and for
+error bars no error bar curve to copy. Origin has not opened any of these files: there is no
+`tools/oracle.sh` in this repository, so the proof is Exodus's own reader.
