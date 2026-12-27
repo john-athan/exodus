@@ -507,6 +507,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
             }
         }
         plots.push(Plot {
+            heat: None,
             name: format!("{}_{}", src.book, src.columns[c.y].name),
             kind,
             x: match c.x {

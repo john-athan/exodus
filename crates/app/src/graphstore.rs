@@ -15,9 +15,10 @@
 use exodus_model::{
     Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
     CellGrid, ColorMap, ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch,
-    Layer, Notation, NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind, PlotStyle,
-    PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Space, SpaceAxis, Surface, Symbol,
-    Table, TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir, View3d, WindowId,
+    Heat, HeatDraw, Layer, Levels, Notation, NumberFormat, OppositeLabels, Picture, Placed, Plot,
+    PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Scheme, Shape, ShapeKind, Space,
+    SpaceAxis, Surface, Symbol, Table, TableAlign, TableCell, TableText, TextFrame, TextLabel,
+    TickDir, View3d, WindowId, Xyz,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -1012,6 +1013,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         rows,
         function,
         cells,
+        heat,
     } = p;
     let opt_ref = |r: &Option<ColumnRef>| r.as_ref().map_or_else(|| "none".to_string(), colref);
     w.line(&format!("name {}", quote(name)));
@@ -1121,6 +1123,122 @@ fn write_plot(w: &mut W, p: &Plot) {
             w.line(&format!("cells-column {}", colref(c)));
         }
     }
+    if let Some(heat) = heat {
+        write_heat(w, heat);
+    }
+}
+
+const HEAT_DRAW: [(HeatDraw, &str); 4] = [
+    (HeatDraw::Cells, "cells"),
+    (HeatDraw::Filled, "filled"),
+    (HeatDraw::Lines, "lines"),
+    (HeatDraw::FilledLines, "filled-lines"),
+];
+const SCHEMES: [(Scheme, &str); 6] = [
+    (Scheme::Viridis, "viridis"),
+    (Scheme::Cividis, "cividis"),
+    (Scheme::Magma, "magma"),
+    (Scheme::Inferno, "inferno"),
+    (Scheme::Grey, "grey"),
+    (Scheme::BlueRed, "blue-red"),
+];
+
+fn write_heat(w: &mut W, heat: &Heat) {
+    let Heat {
+        xyz,
+        draw,
+        labels,
+        levels,
+        scheme,
+        reverse,
+        log,
+        clip: (low, high),
+        centre,
+    } = heat;
+    let draw = HEAT_DRAW.iter().find(|d| d.0 == *draw).map_or("", |d| d.1);
+    let scheme = SCHEMES.iter().find(|d| d.0 == *scheme).map_or("", |d| d.1);
+    w.line(&format!(
+        "heat {draw} {labels} {scheme} {reverse} {log} {} {} {}",
+        num(*low),
+        num(*high),
+        num(*centre)
+    ));
+    w.line(&match levels {
+        Levels::Auto => "heat-levels auto".to_string(),
+        Levels::Count(n) => format!("heat-levels count {n}"),
+        Levels::Between { from, to, count } => {
+            format!("heat-levels between {} {} {count}", num(*from), num(*to))
+        }
+        Levels::Step(s) => format!("heat-levels step {}", num(*s)),
+    });
+    if let Some(Xyz { y, size }) = xyz {
+        let size = size.map_or_else(|| "auto".to_string(), |(a, b)| format!("{a} {b}"));
+        w.line(&format!("heat-size {size}"));
+        w.line(&format!("heat-y {}", colref(y)));
+    }
+}
+
+fn read_heat(p: &mut P) -> R<Option<Box<Heat>>> {
+    if p.peek() != Some("heat") {
+        return Ok(None);
+    }
+    let mut a = p.take("heat")?;
+    let word = a.word()?;
+    let Some(draw) = HEAT_DRAW.iter().find(|d| d.1 == word).map(|d| d.0) else {
+        return a.err(&format!("`{word}` is no way to draw a heatmap"));
+    };
+    let labels = a.boolean()?;
+    let word = a.word()?;
+    let Some(scheme) = SCHEMES.iter().find(|d| d.1 == word).map(|d| d.0) else {
+        return a.err(&format!("`{word}` is no colour map"));
+    };
+    let v = (a.boolean()?, a.boolean()?, (a.num()?, a.num()?), a.num()?);
+    let (reverse, log, clip, centre) = a.done(v)?;
+    let mut a = p.take("heat-levels")?;
+    let levels = match a.word()?.as_str() {
+        "auto" => Levels::Auto,
+        "count" => Levels::Count(a.int()?),
+        "between" => Levels::Between {
+            from: a.num()?,
+            to: a.num()?,
+            count: a.int()?,
+        },
+        "step" => Levels::Step(a.num()?),
+        w => return a.err(&format!("`{w}` is no choice of levels")),
+    };
+    let levels = a.done(levels)?;
+    let xyz = if p.peek() == Some("heat-size") {
+        let mut a = p.take("heat-size")?;
+        let word = a.word()?;
+        let size = if word == "auto" {
+            None
+        } else {
+            let Ok(columns) = word.parse() else {
+                return a.err(&format!("`{word}` is no grid size"));
+            };
+            Some((columns, a.int()?))
+        };
+        let size = a.done(size)?;
+        let mut a = p.take("heat-y")?;
+        let y = a.colref()?;
+        Some(Xyz {
+            y: a.done(y)?,
+            size,
+        })
+    } else {
+        None
+    };
+    Ok(Some(Box::new(Heat {
+        xyz,
+        draw,
+        labels,
+        levels,
+        scheme,
+        reverse,
+        log,
+        clip,
+        centre,
+    })))
 }
 
 fn write_label(w: &mut W, t: &TextLabel) {
@@ -2204,7 +2322,9 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    let heat = read_heat(p)?;
     Ok(Plot {
+        heat,
         name,
         kind,
         x,
@@ -2404,6 +2524,7 @@ mod tests {
                     x,
                     y,
                     plots: vec![Plot {
+                        heat: None,
                         name: "Book1_B".into(),
                         kind: PlotKind::StackedColumn,
                         x: Some(r("A")),

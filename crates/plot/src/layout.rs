@@ -171,7 +171,7 @@ pub(crate) struct Ctx<'a> {
     grids: Vec<(m::GridLine, Vec<PathCommand>)>,
 }
 
-fn color(c: m::Rgba) -> Color {
+pub(crate) fn color(c: m::Rgba) -> Color {
     Color {
         r: c.0,
         g: c.1,
@@ -180,7 +180,7 @@ fn color(c: m::Rgba) -> Color {
     }
 }
 
-fn stroke(color: Color, width: f64) -> Stroke {
+pub(crate) fn stroke(color: Color, width: f64) -> Stroke {
     Stroke {
         color,
         width,
@@ -959,7 +959,7 @@ fn cell_names(data: &dyn DataSource, g: &m::CellGrid, on_x: bool) -> Option<Vec<
 /// The span of each position, in rising order with the index it came from: up to the middle
 /// between neighbours, and as far out at both ends. Positions that are not all numbers are
 /// 1, 2, 3 ...
-fn spans(at: Vec<Option<f64>>) -> Vec<(usize, (f64, f64))> {
+pub(crate) fn spans(at: Vec<Option<f64>>) -> Vec<(usize, (f64, f64))> {
     let number = |v: &Option<f64>| v.filter(|v| v.is_finite() && !m::is_missing(*v));
     let at: Vec<f64> = match at.iter().map(number).collect::<Option<Vec<f64>>>() {
         Some(v) => v,
@@ -990,26 +990,20 @@ fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, grid: &Grid, map: &m::Colo
     if rows == 0 || cols == 0 || grid.values.len() != rows * cols || map.levels.len() < 2 {
         return;
     }
+    if rows * cols > crate::heat::draw::MAX_PATH_CELLS {
+        let place = |x, y| cell.place(false, x, y);
+        return crate::heat::draw::cells_picture(
+            items,
+            &place,
+            &grid.columns,
+            &grid.rows,
+            &grid.values,
+            map,
+        );
+    }
     let n = map.fills.len();
-    // Band of a value: 0 below, 1..=n the bands, n + 1 above; `None` for no value.
-    let band = |v: f64| -> Option<usize> {
-        if m::is_missing(v) || !v.is_finite() {
-            return None;
-        }
-        let last = *map.levels.last()?;
-        if v < map.levels[0] {
-            return Some(0);
-        }
-        if v > last {
-            return Some(n + 1);
-        }
-        Some(map.levels.partition_point(|&l| l <= v).clamp(1, n))
-    };
-    let fill_of = |b: usize| match b {
-        0 => map.below,
-        b if b == n + 1 => map.above,
-        b => map.fills.get(b - 1).copied().flatten(),
-    };
+    let band = |v: f64| crate::heat::draw::band(map, v);
+    let fill_of = |b: usize| crate::heat::draw::band_fill(map, b);
     // Two cells that meet inside a pixel each cover part of it and let the ground shine
     // through. So a cell runs on to the middle of each neighbour that is painted after it, and
     // of the one above it with the same fill, for a renderer may fill large paths in parts.
@@ -1951,6 +1945,10 @@ impl<'a> Ctx<'a> {
                 };
                 self.items.push(Item::PushClip(cell.rect()));
                 for (pi, plot) in layer.plots.iter().enumerate() {
+                    if plot.kind == m::PlotKind::ColorMap && plot.heat.is_some() {
+                        self.heat(li, plot, &cell);
+                        continue;
+                    }
                     if plot.kind == m::PlotKind::ColorMap {
                         let grid = match &plot.cells {
                             Some(g) => Grid::of_cells(self.data, g),
@@ -2929,6 +2927,80 @@ impl<'a> Ctx<'a> {
                 });
                 sx += width + between;
             }
+        }
+    }
+
+    /// A heatmap or contour plot made in Exodus.
+    fn heat(&mut self, li: usize, plot: &m::Plot, cell: &Cell) {
+        let context = format!("layer {li} heatmap");
+        let (Some(heat), Some(map)) = (&plot.heat, &plot.style.color_map) else {
+            return;
+        };
+        let field = match crate::heat_field(self.data, plot) {
+            Ok(f) => f,
+            Err(why) => return self.warn(&context, format!("{why}; not drawn")),
+        };
+        for note in &field.notes {
+            self.warn(&context, note.clone());
+        }
+        if heat.log && field.values.iter().any(|&v| v <= 0.0 && !m::is_missing(v)) {
+            self.warn(
+                &context,
+                "values of zero and below have no place on a logarithmic scale".into(),
+            );
+        }
+        if heat.draw == m::HeatDraw::Cells {
+            let columns = spans(field.x.iter().map(|&v| Some(v)).collect());
+            let rows = spans(field.y.iter().map(|&v| Some(v)).collect());
+            let in_order = |mut v: Vec<(usize, (f64, f64))>| {
+                v.sort_by_key(|s| s.0);
+                v.into_iter().map(|s| s.1).collect()
+            };
+            let grid = Grid {
+                values: Cow::Borrowed(&field.values),
+                columns: in_order(columns),
+                rows: in_order(rows),
+            };
+            draw_color_map(&mut self.items, cell, &grid, map);
+            return;
+        }
+        let place = |x, y| cell.place(false, x, y);
+        let (lines, note) =
+            crate::heat::draw::contours(&mut self.items, &place, &field, map, heat.draw);
+        if let Some(n) = note {
+            self.warn(&context, n);
+        }
+        if !heat.labels {
+            return;
+        }
+        let style = Style::new(12.0, FontFamily::Sans, Color::BLACK);
+        let largest = map.levels.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+        for line in lines {
+            // Six significant digits of the largest level, without trailing zeros.
+            let digits = (5 - largest.max(1e-300).log10().floor() as i32).clamp(0, 9) as usize;
+            let mut text = format!("{:.digits$}", line.level);
+            if text.contains('.') {
+                text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+            }
+            if largest != 0.0 && !(1e-4..1e7).contains(&largest) {
+                text = format!("{:.2E}", line.level);
+            }
+            let at = crate::heat::draw::middle(&line.points);
+            let runs = richtext::plain(&text, &style);
+            let w = runs_width(self.metrics, &runs) + 4.0;
+            let h = runs_height(self.metrics, &runs);
+            self.items.push(Item::Path {
+                commands: rect_commands(at.x - w / 2.0, at.y - h / 2.0, w, h),
+                stroke: None,
+                fill: Some(Color::WHITE),
+            });
+            self.items.push(Item::Text {
+                at,
+                runs,
+                h: HAlign::Center,
+                v: VAlign::Middle,
+                rotation: 0.0,
+            });
         }
     }
 

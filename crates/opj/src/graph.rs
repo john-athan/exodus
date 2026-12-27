@@ -2541,6 +2541,7 @@ impl Decoder<'_> {
                 model_index[ci] = Some(plots.len());
                 plot_yid.push(yid);
                 plots.push(Plot {
+                    heat: None,
                     name: self.ds[usize::from(yid) - 1].name.clone(),
                     kind,
                     x: None,
@@ -2621,6 +2622,7 @@ impl Decoder<'_> {
                 _ => None,
             };
             let plot = Plot {
+                heat: None,
                 name,
                 kind,
                 x: x_ref,
@@ -3057,6 +3059,7 @@ impl Decoder<'_> {
             .collect();
         let style = self.plot_style(ch, kind, gname)?;
         Ok(Some(Plot {
+            heat: None,
             name: name.clone(),
             kind,
             x: None,
