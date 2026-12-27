@@ -266,6 +266,8 @@ pub struct Outcome {
     /// Points Origin masked, left out of the fit ([`Points::masked`]).
     pub masked: usize,
     pub dof: usize,
+    /// Degrees of freedom behind the errors: of all plots together in a global fit, else `dof`.
+    pub error_dof: usize,
     pub chi2: f64,
     pub reduced_chi2: Option<f64>,
     pub r_squared: Option<f64>,
@@ -769,6 +771,7 @@ pub fn from_report(r: FitReport, starts: Vec<f64>, fixed: Vec<bool>, weighted: b
         n_obs: r.n_obs,
         masked: 0,
         dof: r.dof,
+        error_dof: r.dof,
         chi2: r.chi2,
         reduced_chi2: r.reduced_chi2,
         r_squared: r.r_squared,
@@ -863,6 +866,7 @@ fn run_linear(m: &ModelKind, w: Weights, pts: &Points) -> Result<Outcome, String
         n_obs: r.n_obs,
         masked: 0,
         dof: r.dof,
+        error_dof: r.dof,
         chi2: r.chi2,
         reduced_chi2: reduced,
         r_squared: r.r_squared,
@@ -1026,13 +1030,14 @@ pub fn comparison(rec: &FitRecord) -> Option<String> {
 /// The band limits at `x`: `[LCL, UCL, LPL, UPL]`. The confidence band is where the curve
 /// lies, `y +- t sqrt(g' C g)`; the prediction band is where a new point lies,
 /// `y +- t sqrt(s^2 + g' C g)`, which weights do not define (no noise is known at an `x`
-/// without data). All missing without a covariance.
+/// without data). In a global fit `C` rests on all plots and `s` on this one, and each band takes
+/// its `t` from there. All missing without a covariance.
 pub fn band_limits(m: &ModelKind, o: &Outcome, weighted: bool, x: f64) -> [f64; 4] {
     let mut out = [MISSING; 4];
-    let (Some(c), Some(s2)) = (&o.covariance, o.reduced_chi2) else {
+    let Some(c) = &o.covariance else {
         return out;
     };
-    if o.dof == 0 || !o.std_errors.iter().any(Option::is_some) {
+    if o.error_dof == 0 || !o.std_errors.iter().any(Option::is_some) {
         return out;
     }
     let n = o.params.len();
@@ -1047,15 +1052,18 @@ pub fn band_limits(m: &ModelKind, o: &Outcome, weighted: bool, x: f64) -> [f64; 
         }
     }
     let y = m.eval(x, &o.params);
-    let t = exodus_fit::special::t_quantile(0.5 + CONFIDENCE / 2.0, o.dof as f64);
-    if !(var >= 0.0 && y.is_finite() && t.is_finite()) {
+    let t = |dof: usize| exodus_fit::special::t_quantile(0.5 + CONFIDENCE / 2.0, dof as f64);
+    if !(var >= 0.0 && y.is_finite()) {
         return out;
     }
-    let half = t * var.sqrt();
+    let half = t(o.error_dof) * var.sqrt();
     out[0] = y - half;
     out[1] = y + half;
-    if !weighted {
-        let half = t * (s2 + var).sqrt();
+    if !weighted
+        && o.dof > 0
+        && let Some(s2) = o.reduced_chi2
+    {
+        let half = t(o.dof) * (s2 + var).sqrt();
         out[2] = y - half;
         out[3] = y + half;
     }
@@ -1785,6 +1793,7 @@ pub fn run_global(specs: &[Spec], pts: &[Points], shared: &[bool]) -> Result<Vec
             fixed,
             spec.weights != Weights::None,
         );
+        o.error_dof = r.dof;
         o.x_extent = XExtent::of(&p.x);
         o.masked = p.masked;
         o.poor = poor_reasons(m, &o);
@@ -2844,6 +2853,36 @@ pub(crate) mod tests {
         assert!(e.contains("3 points cannot determine 5"), "{e}");
     }
 
+    /// Two lines with one slope, three points each: every line alone has one degree of freedom,
+    /// the errors rest on three. Values by hand from the least-squares formulas.
+    #[test]
+    fn the_confidence_band_of_a_global_fit_rests_on_all_its_plots() {
+        let pts: Vec<Points> = [[0.0, 1.1, 1.9], [1.0, 2.0, 3.2]]
+            .iter()
+            .map(|y| Points {
+                rows: vec![0, 1, 2],
+                x: vec![0.0, 1.0, 2.0],
+                y: y.to_vec(),
+                sigma: None,
+                masked: 0,
+            })
+            .collect();
+        let spec = Spec::new(ModelKind::Linear, Weights::None, None);
+        let fits = run_global(&[spec.clone(), spec], &pts, &[false, true]).unwrap();
+        let own: [f64; 2] = [0.02625, 0.017_916_666_666_666_67];
+        let pooled = (own[0] + own[1]) / 3.0;
+        for (o, rss) in fits.iter().zip(own) {
+            assert_eq!((o.dof, o.error_dof), (1, 3));
+            let b = band_limits(&ModelKind::Linear, o, false, 1.0);
+            let near = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-6;
+            // t(0.975, 3) and t(0.975, 1); the mean of three points has a third of the variance.
+            let confidence = 3.182_446_305_284_263 * (pooled / 3.0).sqrt();
+            let prediction = 12.706_204_736_432_1 * (rss + pooled / 3.0).sqrt();
+            assert!(near((b[1] - b[0]) / 2.0, confidence), "{b:?} {confidence}");
+            assert!(near((b[3] - b[2]) / 2.0, prediction), "{b:?} {prediction}");
+        }
+    }
+
     #[test]
     fn a_locked_parameter_keeps_its_value_and_costs_no_freedom() {
         let x = grid(50, -2.0, 6.0);
@@ -3105,6 +3144,7 @@ pub(crate) mod tests {
             n_obs: 50,
             masked: 0,
             dof: 46,
+            error_dof: 46,
             chi2: 1.0,
             reduced_chi2: Some(0.02),
             r_squared: Some(0.99),
