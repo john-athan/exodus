@@ -2824,7 +2824,7 @@ mod tests {
                     vars: vars.clone(),
                     question,
                     test,
-                    options: o.clone(),
+                    options: o,
                 }
                 .run()
                 .unwrap_or_else(|why| panic!("{question:?} {test:?}: {why}"));
@@ -2894,7 +2894,7 @@ mod tests {
                         vars: vars.clone(),
                         question,
                         test,
-                        options: o.clone(),
+                        options: o,
                     };
                     match request.run() {
                         Ok(r) => shown.push(r.text()),

@@ -268,7 +268,15 @@ mod tests {
         let bar = menu_bar("Exodus");
         assert_eq!(
             titles(&bar),
-            ["&File", "&Edit", "&View", "&Plot", "&Graph", "&Help"]
+            [
+                "&File",
+                "&Edit",
+                "&View",
+                "&Plot",
+                "&Analysis",
+                "&Graph",
+                "&Help"
+            ]
         );
     }
 
