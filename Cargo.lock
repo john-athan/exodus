@@ -101,3 +101,11 @@ version = "0.1.0"
 dependencies = [
  "exodus-fit",
 ]
+
+[[package]]
+name = "exodus-stats"
+version = "0.1.0"
+dependencies = [
+ "exodus-fit",
+ "exodus-model",
+]

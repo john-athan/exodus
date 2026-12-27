@@ -1,0 +1,16 @@
+[package]
+name = "exodus-stats"
+version = "0.1.0"
+description = "Statistics engine of Exodus: tests, comparisons, distribution checks and quality control as pure functions"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+exodus-fit = { path = "../fit" }
+
+[dev-dependencies]
+exodus-model = { path = "../model" }
+
+[lints]
+workspace = true

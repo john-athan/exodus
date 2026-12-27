@@ -481,19 +481,20 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Descriptive statistics of a column or range | done | inspector ([worksheet.md](worksheet.md) "Statistics") |
-| Descriptive statistics written to a sheet | missing | |
-| Statistics on rows | missing | |
-| Frequency counts, histogram data | missing | |
-| t-tests (one, two sample, paired) | missing | |
-| ANOVA (one-way, two-way, repeated) | missing | |
-| Nonparametric tests | missing | |
-| Correlation coefficients | missing | |
-| Normality tests | missing | |
+| Descriptive statistics written to a sheet | missing | engine only, not in the app: `crates/stats` ([statistics.md](statistics.md)) |
+| Statistics on rows | missing | engine only, not in the app: `crates/stats` ([statistics.md](statistics.md)) |
+| Frequency counts, histogram data | missing | engine only, not in the app: `crates/stats`, histogram bins and kernel density ([statistics.md](statistics.md)) |
+| t-tests (one, two sample, paired) | missing | engine only, not in the app: `crates/stats`, with variance tests ([statistics.md](statistics.md)) |
+| ANOVA (one-way, two-way, repeated) | missing | engine only, not in the app: `crates/stats`, also Welch ANOVA and the means comparisons ([statistics.md](statistics.md)) |
+| Nonparametric tests | missing | engine only, not in the app: `crates/stats`, Mann-Whitney, Wilcoxon, sign, Kruskal-Wallis, Friedman, Dunn, two-sample KS ([statistics.md](statistics.md)) |
+| Correlation coefficients | missing | engine only, not in the app: `crates/stats`, Pearson, Spearman, Kendall, matrix; chi-square and Fisher exact ([statistics.md](statistics.md)) |
+| Normality tests | missing | engine only, not in the app: `crates/stats`, five tests, Grubbs and Dixon outliers, Q-Q points ([statistics.md](statistics.md)) |
 | Linear regression with stats table | partial | the linear fit report; no ANOVA table output |
 | Linear fit with a fixed intercept (through the origin) | partial | `LinearOptions::intercept` in `crates/fit/src/linear.rs`; the app's linear and polynomial models always fit the intercept |
 | Multiple linear regression (several X columns) | partial | `linear_fit` takes several columns; the app fits one X column |
-| Principal component analysis, clustering | missing | |
-| Survival analysis, ROC | missing | |
+| Principal component analysis, clustering | missing | engine only, not in the app: `crates/stats`, PCA and k-means ([statistics.md](statistics.md)) |
+| Survival analysis, ROC | missing | engine only, not in the app: `crates/stats`, Kaplan-Meier, log-rank, ROC with DeLong ([statistics.md](statistics.md)) |
+| Control charts and process capability | missing | engine only, not in the app: `crates/stats`, I-MR, X-bar R, X-bar S, Nelson's rules, Cp, Cpk, Pp, Ppk ([statistics.md](statistics.md)) |
 
 ## Image, gadgets, notes
 
