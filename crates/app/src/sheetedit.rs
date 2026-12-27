@@ -16,7 +16,9 @@
 //! them over as [`Value`]s and gets one undoable command, like a paste.
 
 use crate::edit::parse_number;
-use exodus_model::{Cell, Column, ColumnData, Designation, MISSING, Mask, Worksheet, is_missing};
+use exodus_model::{
+    Cell, Column, ColumnData, Designation, MISSING, Mask, SetFormula, Worksheet, is_missing,
+};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -333,6 +335,12 @@ pub enum Op {
         old: Meta,
         new: Meta,
     },
+    /// The column's formula changes; its values are changed by their own operations.
+    Formula {
+        col: usize,
+        old: Option<Box<SetFormula>>,
+        new: Option<Box<SetFormula>>,
+    },
     InsertColumn {
         at: usize,
         column: Column,
@@ -402,6 +410,10 @@ fn apply_op(ws: &mut Worksheet, op: &Op, forward: bool) -> Result<(), String> {
             c.units = m.units.clone();
             c.comments = m.comments.clone();
             c.designation = m.designation;
+        }
+        Op::Formula { col, old, new } => {
+            let c = ws.columns.get_mut(*col).ok_or_else(gone)?;
+            c.formula = if forward { new } else { old }.clone();
         }
         Op::InsertColumn { at, column } | Op::RemoveColumn { at, column } => {
             let insert = matches!(op, Op::InsertColumn { .. }) == forward;
@@ -786,7 +798,7 @@ pub fn rows_after(ws: &Worksheet, ops: &[Op]) -> usize {
                     lens.remove(*at);
                 }
             }
-            Op::Meta { .. } => {}
+            Op::Meta { .. } | Op::Formula { .. } => {}
         }
     }
     lens.into_iter().max().unwrap_or(0)

@@ -286,7 +286,6 @@ pub struct Viewer {
     /// The Set Column Values form of the column inspector.
     pub set_values: Option<crate::valuesview::SetValues>,
     /// The formula last applied to each column this session, by workbook, sheet and column.
-    pub column_formulas: std::collections::BTreeMap<crate::valuesview::FormulaKey, String>,
     /// A start value being typed into.
     pub param_edit: Option<crate::fitview::ParamEdit>,
     /// Why the last fit action did nothing, shown in the card until the next one.
@@ -550,7 +549,6 @@ impl Viewer {
             fit_custom: crate::fitview::CustomDraft::default(),
             formula_edit: None,
             set_values: None,
-            column_formulas: std::collections::BTreeMap::new(),
             param_edit: None,
             style: Default::default(),
             fmt: Default::default(),
@@ -664,6 +662,7 @@ impl Viewer {
             || crate::dates::columns(&bytes, project),
         );
         self.computed = computed;
+        crate::colcalc::verify(&mut self.project.root);
         self.reports = reports;
         self.date_cols = dates;
         self.save.doc = Some(crate::saveview::Document { path, bytes });
@@ -2740,7 +2739,8 @@ impl Viewer {
             let ins = self.detail_contents(ins);
             return self
                 .style_tooltip(ins, pos)
-                .or_else(|| self.fmt_tooltip(ins, pos));
+                .or_else(|| self.fmt_tooltip(ins, pos))
+                .or_else(|| self.formula_tip(pos));
         }
         if self.show_warnings && layout::contains(chrome.center, pos) {
             return None;

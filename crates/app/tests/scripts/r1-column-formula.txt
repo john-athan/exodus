@@ -1,0 +1,60 @@
+# file: corpus:16936200__selectivity.opj
+# A column formula of the file (Book2 J = Col(C)-Col(B)) is shown, recalculates when B
+# changes, undoes in one step, and a new formula set here is saved and read back.
+size 2400 900
+open "corpus:16936200__selectivity.opj"
+dclick treerow:3
+click head:9
+tooltip 2164 453
+expect F(x) = Col(C)-Col(B)
+shot shown
+col 3 0 1 1
+col 3 0 2 1
+col 3 0 9 1
+click cell:0,1
+type 5\r
+col 3 0 9 1
+shot edited
+menu Undo
+col 3 0 9 1
+menu Redo
+col 3 0 9 1
+# Column K gets a new formula that reads J, so an edit of B reaches it through J.
+click head:10
+click setvalues
+key a cmd
+type col(J)*10
+key return
+col 3 0 10 1
+click cell:0,1
+type 7\r
+col 3 0 9 1
+col 3 0 10 1
+click head:10
+shot set
+# J cannot read K, which reads J.
+click head:9
+click setvalues
+key a cmd
+type col(K)+1
+key return
+state
+expect That would be a loop
+shot loop
+key esc
+filesave
+expect Saved 16936200__selectivity.opj
+verify
+expect 0 differences
+reopen
+dclick treerow:3
+click head:10
+tooltip 2164 453
+expect F(x) = col(J)*10
+col 3 0 10 1
+theme dark
+shot dark
+click cell:0,1
+type 9\r
+col 3 0 9 1
+col 3 0 10 1

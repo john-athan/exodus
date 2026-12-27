@@ -3,30 +3,30 @@
 //! operations) are pure and tested in `formula.rs`; this file keeps the form's state, joins it
 //! to the keys and clicks, and draws it.
 //!
-//! The form is a formula field, two row fields (empty means the first and the last row of the
-//! sheet), an error line with the span underlined in the field, and Apply and Cancel. Apply
-//! writes the values as one undoable command through [`sheetedit::set_cells`], so graphs that
-//! plot from the column lay out again and Cmd-Z gives the old cells back bit for bit. The
-//! formula is remembered for the column (in the app, not in the project file) and shows again
-//! when the column is selected and the form opened; nothing recalculates by itself.
+//! The form is a formula field, two row fields (empty means the first and the last row), an
+//! error line with the span underlined in the field, and Apply and Cancel. Apply writes the
+//! values and the formula as one undoable command, so graphs that plot from the column lay
+//! out again and Cmd-Z gives the old cells and formula back. The column recalculates from
+//! then on when the cells it reads change (`colcalc.rs`); Save stores the formula in the file.
 
+use crate::colcalc;
 use crate::fitcustom::underline;
 use crate::formula::{self, Diag};
 use crate::gridsel::Shape;
 use crate::layout::{self, FIELD_H, FIELD_LABEL, INSPECTOR_PAD, NOTE_LINE};
 use crate::paint::{Painter, sans};
 use crate::platform::Modifiers;
-use crate::sheetedit;
+use crate::sheetedit::{self, Op};
 use crate::textedit::{Outcome, TextEdit};
 use crate::view::Viewer;
-use exodus_model::Worksheet;
+use exodus_model::{SetFormula, Worksheet};
 use exodus_scene::{Color, HAlign, Point, Rect};
 
 /// Shown in an empty formula field.
 pub const PLACEHOLDER: &str = "col(A)*2 + 1";
 
 /// Shown under an empty formula field.
-const HINT: &str = "col(A) is column A in the same row, col(A)[k] its row k, i the row number.";
+const HINT: &str = "col(A) or A is column A in the same row, col(A)[k] its row k, i the row number; mean, sum, total, sd, diff, interp work on whole columns.";
 
 /// The three fields of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,9 +182,6 @@ pub fn form_panel(ins: Rect, top: f64, note_lines: usize, rows_lines: usize) -> 
     }
 }
 
-/// The key a column's formula is remembered under: workbook, sheet, short name.
-pub type FormulaKey = (String, String, String);
-
 impl Viewer {
     /// Drops the form when the selection is no longer its column.
     pub fn sync_set_values(&mut self) {
@@ -235,8 +232,7 @@ impl Viewer {
                 .is_err()
     }
 
-    /// Opens the form for the one selected column; the formula that was applied to the column
-    /// before is in the field.
+    /// Opens the form for the one selected column; the column's formula is in the field.
     pub fn open_set_values(&mut self) {
         let Some((b, s, sel)) = self.cells_sel() else {
             return;
@@ -250,40 +246,34 @@ impl Viewer {
         let col = blk.cols.start;
         self.commit_or_drop();
         self.inspector = true;
-        let text = self.formula_of(b, s, col).unwrap_or_default();
+        let stored = self
+            .worksheet(b, s)
+            .and_then(|ws| ws.columns.get(col)?.formula.clone())
+            .unwrap_or_default();
+        let text = stored.formula.clone();
+        let (from, to) = match stored.rows {
+            Some((a, 0)) => (a.to_string(), String::new()),
+            Some((a, z)) => (a.to_string(), z.to_string()),
+            None => (String::new(), String::new()),
+        };
         let mut formula = TextEdit::new(&text);
         formula.anchor = None;
         self.set_values = Some(SetValues {
             book_row: b,
             sheet: s,
             col,
-            fields: [formula, TextEdit::new(""), TextEdit::new("")],
+            fields: [formula, TextEdit::new(&from), TextEdit::new(&to)],
             focus: Slot::Formula,
             refusal: None,
         });
-    }
-
-    fn form_key_of(&self, b: usize, s: usize, col: usize) -> Option<FormulaKey> {
-        let ws = self.worksheet(b, s)?;
-        Some((
-            self.book_name(b),
-            ws.name.clone(),
-            ws.columns.get(col)?.name.clone(),
-        ))
-    }
-
-    /// The formula last applied to a column, kept in the app for this session.
-    pub fn formula_of(&self, b: usize, s: usize, col: usize) -> Option<String> {
-        self.column_formulas
-            .get(&self.form_key_of(b, s, col)?)
-            .cloned()
     }
 
     pub fn close_set_values(&mut self) {
         self.set_values = None;
     }
 
-    /// Computes the values and writes them as one undoable command.
+    /// Computes the values and writes them, with the formula, as one undoable command. An
+    /// empty field removes the column's formula and keeps its values.
     pub fn apply_set_values(&mut self) {
         let Some(f) = self.set_values.clone() else {
             return;
@@ -299,31 +289,103 @@ impl Viewer {
                 sv.focus = slot;
             }
         };
-        let (first, last) =
-            match formula::parse_rows(&f.fields[1].text, &f.fields[2].text, sheetedit::rows(ws)) {
-                Ok(r) => r,
-                Err(e) => return refuse(self, e, Slot::From),
-            };
-        if let Err(d) = formula::compile(ws, f.col, &text) {
-            return refuse(self, d.message, Slot::Formula);
+        let name = ws.columns[f.col].name.clone();
+        let old = ws.columns[f.col].formula.clone();
+        if text.is_empty() && old.is_some() {
+            if let Some(why) = self.formula_unwritable(f.book_row, f.sheet, f.col, None) {
+                return refuse(self, why, Slot::Formula);
+            }
+            self.set_values = None;
+            let ops = vec![Op::Formula {
+                col: f.col,
+                old,
+                new: None,
+            }];
+            let label = format!("Remove the formula of {name}");
+            self.run_sheet(f.book_row, f.sheet, ops, &label);
+            return;
         }
+        // An empty last row reaches as far as what the formula reads.
+        let inputs = match formula::compile(ws, f.col, &text) {
+            Ok(c) => c.input_rows(&formula::SheetColumns { ws, this: f.col }),
+            Err(d) => return refuse(self, d.message, Slot::Formula),
+        };
+        let total = sheetedit::rows(ws).max(inputs.min(formula::MAX_ROWS));
+        let (from, to) = (&f.fields[1].text, &f.fields[2].text);
+        let (first, last) = match formula::parse_rows(from, to, total) {
+            Ok(r) => r,
+            Err(e) => return refuse(self, e, Slot::From),
+        };
         let plan = match formula::plan(ws, f.col, &text, first, last) {
             Ok(p) => p,
             Err(e) => return refuse(self, e, Slot::Formula),
         };
-        let ops = match formula::ops(ws, f.col, &plan) {
+        let mut ops = match formula::ops(ws, f.col, &plan) {
             Ok(o) => o,
             Err(e) => return refuse(self, e, Slot::Formula),
         };
-        let name = ws.columns[f.col].name.clone();
-        if let Some(key) = self.form_key_of(f.book_row, f.sheet, f.col) {
-            self.column_formulas.insert(key, text);
+        let open_end = to.trim().is_empty();
+        let mut new = SetFormula {
+            rows: (!from.trim().is_empty() || !open_end)
+                .then_some((first, if open_end { 0 } else { last })),
+            ..SetFormula::new(text)
+        };
+        // A column that reads itself would change again each time it were computed.
+        let mut after = ws.clone();
+        after.columns[f.col].formula = Some(Box::new(new.clone()));
+        new.live = colcalc::compiled(&after, f.col).is_ok_and(|(_, r)| !r.contains(&f.col));
+        after.columns[f.col].formula = Some(Box::new(SetFormula {
+            live: true,
+            ..new.clone()
+        }));
+        if new.live
+            && let Some(path) = colcalc::cycle_through(&after, f.col)
+        {
+            return refuse(
+                self,
+                format!(
+                    "That would be a loop: {}. A formula cannot read its own result.",
+                    path.join(" reads ")
+                ),
+                Slot::Formula,
+            );
+        }
+        let script = old.as_deref().is_some_and(|o| !o.script.is_empty());
+        let mut warning = None;
+        if let Some(why) = self.formula_unwritable(f.book_row, f.sheet, f.col, Some(&new)) {
+            // The file's own formula would stay and compute other values than these.
+            if old.as_deref().is_some_and(|o| !o.unsaved) {
+                return refuse(
+                    self,
+                    format!("The file's formula cannot be replaced: {why}"),
+                    Slot::Formula,
+                );
+            }
+            new.unsaved = true;
+            warning = Some(format!("The values are saved, the formula is not: {why}"));
+        }
+        if script {
+            warning.get_or_insert(format!(
+                "{name} had a Before Formula Script: the new formula replaces both"
+            ));
+        }
+        let new = Some(Box::new(new));
+        if old != new {
+            ops.push(Op::Formula {
+                col: f.col,
+                old,
+                new,
+            });
         }
         self.set_values = None;
         if ops.is_empty() {
-            self.flash = Some(format!("{name} already holds these values"));
-        } else {
-            self.run_sheet(f.book_row, f.sheet, ops, &plan.label);
+            self.flash = Some(format!(
+                "{name} already holds this formula and these values"
+            ));
+        } else if self.run_sheet(f.book_row, f.sheet, ops, &plan.label)
+            && let Some(w) = warning
+        {
+            self.sheet_warning = Some(w);
         }
     }
 

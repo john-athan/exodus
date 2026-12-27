@@ -15,7 +15,7 @@
 
 use exodus_model::{
     Axis, Cell, Column, ColumnData, ColumnRef, Connect, Designation, Folder, Graph, Plot, PlotKind,
-    Project, Rgba, Scale, Symbol, Window, WindowId, Worksheet, is_missing,
+    Project, Rgba, Scale, SetFormula, Symbol, Window, WindowId, Worksheet, is_missing,
 };
 use exodus_opj::{ErrorKind, GraphAxis, ProjectEdit};
 use std::collections::BTreeSet;
@@ -63,6 +63,11 @@ pub enum Step {
     },
     DeleteColumn {
         col: ColumnRef,
+    },
+    /// The column's formula (`None`: it has none any more).
+    Formula {
+        col: ColumnRef,
+        formula: Option<Box<SetFormula>>,
     },
     /// A workbook made in the window, in the folder `folder` (names from the root).
     NewBook {
@@ -195,7 +200,8 @@ impl Step {
             Step::Values { col, .. }
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
-            | Step::DeleteColumn { col } => col.book_id,
+            | Step::DeleteColumn { col }
+            | Step::Formula { col, .. } => col.book_id,
             Step::Axis { graph_id, .. }
             | Step::Plot { graph_id, .. }
             | Step::Text { graph_id, .. } => *graph_id,
@@ -216,7 +222,8 @@ impl Step {
             Step::Values { col, .. }
             | Step::Designation { col, .. }
             | Step::Label { col, .. }
-            | Step::DeleteColumn { col } => (&col.book, &col.sheet),
+            | Step::DeleteColumn { col }
+            | Step::Formula { col, .. } => (&col.book, &col.sheet),
             Step::Axis { graph, .. } | Step::Plot { graph, .. } | Step::Text { graph, .. } => {
                 (graph, "")
             }
@@ -268,6 +275,7 @@ impl Step {
                 "new column".into(),
             ),
             Step::DeleteColumn { col: c } => (col(c), "column deleted".into()),
+            Step::Formula { col: c, .. } => (col(c), "column formula".into()),
             Step::NewBook { sheets, .. } => (
                 place.clone(),
                 format!(
@@ -926,6 +934,47 @@ fn new_book_steps(base: &Project, now: &Project, out: &mut Plan) {
     go(&now.root, &mut Vec::new(), base, out);
 }
 
+/// The text the file should hold as the column's formula.
+fn stored_formula(c: &Column) -> Option<String> {
+    c.formula
+        .as_deref()
+        .filter(|f| !f.unsaved)
+        .map(SetFormula::stored)
+}
+
+/// Why Save could not write the formula `now` has on column `col`, in the writer's words;
+/// `None` when it can.
+pub fn formula_refusal(
+    bytes: &[u8],
+    now: &Project,
+    computed: &crate::links::Computed,
+    col: &ColumnRef,
+) -> Option<String> {
+    let mut pe = match open(bytes.to_vec()) {
+        Ok(pe) => pe,
+        Err(why) => return Some(why),
+    };
+    let as_read = computed.as_in(now, &pe.original().project);
+    let now = as_read.as_ref().unwrap_or(now);
+    let base = &pe.original().project;
+    let text = |p: &Project| column_now(p, col).and_then(stored_formula);
+    if text(base) == text(now) {
+        return None;
+    }
+    let plan = plan(base, now);
+    let Some(at) = plan
+        .steps
+        .iter()
+        .position(|s| matches!(s, Step::Formula { col: c, .. } if c == col))
+    else {
+        return Some("a formula in a workbook or sheet made here is not written yet".into());
+    };
+    apply(&mut pe, &plan, &BTreeSet::new())
+        .into_iter()
+        .find(|(i, _)| *i == at)
+        .map(|(_, why)| plain(&why))
+}
+
 /// The steps of one sheet, from its columns in the file (`old`) to those in the window
 /// (`new`), and the changes no step can make.
 fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec<Refused>) {
@@ -1016,6 +1065,14 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
             });
         }
     }
+    for (o, n) in &kept {
+        if stored_formula(o) != stored_formula(n) {
+            steps.push(Step::Formula {
+                col: cref(&n.name),
+                formula: n.formula.clone().filter(|f| !f.unsaved),
+            });
+        }
+    }
     for (i, n) in new.iter().enumerate() {
         if in_old(new, i).is_some() {
             continue;
@@ -1034,6 +1091,12 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
             sheet: sheet.to_string(),
             column: n.clone(),
         });
+        if stored_formula(n).is_some() {
+            steps.push(Step::Formula {
+                col: cref(&n.name),
+                formula: n.formula.clone(),
+            });
+        }
     }
     // The writer names a column by its name: a change to one whose name the sheet holds twice
     // could reach the other, so it is refused.
@@ -1045,7 +1108,8 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         Step::Values { col, .. }
         | Step::Designation { col, .. }
         | Step::Label { col, .. }
-        | Step::DeleteColumn { col } => twice(&col.column),
+        | Step::DeleteColumn { col }
+        | Step::Formula { col, .. } => twice(&col.column),
         Step::AddColumn { column, .. } => twice(&column.name),
         Step::InsertRows { .. }
         | Step::DeleteRows { .. }
@@ -1146,6 +1210,7 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
             pe.set_values(col, data)
         }
         Step::Designation { col, to } => pe.set_designation(col, *to),
+        Step::Formula { col, formula } => pe.set_column_formula(col, formula.as_deref()),
         Step::Label {
             col,
             long_name,

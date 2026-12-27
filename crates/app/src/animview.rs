@@ -525,7 +525,9 @@ impl Viewer {
                             }
                         }
                     }
-                    Op::Retype { col, .. } | Op::Meta { col, .. } => whole(*col),
+                    Op::Retype { col, .. } | Op::Meta { col, .. } | Op::Formula { col, .. } => {
+                        whole(*col)
+                    }
                     Op::InsertColumn { at, .. } | Op::RemoveColumn { at, .. } => whole(*at),
                 });
             }

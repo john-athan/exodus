@@ -1364,7 +1364,12 @@ impl Viewer {
 
     /// Why `ops` cannot run on `book_row`'s sheet `sheet`: they would change, move or remove a
     /// cell formula or link, which the writer cannot write and the window does not pretend to.
-    fn computed_refusal(&self, book_row: usize, sheet: usize, ops: &[Op]) -> Option<String> {
+    pub(crate) fn computed_refusal(
+        &self,
+        book_row: usize,
+        sheet: usize,
+        ops: &[Op],
+    ) -> Option<String> {
         let id = self.window_id(book_row);
         if self.computed.is_empty() || !self.computed.in_sheet(id, sheet) {
             return None;
@@ -1454,6 +1459,7 @@ impl Viewer {
             self.sheet_warning = Some(format!("{label}: not done, {why}"));
             return false;
         }
+        let (ops, formulas) = self.follow_formulas(book_row, sheet, ops);
         let (book, sheet_name) = (self.book_name(book_row), self.sheet_name(book_row, sheet));
         // Two books of one name: the label says which one.
         let shown = crate::view::shown_name(&self.project, self.window_id(book_row), &book);
@@ -1490,7 +1496,7 @@ impl Viewer {
         self.history.run(&mut store, cmd);
         self.sheet_changed(book_row);
         self.flash = Some(label.to_string());
-        self.sheet_warning = note;
+        self.sheet_warning = formulas.or(note);
         true
     }
 
@@ -2219,6 +2225,9 @@ impl Viewer {
                     }
                 }
             }
+            let line = (single && form.is_none())
+                .then(|| self.formula_line(ins, &ws.as_sheet(), block.cols.start))
+                .flatten();
             if let Some(bottom) = form {
                 y = bottom;
             } else {
@@ -2234,7 +2243,7 @@ impl Viewer {
                     if single { th.text } else { th.muted },
                     HAlign::Center,
                 );
-                y = panel.bottom;
+                y = line.map_or(panel.bottom, |l| self.draw_formula_line(p, &l));
             }
         } else {
             heading(p, x, &mut y, "Cells", &name);
