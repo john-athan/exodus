@@ -99,8 +99,9 @@ pub fn parse_version_line(line: &[u8]) -> Result<FileVersion> {
             .parse::<u32>()
             .map_err(|_| bad("revision is not a number"))?
     };
-    if !text.ends_with('#') {
-        return Err(bad("does not end with #"));
+    // A window file may carry text after the mark: `... W64 #MALDI Import`.
+    if !text.ends_with('#') && !text.contains(" #") {
+        return Err(bad("has no # mark"));
     }
     Ok(FileVersion {
         unicode,
@@ -1006,17 +1007,21 @@ impl<'a> Decoder<'a> {
             return Ok(root);
         };
         let mut root = self.folder(&tree.root, &mut pl)?;
+        // A single-window file (`.ogg`, `.ogwu`, ...) has a tree that lists nothing.
+        let lists_any = pl.seen_w.contains(&true) || pl.seen_n.contains(&true);
         for i in 0..pl.windows.len() {
             if pl.seen_w[i] {
                 continue;
             }
             if let Some(w) = pl.windows[i].take() {
                 let off = self.rf.windows[i].header.offset;
-                self.warn(
-                    off,
-                    "project tree",
-                    "window is not listed in the project tree; placed in the root folder",
-                );
+                if lists_any {
+                    self.warn(
+                        off,
+                        "project tree",
+                        "window is not listed in the project tree; placed in the root folder",
+                    );
+                }
                 root.windows.push(w);
             }
         }
@@ -1025,14 +1030,16 @@ impl<'a> Decoder<'a> {
                 continue;
             }
             if let Some(n) = pl.notes[i].take() {
-                self.warn(
-                    0,
-                    "project tree",
-                    format!(
-                        "note {:?} is not listed in the project tree; placed in the root folder",
-                        n.name
-                    ),
-                );
+                if lists_any {
+                    self.warn(
+                        0,
+                        "project tree",
+                        format!(
+                            "note {:?} is not listed in the project tree; placed in the root folder",
+                            n.name
+                        ),
+                    );
+                }
                 root.windows.push(Window::Note(n));
             }
         }

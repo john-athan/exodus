@@ -1046,10 +1046,10 @@ impl Viewer {
         }
     }
 
-    /// Whether the window's file is `.opju`, whose texts are UTF-8; an `.opj` holds them in its
-    /// code page ([`exodus_opj::write::cell_text_refusal`]).
+    /// Whether the window's file is `.opju` (or a window file of that kind), whose texts are
+    /// UTF-8; an `.opj` holds them in its code page ([`exodus_opj::write::cell_text_refusal`]).
     pub fn opju(&self) -> bool {
-        self.file.to_ascii_lowercase().ends_with(".opju")
+        exodus_opj::kinds::unicode_name(&self.file)
     }
 
     fn move_after(&mut self, b: usize, s: usize, p: Pos, mv: Option<Move>) {

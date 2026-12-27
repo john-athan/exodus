@@ -227,7 +227,7 @@ function download(name, mime, bytes) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-const isProject = (name) => /\.opju?$/i.test(name);
+const isProject = (name) => /\.(opj|ogg|ogw|ogm)u?$/i.test(name);
 const projectType = (name) => [{ description: "Origin project", accept: { "application/octet-stream": [isProject(name) ? name.slice(name.lastIndexOf(".")).toLowerCase() : ".opju"] } }];
 
 async function writeInto(h, bytes) {
@@ -507,7 +507,7 @@ async function openExample() {
 function servePick() {
   if (window.showOpenFilePicker) {
     window
-      .showOpenFilePicker({ multiple: false, types: [{ description: "Origin project", accept: { "application/octet-stream": [".opj", ".opju"] } }] })
+      .showOpenFilePicker({ multiple: false, types: [{ description: "Origin project", accept: { "application/octet-stream": [".opj", ".opju", ".ogg", ".oggu", ".ogw", ".ogwu", ".ogm", ".ogmu"] } }] })
       .then(async ([h]) => openFile(await h.getFile(), h))
       .catch((e) => {
         if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) pickWanted = true;

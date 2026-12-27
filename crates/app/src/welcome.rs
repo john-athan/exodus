@@ -287,7 +287,7 @@ impl Home {
             p.text(
                 36.,
                 size.height - 32.,
-                "Origin projects · .opj & .opju",
+                "Origin projects and windows · .opj, .opju, .ogg, .ogw, .ogm",
                 12.,
                 false,
                 t.muted,

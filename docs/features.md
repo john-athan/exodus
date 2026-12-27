@@ -47,6 +47,7 @@ The 15 missing or partial items worth most, in order.
 |---|---|---|
 | Open `.opj` | done | `crates/opj`; 124 of 124 real files byte-identical round trip ([saving.md](saving.md)) |
 | Open `.opju` | done | `crates/opj/src/opju_project.rs`; [format/opju.md](format/opju.md) |
+| Open single-window files (`.ogg`, `.oggu`, `.ogw`, `.ogwu`, `.ogm`, `.ogmu`) | partial | opened and saved as a project of one window ([format/window-files.md](format/window-files.md)); 80 public samples open and round trip byte for byte (`crates/opj/tests/window_files.rs`); no `.ogm` or `.ogmu` sample found, so matrix window files are untested |
 | Open screen, Guide, Try Example | done | Open or drop a local project, or open a private copy of Urbach on Graph15. See the [workspace tour](interface.md), `welcome.rs` and `ui1-linked-source`. |
 | **Save into `.opj` / `.opju`** | partial | Save compares and verifies worksheet, supported workbook and graph edits. Unsupported changes are named before writing. See [saving.md](saving.md). |
 | **Save graph edits into the file** | partial | Axis and style fields, plots, labels and legends depend on the file. The inspector explains disabled choices. See `x1-plot-style`, `x2-axis-format`, `y1-text-and-legend` and `z1-plot-edit-opju`. |

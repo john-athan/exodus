@@ -5,7 +5,8 @@
 #   tools/bundle.sh --no-install   only build and assemble
 #
 # The icon is prepared from the shared artwork by Exodus (`exodus --icon`) and packed by iconutil. The app
-# keeps the Viewer role for .opj and .opju. Before declaring Editor, complete the manual
+# keeps the Viewer role for .opj, .opju and the
+# single-window files (.ogg, .oggu, .ogw, .ogwu, .ogm, .ogmu). Before declaring Editor, complete the manual
 # system dialog checks in docs/testing.md, including final confirmation in NSSavePanel.
 # Installing goes through the fleet's tools/install-app.sh from oss-kit (signs with this
 # Mac's own certificate, so a rebuild stays the same app to macOS) into ~/Applications.
@@ -74,6 +75,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>opju</string><string>OPJU</string></array></dict>
     </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>com.originlab.window</string>
+      <key>UTTypeDescription</key><string>Origin Window</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>oggu</string><string>ogw</string><string>ogwu</string><string>ogmu</string></array></dict>
+    </dict>
   </array>
   <key>CFBundleDocumentTypes</key>
   <array>
@@ -88,6 +96,19 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Default</string>
       <key>LSItemContentTypes</key><array><string>com.originlab.opju</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Origin Window</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>com.originlab.window</string></array>
+    </dict>
+    <!-- .ogg and .ogm are also Ogg audio and video: offered in Open With, never the default. -->
+    <dict>
+      <key>CFBundleTypeName</key><string>Origin Graph or Matrix Window</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key><array><string>ogg</string><string>ogm</string></array>
     </dict>
   </array>
 </dict>

@@ -99,7 +99,7 @@ fn open(target: exodus_shell::Open<'_>) -> Result<Box<dyn App>, String> {
         .any(|e| lower.ends_with(&format!(".{e}")))
     {
         return Err(format!(
-            "{name} is not an Origin project. Exodus opens .opj and .opju files."
+            "{name} is not an Origin file. Exodus opens .opj and .opju projects and single-window files."
         ));
     }
     let bytes = crate::platform::take_file().ok_or("the page sent no data")?;

@@ -28,6 +28,7 @@ mod function;
 mod graph;
 mod graph_points;
 mod inflate;
+pub mod kinds;
 pub mod mask;
 pub mod opju;
 mod opju_attrs;

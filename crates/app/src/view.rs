@@ -2562,7 +2562,12 @@ impl App for Viewer {
 /// that back). Returns the exit code.
 #[cfg(windows)]
 pub fn register_file_types(on: bool) -> i32 {
-    let exts: Vec<String> = EXTENSIONS.iter().map(|e| e.to_string()).collect();
+    // `.ogg` and `.ogm` are also Ogg media; Exodus is not made their program.
+    let exts: Vec<String> = EXTENSIONS
+        .iter()
+        .filter(|e| !exodus_opj::kinds::SHARED_EXTENSIONS.contains(e))
+        .map(|e| e.to_string())
+        .collect();
     let ok = if on {
         crate::platform::register_file_types("Exodus", &exts)
     } else {
@@ -2580,7 +2585,7 @@ pub fn register_file_types(on: bool) -> i32 {
 const SAMPLE_GRAPH: &str = "Graph15";
 
 /// The file name extensions Exodus opens.
-pub const EXTENSIONS: [&str; 2] = ["opj", "opju"];
+pub const EXTENSIONS: [&str; 8] = exodus_opj::kinds::EXTENSIONS;
 
 /// A window of the running application: it keeps a crash journal (scripts and checks do not).
 fn recoverable(mut v: Viewer) -> Viewer {
