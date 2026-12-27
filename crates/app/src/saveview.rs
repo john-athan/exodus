@@ -282,6 +282,10 @@ impl Viewer {
         let file_axes = |c: &crate::edit::Command| {
             c.changes.iter().any(|a| !self.made_here(a.axis.graph))
                 || c.style.as_ref().is_some_and(|s| !self.made_here(s.graph))
+                // A graph a save wrote into the file: taking it back leaves the file behind.
+                || c.graph
+                    .as_ref()
+                    .is_some_and(|g| self.newgraph.in_file.contains(&g.graph.name))
         };
         self.save.doc.is_some()
             && (self.history.dirty_with(&file_axes)

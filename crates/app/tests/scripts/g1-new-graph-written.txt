@@ -19,6 +19,13 @@ expectnot cannot take
 expect edited false asks false
 verify
 expect 0 differences
+# Taking the graph back after the save is an unsaved change until Redo.
+menu Undo
+expect edited true asks true
+menu Redo
+expect edited false asks false
+verify
+expect 0 differences
 reopen
 expectnot made here
 tree
