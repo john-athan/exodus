@@ -43,6 +43,7 @@ fn col(name: &str, d: Designation, data: ColumnData) -> NewColumn {
         units: "mV".into(),
         comments: "a comment".into(),
         date: false,
+        width: 0,
     }
 }
 

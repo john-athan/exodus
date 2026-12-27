@@ -695,6 +695,18 @@ impl Run {
                     y: g.head.y + g.head.height / 2.0,
                 })
             }
+            // The right edge of a column's header, where it is dragged.
+            "edge" => {
+                let col: usize = arg.parse().ok()?;
+                let (b, s) = self.focused_grid()?;
+                let (key, g, _) = self.v.grid_of(b, s)?;
+                let sx = self.v.scroll.get(&key).map_or(0.0, |s| s.0);
+                let c = g.cell_rect(0, col, sx, 0.0);
+                Some(Point {
+                    x: c.x + c.width - 1.0,
+                    y: g.head.y + g.head.height / 2.0,
+                })
+            }
             "rownum" => {
                 let row: usize = arg.parse().ok()?;
                 let (b, s) = self.focused_grid()?;
@@ -1187,6 +1199,13 @@ impl Run {
             })
             .collect();
         let (sx, _) = self.v.scroll.get(key).copied().unwrap_or((0.0, 0.0));
+        // Columns with widths of their own are listed.
+        if (0..g.cols).any(|c| g.width(c) != g.col_w) {
+            let widths: Vec<String> = (0..g.cols.min(12))
+                .map(|c| format!("{:.0}", g.width(c)))
+                .collect();
+            let _ = writeln!(s, "  pane {k} grid widths: {}", widths.join(" "));
+        }
         let (mx, _) = g.max_scroll();
         let _ = writeln!(
             s,

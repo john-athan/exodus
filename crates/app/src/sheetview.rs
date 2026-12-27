@@ -414,6 +414,10 @@ impl Viewer {
             .cells_sel()
             .filter(|(b, s, _)| *b == key.book && *s == sheet)
             .map(|c| c.2);
+        if let Some(c) = self.column_edge_at(key, sheet, &g, pos) {
+            self.press_column_edge(key, sheet, &g, c, pos, clicks);
+            return;
+        }
         if layout::contains(g.head, pos) {
             match g.col_at(pos, sx) {
                 Some(c) => {

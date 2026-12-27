@@ -309,6 +309,9 @@ fn column_mask(info: &DsInfo<'_>, data: &ColumnData, warnings: &mut Vec<Warning>
     }
 }
 
+/// The column's width in its worksheet column header (`docs/format/opju.md`).
+pub(crate) const CURVE_WIDTH: usize = 0x4A;
+
 fn designation(code: u8) -> Option<Designation> {
     Some(match code {
         0 => Designation::Y,
@@ -766,6 +769,11 @@ impl<'a> Decoder<'a> {
                 let designation = designation(code).ok_or_else(|| {
                     Error::value(ch.at(0x11), format!("unknown column designation {code}"))
                 })?;
+                let width = if ch.len() >= CURVE_WIDTH + 2 {
+                    ch.u16(CURVE_WIDTH)?
+                } else {
+                    0
+                };
                 let c1 = ch.u8(0x1E)?;
                 let text_numeric = c1 & 0x0F == 0x09;
                 let mut notes = Vec::new();
@@ -798,6 +806,7 @@ impl<'a> Decoder<'a> {
                     data,
                     mask,
                     formula,
+                    width,
                 });
             }
             sheets.push((

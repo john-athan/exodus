@@ -246,7 +246,7 @@ The 15 missing or partial items worth most, in order.
 | Rename a column (short name) | missing | |
 | Move a column (drag, Move Left / Right) | missing | refused at save too ([saving.md](saving.md)) |
 | Swap columns | missing | |
-| Resize column width | partial | date columns are widened to fit; no drag to resize |
+| Resize column width | done | the file's width is shown (scaled by the display scaling it was saved at); drag a header's right edge, double click it to fit the content; one undo step, saved and journalled; date columns stay wide enough for their dates (`cw1-column-width`, `cw2-column-width-opj`, `column_width` over the corpus; [format/opju.md](format/opju.md) "Column width"). Not opened in Origin |
 | Column display format (decimals, scientific, engineering) | missing | cells show seven significant digits |
 | Column data type (Text & Numeric, Numeric, Text, Date, Time) | partial | Numeric becomes Text & Numeric on intent; no explicit choice |
 | Sort column / sort worksheet | done | Data menu and header menu; 1 000 000 rows in about 0.15 s |

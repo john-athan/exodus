@@ -36,6 +36,7 @@ mod brand;
 mod colcalc;
 mod coldrop;
 mod colformview;
+mod colwidth;
 mod compare;
 mod ctxmenu;
 #[cfg(test)]

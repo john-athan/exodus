@@ -2320,6 +2320,7 @@ fn copy_columns(s: &Worksheet, dates: &[ColumnRef], book: &str) -> Result<Vec<Ne
                 date: dates
                     .iter()
                     .any(|d| d.book == book && d.sheet == s.name && d.column == c.name),
+                width: c.width,
             })
         })
         .collect()
@@ -2436,6 +2437,7 @@ fn add(bytes: Vec<u8>, op: &TreeEdit) -> Result<Applied> {
                 units: String::new(),
                 comments: String::new(),
                 date: false,
+                width: 0,
             };
             pe.add_workbook(
                 &free(),

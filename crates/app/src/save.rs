@@ -53,6 +53,11 @@ pub enum Step {
         col: ColumnRef,
         to: Designation,
     },
+    /// The column's width in its worksheet, in the file's unit.
+    Width {
+        col: ColumnRef,
+        to: u16,
+    },
     /// Long name, units, comments: `None` keeps it.
     Label {
         col: ColumnRef,
@@ -245,6 +250,7 @@ impl Step {
             Step::Values { col, .. }
             | Step::Mask { col, .. }
             | Step::Designation { col, .. }
+            | Step::Width { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col }
             | Step::Formula { col, .. } => col.book_id,
@@ -271,6 +277,7 @@ impl Step {
             Step::Values { col, .. }
             | Step::Mask { col, .. }
             | Step::Designation { col, .. }
+            | Step::Width { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col }
             | Step::Formula { col, .. } => (&col.book, &col.sheet),
@@ -304,6 +311,7 @@ impl Step {
             ),
             Step::Values { col: c, .. } => (col(c), "cell values".into()),
             Step::Mask { col: c, .. } => (col(c), "masked cells".into()),
+            Step::Width { col: c, .. } => (col(c), "column width".into()),
             Step::Designation { col: c, to } => {
                 (col(c), format!("designation {}", designation_name(*to)))
             }
@@ -1378,6 +1386,12 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
                 to: n.designation,
             });
         }
+        if o.width != n.width {
+            steps.push(Step::Width {
+                col: cref(&n.name),
+                to: n.width,
+            });
+        }
         let ch = |a: &String, b: &String| (a != b).then(|| b.clone());
         let label = (
             ch(&o.long_name, &n.long_name),
@@ -1419,6 +1433,12 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
             sheet: sheet.to_string(),
             column: n.clone(),
         });
+        if n.width != 0 {
+            steps.push(Step::Width {
+                col: cref(&n.name),
+                to: n.width,
+            });
+        }
         if stored_formula(n).is_some() {
             steps.push(Step::Formula {
                 col: cref(&n.name),
@@ -1444,6 +1464,7 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         Step::Values { col, .. }
         | Step::Mask { col, .. }
         | Step::Designation { col, .. }
+        | Step::Width { col, .. }
         | Step::Label { col, .. }
         | Step::DeleteColumn { col }
         | Step::Formula { col, .. } => twice(&col.column),
@@ -1518,6 +1539,7 @@ pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
                     units: c.units.clone(),
                     comments: c.comments.clone(),
                     date: false,
+                    width: c.width,
                 })
                 .collect(),
         })
@@ -1557,6 +1579,7 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
             pe.set_mask(col, rows)
         }
         Step::Designation { col, to } => pe.set_designation(col, *to),
+        Step::Width { col, to } => pe.set_column_width(col, *to),
         Step::Formula { col, formula } => pe.set_column_formula(col, formula.as_deref()),
         Step::Label {
             col,

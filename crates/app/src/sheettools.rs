@@ -406,7 +406,7 @@ impl Viewer {
         } else {
             mono(&shown, 12.0, Color::BLACK)
         };
-        (self.ui.width(&run) > g.col_w - 24.0).then_some(shown)
+        (self.ui.width(&run) > g.width(col) - 24.0).then_some(shown)
     }
 
     /// Why rows of a sheet cannot be moved or taken out by `ops`.

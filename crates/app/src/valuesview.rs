@@ -588,6 +588,7 @@ mod tests {
             data: d,
             mask: Default::default(),
             formula: None,
+            width: 0,
         };
         Worksheet {
             name: "Sheet1".into(),

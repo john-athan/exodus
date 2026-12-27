@@ -158,6 +158,14 @@ changes the sheet, resets its viewport and selects the first cell. A book keeps 
 sheet last shown when the selection leaves it. Undo and Redo select the sheet they change.
 A book initially opens on its first sheet. See `sheettabs.rs` and `q4-sheet-tabs`.
 
+## Column widths
+
+A column is as wide as the file says ([format/opju.md](format/opju.md) "Column width"); one
+without a width shares the pane with the others. Dragging the right edge of a header resizes
+the column, a double click on the edge fits it to its header and cells (the first 5000 rows).
+Both are one undo step and are saved. No column gets narrower than 48 points, and a column of
+dates never narrower than its dates.
+
 ## Selection
 
 | Gesture | Selects |

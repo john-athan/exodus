@@ -102,12 +102,13 @@ impl Viewer {
         if let Some((key, g, _)) = self.grid_of(y.book, y.sheet) {
             // Show context on every side of the linked values.
             let (mx, my) = g.max_scroll();
-            let x = (select.anchor.col as f64 + select.cursor.col as f64 + 1.) * g.col_w * 0.5;
+            let mid = |c: usize| g.left(c) + g.width(c) * 0.5;
+            let x = (mid(select.anchor.col) + mid(select.cursor.col)) * 0.5;
             let y = (select.cursor.row as f64 + 0.5) * crate::layout::GRID_ROW;
             self.scroll.insert(
                 key,
                 (
-                    (((x - (g.body.width - g.num_w) * 0.5) / g.col_w).round() * g.col_w)
+                    g.left(g.index_at((x - (g.body.width - g.num_w) * 0.5).max(0.0)))
                         .clamp(0., mx),
                     (((y - g.body.height * 0.5) / crate::layout::GRID_ROW).round()
                         * crate::layout::GRID_ROW)
