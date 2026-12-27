@@ -1901,8 +1901,12 @@ impl Run {
                     for (i, x) in l.texts.iter().enumerate() {
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}",
-                            x.text, x.x, x.y, x.size
+                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}{}",
+                            x.text,
+                            x.x,
+                            x.y,
+                            x.size,
+                            font_note(x.font)
                         );
                     }
                     for (i, x) in l.shapes.iter().enumerate() {
@@ -1932,8 +1936,12 @@ impl Run {
                     if let Some(x) = &l.legend {
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} legend: {:?} at {:.3},{:.3} size {:.0}",
-                            x.text, x.x, x.y, x.size
+                            "  layer {li} legend: {:?} at {:.3},{:.3} size {:.0}{}",
+                            x.text,
+                            x.x,
+                            x.y,
+                            x.size,
+                            font_note(x.font)
                         );
                     }
                     let _ = writeln!(self.log, "  layer {li} plots: {}", l.plots.len());
@@ -2025,6 +2033,14 @@ impl Run {
                 };
                 for (li, l) in g.layers.iter().enumerate() {
                     for (name, a) in [("x", &l.x), ("y", &l.y)] {
+                        if (a.title_font, a.label_font) != (None, None) {
+                            let _ = writeln!(
+                                self.log,
+                                "  axisfonts L{li} {name}: title{} labels{}",
+                                font_note(a.title_font),
+                                font_note(a.label_font)
+                            );
+                        }
                         let _ = writeln!(
                             self.log,
                             "  axisinfo L{li} {name}: from {} to {} notation {:?} decimals {:?} factor {:?} label size {} title size {} major {:?} minor {:?} length {} opposite {} grid major {} {} {:?} grid minor {} {} breaks {} angle {} width {} colours {:?} {:?} {:?}",
@@ -3424,6 +3440,11 @@ pub fn run(file: &str, script: &str, dir: &str) -> i32 {
             1
         }
     }
+}
+
+/// ` font <name>` for a text the file sets in a font by name; nothing for the default font.
+fn font_note(font: Option<exodus_model::Font>) -> String {
+    font.map_or_else(String::new, |f| format!(" font {f:?}"))
 }
 
 #[cfg(test)]

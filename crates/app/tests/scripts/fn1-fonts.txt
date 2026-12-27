@@ -1,0 +1,30 @@
+# file: corpus:22077956__layout4.opju
+# FN1: texts, legend and axis titles that the file sets in Times New Roman are drawn so, in both
+# themes, and a save after an edit keeps the fonts.
+view grid
+open corpus:22077956__layout4.opju
+click tree:Graph16
+objects
+expect "font TimesNewRoman"
+axisinfo
+expect "axisfonts L0 y: title font TimesNewRoman"
+theme light
+shot fn1-light
+theme dark
+shot fn1-dark
+theme light
+key t
+click frame:0.5,0.12
+type Peak
+key return
+objects
+expect "font TimesNewRoman"
+filesave
+reopen
+click tree:Graph16
+objects
+expect "font TimesNewRoman"
+axisinfo
+expect "axisfonts L0 y: title font TimesNewRoman"
+verify
+expect "0 differences"
