@@ -24,7 +24,8 @@ must be the old project with the edit applied. What cannot be done that way is r
 | Delete what a fit not yet in the file stands on | its graph or data: save it or remove it first. A fit's residual graph and report follow the fit and are not renamed, moved or deleted by hand |
 | Add a new fit the file cannot take beside saved fits | remove the new one first |
 | Delete or add a book, matrix or note | the file holds books of data with no window: their ids follow the windows'. Deleting a graph is not affected |
-| Any change that shifts windows | the file has a layout page, whose references are not decoded |
+| Delete a window or a sheet | the file has a [layout page](layout.md): it names what it holds, and Exodus does not rewrite those names |
+| Duplicate a layout page | always: a copy would be written from the model, which holds less than the page |
 | New name or text | the file ends with a search index the writer cannot update |
 | New note | the file holds no note window to copy |
 | Duplicate a graph | the reader warns about the graph, or [new-graphs.md](new-graphs.md) cannot write it |

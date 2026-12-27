@@ -469,7 +469,7 @@ const MAX_LEVELS: usize = 4096;
 /// Graph1 from 0 to 2.14e-9, the ends of their scales. The layer's `_226` annotation holds a
 /// block of the same shape, token-coded, whose levels are not the plot's (Graph1's holds
 /// Fig4b's).
-fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
+pub(crate) fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
     let u32_at = |p: usize| {
         o.get(p..p + 4)
             .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
@@ -1160,12 +1160,7 @@ impl Decoder<'_> {
         };
         let h = Fields::new(&a.header, "text header");
         let b1 = Fields::new(&a.block1, "text block");
-        let rect = [
-            f64::from(h.i16(0x03)?),
-            f64::from(h.i16(0x05)?),
-            f64::from(h.i16(0x07)?),
-            f64::from(h.i16(0x09)?),
-        ];
+        let rect = crate::layout::rect(&h, self.layout.as_ref())?;
         let size = b1.u8(0x04).map_or(0.0, f64::from);
         let rotation = b1.i16(0x02).map_or(0.0, |v| f64::from(v) / 10.0);
         let color = match h.bytes(0x33, 4).ok().map(colour) {
@@ -1329,10 +1324,8 @@ impl Decoder<'_> {
         let h = Fields::new(&a.header, "drawn object header");
         let b = &a.block1.payload;
         let short = |what: &str| format!("{what} beyond its {} bytes", b.len());
-        let rect = [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
-        if rect.iter().any(|v| !v.is_finite()) {
-            return Err("header too short for its rectangle".into());
-        }
+        let rect = crate::layout::rect(&h, self.layout.as_ref())
+            .map_err(|_| "header too short for its rectangle".to_string())?;
         let attach = h.u8(0x28).map_err(|_| "header too short".to_string())? & 0x0F;
         if attach > 2 {
             return Err(format!("attachment code {attach} not known"));
@@ -1585,6 +1578,7 @@ impl Decoder<'_> {
                         ),
                     }
                 }
+                _ if self.layout.is_some() && matches!(kind, 0x23 | 0x33) => {}
                 n if matches!(kind, 0x23 | 0x33) && !hidden => {
                     let Some(what) = embedded_kind(n) else {
                         continue;
@@ -1946,7 +1940,7 @@ impl Decoder<'_> {
         ))
     }
 
-    fn column_ref(&self, dataid: u16) -> Option<ColumnRef> {
+    pub(crate) fn column_ref(&self, dataid: u16) -> Option<ColumnRef> {
         (dataid as usize)
             .checked_sub(1)
             .and_then(|i| self.col_of_ds.get(&i))
@@ -1968,22 +1962,53 @@ impl Decoder<'_> {
             self.warn(w.header.offset, name, "ternary graph; not decoded");
             return Ok(None);
         }
-        if template == "LAYOUT" {
+        let layout_page = crate::layout::is_layout(w);
+        // Surface layers are decoded; other 3D, ternary, polar and contour graphs are not.
+        let mut spaces = Vec::new();
+        for layer in &w.layers {
+            let types: Vec<u8> = layer
+                .curves
+                .iter()
+                .map(|c| Fields::new(&c.header, "curve header").u8(0x4C).unwrap_or(0))
+                .collect();
+            if types.contains(&crate::graph3d::SURFACE) {
+                match self.space(layer) {
+                    Ok(space) => {
+                        self.warn(
+                            w.header.offset,
+                            name,
+                            "3D surface: drawn by Exodus; mesh and contour lines, lighting and which walls Origin shows are not read",
+                        );
+                        spaces.push(Some(space));
+                    }
+                    Err(why) => {
+                        self.warn(
+                            w.header.offset,
+                            name,
+                            format!("3D surface graph not decoded: {why}"),
+                        );
+                        return Ok(None);
+                    }
+                }
+                continue;
+            }
+            spaces.push(None);
+            if let Some(&ty) = types.iter().find(|&&t| is_special_graph_type(t)) {
+                let what = match ty {
+                    240 => format!("3D scatter graph (curve type {ty})"),
+                    242 => format!("3D bar graph (curve type {ty})"),
+                    _ => format!("graph with curve type {ty} (3D, ternary, polar, pie or contour)"),
+                };
+                self.warn(w.header.offset, name, format!("{what}; not decoded"));
+                return Ok(None);
+            }
+        }
+        if template.starts_with("glWater") {
             self.warn(
                 w.header.offset,
                 name,
-                "layout page, not a graph; not decoded",
+                "3D waterfall: drawn flat, its view in space is not decoded",
             );
-            return Ok(None);
-        }
-        for layer in &w.layers {
-            for c in &layer.curves {
-                let ty = Fields::new(&c.header, "curve header").u8(0x4C).unwrap_or(0);
-                if is_special_graph_type(ty) {
-                    self.warn(w.header.offset, name, format!("graph with curve type {ty} (3D, ternary, polar, pie or contour); not decoded"));
-                    return Ok(None);
-                }
-            }
         }
         let wpx = f64::from(h.u16(0x23)?);
         let hpx = f64::from(h.u16(0x25)?);
@@ -2002,9 +2027,13 @@ impl Decoder<'_> {
         self.window_connectors = self.connectors.remove(&w.header.offset).unwrap_or_default();
         let mut layers = Vec::new();
         let mut maps = Vec::new();
-        for layer in &w.layers {
+        let mut placed = Vec::new();
+        for (layer, space) in w.layers.iter().zip(spaces) {
+            if layout_page {
+                self.layout = Some(crate::layout::Page::new(layer, [wpx, hpx]));
+            }
             self.hidden_layer.clear();
-            match self.layer(layer, name, &to_pt)? {
+            match self.layer(layer, name, &to_pt, space)? {
                 Some((l, map)) => {
                     let hidden = std::mem::take(&mut self.hidden_layer);
                     if !hidden.is_empty() {
@@ -2018,7 +2047,18 @@ impl Decoder<'_> {
                     layers.push(l);
                     maps.push(map);
                 }
-                None => return Ok(None),
+                None => {
+                    self.layout = None;
+                    return Ok(None);
+                }
+            }
+            if layout_page {
+                let (items, pictures) = self.placed(layer, name, &to_pt)?;
+                placed.extend(items);
+                if let Some(l) = layers.last_mut() {
+                    l.pictures.extend(pictures);
+                }
+                self.layout = None;
             }
         }
         for (li, l) in layers.iter_mut().enumerate() {
@@ -2093,6 +2133,7 @@ impl Decoder<'_> {
             width: to_pt(wpx),
             height: to_pt(hpx),
             layers,
+            layout: layout_page.then_some(placed),
         }))
     }
 
@@ -2101,6 +2142,7 @@ impl Decoder<'_> {
         layer: &LayerRec,
         gname: &str,
         to_pt: &dyn Fn(f64) -> f64,
+        mut space: Option<exodus_model::Space>,
     ) -> Result<Option<(Layer, Vec<Option<usize>>)>> {
         let lh = Fields::new(&layer.header, "graph layer header");
         let off = layer.header.offset;
@@ -2359,12 +2401,15 @@ impl Decoder<'_> {
                 );
             }
         }
-        let (l, t_, r, b) = (
+        let (l, t_, mut r, mut b) = (
             f64::from(lh.i16(0x71)?),
             f64::from(lh.i16(0x73)?),
             f64::from(lh.i16(0x75)?),
             f64::from(lh.i16(0x77)?),
         );
+        if self.layout.is_some() {
+            (r, b) = (crate::layout::past(l, r), crate::layout::past(t_, b));
+        }
         // The title's text box is stored as a page rectangle: how far its near edge lies from the
         // frame edge on the axis's side is the title's offset (4998554 Figure_2: the titles of
         // the axes moved out by 11 % lie 72 pt and 51 pt from the frame, which the default
@@ -2408,6 +2453,10 @@ impl Decoder<'_> {
             let ty = ch.u8(0x4C)?;
             let yid = ch.u16(0x04)?;
             let xid = ch.u16(0x23)?;
+            // The surfaces of a 3D layer are in `space`, not in its plots.
+            if space.is_some() && ty == crate::graph3d::SURFACE {
+                continue;
+            }
             if matches!(ty, 231 | 254 | 233) {
                 // Error bars are attached once every plot of the layer is known: they may be
                 // stored before their plot or after other plots.
@@ -2720,7 +2769,11 @@ impl Decoder<'_> {
         };
         // The colour scale shows the first colour-mapped plot; its rectangle is in page units.
         let color_scale = texts.color_scale.and_then(|raw| {
-            let plot = plots.iter().position(|p| p.kind == PlotKind::ColorMap)?;
+            // In a 3D layer the scale belongs to its first surface.
+            let plot = match &space {
+                Some(_) => 0,
+                None => plots.iter().position(|p| p.kind == PlotKind::ColorMap)?,
+            };
             let [rl, rt, rr, rb] = raw.rect;
             let (x, y) = frac(rl, rt);
             let (x1, y1) = frac(rr, rb);
@@ -2728,7 +2781,7 @@ impl Decoder<'_> {
             let style = raw.style.unwrap_or_default();
             // `%(?R,@LM)` is the title of a virtual matrix's values; for other plots it names
             // data as no model field does.
-            let title = match matrix_titles.get(&plot_yid[plot]) {
+            let title = match plot_yid.get(plot).and_then(|y| matrix_titles.get(y)) {
                 _ if style.title_hidden => String::new(),
                 Some(z) => raw.title.replace("%(?R,@LM)", z),
                 None => raw.title,
@@ -2743,7 +2796,10 @@ impl Decoder<'_> {
             } else {
                 title
             };
-            let map = plots[plot].style.color_map.as_ref()?;
+            let map = match &space {
+                Some(s) => &s.surfaces.first()?.map,
+                None => plots[plot].style.color_map.as_ref()?,
+            };
             Some(ColorScale {
                 plot,
                 x,
@@ -2752,7 +2808,8 @@ impl Decoder<'_> {
                 height: y1 - y,
                 title,
                 title_size: style.title_size,
-                horizontal: style.horizontal,
+                // A scale of a 3D graph lies the way its box does.
+                horizontal: style.horizontal || (space.is_some() && x1 - x > y1 - y),
                 labels_left: style.labels_left,
                 title_beside: style.title_beside,
                 labels: if known {
@@ -2816,6 +2873,9 @@ impl Decoder<'_> {
         let f = if lh.len() >= 0x93 { lh.f64(0x8B)? } else { 1.0 };
         if f.is_finite() && f > 0.0 && f <= 10.0 {
             if f != 1.0 {
+                for a in space.iter_mut().flat_map(|s| &mut s.axes) {
+                    a.title_size = a.title_size.map(|s| s * f);
+                }
                 for a in [&mut x, &mut y] {
                     a.title_size *= f;
                     a.label_size *= f;
@@ -2862,6 +2922,15 @@ impl Decoder<'_> {
                 format!("element scale factor {f} out of range; not applied"),
             );
         }
+        // Where a drawn object lies in a 3D layer is not read.
+        if space.is_some() && !shapes.is_empty() {
+            self.warn(
+                off,
+                gname,
+                format!("{} drawn object(s) on a 3D layer not drawn", shapes.len()),
+            );
+            shapes.clear();
+        }
         self.hidden_layer = hidden_plots
             .into_iter()
             .map(|(curve, at, plot)| crate::decode::HiddenPlot { curve, at, plot })
@@ -2879,6 +2948,7 @@ impl Decoder<'_> {
                 pictures,
                 tables: Vec::new(),
                 polar,
+                space: space.map(Box::new),
             },
             model_index,
         )))

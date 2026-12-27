@@ -460,6 +460,10 @@ impl Viewer {
         let Some(Window::Graph(g)) = self.window(row) else {
             return;
         };
+        if g.layout.is_some() {
+            self.flash = Some(crate::layoutpage::FIXED_PAGE.into());
+            return;
+        }
         let (w0, h0) = (g.width, g.height);
         if !(w0 > 0.0 && h0 > 0.0) || (w0, h0) == (width, height) {
             return;

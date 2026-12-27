@@ -270,6 +270,7 @@ impl Viewer {
             | Action::FillSeries
             | Action::RemoveDuplicates
             | Action::Transpose => self.tool_menu_item(action),
+            Action::InsertSheet => on(field.is_none() && self.focused_sheet().is_some()),
             Action::Describe | Action::Compare | Action::Quality => {
                 on(self.cells_in_focus().is_some())
             }
@@ -476,6 +477,11 @@ impl Viewer {
             Action::FillSeries => self.fill(crate::sheetfill::Fill::Series),
             Action::RemoveDuplicates => self.remove_duplicate_rows(),
             Action::Transpose => self.transpose_sheet(),
+            Action::InsertSheet => {
+                if let Some((book, _)) = self.focused_sheet() {
+                    self.insert_sheet(book);
+                }
+            }
             Action::Unmask => self.mask_selection(false),
             Action::SortAscending => self.sort_selection(false),
             Action::SortDescending => self.sort_selection(true),

@@ -137,6 +137,30 @@ fn colour_range(img: &Image, clipped: bool) -> (f64, f64) {
     if b > a { (a, b) } else { (lo, hi) }
 }
 
+/// A value for a label beside values that run over `span`: what is nothing next to it is 0.
+pub(crate) fn label(v: f64, span: f64) -> String {
+    if v.abs() <= span.abs() * 1e-9 {
+        "0".into()
+    } else {
+        number(v)
+    }
+}
+
+/// Round values from `from` to `to` (either order), about `count` of them.
+fn round_values(from: f64, to: f64, count: usize) -> Vec<f64> {
+    let (lo, hi) = (from.min(to), from.max(to));
+    let slack = (hi - lo) * 1e-9;
+    exodus_plot::ticks(exodus_model::Scale::Linear, lo, hi, None, 0, count)
+        .map(|t| {
+            t.majors
+                .iter()
+                .map(|m| m.value)
+                .filter(|&v| v >= lo - slack && v <= hi + slack)
+                .collect()
+        })
+        .unwrap_or_else(|_| vec![from])
+}
+
 /// A position or a value for a label: four digits are enough to read off a picture.
 fn number(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
@@ -307,56 +331,64 @@ impl Viewer {
             rgba: Arc::clone(&px.rgba),
         });
         p.round(at, 0.0, None, Some(th.line));
-        // Positions of the first, middle and last column and row. Under a narrow picture the
-        // middle one goes, and the ends move outwards.
+        // Round positions under and beside the picture, as many as fit.
         let size = (img.width, img.height);
-        let labels: Vec<String> = [0.0, 0.5, 1.0]
-            .iter()
-            .map(|t| number(img.x_at(((img.width - 1) as f64 * t).round())))
-            .collect();
-        let wide: f64 = labels
-            .iter()
-            .map(|l| p.text_width(l, 11.0, false) + 8.0)
-            .sum();
-        let under = at.y + at.height + 12.0;
-        if wide <= at.width {
-            for (k, align) in [HAlign::Left, HAlign::Center, HAlign::Right]
-                .into_iter()
-                .enumerate()
-            {
-                let c = ((img.width - 1) as f64 * k as f64 / 2.0).round();
-                let x = to_screen(at, size, (c, 0.0)).x;
-                p.text(x, under, &labels[k], 11.0, false, th.muted, align);
+        let along = |v: f64, ends: (f64, f64), n: usize| {
+            if ends.1 == ends.0 {
+                0.0
+            } else {
+                (v - ends.0) / (ends.1 - ends.0) * (n.max(2) - 1) as f64
             }
-        } else {
-            let x = at.x + at.width / 2.0;
+        };
+        let under = at.y + at.height + 12.0;
+        let span = img.x.1 - img.x.0;
+        for count in [6, 4, 3, 2] {
+            let ticks = round_values(img.x.0, img.x.1, count);
+            let labels: Vec<String> = ticks.iter().map(|&v| label(v, span)).collect();
+            let wide: f64 = labels
+                .iter()
+                .map(|l| p.text_width(l, 11.0, false) + 14.0)
+                .sum();
+            if wide > at.width + 40.0 && count > 2 {
+                continue;
+            }
+            for (v, text) in ticks.iter().zip(&labels) {
+                let c = along(*v, img.x, img.width);
+                let x = to_screen(at, size, (c, 0.0)).x;
+                p.text(x, under, text, 11.0, false, th.muted, HAlign::Center);
+                p.line(
+                    Point {
+                        x,
+                        y: at.y + at.height,
+                    },
+                    Point {
+                        x,
+                        y: at.y + at.height + 3.0,
+                    },
+                    stroke(th.muted, 1.0),
+                );
+            }
+            break;
+        }
+        let count = ((at.height / 34.0) as usize).clamp(2, 6);
+        let span = img.y.1 - img.y.0;
+        for v in round_values(img.y.0, img.y.1, count) {
+            let r = along(v, img.y, img.height);
+            let y = to_screen(at, size, (0.0, r)).y;
             p.text(
-                x - 4.0,
-                under,
-                &labels[0],
+                at.x - 7.0,
+                y,
+                &label(v, span),
                 11.0,
                 false,
                 th.muted,
                 HAlign::Right,
             );
-            p.text(
-                x + 4.0,
-                under,
-                &labels[2],
-                11.0,
-                false,
-                th.muted,
-                HAlign::Left,
+            p.line(
+                Point { x: at.x - 3.0, y },
+                Point { x: at.x, y },
+                stroke(th.muted, 1.0),
             );
-        }
-        for t in [0.0, 0.5, 1.0] {
-            if t == 0.5 && at.height < 40.0 {
-                continue;
-            }
-            let r = ((img.height - 1) as f64 * t).round();
-            let y = to_screen(at, size, (0.0, r)).y;
-            let text = number(img.y_at(r));
-            p.text(at.x - 6.0, y, &text, 11.0, false, th.muted, HAlign::Right);
         }
         // The scale of the colours.
         let bar = Rect {
@@ -379,29 +411,30 @@ impl Viewer {
             );
         }
         p.round(bar, 0.0, None, Some(th.line));
-        let x = bar.x + BAR + 4.0;
-        p.text(
-            x,
-            bar.y + 6.0,
-            &number(px.range.1),
-            11.0,
-            false,
-            th.muted,
-            HAlign::Left,
-        );
-        let y = bar.y + bar.height - 6.0;
-        p.text(
-            x,
-            y,
-            &number(px.range.0),
-            11.0,
-            false,
-            th.muted,
-            HAlign::Left,
-        );
+        // Round values along the scale.
+        let (lo, hi) = px.range;
+        let x = bar.x + BAR + 3.0;
+        let count = ((bar.height / 30.0) as usize).clamp(2, 6);
+        for v in round_values(lo, hi, count) {
+            let t = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
+            let y = bar.y + bar.height * (1.0 - t);
+            p.line(
+                Point { x: x - 3.0, y },
+                Point { x, y },
+                stroke(th.muted, 1.0),
+            );
+            let text = label(v, hi - lo);
+            p.text(x + 3.0, y, &text, 11.0, false, th.muted, HAlign::Left);
+        }
         let mut title = format!("{} x {} pixels", img.width, img.height);
         if let Some(c) = caption {
-            title = format!("{c}. {title}");
+            // In a narrow pane the size goes, not the name of the operation.
+            let both = format!("{c}. {title}");
+            title = if p.text_width(&both, 11.5, false) <= body.x + body.width - at.x {
+                both
+            } else {
+                c.to_string()
+            };
         }
         p.text(
             at.x,

@@ -242,6 +242,18 @@ pub fn tokens(src: &[u8], at: usize) -> Result<Vec<u8>> {
 /// Decodes one LZ4 block (the block format: sequences of a token, literals, a 2-byte offset
 /// and a match) that must produce exactly `want` bytes and use all of `src`.
 pub(crate) fn lz4(src: &[u8], want: usize, at: usize) -> Result<Vec<u8>> {
+    let (out, used) = lz4_prefix(src, want, at)?;
+    if used != src.len() {
+        return Err(Error::value(
+            at + used,
+            "LZ4 block: ends before the block does",
+        ));
+    }
+    Ok(out)
+}
+
+/// [`lz4`] for a block with bytes after it: the output and how many bytes of `src` made it.
+pub(crate) fn lz4_prefix(src: &[u8], want: usize, at: usize) -> Result<(Vec<u8>, usize)> {
     // LZ4 cannot expand one input byte to more than 255 output bytes plus a sequence's few.
     if want > MAX_EXPANDED || want > src.len().saturating_mul(255).saturating_add(16) {
         return Err(Error::value(
@@ -301,10 +313,7 @@ pub(crate) fn lz4(src: &[u8], want: usize, at: usize) -> Result<Vec<u8>> {
             out.push(out[out.len() - off]);
         }
     }
-    if p != src.len() {
-        return Err(bad(p, "ends before the block does"));
-    }
-    Ok(out)
+    Ok((out, p))
 }
 
 impl Walker<'_> {

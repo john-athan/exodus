@@ -26,7 +26,7 @@ use exodus_model::{
     WindowId, Workbook, Worksheet, is_missing,
 };
 use exodus_plot::{DataSource, ProjectData};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The fitted curve's colour: the mockup's orange, on the page in both palettes.
 pub const FIT_COLOR: Rgba = Rgba(0xD9, 0x48, 0x0F, 255);
@@ -1094,6 +1094,9 @@ pub struct FitBook {
     /// The highest number whose workbook a save wrote: undo does not give it out again, since
     /// the file keeps the workbook.
     pub written: u32,
+    /// Workbooks a removed fit leaves behind, each with the reason: something the file holds
+    /// needs them (`Viewer::note_linked_books`).
+    pub linked: BTreeMap<String, String>,
 }
 
 impl FitBook {
@@ -1120,6 +1123,10 @@ pub struct State {
     pub layers: Vec<LayerState>,
     /// Curve workbooks the file holds (outside the fit folder), as they were.
     pub books: Vec<Workbook>,
+    /// Workbooks removed fits took with them: those this state holds, to be put back, and
+    /// those it lacks.
+    pub kept: Vec<crate::fitbook::Removed>,
+    pub dropped: Vec<String>,
 }
 
 /// One undoable fit step.
@@ -1281,13 +1288,23 @@ pub fn redo(
     {
         return run(project, book, a);
     }
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
     for a in actions {
-        if let Err(e) = run(project, book, a) {
-            before.restore(project, book);
-            return Err(e);
+        match run(project, book, a) {
+            Ok(s) => {
+                kept.extend(s.before.kept);
+                dropped.extend(s.after.dropped);
+            }
+            Err(e) => {
+                before.restore(project, book);
+                return Err(e);
+            }
         }
     }
-    let after = State::capture(project, book, &layers);
+    let mut after = State::capture(project, book, &layers);
+    let mut before = before;
+    before.kept = kept;
+    after.dropped = dropped;
     Ok(Swap {
         act: Act::Changes,
         before,
@@ -1416,6 +1433,8 @@ impl State {
             folder,
             layers,
             books: file_books(project, book),
+            kept: Vec::new(),
+            dropped: Vec::new(),
         }
     }
 
@@ -1442,6 +1461,7 @@ impl State {
                 }
             }
         }
+        crate::fitbook::restore(project, &self.dropped, &self.kept);
         for b in &self.books {
             if let Some(now) = book_mut(&mut project.root, &b.name) {
                 *now = b.clone();
@@ -2215,6 +2235,7 @@ pub fn install(
         width: page_w,
         height: page_h,
         layers: vec![Layer {
+            space: None,
             frame: residual_frame(layer.frame, &layer.y, r_lim),
             // A fresh residual graph labels both axes, whatever the source layer hides (the
             // second layer of a double-Y graph hides its labels, for one).
@@ -2249,6 +2270,7 @@ pub fn install(
             tables: Vec::new(),
             polar: None,
         }],
+        layout: None,
     }));
     folder.windows.push(Window::Note(Note {
         id: ids[2],
@@ -2331,7 +2353,7 @@ pub fn install(
 pub fn remove(project: &mut Project, book: &mut FitBook, target: &Target) -> Option<Swap> {
     let idx = book.find(target)?;
     let layers = layers_of(std::slice::from_ref(target));
-    let before = State::capture(project, book, &layers);
+    let mut before = State::capture(project, book, &layers);
     let rec = book.records.remove(idx);
     for r in &mut book.records {
         if let Some(g) = &mut r.group {
@@ -2355,13 +2377,18 @@ pub fn remove(project: &mut Project, book: &mut FitBook, target: &Target) -> Opt
         && let Some(f) = project.root.folders.get_mut(fi)
     {
         f.windows.retain(|w| match w {
-            Window::Workbook(b) => b.name != rec.curve_book,
             Window::Graph(g) => g.name != rec.residual_graph,
             Window::Note(n) => n.name != rec.report,
             _ => true,
         });
     }
-    let after = State::capture(project, book, &layers);
+    // The workbook goes too, wherever it is, unless something else needs it.
+    let removed = crate::fitbook::take(project, &rec.curve_book, &book.linked);
+    let mut after = State::capture(project, book, &layers);
+    if let Some(r) = removed {
+        after.dropped.push(r.book.name.clone());
+        before.kept.push(r);
+    }
     Some(Swap {
         act: Act::One(target.clone()),
         before,
@@ -2567,6 +2594,7 @@ pub(crate) mod tests {
             width: 600.0,
             height: 400.0,
             layers: vec![Layer {
+                space: None,
                 frame: MRect {
                     x: 100.0,
                     y: 50.0,
@@ -2601,6 +2629,7 @@ pub(crate) mod tests {
                 polar: None,
                 color_scale: None,
             }],
+            layout: None,
         };
         Project {
             version: None,

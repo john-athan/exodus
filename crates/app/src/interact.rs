@@ -237,8 +237,8 @@ impl Viewer {
 
     /// Lays the graphs out again at the next frame.
     pub fn relayout(&mut self, graphs: &[usize]) {
-        for g in graphs {
-            self.graphs.remove(g);
+        for g in graphs.iter().copied().chain(self.layout_rows()) {
+            self.graphs.remove(&g);
         }
     }
 
@@ -865,7 +865,7 @@ impl Viewer {
                 AxisKind::Y => Cursor::ResizeUpDown,
             },
             Drag::Band { .. } | Drag::Zoom { .. } => Cursor::Crosshair,
-            Drag::Object { .. } | Drag::Columns { .. } => Cursor::ClosedHand,
+            Drag::Object { .. } | Drag::Columns { .. } | Drag::Turn { .. } => Cursor::ClosedHand,
             _ => return None,
         })
     }

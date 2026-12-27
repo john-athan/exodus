@@ -323,6 +323,12 @@ pub fn menu_bar(name: &str) -> Vec<Menu> {
                     action: Action::Transpose,
                     key: None,
                 },
+                Item::Separator,
+                Item::App {
+                    title: "Insert Sheet",
+                    action: Action::InsertSheet,
+                    key: None,
+                },
             ],
         },
         Menu {

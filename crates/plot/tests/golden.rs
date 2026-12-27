@@ -32,6 +32,7 @@ fn page(w: f64, h: f64, layers: Vec<Layer>) -> Graph {
         width: w,
         height: h,
         layers,
+        layout: None,
     }
 }
 

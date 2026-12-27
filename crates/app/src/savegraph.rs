@@ -186,15 +186,42 @@ pub fn gone(base: &Project, now: &Project) -> Vec<WindowId> {
     let here: BTreeSet<WindowId> = windows(now).iter().map(|(w, _)| w.id()).collect();
     let base = windows(base);
     let graphs = base.iter().filter(|(w, _)| matches!(w, Window::Graph(_)));
-    // A fit's workbook stays in the file when its fit is removed (`docs/saving.md`).
+    // Fit workbooks go after their curves have left the graphs ([`fit_gone`]).
     let books = base.iter().filter(|(w, _)| match w {
         Window::Workbook(b) => !b.name.starts_with("FitBatch") && !is_fit_book(b),
         _ => false,
     });
+    // A matrix taken back by Undo, or remapped since: it goes, and is written anew if the
+    // window still has it.
+    let matrices = base.iter().filter(|(w, _)| match w {
+        Window::Matrix(m) => {
+            !here.contains(&w.id())
+                || windows(now).iter().any(|(x, _)| {
+                    matches!(x, Window::Matrix(n) if n.id == m.id) && remapped_to(m, x)
+                })
+        }
+        _ => false,
+    });
+    let again: BTreeSet<WindowId> = matrices.clone().map(|(w, _)| w.id()).collect();
     graphs
         .chain(books)
+        .chain(matrices)
         .map(|(w, _)| w.id())
-        .filter(|id| !id.is_none() && !here.contains(id))
+        .filter(|id| !id.is_none() && (!here.contains(id) || again.contains(id)))
+        .collect()
+}
+
+/// The workbooks of the file that fits of the window have left: removed with their fit, or
+/// taken back by Undo after a save wrote them. By name, which no two windows share.
+pub fn fit_gone(base: &Project, now: &Project) -> Vec<WindowId> {
+    let here: BTreeSet<&str> = windows(now).iter().map(|(w, _)| w.name()).collect();
+    windows(base)
+        .iter()
+        .filter_map(|(w, _)| match w {
+            Window::Workbook(b) if is_fit_book(b) && !here.contains(b.name.as_str()) => Some(b.id),
+            _ => None,
+        })
+        .filter(|id| !id.is_none())
         .collect()
 }
 
@@ -219,7 +246,33 @@ pub fn steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refuse
             });
         }
     }
-    let gone = windows(base)
+    let filed: BTreeSet<&str> = windows(base)
+        .iter()
+        .filter(|(w, _)| matches!(w, Window::Matrix(_)))
+        .map(|(w, _)| w.name())
+        .collect();
+    let mut stale = Vec::new();
+    for (w, folder) in windows(now) {
+        let Window::Matrix(m) = w else { continue };
+        if !filed.contains(m.name.as_str()) {
+            out.push(Step::NewMatrix {
+                book: Box::new(m.clone()),
+                folder,
+            });
+        } else if remapped(base, m) {
+            // Written by an earlier save and undone, but the file would not let it go.
+            stale.push((
+                (w.id(), m.name.clone(), String::new()),
+                Refused {
+                    subject: m.name.clone(),
+                    change: "pixel size".into(),
+                    why: "this file does not let the matrix be written again; redo or undo it"
+                        .into(),
+                },
+            ));
+        }
+    }
+    let mut gone: Vec<(SheetKey, Refused)> = windows(base)
         .into_iter()
         .filter(|(w, _)| matches!(w, Window::Graph(_)) && !here.contains(&w.id()))
         .map(|(w, _)| {
@@ -233,7 +286,21 @@ pub fn steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refuse
             )
         })
         .collect();
+    gone.extend(stale);
     (out, gone)
+}
+
+fn remapped_to(file: &exodus_model::MatrixBook, now: &Window) -> bool {
+    matches!(now, Window::Matrix(n) if file.sheets.iter().zip(&n.sheets).any(|(a, b)| a.x != b.x || a.y != b.y))
+}
+
+/// Whether the file's matrix of this name maps its pixels to other positions than `m`: the one
+/// change a matrix made here can take after a save wrote it.
+fn remapped(file: &Project, m: &exodus_model::MatrixBook) -> bool {
+    windows(file).iter().any(|(w, _)| {
+        matches!(w, Window::Matrix(f) if f.name == m.name
+            && f.sheets.iter().zip(&m.sheets).any(|(a, b)| a.x != b.x || a.y != b.y))
+    })
 }
 
 #[cfg(test)]
@@ -277,6 +344,7 @@ mod tests {
                 }],
                 ..Layer::default()
             }],
+            layout: None,
         })
     }
 

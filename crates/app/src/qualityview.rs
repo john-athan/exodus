@@ -458,13 +458,29 @@ impl Viewer {
         if let Some(scene) = out.pictures.first() {
             d.graph(scene);
         }
-        d.chips(&[(
-            Cmd::GroupGraph,
-            "Add this graph".to_string(),
-            false,
-            None,
-            "Write the points and draw them with the brackets; one undo step".to_string(),
-        )]);
+        let target = self.bracket_target(c);
+        let (on, off, tip) = match &target {
+            Ok(t) => (
+                format!("Put on {}", t.graph),
+                None,
+                format!("Draw the ticked brackets on {}; one undo step", t.graph),
+            ),
+            Err(why) => (
+                "Put on a graph".to_string(),
+                Some(why.as_str()),
+                why.clone(),
+            ),
+        };
+        d.chips(&[
+            (
+                Cmd::GroupGraph,
+                "Add this graph".to_string(),
+                false,
+                None,
+                "Write the points and draw them with the brackets; one undo step".to_string(),
+            ),
+            (Cmd::BracketsOn, on, false, off, tip),
+        ]);
     }
 
     /// The density curve's controls and the picture of histogram and curve.

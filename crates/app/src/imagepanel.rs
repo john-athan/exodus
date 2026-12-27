@@ -64,6 +64,35 @@ pub const OPS: [(Op, &str); 17] = [
     (Op::Spectrum, "FFT power"),
 ];
 
+/// The operations by what they are for, in the order of the buttons: `img:group:N`.
+pub const GROUPS: [(&str, &[Op]); 6] = [
+    ("Smooth", &[Op::Gaussian, Op::Median, Op::Mean]),
+    ("Background", &[Op::Plane, Op::Ball]),
+    ("Objects", &[Op::Threshold, Op::Objects]),
+    (
+        "Shape",
+        &[
+            Op::Crop,
+            Op::Bin,
+            Op::TurnRight,
+            Op::TurnLeft,
+            Op::TurnHalf,
+            Op::FlipAcross,
+            Op::FlipDown,
+        ],
+    ),
+    ("Combine", &[Op::Subtract, Op::Divide]),
+    ("Fourier", &[Op::Spectrum]),
+];
+
+/// A heading of the panel.
+fn section(p: &mut Painter<'_>, f: &mut Flow, title: &str) {
+    f.y += 6.0;
+    let color = p.th.text;
+    p.text(f.x, f.y + 8.0, title, 13.0, true, color, HAlign::Left);
+    f.y += 24.0;
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Params {
     pub sigma: f64,
@@ -119,6 +148,8 @@ struct Measures {
 #[derive(Default)]
 pub struct Images {
     pub picture: Picture,
+    /// The open group of operations.
+    pub group: Option<usize>,
     pub op: Option<Op>,
     pub params: Params,
     /// The second matrix of Subtract and Divide: window and sheet.
@@ -132,6 +163,10 @@ pub struct Images {
     pub refusal: Option<String>,
     /// Names of the matrix windows made in Exodus (`matrixstore.rs`).
     pub made: Vec<String>,
+    /// Matrices made here that the written file holds: they are not kept beside it.
+    pub in_file: std::collections::BTreeSet<String>,
+    /// The last answer to whether the file can take a matrix: (file, matrix) and why not.
+    home: Option<((usize, usize, String), Option<String>)>,
     /// Why the matrices companion is left alone: it could not be read.
     pub frozen: Option<String>,
     /// The last write of the companion failed.
@@ -429,7 +464,9 @@ impl Viewer {
             && let Some(Ok(out)) = self.preview_image(on)
             && let Out::Matrix(shown, _) = &*out
         {
-            return Some((Arc::new(shown.clone()), Some("Preview".into())));
+            let name = OPS.iter().find(|o| Some(o.0) == self.images.op);
+            let caption = format!("Preview: {}", name.map_or("", |o| o.1));
+            return Some((Arc::new(shown.clone()), Some(caption)));
         }
         Some((img, None))
     }
@@ -493,13 +530,9 @@ impl Viewer {
         let made = self
             .matrix_sheet(on)
             .is_some_and(|(m, _)| self.images.made.contains(&m.name));
-        if made {
-            let note = self.made_note();
-            self.an_text(p, &mut f, &note, th.muted);
-            if let Some((m, _)) = self.matrix_sheet(on) {
-                let label = m.label.clone();
-                self.an_text(p, &mut f, &label, th.text);
-            }
+        if made && let Some((m, _)) = self.matrix_sheet(on) {
+            let label = m.label.clone();
+            self.an_text(p, &mut f, &label, th.text);
         }
         self.an_choices(
             p,
@@ -536,11 +569,32 @@ impl Viewer {
             Some(usize::from(look.clipped)),
             2,
         );
-        if made {
-            let size = num(img.step_x().abs());
-            self.an_number(p, &mut f, "img:pixel", "Pixel size", &size, false);
+
+        // Processing first: the group, its operations, then the settings and Apply right
+        // under the chosen one.
+        section(p, &mut f, "Process");
+        let groups: Vec<&str> = GROUPS.iter().map(|g| g.0).collect();
+        self.an_choices(p, &mut f, "img:group", &groups, self.images.group, 3);
+        if let Some(ops) = self.images.group.and_then(|g| GROUPS.get(g)) {
+            let w = f.w / 2.0;
+            for (i, op) in ops.1.iter().enumerate() {
+                let Some(k) = OPS.iter().position(|o| o.0 == *op) else {
+                    continue;
+                };
+                let b = rect(
+                    f.x + (i % 2) as f64 * w,
+                    f.y + (i / 2) as f64 * 26.0,
+                    w - 4.0,
+                    23.0,
+                );
+                let chosen = self.images.op == Some(*op);
+                self.an_button(p, &format!("img:op:{k}"), b, OPS[k].1, (chosen, true));
+            }
+            f.y += ops.1.len().div_ceil(2) as f64 * 26.0 + 4.0;
+            self.draw_op_part(p, &mut f, on, &img);
         }
-        self.an_text(p, &mut f, "Drag on the picture for", th.muted);
+
+        section(p, &mut f, "Measure");
         let drag = usize::from(self.images.picture.drag == DragKind::Line);
         self.an_choices(
             p,
@@ -551,13 +605,12 @@ impl Viewer {
             2,
         );
         self.draw_measure_part(p, &mut f, on, &img);
-        f.y += 8.0;
-        p.text(f.x, f.y + 8.0, "Process", 13.0, true, th.text, HAlign::Left);
-        f.y += 24.0;
-        let labels: Vec<&str> = OPS.iter().map(|o| o.1).collect();
-        let at = OPS.iter().position(|o| Some(o.0) == self.images.op);
-        self.an_choices(p, &mut f, "img:op", &labels, at, 2);
-        self.draw_op_part(p, &mut f, on, &img);
+        if made {
+            let size = num(img.step_x().abs());
+            self.an_number(p, &mut f, "img:pixel", "Pixel size", &size, false);
+            let note = self.made_note(on);
+            self.an_text(p, &mut f, &note, th.muted);
+        }
         *y = f.y;
     }
 
@@ -566,20 +619,59 @@ impl Viewer {
     }
 
     /// Where a matrix made here is kept, said before anybody saves.
-    pub(crate) fn made_note(&self) -> String {
-        match &self.save_path() {
+    /// What Save will do with the matrix made here: write it into the file, or keep it
+    /// beside, and why.
+    pub(crate) fn made_note(&mut self, on: (WindowId, usize)) -> String {
+        let Some(name) = self.matrix_sheet(on).map(|(m, _)| m.name.clone()) else {
+            return String::new();
+        };
+        if self.images.in_file.contains(&name) {
+            return "Made in Exodus and written into the file.".into();
+        }
+        let Some(why) = self.matrix_home_refusal(&name) else {
+            return "Made in Exodus. Save writes it into the file.".into();
+        };
+        let why = why
+            .split_once("edit refused: ")
+            .map_or(why.as_str(), |x| x.1)
+            .to_string();
+        let kept = match &self.save_path() {
             Some(path) if !crate::platform::WEB => format!(
-                "Made in Exodus. Exodus cannot write a matrix into an Origin file: Save keeps it \
-                 in {} beside the project.",
+                "Save keeps it in {} beside the project",
                 crate::matrixstore::path_for(path)
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
             ),
-            _ => "Made in Exodus. It cannot be written into an Origin file and lasts for this \
-                  session."
-                .into(),
+            _ => "It lasts for this session".into(),
+        };
+        format!("Made in Exodus. {kept}: {why}.")
+    }
+
+    /// Why the document's file cannot take the matrix called `name`. Asked once per file and
+    /// name: the answer needs the file read for writing.
+    fn matrix_home_refusal(&mut self, name: &str) -> Option<String> {
+        let Some(doc) = &self.save.doc else {
+            return Some("the window has no file".into());
+        };
+        let key = (
+            doc.bytes.as_ptr() as usize,
+            doc.bytes.len(),
+            name.to_string(),
+        );
+        if let Some((k, why)) = &self.images.home
+            && *k == key
+        {
+            return why.clone();
         }
+        let made = self.made_matrices();
+        let m = made.iter().find(|m| m.book.name == name)?;
+        let why = match exodus_opj::ProjectEdit::open(doc.bytes.clone()) {
+            Ok(pe) => pe.matrix_refusal(&m.book, &m.folder),
+            Err(e) => Some(e.to_string()),
+        };
+        self.images.home = Some((key, why.clone()));
+        why
     }
 
     fn draw_measure_part(
@@ -603,8 +695,8 @@ impl Viewer {
             self.an_number(p, f, "img:width", "Width, pixels", &width, true);
             if let Some(profile) = &m.profile {
                 let pts: Vec<(f64, f64)> = profile.iter().map(|q| (q.distance, q.value)).collect();
-                plot(p, rect(f.x, f.y, f.w, 90.0), &pts, false);
-                f.y += 96.0;
+                plot(p, rect(f.x, f.y, f.w, 100.0), &pts, false);
+                f.y += 106.0;
                 let text = format!(
                     "From column {} row {} to column {} row {}: length {}, {} points",
                     num(mark.from.0.round() + 1.0),
@@ -913,6 +1005,11 @@ impl Viewer {
                     DragKind::Region
                 };
             }
+            "group" => {
+                // A second press closes the group.
+                self.images.group = pick.filter(|&g| Some(g) != self.images.group);
+                self.images.op = None;
+            }
             "op" => self.images.op = pick.and_then(|i| OPS.get(i)).map(|o| o.0),
             "cancel" => self.images.op = None,
             "apply" => self.apply_image(on),
@@ -1080,6 +1177,7 @@ impl Viewer {
                 Some(Op::Spectrum) => "Power of the two-dimensional Fourier transform",
                 None => "An operation on the matrix",
             },
+            "group" => "Show the operations of this kind",
             "width" => "Pixels across the line that are averaged at each point",
             "bins" => "Number of classes of the histogram",
             "sigma" => "Standard deviation of the Gaussian in pixels",
@@ -1301,10 +1399,12 @@ impl Viewer {
             rescale: None,
         };
         self.run_add(change, format!("Add {name}"));
-        let kept = if crate::platform::WEB || self.save_path().is_none() {
-            "kept for this session"
-        } else {
-            "Save keeps it beside the file, not in it"
+        let kept = match self.matrix_home_refusal(&name) {
+            None => "Save writes it into the file",
+            Some(_) if crate::platform::WEB || self.save_path().is_none() => {
+                "kept for this session"
+            }
+            Some(_) => "Save keeps it beside the file, not in it",
         };
         self.flash = Some(format!("{name}: {label} ({kept})"));
         Some(id)
@@ -1394,7 +1494,12 @@ fn plot(p: &mut Painter<'_>, b: Rect, points: &[(f64, f64)], bars: bool) {
     if bars {
         y0 = 0.0;
     }
-    let inner = paint::inset(b, 5.0);
+    let mut inner = paint::inset(b, 5.0);
+    if !bars {
+        // Room for the largest value above the curve and the smallest below it.
+        inner.y += 11.0;
+        inner.height -= 22.0;
+    }
     let sx = |x: f64| inner.x + if x1 > x0 { (x - x0) / (x1 - x0) } else { 0.5 } * inner.width;
     let sy = |y: f64| {
         inner.y + inner.height - if y1 > y0 { (y - y0) / (y1 - y0) } else { 0.5 } * inner.height
@@ -1439,7 +1544,7 @@ fn plot(p: &mut Painter<'_>, b: Rect, points: &[(f64, f64)], bars: bool) {
         p.text(
             b.x + 7.0,
             b.y + b.height - 9.0,
-            &num(y0),
+            &crate::imageview::label(y0, y1 - y0),
             10.0,
             false,
             th.muted,

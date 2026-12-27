@@ -199,8 +199,10 @@ pub struct SaveState {
     pending: Option<Pending>,
     /// Prefix of imports included in the last written document.
     written_imports: usize,
-    /// The fit workbooks the file holds: it keeps them when a fit is removed.
+    /// The fit workbooks the file has held since it was opened.
     fit_books: std::collections::BTreeSet<String>,
+    /// The workbooks of removed fits the last write could not take out, each with the reason.
+    fit_stays: Vec<(String, String)>,
     /// `None` for a project made in memory (offscreen checks): nothing to save to.
     pub doc: Option<Document>,
     pub sheet: Option<SaveSheet>,
@@ -214,6 +216,8 @@ pub struct SaveState {
     /// The graphs made here the last save (or the review of one) found the file cannot take,
     /// each with the reason.
     pub kept: Vec<String>,
+    /// The same for matrices made here.
+    pub kept_matrices: Vec<String>,
     /// The graphs made here that the last copy without refused changes holds.
     copied_graphs: Vec<String>,
     /// The backup the last write kept, said with the save's own message (which the next
@@ -368,33 +372,31 @@ impl Viewer {
         self.fits.written = self.fits.next_id;
     }
 
-    /// Says which workbooks of removed fits stay in the file: Save can take a curve off a
-    /// graph but not a workbook out of the file.
+    /// Which workbooks of removed fits stay in the file, and why.
     fn fit_left_note(&self) -> Option<String> {
         let mut here = Vec::new();
         crate::fitsave::window_names(&self.project.root, &mut here);
-        let left: Vec<&str> = self
-            .save
-            .fit_books
-            .iter()
-            .filter(|name| {
-                if name.starts_with("FitBatch") {
-                    !here.contains(&name.as_str())
-                } else {
-                    !self.fits.records.iter().any(|r| r.curve_book == **name)
-                }
-            })
-            .map(String::as_str)
-            .collect();
-        let (noun, verb) = match left.len() {
-            0 => return None,
-            1 => ("The workbook", "stays"),
-            _ => ("The workbooks", "stay"),
-        };
-        Some(format!(
-            "{noun} {} of a removed fit {verb} in the file: Save takes a curve off its graph but cannot remove a workbook",
-            left.join(", ")
-        ))
+        let mut notes: Vec<String> = Vec::new();
+        for name in &self.save.fit_books {
+            let why = if name.starts_with("FitBatch") {
+                (!here.contains(&name.as_str()))
+                    .then(|| "Save does not remove a table of results".to_string())
+            } else if self.fits.records.iter().any(|r| r.curve_book == *name) {
+                None
+            } else if here.contains(&name.as_str()) {
+                crate::fitbook::why_kept(&self.project, name, &self.fits.linked)
+            } else {
+                // Gone from the window: the writer takes it out, or says why it cannot.
+                let stays = self.save.fit_stays.iter().find(|s| s.0 == *name);
+                stays.map(|s| format!("{}; it shows again when the file is opened", s.1))
+            };
+            if let Some(why) = why {
+                notes.push(format!(
+                    "The workbook {name} of a removed fit stays in the file: {why}"
+                ));
+            }
+        }
+        (!notes.is_empty()).then(|| notes.join(". "))
     }
 
     fn session_notes(&self) -> Vec<&'static str> {
@@ -637,15 +639,12 @@ impl Viewer {
         let (writable, picker) = crate::platform::project_access();
         // Which graphs made here the file cannot take is known only by trying.
         self.save.kept.clear();
-        if !self.newgraph.created.is_empty()
+        self.save.kept_matrices.clear();
+        if (!self.newgraph.created.is_empty() || !self.images.made.is_empty())
             && let Some(doc) = &self.save.doc
             && let Ok(built) = save::build(doc.bytes.clone(), &self.project, &self.computed)
         {
-            self.save.kept = built
-                .kept
-                .iter()
-                .map(|r| format!("{}: {}", r.subject, r.why))
-                .collect();
+            (self.save.kept, self.save.kept_matrices) = kept_lines(&built.kept);
         }
         self.studio.drawer = None;
         self.save.focus = None;
@@ -1065,11 +1064,14 @@ impl Viewer {
                 items: built.refused,
             });
         }
-        self.save.kept = built
-            .kept
-            .iter()
-            .map(|r| format!("{}: {}", r.subject, r.why))
-            .collect();
+        (self.save.kept, self.save.kept_matrices) = kept_lines(&built.kept);
+        for name in &built.matrices {
+            self.images.in_file.insert(name.clone());
+        }
+        self.images
+            .in_file
+            .retain(|n| !built.kept.iter().any(|k| k.subject == *n));
+        self.save.fit_stays = std::mem::take(&mut built.fit_stays);
         if own && built.steps == 0 && !restructured {
             return Ok(Some((0, 0)));
         }
@@ -1229,20 +1231,36 @@ impl Viewer {
         }
     }
 
-    /// What the file cannot take of the graphs made here, for the save sheet and the message.
+    /// What the file cannot take of the graphs and matrices made here, for the save sheet and
+    /// the message.
     fn kept_note(&self) -> Option<String> {
-        if self.save.kept.is_empty() {
-            return None;
+        let mut notes = Vec::new();
+        for (what, kept, beside) in [
+            (
+                "Graphs",
+                &self.save.kept,
+                self.newgraph.path.is_some() && self.newgraph.frozen.is_none(),
+            ),
+            (
+                "Matrices",
+                &self.save.kept_matrices,
+                !WEB && self.images.frozen.is_none(),
+            ),
+        ] {
+            if kept.is_empty() {
+                continue;
+            }
+            let where_ = if beside {
+                "stay in the companion file"
+            } else {
+                "last only for this session"
+            };
+            notes.push(format!(
+                "{what} that {where_}, since this file cannot take them: {}",
+                kept.join("; ")
+            ));
         }
-        let where_ = if self.newgraph.path.is_some() && self.newgraph.frozen.is_none() {
-            "stay in the companion file"
-        } else {
-            "last only for this session"
-        };
-        Some(format!(
-            "Graphs that {where_}, since this file cannot take them: {}",
-            self.save.kept.join("; ")
-        ))
+        (!notes.is_empty()).then(|| notes.join(". "))
     }
 
     // -- the sheets ----------------------------------------------------------------------
@@ -2099,6 +2117,17 @@ pub fn preview_states(file: &str, dir: &Path, dark: bool) -> Result<(), String> 
 
 fn inside(r: Rect, p: Point) -> bool {
     p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
+}
+
+/// The graphs and the matrices the file cannot take, each as `name: why`.
+fn kept_lines(kept: &[save::Refused]) -> (Vec<String>, Vec<String>) {
+    let of = |change: &str| {
+        kept.iter()
+            .filter(|r| r.change == change)
+            .map(|r| format!("{}: {}", r.subject, r.why))
+            .collect()
+    };
+    (of("new graph"), of("new matrix"))
 }
 
 #[cfg(test)]

@@ -20,6 +20,7 @@ mod axis;
 mod data;
 mod error;
 mod layout;
+mod placed;
 mod richtext;
 mod svg;
 mod ticks;

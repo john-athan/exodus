@@ -68,6 +68,8 @@ pub enum Cmd {
     Tick(usize),
     Stars(bool),
     GroupGraph,
+    /// The ticked brackets on a graph that is there (`bracketon.rs`).
+    BracketsOn,
     Density,
     /// Silverman (`true`) or Scott.
     Bandwidth(bool),
@@ -1154,6 +1156,16 @@ impl Viewer {
                 ui.refused = None;
             }
             Cmd::GroupGraph => self.add_bracket_graph(),
+            Cmd::BracketsOn => {
+                if let Some(c) = self.current_out().and_then(|out| {
+                    out.report
+                        .as_ref()
+                        .and_then(|r| r.as_ref().ok())
+                        .and_then(|r| r.compared.clone())
+                }) {
+                    self.add_brackets_on(&c);
+                }
+            }
             Cmd::Alternative(a) => o.alternative = a,
             Cmd::Posthoc => {
                 let now = ui

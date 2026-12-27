@@ -15,9 +15,9 @@
 use exodus_model::{
     Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
     CellGrid, ColorMap, ColorScale, ColumnRef, Connect, FunctionCurve, Graph, GridLine, Hatch,
-    Layer, Notation, NumberFormat, OppositeLabels, Picture, Plot, PlotKind, PlotStyle, PointStyle,
-    Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, Table, TableAlign, TableCell, TableText,
-    TextFrame, TextLabel, TickDir, WindowId,
+    Layer, Notation, NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind, PlotStyle,
+    PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Space, SpaceAxis, Surface, Symbol,
+    Table, TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir, View3d, WindowId,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -355,14 +355,225 @@ fn write_graph(w: &mut W, g: &Graph) {
         width,
         height,
         layers,
+        layout,
     } = g;
     w.line(&format!("name {}", quote(name)));
     w.line(&format!("label {}", quote(label)));
     w.line(&format!("width {}", num(*width)));
     w.line(&format!("height {}", num(*height)));
+    if let Some(placed) = layout {
+        w.line("layout-page");
+        for Placed {
+            frame: r,
+            name,
+            window,
+        } in placed
+        {
+            w.line(&format!(
+                "placed {} {} {} {} {} {}",
+                num(r.x),
+                num(r.y),
+                num(r.width),
+                num(r.height),
+                window.map_or(0, |id| id.0),
+                quote(name)
+            ));
+        }
+    }
     for l in layers {
         write_layer(w, l);
     }
+}
+
+fn write_color_map(w: &mut W, color_map: Option<&ColorMap>) {
+    let opt = |c: Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
+    match color_map {
+        None => w.line("color-map none"),
+        Some(ColorMap {
+            levels,
+            fills,
+            below,
+            above,
+        }) => {
+            w.line(&format!("color-map {} {}", opt(*below), opt(*above)));
+            for l in levels {
+                w.line(&format!("level {}", num(*l)));
+            }
+            for f in fills {
+                w.line(&format!("band-fill {}", opt(*f)));
+            }
+        }
+    }
+}
+
+/// The most surfaces one 3D layer is read with.
+const MAX_SURFACES: usize = 64;
+
+fn write_space(w: &mut W, s: &Space) {
+    let Space {
+        view,
+        z,
+        axes,
+        surfaces,
+    } = s;
+    let View3d {
+        azimuth,
+        elevation,
+        roll,
+        zoom,
+        center,
+        viewport,
+        height,
+    } = *view;
+    w.open("space");
+    w.line(&format!(
+        "view {} {} {} {} {} {} {} {}",
+        num(azimuth),
+        num(elevation),
+        num(roll),
+        num(zoom),
+        num(center.0),
+        num(center.1),
+        num(viewport),
+        num(height)
+    ));
+    w.open("axis z");
+    write_axis(w, z);
+    w.close();
+    for a in axes {
+        let SpaceAxis {
+            shown,
+            titles,
+            title_size,
+        } = a;
+        w.line(&format!(
+            "space-axis {} {} {} {} {} {}",
+            shown[0],
+            shown[1],
+            num(title_size[0]),
+            num(title_size[1]),
+            quote(&titles[0]),
+            quote(&titles[1])
+        ));
+    }
+    for s in surfaces {
+        let Surface {
+            x,
+            y,
+            z,
+            map,
+            floor,
+        } = s;
+        w.line(&format!("surface {floor}"));
+        for (key, c) in [("x", x), ("y", y), ("z", z)] {
+            w.line(&format!("{key} {}", colref(c)));
+        }
+        write_color_map(w, Some(map));
+    }
+    w.close();
+}
+
+fn read_space(p: &mut P) -> R<Space> {
+    p.take("space")?.done(())?;
+    let mut a = p.take("view")?;
+    let view = View3d {
+        azimuth: a.num()?,
+        elevation: a.num()?,
+        roll: a.num()?,
+        zoom: a.num()?,
+        center: (a.num()?, a.num()?),
+        viewport: a.num()?,
+        height: a.num()?,
+    };
+    let view = a.done(view)?;
+    p.take("axis z")?.done(())?;
+    let z = read_axis(p)?;
+    read_end(p)?;
+    let mut axes: [SpaceAxis; 3] = Default::default();
+    for axis in &mut axes {
+        let mut a = p.take("space-axis")?;
+        let v = SpaceAxis {
+            shown: [a.boolean()?, a.boolean()?],
+            title_size: [a.num()?, a.num()?],
+            titles: [a.string()?, a.string()?],
+        };
+        *axis = a.done(v)?;
+    }
+    let mut surfaces = Vec::new();
+    while p.peek() == Some("surface") {
+        if surfaces.len() >= MAX_SURFACES {
+            return p.err(&format!("more than {MAX_SURFACES} surfaces"));
+        }
+        let mut a = p.take("surface")?;
+        let floor = a.boolean()?;
+        a.done(())?;
+        let mut column = |key: &str| {
+            let mut a = p.take(key)?;
+            let r = a.colref()?;
+            a.done(r)
+        };
+        let (x, y, z) = (column("x")?, column("y")?, column("z")?);
+        let Some(map) = read_color_map(p)? else {
+            return p.err("a surface without colour levels");
+        };
+        surfaces.push(Surface {
+            x,
+            y,
+            z,
+            map,
+            floor,
+        });
+    }
+    read_end(p)?;
+    Ok(Space {
+        view,
+        z,
+        axes,
+        surfaces,
+    })
+}
+
+fn read_color_map(p: &mut P) -> R<Option<ColorMap>> {
+    let opt_rgba = |a: &mut Args| -> R<Option<Rgba>> {
+        if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+            a.i += 1;
+            return Ok(None);
+        }
+        a.rgba().map(Some)
+    };
+    let mut a = p.take("color-map")?;
+    Ok(
+        if matches!(a.toks.as_slice(), [Tok::Word(w)] if w == "none") {
+            a.i = 1;
+            a.done(None)?
+        } else {
+            let below = opt_rgba(&mut a)?;
+            let above = opt_rgba(&mut a)?;
+            a.done(())?;
+            let mut levels = Vec::new();
+            while p.peek() == Some("level") {
+                if levels.len() > MAX_LEVELS {
+                    return p.err(&format!("more than {MAX_LEVELS} colour levels"));
+                }
+                levels.push(one_num(p, "level")?);
+            }
+            let mut fills = Vec::new();
+            while p.peek() == Some("band-fill") {
+                if fills.len() >= MAX_LEVELS {
+                    return p.err(&format!("more than {MAX_LEVELS} colour bands"));
+                }
+                let mut a = p.take("band-fill")?;
+                let f = opt_rgba(&mut a)?;
+                fills.push(a.done(f)?);
+            }
+            Some(ColorMap {
+                levels,
+                fills,
+                below,
+                above,
+            })
+        },
+    )
 }
 
 fn write_layer(w: &mut W, l: &Layer) {
@@ -378,6 +589,7 @@ fn write_layer(w: &mut W, l: &Layer) {
         pictures,
         tables,
         polar,
+        space,
     } = l;
     w.open("layer");
     let Rect {
@@ -482,6 +694,9 @@ fn write_layer(w: &mut W, l: &Layer) {
     }) = polar
     {
         w.line(&format!("polar {clockwise_from_top} {radius_from_x}"));
+    }
+    if let Some(s) = space {
+        write_space(w, s);
     }
     w.close();
 }
@@ -871,23 +1086,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         let h = hollow.map_or_else(String::new, |h| format!(" {h}"));
         w.line(&format!("point {row} {} {}{h}", opt(*color), opt(*fill)));
     }
-    match color_map {
-        None => w.line("color-map none"),
-        Some(ColorMap {
-            levels,
-            fills,
-            below,
-            above,
-        }) => {
-            w.line(&format!("color-map {} {}", opt(*below), opt(*above)));
-            for l in levels {
-                w.line(&format!("level {}", num(*l)));
-            }
-            for f in fills {
-                w.line(&format!("band-fill {}", opt(*f)));
-            }
-        }
-    }
+    write_color_map(w, color_map.as_ref());
     if let Some(FunctionCurve { formula, x, y }) = function {
         w.line(&format!("function {}", quote(formula)));
         let p: Vec<String> = x
@@ -1308,6 +1507,32 @@ fn read_graph(p: &mut P) -> R<Graph> {
     };
     let width = one_num(p, "width")?;
     let height = one_num(p, "height")?;
+    let layout = if p.peek() == Some("layout-page") {
+        p.take("layout-page")?.done(())?;
+        let mut placed = Vec::new();
+        while p.peek() == Some("placed") {
+            if placed.len() >= MAX_SHAPES {
+                return p.err("too many placed windows");
+            }
+            let mut a = p.take("placed")?;
+            let frame = Rect {
+                x: a.num()?,
+                y: a.num()?,
+                width: a.num()?,
+                height: a.num()?,
+            };
+            let id = a.int::<u32>()?;
+            let name = a.string()?;
+            placed.push(a.done(Placed {
+                frame,
+                name,
+                window: (id != 0).then_some(WindowId(id)),
+            })?);
+        }
+        Some(placed)
+    } else {
+        None
+    };
     let mut layers = Vec::new();
     while p.peek() == Some("layer") {
         if layers.len() >= MAX_LAYERS {
@@ -1322,6 +1547,7 @@ fn read_graph(p: &mut P) -> R<Graph> {
         width,
         height,
         layers,
+        layout,
     })
 }
 
@@ -1514,6 +1740,12 @@ fn read_layer(p: &mut P) -> R<Layer> {
     } else {
         None
     };
+    // 3D layers came after polar ones; absent is the usual.
+    let space = if p.peek() == Some("space") {
+        Some(Box::new(read_space(p)?))
+    } else {
+        None
+    };
     read_end(p)?;
     Ok(Layer {
         frame,
@@ -1527,6 +1759,7 @@ fn read_layer(p: &mut P) -> R<Layer> {
         pictures,
         tables,
         polar,
+        space,
     })
 }
 
@@ -1919,46 +2152,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             hollow,
         })?);
     }
-    let opt_rgba = |a: &mut Args| -> R<Option<Rgba>> {
-        if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
-            a.i += 1;
-            return Ok(None);
-        }
-        a.rgba().map(Some)
-    };
-    let color_map = {
-        let mut a = p.take("color-map")?;
-        if matches!(a.toks.as_slice(), [Tok::Word(w)] if w == "none") {
-            a.i = 1;
-            a.done(None)?
-        } else {
-            let below = opt_rgba(&mut a)?;
-            let above = opt_rgba(&mut a)?;
-            a.done(())?;
-            let mut levels = Vec::new();
-            while p.peek() == Some("level") {
-                if levels.len() > MAX_LEVELS {
-                    return p.err(&format!("more than {MAX_LEVELS} colour levels"));
-                }
-                levels.push(one_num(p, "level")?);
-            }
-            let mut fills = Vec::new();
-            while p.peek() == Some("band-fill") {
-                if fills.len() >= MAX_LEVELS {
-                    return p.err(&format!("more than {MAX_LEVELS} colour bands"));
-                }
-                let mut a = p.take("band-fill")?;
-                let f = opt_rgba(&mut a)?;
-                fills.push(a.done(f)?);
-            }
-            Some(ColorMap {
-                levels,
-                fills,
-                below,
-                above,
-            })
-        }
-    };
+    let color_map = read_color_map(p)?;
     // Written only for a function plot: its formula, then its points as `x y` pairs.
     let function = if p.peek() == Some("function") {
         let formula = one_string(p, "function")?;
@@ -2311,6 +2505,7 @@ mod tests {
                     pictures: Vec::new(),
                     tables: Vec::new(),
                     polar: None,
+                    space: None,
                     color_scale: Some(ColorScale {
                         plot: 0,
                         x: 1.05,
@@ -2365,7 +2560,49 @@ mod tests {
                     }],
                     ..Layer::default()
                 },
+                Layer {
+                    space: Some(Box::new(Space {
+                        view: View3d {
+                            azimuth: 307.0,
+                            elevation: 41.4,
+                            roll: 358.9,
+                            zoom: 0.797,
+                            center: (0.5, 0.58),
+                            viewport: 0.822,
+                            height: 0.797,
+                        },
+                        z: Axis {
+                            from: 1.0,
+                            to: 40.0,
+                            major_step: Some(5.0),
+                            ..Axis::default()
+                        },
+                        axes: [
+                            SpaceAxis {
+                                shown: [false, true],
+                                titles: ["%(?X)".into(), "\\i(b)".into()],
+                                title_size: [22.0, 31.0],
+                            },
+                            SpaceAxis::default(),
+                            SpaceAxis::default(),
+                        ],
+                        surfaces: vec![Surface {
+                            x: r("A"),
+                            y: r("B"),
+                            z: r("C"),
+                            map: ColorMap {
+                                levels: vec![0.0, 1.0],
+                                fills: vec![None],
+                                below: Some(Rgba(1, 2, 3, 255)),
+                                above: None,
+                            },
+                            floor: true,
+                        }],
+                    })),
+                    ..Layer::default()
+                },
             ],
+            layout: None,
         }
     }
 
@@ -2603,12 +2840,22 @@ mod tests {
                 })
                 .collect();
             n_graphs += stored.len();
-            let text = print(&stored);
-            let back = parse(&text).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
-            for (a, b) in stored.iter().zip(&back) {
-                assert_eq!(a, b, "{}: {}", f.display(), a.graph.name);
+            // One graph, and one layer, at a time, as the app writes them. A layout page never goes
+            // to a companion file, and its pictures can be larger than one may be: they are
+            // checked with their layer, as the crash journal writes it.
+            for mut a in stored {
+                let at = format!("{}: {}", f.display(), a.graph.name);
+                for l in &mut a.graph.layers {
+                    let back = parse_layer(&print_layer(l));
+                    assert_eq!(l, &back.unwrap_or_else(|e| panic!("{at}: {e}")), "{at}");
+                    if a.graph.layout.is_some() {
+                        l.pictures.clear();
+                    }
+                }
+                let back = parse(&print(std::slice::from_ref(&a)));
+                let back = back.unwrap_or_else(|e| panic!("{at}: {e}"));
+                assert_eq!(std::slice::from_ref(&a), &back[..], "{at}");
             }
-            assert_eq!(stored.len(), back.len(), "{}", f.display());
         }
         eprintln!("round trip: {n_graphs} graphs of {n_files} corpus files");
     }

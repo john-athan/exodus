@@ -660,6 +660,9 @@ impl ProjectEdit {
         let (wi, mut h) = self.axis_header(graph, layer)?;
         let k = axis as usize;
         self.no_breaks(wi, layer, axis, "scale")?;
+        if scale != Scale::Linear && self.layer_mut(graph, layer).space.is_some() {
+            return Err(refuse("the axes of a 3D graph are linear"));
+        }
         let code = scale_code(scale);
         debug_assert_eq!(scale_of(code), Some(scale));
         put(&mut h, AXIS_AT[k].scale, &[code], "axis scale")?;

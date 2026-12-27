@@ -12,7 +12,8 @@
 
 </div>
 
-Exodus reads and writes OriginLab's `.opj` and `.opju` project files. It is a native app for
+Exodus reads and writes OriginLab's `.opj` and `.opju` project files, and files with a single graph or
+workbook (`.ogg`, `.oggu`, `.ogw`, `.ogwu`). It is a native app for
 macOS and Windows, and the same app compiled to WebAssembly at
 [exodus.kaleve.dev](https://exodus.kaleve.dev), written in Rust with no dependencies beyond the
 standard library and the system's own frameworks.
@@ -28,26 +29,31 @@ button puts them side by side.
 
 ## Get Exodus
 
-- **Browser** — open [exodus.kaleve.dev](https://exodus.kaleve.dev) or download **Exodus.html** from the [latest release](https://github.com/john-athan/exodus/releases/latest) for a fully offline first launch.
-- **Mac** — the release includes an Apple silicon app for macOS 13 or later. It is ad hoc signed and has no Apple notarization. macOS may block a downloaded app. The web version needs no installation.
-- **Windows** — extract the x64 archive and open `Exodus.exe`. The console executable `exodus-cli.exe` supports scripts. The Windows builds are unsigned.
+- **Browser**: open [exodus.kaleve.dev](https://exodus.kaleve.dev) or download **Exodus.html** from the [latest release](https://github.com/john-athan/exodus/releases/latest) for a fully offline first launch.
+- **Mac**: the release includes an Apple silicon app for macOS 13 or later. It is ad hoc signed and has no Apple notarization. macOS may block a downloaded app. The web version needs no installation.
+- **Windows**: extract the x64 archive and open `Exodus.exe`. The console executable `exodus-cli.exe` supports scripts. The Windows builds are unsigned.
 
 ## What works
 
-- Browse graphs by thumbnail, search worksheets and notes, or arrange tabs and split panes.
-  Graphs that cannot be drawn can show a saved Origin preview when the file contains one.
-- Worksheets: cells, rows, columns, labels, Set Column Values, formulas and cell links, dates,
-  masked points.
-- Graphs: plot styles and types, adding plots by dragging a column, axis ranges, scales,
-  formats, ticks, grids and breaks, texts and the legend.
-- New graphs from columns, curve fits with built-in and typed models (checked against the
-  NIST StRD reference suite), import of CSV, TSV and Excel files, export to PDF, SVG, PNG and
-  TIFF by journal column width.
-- Search across the whole project (Cmd-F, Ctrl+F on Windows) and right-click menus everywhere.
+- **Read** graphs, worksheets, matrices, notes, layout pages and 3D surfaces, and search all of
+  them (Cmd-F, Ctrl+F on Windows). Graphs that cannot be drawn can show a saved Origin preview
+  when the file contains one.
+- **Worksheets**: cells, rows, columns, labels, formulas and cell links, dates, masked points.
+  Sort, find and replace, fill, reduce, transpose, import CSV, TSV and Excel files.
+- **Figures**: plot styles and types, axes, ticks, grids and breaks, texts, legends, lines and
+  shapes, significance brackets, one style for several figures. New graphs from columns. Export
+  to PDF, SVG, PNG and TIFF by journal column width.
+- **Analysis** with a live preview: curve fits with built-in and typed models (checked against the
+  NIST StRD reference suite), peaks and baselines, smoothing, derivatives, integrals and spectra,
+  statistical tests with their assumptions beside the result, control charts and process
+  capability, line profiles and filters for images.
+- **Project**: rename, move, duplicate and delete windows, sheets and folders. Fits and new graphs
+  are saved in the project file where it can take them, otherwise in a file beside it, and Exodus
+  says which. Unsaved edits survive a crash.
 - Unchanged projects are written back byte for byte.
 
-The web version exports PNG and SVG only, and does not import CSV or Excel files
-([web limits](docs/web.md#what-does-not-work)).
+The web version exports PNG and SVG only, does not import files, and does not keep graphs or
+unsaved edits outside the project file ([web limits](docs/web.md#what-does-not-work)).
 
 Every feature against Origin, with what is missing: [`docs/features.md`](docs/features.md).
 How far Exodus is and where it deliberately differs: [`docs/parity.md`](docs/parity.md).

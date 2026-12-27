@@ -151,7 +151,11 @@ impl Viewer {
                 plots: Err("The graph has no layer to plot into.".into()),
             });
         };
-        let plots = self.col_new_plots(&l.plots, key, sheet, cols);
+        let plots = if g.layout.is_some() {
+            Err(crate::layoutpage::NO_PLOTS.into())
+        } else {
+            self.col_new_plots(&l.plots, key, sheet, cols)
+        };
         Some(DropPlan {
             row,
             layer,

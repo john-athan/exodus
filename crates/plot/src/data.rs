@@ -1,6 +1,6 @@
 use exodus_model::{
-    Cell, ColumnData, ColumnRef, Folder, MISSING, Mask, MatrixBook, MatrixSheet, Project, Window,
-    Workbook,
+    Cell, ColumnData, ColumnRef, Folder, Graph, MISSING, Mask, MatrixBook, MatrixSheet, Project,
+    Window, WindowId, Workbook,
 };
 use std::borrow::Cow;
 
@@ -33,6 +33,16 @@ pub trait DataSource {
         None
     }
 
+    /// The graph with this id, for a layout page it is placed on.
+    fn graph(&self, _id: WindowId) -> Option<&Graph> {
+        None
+    }
+
+    /// The short name of the workbook with this id, for a layout page it is placed on.
+    fn book_name(&self, _id: WindowId) -> Option<&str> {
+        None
+    }
+
     /// The column's units, for `%(?X)` and `%(?Y)` in labels.
     fn units(&self, _column: &ColumnRef) -> Option<String> {
         None
@@ -54,6 +64,7 @@ pub trait DataSource {
 pub struct ProjectData<'a> {
     books: Vec<&'a Workbook>,
     matrices: Vec<&'a MatrixBook>,
+    graphs: Vec<&'a Graph>,
 }
 
 impl<'a> ProjectData<'a> {
@@ -61,14 +72,20 @@ impl<'a> ProjectData<'a> {
         ProjectData {
             books: books.iter().collect(),
             matrices: Vec::new(),
+            graphs: Vec::new(),
         }
     }
 
     pub fn from_project(project: &'a Project) -> Self {
         let mut books = Vec::new();
         let mut matrices = Vec::new();
-        collect(&project.root, &mut books, &mut matrices);
-        ProjectData { books, matrices }
+        let mut graphs = Vec::new();
+        collect(&project.root, &mut books, &mut matrices, &mut graphs);
+        ProjectData {
+            books,
+            matrices,
+            graphs,
+        }
     }
 
     fn find(&self, r: &ColumnRef) -> Option<&'a exodus_model::Column> {
@@ -82,20 +99,35 @@ impl<'a> ProjectData<'a> {
     }
 }
 
-fn collect<'a>(folder: &'a Folder, out: &mut Vec<&'a Workbook>, mats: &mut Vec<&'a MatrixBook>) {
+fn collect<'a>(
+    folder: &'a Folder,
+    out: &mut Vec<&'a Workbook>,
+    mats: &mut Vec<&'a MatrixBook>,
+    graphs: &mut Vec<&'a Graph>,
+) {
     for w in &folder.windows {
         match w {
             Window::Workbook(b) => out.push(b),
             Window::Matrix(m) => mats.push(m),
+            Window::Graph(g) => graphs.push(g),
             _ => {}
         }
     }
     for f in &folder.folders {
-        collect(f, out, mats);
+        collect(f, out, mats, graphs);
     }
 }
 
 impl DataSource for ProjectData<'_> {
+    fn graph(&self, id: WindowId) -> Option<&Graph> {
+        self.graphs.iter().find(|g| g.id == id).copied()
+    }
+
+    fn book_name(&self, id: WindowId) -> Option<&str> {
+        let book = self.books.iter().find(|b| b.id == id)?;
+        Some(&book.name)
+    }
+
     fn values(&self, column: &ColumnRef) -> Option<Cow<'_, [f64]>> {
         match &self.find(column)?.data {
             ColumnData::Numeric(v) => Some(Cow::Borrowed(v.as_slice())),

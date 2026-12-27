@@ -1,0 +1,33 @@
+# file: corpus:22643708__AlGaAs_data.opju
+# A matrix the save wrote and Undo took back leaves the file with the next save; Redo and a
+# save write it again.
+motion off
+size 1440 900
+open corpus:22643708__AlGaAs_data.opju
+click treerow:14
+menu ToggleInspector
+click cu:img:group:3
+click cu:img:op:8
+settle
+click cu:img:apply
+settle
+filesave
+expect Saved
+menu Undo
+filesave
+expect Saved
+verify
+expect 0 differences
+menu Redo
+state
+expect edited true asks true
+filesave
+expect Saved
+verify
+expect 0 differences
+menu Undo
+filesave
+expect Saved
+reopen
+tree
+expectnot "Turned 90 degrees clockwise, of MBook31"

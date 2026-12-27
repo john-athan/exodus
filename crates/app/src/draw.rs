@@ -1849,7 +1849,12 @@ impl Viewer {
         let th = p.th;
         match self.window(t) {
             Some(Window::Graph(g)) => {
-                heading_wrapped(p, x, y, w, "Graph", &rows::display_name(&g.name, &g.label));
+                let kind = if g.layout.is_some() {
+                    "Layout page"
+                } else {
+                    "Graph"
+                };
+                heading_wrapped(p, x, y, w, kind, &rows::display_name(&g.name, &g.label));
                 if let Some(why) = self.not_decoded(g) {
                     kv(p, x, y, w, "Not decoded", &why);
                 } else {
@@ -1861,9 +1866,15 @@ impl Viewer {
                         "Page",
                         &format!("{} × {} pt", num(g.width), num(g.height)),
                     );
-                    kv(p, x, y, w, "Layers", &g.layers.len().to_string());
+                    if g.layout.is_none() {
+                        kv(p, x, y, w, "Layers", &g.layers.len().to_string());
+                    }
                 }
                 self.inspect_origin(p, x, y, w, t);
+                if g.layout.is_some() {
+                    self.inspect_layout(p, x, y, w, g);
+                    return;
+                }
                 for (li, l) in g.layers.iter().enumerate() {
                     *y += 8.0;
                     p.hline(x, x + w, *y, th.line);
@@ -2250,7 +2261,7 @@ pub(crate) fn note_wrap(text: &str, room: f64, measure: &dyn Fn(&str) -> f64) ->
 }
 
 /// A key and value that wrap inside their columns (`kw` wide for the key) instead of being cut.
-fn kv_wrap(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, kw: f64, k: &str, v: &str) {
+pub(crate) fn kv_wrap(p: &mut Painter<'_>, x: f64, y: &mut f64, w: f64, kw: f64, k: &str, v: &str) {
     let th = p.th;
     let kl = paint::wrap_width(k, kw - 6.0, &|t| p.text_width(t, 12.0, false));
     let vl = paint::wrap_width(v, w - kw, &|t| p.text_width(t, 12.0, false));

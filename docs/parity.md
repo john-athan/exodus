@@ -166,7 +166,7 @@ lines and XYZ contours, the digitizer.
 | EDF/BDF (biosignals), WAV/sound files | missing | skip | outside the audience |
 | SigmaPlot `.jnb`, KaleidaGraph `.qda`, Minitab, SAS, SPSS, Stata | missing | skip | rival tools; their users export CSV |
 | ODBC / SQL databases, Database Import | missing | skip | not the scientific-figure workflow |
-| Import images into a matrix (Image > Import) | partial | have | PNG, JPG and TIFF, 16 bit gray without loss, on the Mac |
+| Import images into a matrix (Image > Import) | partial | have | PNG, JPG and TIFF, 16 bit gray without loss, on the Mac; saved into the project where it holds a matrix |
 | Import video, sound | missing | skip | outside the audience |
 | Partial import (rows, columns, every nth line) | missing | rethink | import whole, then a live row filter; files are small next to memory |
 
@@ -200,7 +200,7 @@ lines and XYZ contours, the digitizer.
 | Numeric storage types (double, real, int, short, byte, complex) | partial | file-only | keep the stored type; complex columns from FFT must at least show |
 | Display format: decimals, scientific, engineering, thousands, custom | missing | need | seven significant digits fixed today |
 | Categorical columns (order of categories) | missing | need | box and bar charts take their order from it |
-| Add, rename, delete, duplicate, move sheets | partial | need | rename, duplicate, delete from the tab's menu, saved; no Insert Sheet, no reordering |
+| Add, rename, delete, duplicate, move sheets | partial | need | insert, rename, duplicate, delete from the tab's menu, saved; no reordering |
 | Duplicate a book | done | have | also graphs and notes |
 | Cell styles: colour, font, bold, merge cells (Origin 2018+ "Format Cells") | missing | file-only | show them; editing them is spreadsheet decoration |
 | Conditional formatting, heat map cells, data bars | missing | file-only | show the colours; do not build a rule editor |
@@ -397,14 +397,14 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| 3D surface (colour map, mesh, wireframe, multiple surfaces) | missing | file-only | warned today; must draw what a file holds before any editing |
-| 3D scatter, trajectory | missing | file-only | |
-| 3D bars, stacked, floating | missing | skip | rare in science; draw only through the thumbnail fallback |
-| 3D waterfall, ribbons, walls | missing | file-only | spectra series in 3D appear in the corpus fields |
+| 3D surface (colour map, mesh, wireframe, multiple surfaces) | partial | file-only | surfaces from XYZ columns are drawn, with the colour map and its floor ([format/graph3d.md](format/graph3d.md)); no contour lines, light or mesh |
+| 3D scatter, trajectory | partial | file-only | Origin's picture with a badge |
+| 3D bars, stacked, floating | partial | skip | rare in science; Origin's picture with a badge |
+| 3D waterfall, ribbons, walls | partial | file-only | drawn flat, with a warning |
 | 3D vector, tetrahedral, 3D ternary surface, isosurface | missing | skip | niche |
 | 3D pie, 3D wind rose | missing | skip | chart junk |
 | Surface with projection contour, additional planes, double Z | missing | skip | after a 3D renderer exists |
-| Interactive rotation (OpenGL) | missing | rethink | a 3D view in Exodus draws through `scene` with a fixed projection; drag to rotate, export the projected 2D vectors so PDFs stay sharp |
+| Interactive rotation (OpenGL) | partial | rethink | drag turns a surface, double click goes back; exported as vectors; a turned view is not saved |
 
 ### Function plots
 
@@ -789,8 +789,8 @@ ANOVA now and then, and uses a statistics package for anything deeper.
 | OLE embedding of a live graph in Word / PowerPoint (edit in Origin from Office) | missing | skip | Windows COM; copy as PDF is the portable form |
 | Send Graphs to PowerPoint / Word / OneNote (Apps) | missing | rethink | export the selected graphs as one PDF or as numbered PNGs in a folder; drag a graph tab into Keynote |
 | Graph Publisher App | missing | rethink | the journal-width export above |
-| Layout page (graphs, sheets, text on one page) | missing | rethink | the figure canvas (Rethinks); layouts in files must at least draw: they are warned and skipped today |
-| Layouts stored in files | missing | file-only | warned and skipped (`crates/opj/src/graph.rs`) |
+| Layout page (graphs, sheets, text on one page) | partial | rethink | drawn with live graphs, texts are edited and saved, exported in every format; no new pages, placed graphs cannot be moved yet |
+| Layouts stored in files | partial | file-only | 25 pages in the corpus open ([format/layout.md](format/layout.md)); EMF pictures show as a named frame |
 | Export a sheet, report or note as PDF / HTML / MHTML | missing | skip | print to PDF |
 | Report table copied as HTML (2027, for AI tools) | missing | skip | Copy gives TSV |
 | Slide show of graphs | missing | skip | |
@@ -880,8 +880,8 @@ Places where Exodus can be clearly better than Origin, not just equal.
 **Origin's own thumbnail as the fallback (done for `.opju`).** Of 4 109 graph windows in the corpus 3 072 are drawn faithfully, 187 with stand-ins, 720 with parts left out (toggle to Origin's picture), 130 not at all: 101 show Origin's thumbnail, 29 (`.opj` and five old `.opju`, which store none) show the reason only. Thumbnails are 200 px.
 
 **Origin's own thumbnail as the fallback.** Every `.opju` stores a PNG preview of each window,
-and Exodus already reads them (`opju_thumbs.rs`). Today a 3D surface, a pie, a ternary graph
-or a layout page is warned about and left out. Showing Origin's picture in its place, clearly
+and Exodus already reads them (`opju_thumbs.rs`). A pie, a ternary graph, 3D bars and
+3D scatter are warned about and not drawn. Showing Origin's picture in its place, clearly
 marked "Origin's preview, not drawn by exodus", turns every undecoded window from a hole into
 something the user can still read, point at and export. It costs almost nothing and makes the
 long skip and file-only tail of this list far less painful.

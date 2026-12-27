@@ -43,6 +43,7 @@ pub fn selector(action: Action) -> &'static str {
         Action::FillSeries => "exodusFillSeries:\0",
         Action::RemoveDuplicates => "exodusRemoveDuplicates:\0",
         Action::Transpose => "exodusTranspose:\0",
+        Action::InsertSheet => "exodusInsertSheet:\0",
         Action::Describe => "exodusDescribe:\0",
         Action::Compare => "exodusCompare:\0",
         Action::Quality => "exodusQuality:\0",

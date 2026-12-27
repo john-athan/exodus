@@ -56,6 +56,7 @@ pub enum TreeCmd {
     RenameSheet(usize, usize),
     DuplicateSheet(usize, usize),
     DeleteSheet(usize, usize),
+    InsertSheet(usize),
     Sort(Sort),
 }
 
@@ -619,6 +620,7 @@ impl Viewer {
         let written = self.fits.written;
         let old_fits = std::mem::replace(&mut self.fits, std::mem::take(&mut fresh.fits));
         self.fits.written = written;
+        self.fits.linked.clone_from(&old_fits.linked);
         self.fits.next_id = self.fits.next_id.max(written);
         if !fresh.whole {
             session::attach(&mut fresh.project, &mut self.fits, session);
@@ -1146,6 +1148,7 @@ impl Viewer {
                 }
                 _ => self.refused("Only workbooks and sheets can be duplicated"),
             },
+            TreeCmd::InsertSheet(row) => self.insert_sheet(row),
             TreeCmd::DuplicateSheet(row, sheet) => {
                 let book = self.window_id(row);
                 let op = TreeEdit::DuplicateSheet { book, sheet };
@@ -1362,6 +1365,9 @@ impl Viewer {
         let item = |title: &str, c: TreeCmd| MenuItem::new(title, MenuCmd::Tree(c));
         let many = crate::sheettabs::sheet_names(self.window(row)).len() > 1;
         it.sep();
+        if matches!(self.window(row), Some(Window::Workbook(_))) {
+            it.add(item("Insert Sheet", TreeCmd::InsertSheet(row)));
+        }
         it.add(item("Rename Sheet", TreeCmd::RenameSheet(row, k)));
         it.add(item("Duplicate Sheet", TreeCmd::DuplicateSheet(row, k)));
         // The only sheet of a book goes with the book.

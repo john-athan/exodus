@@ -94,8 +94,20 @@ pub fn classify_warning(msg: &str) -> (Fidelity, &'static str) {
     if has("ternary graph") {
         return (Unsupported, "ternary graph");
     }
-    if has("layout page") {
-        return (Unsupported, "layout page");
+    if has("3D surface graph not decoded") {
+        return (Unsupported, "3D surface graph");
+    }
+    if has("3D scatter graph") {
+        return (Unsupported, "3D scatter graph");
+    }
+    if has("3D bar graph") {
+        return (Unsupported, "3D bar graph");
+    }
+    if has("3D waterfall") {
+        return (Incomplete, "waterfall drawn flat");
+    }
+    if has("3D surface: ") {
+        return (Approximate, "3D drawn by Exodus");
     }
     if has("graph with curve type") {
         return (Unsupported, "3D, pie or contour graph");
@@ -107,6 +119,12 @@ pub fn classify_warning(msg: &str) -> (Fidelity, &'static str) {
         return (Unsupported, "axis scale not supported");
     }
     // A part of it is left out.
+    if has("may not be the one Origin shows") {
+        return (Approximate, "placed window uncertain");
+    }
+    if has("layout object") {
+        return (Incomplete, "object on the page not drawn");
+    }
     if has("values printed in the cells") {
         return (Incomplete, "cell values not drawn");
     }
@@ -179,7 +197,7 @@ pub fn classify(graph: &Graph, messages: &[&str]) -> Assessment {
     let draws = graph
         .layers
         .iter()
-        .any(|l| !l.plots.is_empty() || !l.pictures.is_empty());
+        .any(|l| !l.plots.is_empty() || !l.pictures.is_empty() || l.space.is_some());
     let plots_lost = issues
         .iter()
         .any(|i| matches!(i.label, "plot not drawn" | "colour map not drawn"));
@@ -293,7 +311,6 @@ mod tests {
     fn whole_window_messages_are_unsupported() {
         for (m, label) in [
             ("ternary graph; not decoded", "ternary graph"),
-            ("layout page, not a graph; not decoded", "layout page"),
             (
                 "graph with curve type 211 (3D, ternary, polar, pie or contour); not decoded",
                 "3D, pie or contour graph",

@@ -100,6 +100,11 @@ pub enum Step {
         graph: Box<Graph>,
         folder: Vec<String>,
     },
+    /// A matrix the file does not hold, in the folder `folder` (`savegraph.rs`).
+    NewMatrix {
+        book: Box<exodus_model::MatrixBook>,
+        folder: Vec<String>,
+    },
     /// One field of an axis of a graph the file holds.
     Axis {
         graph: String,
@@ -173,6 +178,8 @@ pub enum PlotChange {
     /// Other columns: x, y, y error.
     Data(Box<Plot>),
     Hide,
+    /// The curve of a removed fit: its record goes, so that its workbook can go too.
+    Delete,
     /// The plot's type (the style that follows is compared against `restyle_for_kind`).
     Kind(PlotKind),
     /// How the line runs: none, straight, steps, splines.
@@ -234,6 +241,7 @@ impl Step {
             | Step::NewSheet { book_id, .. } => *book_id,
             Step::NewBook { .. } => WindowId::NONE,
             Step::NewGraph { graph, .. } => graph.id,
+            Step::NewMatrix { book, .. } => book.id,
             Step::Values { col, .. }
             | Step::Mask { col, .. }
             | Step::Designation { col, .. }
@@ -258,6 +266,7 @@ impl Step {
             | Step::MoveColumns { book, sheet, .. } => (book, sheet),
             Step::NewBook { book, .. } => (book, ""),
             Step::NewGraph { graph, .. } => (&graph.name, ""),
+            Step::NewMatrix { book, .. } => (&book.name, ""),
             Step::NewSheet { book, sheet, .. } => (book, &sheet.name),
             Step::Values { col, .. }
             | Step::Mask { col, .. }
@@ -284,6 +293,7 @@ impl Step {
         let col = |c: &ColumnRef| format!("Column {} in {place}", c.column);
         match self {
             Step::NewGraph { .. } => (place.clone(), "new graph".into()),
+            Step::NewMatrix { .. } => (place.clone(), "new matrix".into()),
             Step::InsertRows { at, count, .. } => (
                 place.clone(),
                 format!("{} inserted at row {}", rows_text(*count), at + 1),
@@ -395,6 +405,7 @@ impl Step {
                     PlotChange::MoveTo(_) => "draw order",
                     PlotChange::Data(..) => "columns",
                     PlotChange::Hide => "plot hidden",
+                    PlotChange::Delete => "plot removed",
                     PlotChange::Kind(_) => "plot type",
                     PlotChange::Connect(_) => "line connection",
                     PlotChange::Hollow(_) => "hollow symbols",
@@ -745,6 +756,7 @@ fn plot_steps(
     old: &[Plot],
     new: &[Plot],
     known: &dyn Fn(&Plot) -> bool,
+    leaving: &dyn Fn(&Plot) -> bool,
 ) -> (Vec<Step>, Vec<String>) {
     let (mut steps, mut hides, mut adds, mut bad) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -794,7 +806,11 @@ fn plot_steps(
             change,
         };
         let Some(k) = assign[pi] else {
-            hides.push(step(PlotChange::Hide));
+            hides.push(step(if leaving(op) {
+                PlotChange::Delete
+            } else {
+                PlotChange::Hide
+            }));
             continue;
         };
         let (changes, unwritable) = style_changes(op, &new[k]);
@@ -846,6 +862,10 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
     let mut all = Vec::new();
     graphs(&base.root, &mut all);
     let (mut out, mut unwritable) = (Vec::new(), Vec::new());
+    let leaving: Vec<String> = crate::savegraph::fit_gone(base, now)
+        .into_iter()
+        .filter_map(|id| base.root.window(id).map(|w| w.name().to_string()))
+        .collect();
     for og in all {
         let Some(Window::Graph(ng)) = now.root.window(og.id) else {
             continue;
@@ -854,7 +874,14 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
         for (li, (ol, nl)) in og.layers.iter().zip(&ng.layers).enumerate() {
             out.extend(axis_steps(og, li, GraphAxis::X, &ol.x, &nl.x));
             out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
-            let (steps, bad) = plot_steps(og, li, &ol.plots, &nl.plots, &|p| plot_data_in(now, p));
+            let (steps, bad) = plot_steps(
+                og,
+                li,
+                &ol.plots,
+                &nl.plots,
+                &|p| plot_data_in(now, p),
+                &|p| leaving.contains(&p.y.book),
+            );
             // Hiding a plot renumbers the legend and texts that name plots; the writer does that
             // with the hide, so what the hide changes in them is no text edit of its own.
             let mut hidden: Vec<usize> = steps
@@ -862,7 +889,7 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
                 .filter_map(|s| match s {
                     Step::Plot {
                         plot,
-                        change: PlotChange::Hide,
+                        change: PlotChange::Hide | PlotChange::Delete,
                         ..
                     } => Some(*plot),
                     _ => None,
@@ -1035,6 +1062,10 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
             }
         };
         let Some(nb) = nb else {
+            // A fit's workbook leaves after the steps ([`drop_windows`]).
+            if crate::savegraph::fit_gone(base, now).contains(&ob.id) {
+                continue;
+            }
             // Undo after a save takes out a workbook the file now holds.
             if !ob.id.is_none() {
                 out.unwritable.push((
@@ -1426,6 +1457,7 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         | Step::Plot { .. }
         | Step::Text { .. }
         | Step::NewGraph { .. }
+        | Step::NewMatrix { .. }
         | Step::Figure { .. } => false,
     });
     for s in shared {
@@ -1470,7 +1502,7 @@ pub(crate) fn edit_message(e: &exodus_opj::Error) -> String {
 }
 
 /// The sheets of the window as the writer takes them.
-fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
+pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
     sheets
         .iter()
         .map(|s| exodus_opj::NewSheet {
@@ -1496,6 +1528,7 @@ fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
 fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
     let r = match step {
         Step::NewGraph { graph, folder } => pe.add_graph(graph, folder).map(|_| ()),
+        Step::NewMatrix { book, folder } => pe.add_matrix(book, folder).map(|_| ()),
         Step::InsertRows {
             book_id,
             sheet,
@@ -1740,6 +1773,8 @@ fn plot_change(
         // A plot taken off the page is hidden (Origin's "Show" unticked), which keeps its
         // record and lets the window show it again; where the writer cannot hide it, it
         // is deleted from the file's layer where it can prove that.
+        // Where the record cannot go, the curve is hidden, and the workbook it plots stays.
+        PlotChange::Delete => pe.delete_plot(g, l, p).or_else(|_| pe.hide_plot(g, l, p)),
         PlotChange::Hide => match pe.hide_plot(g, l, p) {
             Ok(()) => Ok(()),
             Err(e) => pe.delete_plot(g, l, p).map_err(|_| e),
@@ -1940,6 +1975,8 @@ pub fn plain(msg: &str) -> String {
 /// A file built from the window's sheets: the bytes to write (verified by the writer and read
 /// back), what it leaves out, and how many edits it holds (0: the file stays as it is).
 pub struct Built {
+    /// Workbooks of removed fits the writer could not take out, each with the reason.
+    pub fit_stays: Stays,
     pub bytes: Vec<u8>,
     /// What is not written: the changes that cannot be, then (in a copy without them) the
     /// last `left_with` entries, the other changes of their sheets left out with them.
@@ -1957,6 +1994,8 @@ pub struct Built {
     pub kept: Vec<Refused>,
     /// The names of the graphs made here that are in the file now.
     pub graphs: Vec<String>,
+    /// The names of the matrices this write put into the file.
+    pub matrices: Vec<String>,
 }
 
 impl Built {
@@ -1971,6 +2010,8 @@ impl Built {
             shown: None,
             kept: Vec::new(),
             graphs: Vec::new(),
+            matrices: Vec::new(),
+            fit_stays: Vec::new(),
         }
     }
 }
@@ -2031,7 +2072,8 @@ fn finish(
     take_legends(&mut shown, &back, wanted);
     let mut rest = plan(&back, &shown);
     // What is left out as a graph was said by the writer already.
-    rest.steps.retain(|s| !matches!(s, Step::NewGraph { .. }));
+    rest.steps
+        .retain(|s| !matches!(s, Step::NewGraph { .. } | Step::NewMatrix { .. }));
     let wrong: BTreeSet<SheetKey> = rest
         .steps
         .iter()
@@ -2183,9 +2225,13 @@ pub fn build(
 ) -> Result<Built, String> {
     #[cfg(test)]
     BUILDS.set(BUILDS.get() + 1);
-    let (bytes, removed, stays) = drop_gone(bytes, now)?;
+    let (bytes, dropped) = drop_sheets(bytes, now)?;
+    let (bytes, removed, stays) = drop_windows(bytes, now, crate::savegraph::gone)?;
     let mut built = build_kept(bytes, now, computed)?;
-    built.steps += removed;
+    built.steps += dropped + removed;
+    if built.refused.is_empty() {
+        drop_fit_books(&mut built, now)?;
+    }
     for r in &mut built.refused {
         if let Some((_, why)) = stays.iter().find(|(name, _)| *name == r.subject) {
             r.why = format!("{why}; redo brings it back");
@@ -2197,9 +2243,60 @@ pub fn build(
 /// Windows that stay in the file, each with the reason it cannot be deleted.
 type Stays = Vec<(String, String)>;
 
+/// The file without the sheets it holds at the end of a workbook and the window no longer has
+/// (added here, written by a save, then undone), and how many went. One the writer cannot
+/// delete stays, and [`plan`] names it.
+fn drop_sheets(mut bytes: Vec<u8>, now: &Project) -> Result<(Vec<u8>, usize), String> {
+    let mut removed = 0;
+    loop {
+        let file = open(bytes.clone())?;
+        let base = &file.original().project;
+        let aligned = crate::savegraph::align(now, base);
+        let now = aligned.as_ref().unwrap_or(now);
+        let mut all = Vec::new();
+        books(&base.root, &mut all);
+        let next = all.iter().filter(|b| !b.id.is_none()).find_map(|ob| {
+            let Some(Window::Workbook(nb)) = now.root.window(ob.id) else {
+                return None;
+            };
+            // Only the last sheets, and only when those before them are the window's.
+            let kept = nb.sheets.iter().zip(&ob.sheets);
+            if nb.sheets.len() >= ob.sheets.len()
+                || !kept.into_iter().all(|(n, o)| n.name == o.name)
+            {
+                return None;
+            }
+            let op = exodus_opj::TreeEdit::DeleteSheet {
+                book: ob.id,
+                sheet: ob.sheets.len() - 1,
+            };
+            exodus_opj::apply_tree_edit(bytes.clone(), &op).ok()
+        });
+        match next {
+            Some(a) => bytes = a.bytes,
+            None => return Ok((bytes, removed)),
+        }
+        removed += 1;
+    }
+}
+
+/// The workbooks of removed fits leave once their curves have left the graphs.
+fn drop_fit_books(built: &mut Built, now: &Project) -> Result<(), String> {
+    let bytes = std::mem::take(&mut built.bytes);
+    let (bytes, removed, stays) = drop_windows(bytes, now, crate::savegraph::fit_gone)?;
+    built.bytes = bytes;
+    built.steps += removed;
+    built.fit_stays = stays;
+    Ok(())
+}
+
 /// The file without the graphs and workbooks it holds and the window no longer has (written
 /// by a save, then undone), and how many went. One that cannot be deleted stays, and [`plan`] names it.
-fn drop_gone(mut bytes: Vec<u8>, now: &Project) -> Result<(Vec<u8>, usize, Stays), String> {
+fn drop_windows(
+    mut bytes: Vec<u8>,
+    now: &Project,
+    gone: fn(&Project, &Project) -> Vec<WindowId>,
+) -> Result<(Vec<u8>, usize, Stays), String> {
     let mut removed = 0;
     loop {
         let file = open(bytes.clone())?;
@@ -2207,17 +2304,15 @@ fn drop_gone(mut bytes: Vec<u8>, now: &Project) -> Result<(Vec<u8>, usize, Stays
         let aligned = crate::savegraph::align(now, base);
         let now = aligned.as_ref().unwrap_or(now);
         let mut stays = Vec::new();
-        let next = crate::savegraph::gone(base, now)
-            .into_iter()
-            .find_map(|id| {
-                let op = exodus_opj::TreeEdit::DeleteWindow { id };
-                exodus_opj::apply_tree_edit(bytes.clone(), &op)
-                    .map_err(|e| {
-                        let name = base.root.window(id).map_or("", |w| w.name());
-                        stays.push((name.to_string(), plain(&edit_message(&e))));
-                    })
-                    .ok()
-            });
+        let next = gone(base, now).into_iter().find_map(|id| {
+            let op = exodus_opj::TreeEdit::DeleteWindow { id };
+            exodus_opj::apply_tree_edit(bytes.clone(), &op)
+                .map_err(|e| {
+                    let name = base.root.window(id).map_or("", |w| w.name());
+                    stays.push((name.to_string(), plain(&edit_message(&e))));
+                })
+                .ok()
+        });
         match next {
             Some(a) => bytes = a.bytes,
             None => return Ok((bytes, removed, stays)),
@@ -2256,8 +2351,20 @@ fn build_kept(
             shown: None,
             kept,
             graphs: Vec::new(),
+            matrices: Vec::new(),
+            fit_stays: Vec::new(),
         });
     }
+    let matrices = plan
+        .steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::NewMatrix { book, .. } if !kept.iter().any(|k| k.subject == book.name) => {
+                Some(book.name.clone())
+            }
+            _ => None,
+        })
+        .collect();
     match finish(&pe, now, &graphs, &plan, &BTreeSet::new())? {
         Ok((written, shown)) => Ok(Built {
             bytes: written,
@@ -2268,6 +2375,8 @@ fn build_kept(
             shown: Some(shown),
             kept,
             graphs,
+            matrices,
+            fit_stays: Vec::new(),
         }),
         Err(wrong) => Ok(Built {
             bytes,
@@ -2278,6 +2387,8 @@ fn build_kept(
             shown: None,
             kept,
             graphs: Vec::new(),
+            matrices: Vec::new(),
+            fit_stays: Vec::new(),
         }),
     }
 }
@@ -2287,15 +2398,17 @@ fn build_kept(
 fn graphs_kept(plan: &Plan, refused: &mut Vec<(usize, String)>) -> (Vec<Refused>, Vec<String>) {
     let mut kept = Vec::new();
     refused.retain(|(i, why)| {
-        let Step::NewGraph { graph, .. } = &plan.steps[*i] else {
-            return true;
+        let (subject, change) = match &plan.steps[*i] {
+            Step::NewGraph { graph, .. } => (&graph.name, "new graph"),
+            Step::NewMatrix { book, .. } => (&book.name, "new matrix"),
+            _ => return true,
         };
         let why = why
             .split_once("edit refused: ")
             .map_or(why.as_str(), |x| x.1);
         kept.push(Refused {
-            subject: graph.name.clone(),
-            change: "new graph".into(),
+            subject: subject.clone(),
+            change: change.into(),
             why: why.to_string(),
         });
         false
@@ -2377,7 +2490,7 @@ pub fn build_without(
                     });
                 }
             }
-            return Ok(Built {
+            let mut built = Built {
                 bytes: written,
                 left_with: reasons.len() - cannot,
                 refused: reasons,
@@ -2386,7 +2499,11 @@ pub fn build_without(
                 shown: None,
                 kept,
                 graphs,
-            });
+                matrices: Vec::new(),
+                fit_stays: Vec::new(),
+            };
+            drop_fit_books(&mut built, now)?;
+            return Ok(built);
         }
         for (i, why) in refused {
             bad.insert(plan.steps[i].key());
@@ -3020,7 +3137,7 @@ mod tests {
         new[2].style.symbol = Symbol::Diamond;
         new[2].style.line_width = old[2].style.line_width + 0.003;
         new.remove(1);
-        let (steps, bad) = plot_steps(&g, 0, &old, &new, &|_| true);
+        let (steps, bad) = plot_steps(&g, 0, &old, &new, &|_| true, &|_| false);
         assert!(bad.is_empty());
         let got: Vec<(usize, PlotChange)> = steps
             .iter()
@@ -3039,7 +3156,11 @@ mod tests {
             ]
         );
         let _ = Layer::default();
-        assert!(plot_steps(&g, 0, &old, &old, &|_| true).0.is_empty());
+        assert!(
+            plot_steps(&g, 0, &old, &old, &|_| true, &|_| false)
+                .0
+                .is_empty()
+        );
     }
 
     fn changes(steps: &[Step]) -> Vec<(usize, PlotChange)> {
@@ -3070,7 +3191,7 @@ mod tests {
         let mut col = line.clone();
         col.kind = PlotKind::Column;
         col.style = restyle_for_kind(&line.style, PlotKind::Line, PlotKind::Column);
-        let (steps, bad) = plot_steps(&g, 0, &old, &[col.clone()], &|_| true);
+        let (steps, bad) = plot_steps(&g, 0, &old, &[col.clone()], &|_| true, &|_| false);
         assert!(bad.is_empty());
         assert_eq!(
             changes(&steps),
@@ -3082,7 +3203,7 @@ mod tests {
         sc.style = restyle_for_kind(&line.style, PlotKind::Line, PlotKind::Scatter);
         sc.style.symbol_hollow = true;
         sc.style.color = Rgba(1, 1, 1, 255);
-        let (steps, _) = plot_steps(&g, 0, &old, &[sc], &|_| true);
+        let (steps, _) = plot_steps(&g, 0, &old, &[sc], &|_| true, &|_| false);
         assert_eq!(
             changes(&steps),
             vec![
@@ -3094,7 +3215,7 @@ mod tests {
         // The line switched off and the Step type are connections.
         let mut off = line.clone();
         off.style.connect = Connect::NoLine;
-        let (steps, bad) = plot_steps(&g, 0, &old, &[off], &|_| true);
+        let (steps, bad) = plot_steps(&g, 0, &old, &[off], &|_| true, &|_| false);
         assert!(bad.is_empty());
         assert_eq!(
             changes(&steps),
@@ -3102,7 +3223,7 @@ mod tests {
         );
         let mut step = line.clone();
         step.style.connect = Connect::StepHorizontal;
-        let (steps, _) = plot_steps(&g, 0, &old, &[step], &|_| true);
+        let (steps, _) = plot_steps(&g, 0, &old, &[step], &|_| true, &|_| false);
         assert_eq!(
             changes(&steps),
             vec![(0, PlotChange::Connect(Connect::StepHorizontal))]
@@ -3119,13 +3240,20 @@ mod tests {
         let old = vec![mk("a"), mk("b")];
         // b hidden, c shown or added in the middle, fit curve f only in the window.
         let new = vec![mk("a"), mk("c"), mk("f")];
-        let (steps, _) = plot_steps(&g, 0, &old, &new, &|p| p.name != "f");
+        let (steps, _) = plot_steps(&g, 0, &old, &new, &|p| p.name != "f", &|_| false);
         let got = changes(&steps);
         assert_eq!(got.len(), 2);
         assert_eq!(got[0], (1, PlotChange::Hide));
         assert!(matches!(&got[1], (1, PlotChange::Add(p)) if p.name == "c"));
         // A plot inserted before a kept one does not make the kept one look hidden.
-        let (steps, _) = plot_steps(&g, 0, &old, &[mk("c"), mk("a"), mk("b")], &|_| true);
+        let (steps, _) = plot_steps(
+            &g,
+            0,
+            &old,
+            &[mk("c"), mk("a"), mk("b")],
+            &|_| true,
+            &|_| false,
+        );
         assert_eq!(changes(&steps).len(), 1);
     }
 }

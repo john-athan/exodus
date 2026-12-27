@@ -1,5 +1,5 @@
-//! Matrices made in Exodus, kept beside the project in `<project file>.exodus-matrices` because
-//! the writer cannot add a matrix window to an Origin file. Values are stored as their 8 bytes,
+//! Matrices made in Exodus that the Origin file cannot take (it has no matrix to copy), kept
+//! beside the project in `<project file>.exodus-matrices`. Values are stored as their 8 bytes,
 //! so they come back bit for bit. The format is described in `docs/companion-graphs.md`.
 
 use exodus_model::{Folder, MatrixBook, MatrixSheet, Window, WindowId};
@@ -219,6 +219,7 @@ impl crate::view::Viewer {
 
     /// Reads the matrices kept beside `file` into their folders, as the project is opened.
     pub(crate) fn load_matrices(&mut self, file: &Path) {
+        self.images.in_file.clear();
         let stored = match read(file) {
             Ok(s) => s,
             Err(why) => {
@@ -281,7 +282,9 @@ impl crate::view::Viewer {
             }
             return false;
         }
-        let now = self.made_matrices();
+        // What the file holds by now is not kept beside it as well.
+        let mut now = self.made_matrices();
+        now.retain(|m| !self.images.in_file.contains(&m.book.name));
         let before = read(target).ok().unwrap_or_default();
         let changed = encode(&before) != encode(&now);
         match write(target, &now) {

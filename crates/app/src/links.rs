@@ -49,6 +49,11 @@ impl Computed {
         Computed { cells, live, at }
     }
 
+    /// Each computed cell's workbook and formula or link text.
+    pub fn texts(&self) -> impl Iterator<Item = (WindowId, &str)> {
+        self.cells.iter().map(|c| (c.book, c.text.as_str()))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
     }

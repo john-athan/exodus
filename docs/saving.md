@@ -342,9 +342,15 @@ graph; its residual graph is not written. A curve is refused, with the reason, w
 refuses the layer (styled single points, no plot to copy, texts that show filled-in values, a
 categorical axis, where Origin ignores x values).
 
-Removing a fit that is in the file is an unsaved change. Save takes the curve off the graph
-(hidden) and cannot take the workbook out of the file; the message after Save names it, and the
-next fit gets another number. The crash journal keeps fit steps with their settings
+Removing a fit takes its workbook with it, in the same undo step; Undo brings both back. Save
+removes the curve's record from the graph (`delete_plot`) and then the workbook (the same
+deletion as in the tree). Undo after that Save is an unsaved change, and the next Save writes
+the workbook and the curve again. The workbook stays, and the message says why, when a graph, a
+formula, a link or a table uses it, when it holds sheets, columns or formulas Exodus did not
+write for the fit, or when the writer cannot take it out: it tries the deletion on a copy of the
+file at the moment of the removal. A file that holds books of data with no window loses no
+window, and a file whose own stored settings name `FitCurve1` (the bundled example does) keeps
+that one. Then the curve is only hidden. The crash journal keeps fit steps with their settings
 ([recovery.md](recovery.md)).
 
 Tests: scripts `fit-saved`, `fit-new-graph`, `fit-recovery`, `ui6-fit-and-copy`; `fitsave.rs` and `recovery_tests.rs` unit tests; `plot_edit.rs` (three
@@ -548,5 +554,6 @@ pastes ([worksheet.md](worksheet.md)), through the writer's own `blob::MAX_ROWS`
 `write::cell_text_refusal` and `write::label_refusal`, so the editor never holds what Save would
 refuse for those reasons.
 
-A sheet the file holds cannot be taken out of it: after a Save, undoing the step that added one
-(a "Peaks" sheet) is refused on the next Save, by name.
+After a Save, undoing the step that added a sheet (Insert Sheet, a "Peaks" sheet) makes the
+next Save delete that sheet from the file, as Delete Sheet does. Where the writer cannot, the
+Save is refused and names it.

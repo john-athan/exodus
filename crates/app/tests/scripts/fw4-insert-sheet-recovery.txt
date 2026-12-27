@@ -1,0 +1,41 @@
+# file: corpus:11043571__Figure_3.opju
+# Insert Sheet survives a crash, with a rename of the book in the same Save. After Restore one
+# Save writes both.
+motion off
+size 1400 900
+open corpus:11043571__Figure_3.opju
+recovery $DIR/journals
+click treerow:2
+menu InsertSheet
+click cell:0,1
+type 7\r
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 2 changes were saved"
+button Restore
+expect "Restored 2 changes"
+state
+expect edited true asks true
+click treerow:2
+click sheettab:3
+cell 0 1
+expect "Number(7e0 bits"
+rclick tree:Book1
+choose Rename
+type Spectra\r
+settle
+filesave
+state
+expect edited false asks false
+verify
+expect "0 differences"
+reopen
+recovery $DIR/journals
+expectnot "Exodus closed"
+tree
+expect "Spectra"
+click treerow:2
+click sheettab:3
+cell 0 1
+expect "Number(7e0 bits"
+shot fw4-restored

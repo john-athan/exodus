@@ -250,6 +250,8 @@ pub fn attach(project: &mut Project, fits: &mut FitBook, session: &Session) {
             folder: Some(s.folder.clone()),
             layers: s.layers.clone(),
             books: Vec::new(),
+            kept: Vec::new(),
+            dropped: Vec::new(),
         }
         .restore(project, fits);
     }
@@ -446,6 +448,7 @@ impl Session {
                             plots: vec![p.clone()],
                             ..Default::default()
                         }],
+                        layout: None,
                     };
                     g.refs_mut(&mut |r| follow(r));
                     *p = g.layers.remove(0).plots.remove(0);

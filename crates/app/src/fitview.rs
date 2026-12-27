@@ -150,6 +150,29 @@ const WEIGHTS: [(Weights, &str, &str); 4] = [
 
 const CONV_SQRT: &str = "Errors scaled by \u{221a}\u{3c7}\u{b2}\u{1d63}";
 
+/// Where each row of `old` is in `new`: folders by path, windows by folder, kind and text,
+/// rows alike in order.
+fn row_map(old: &[crate::rows::Row], new: &[crate::rows::Row]) -> Vec<Option<usize>> {
+    let key = |r: &crate::rows::Row| {
+        let folder = r.path.len() - usize::from(r.is_window);
+        (
+            r.is_window,
+            r.path[..folder].to_vec(),
+            r.kind as u8,
+            r.text.clone(),
+        )
+    };
+    let mut taken = vec![false; new.len()];
+    old.iter()
+        .map(|o| {
+            let k = key(o);
+            let at = (0..new.len()).find(|&i| !taken[i] && key(&new[i]) == k)?;
+            taken[at] = true;
+            Some(at)
+        })
+        .collect()
+}
+
 impl Viewer {
     // -- which plot ---------------------------------------------------------------------------
 
@@ -342,7 +365,14 @@ impl Viewer {
     /// The tree after a fit step: rows again, every figure laid out again, and nothing that
     /// points at a window that is gone.
     pub fn fits_changed(&mut self) {
-        self.rows = crate::rows::flatten(&self.project);
+        // A workbook that left or came back moves the tree rows below it. History needs no
+        // renumbering: its steps are undone in order, each against the rows it was made on.
+        let rows = crate::rows::flatten(&self.project);
+        let map = row_map(&self.rows, &rows);
+        if map.iter().enumerate().any(|(i, m)| *m != Some(i)) {
+            self.renumber_rows(&|r| map.get(r).copied().flatten());
+        }
+        self.rows = rows;
         self.graphs.clear();
         let n = self.rows.len();
         let gone: Vec<usize> = self
@@ -534,13 +564,47 @@ impl Viewer {
         }
     }
 
+    /// Takes note of what in the file needs the workbooks `books`, so that removing their
+    /// fits leaves them: a cell formula or link that reads one, or anything else the writer
+    /// finds naming it.
+    pub(crate) fn note_linked_books(&mut self, books: &[String]) {
+        for name in books {
+            let id = crate::fitting::workbooks(&self.project.root)
+                .into_iter()
+                .find(|w| w.name == *name)
+                .map(|w| w.id);
+            let named = format!("[{}]", name.to_lowercase());
+            let read = self
+                .computed
+                .texts()
+                .any(|(b, t)| Some(b) != id && t.to_lowercase().contains(&named));
+            let why = if read {
+                Some("a cell formula or link of the file reads it".to_string())
+            } else {
+                self.file_bytes()
+                    .map(<[u8]>::to_vec)
+                    .and_then(|b| crate::fitbook::file_refusal(b, name))
+            };
+            match why {
+                Some(why) => self.fits.linked.insert(name.clone(), why),
+                None => self.fits.linked.remove(name),
+            };
+        }
+    }
+
     fn remove_fit(&mut self, target: &Target) {
+        let book = self.record_name(target);
+        self.note_linked_books(book.as_slice());
         let name = self
             .fits
             .find(target)
             .map(|i| self.fits.records[i].spec.model.name())
             .unwrap_or_default();
         if let Some(swap) = fitting::remove(&mut self.project, &mut self.fits, target) {
+            let stays = book.and_then(|b| {
+                let why = crate::fitbook::why_kept(&self.project, &b, &self.fits.linked)?;
+                Some(format!("{b} stays: {why}"))
+            });
             let label = format!("Removed {name} fit");
             self.history.record(Command {
                 tree: None,
@@ -552,8 +616,16 @@ impl Viewer {
                 style: None,
             });
             self.fits_changed();
-            self.flash = Some(label);
+            self.flash = Some(match stays {
+                Some(s) => format!("{label}; {s}"),
+                None => label,
+            });
         }
+    }
+
+    fn record_name(&self, target: &Target) -> Option<String> {
+        let i = self.fits.find(target)?;
+        Some(self.fits.records[i].curve_book.clone())
     }
 
     /// A fit made on selected points follows the selection: a new range of that plot's points

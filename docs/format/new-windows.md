@@ -70,6 +70,41 @@ Refused: a file with the search index (see saving.md), a window with a deleted c
 folder named twice on the path, and the last folder of an `.opju` whose entries run into the
 thumbnail table (the walker's end of entries is then one byte past the table).
 
+## Matrix windows
+
+`ProjectEdit::add_matrix` (`crates/opj/src/write/newmatrix.rs`) copies a matrix window of the
+same file in the same way. The values are stored as doubles, the only type the corpus matrices
+with numbers use (41 matrix datasets; the four image matrices hold one integer zero).
+
+A window can be copied when its first sheet has one data record and only the annotations
+`_LGS2 __WIOTN __LayerGridStyle __LayerInfoStorage X1 X2 Y1 Y2 IMAGE1 MASK1`, its values are
+doubles that the file holds, its window header has room for the comment (0xC3; two files of the
+corpus have 131 bytes), and no record names the window. To hold an XY mapping other than
+columns and rows 1..=n it needs all four of `X1 X2 Y1 Y2`.
+
+| Where | Field | Value |
+|---|---|---|
+| window header and label | name, comment (long name), id, dates | as for a workbook |
+| layer header 0x2B, 0x151 (u16) | columns | 0x151 only where the copy repeats the count there |
+| layer header 0x52 (u16) | rows | |
+| layer header 0x101 | layer id | where the header is long enough |
+| sheet name | as for a workbook | |
+| `X1 X2 Y1 Y2` text | positions of the first and last column and row | the shortest text that reads back bit for bit |
+| curve header 0x04 (u16) | dataset number | |
+| curve header 0x0B (u32) | number of values | |
+| dataset header 0x58 | `Name`, `Name@2`, ... | |
+| dataset header 0x19, 0x1D, 0x21 (u32) | count, 0, count | |
+| dataset header 0x35, 0x39 (u32) | index of the first smallest and first largest value | seen to be so in the matrices of `23399263`, `22643708`, `4012308` and `18378642`; some files leave 0 |
+
+Left out: `IMAGE1` (the image view), `MASK1` and the dataset's mask, the curve record's data
+(in some files a picture of the old values), the sheet's own settings, the window's tail.
+
+Corpus, 14 files with a matrix: 10 take a new matrix (7 of them with an XY mapping of its own),
+4 are refused (two image matrices without numbers, two older files without room for the
+comment), none reads back differently (`crates/opj/tests/new_matrices.rs`, which also renames
+and deletes the new window). Deleting is refused in `labplot__origin8_test_tree_import.opj`,
+which holds books without a window. Origin has not opened such a file.
+
 ## Proof
 
 `crates/opj/tests/new_windows.rs`: 40 to 60 corpus files; a two-sheet workbook with numeric, text

@@ -309,6 +309,8 @@ pub enum Action {
     FillSeries,
     RemoveDuplicates,
     Transpose,
+    /// Data > Insert Sheet: an empty sheet in the workbook shown.
+    InsertSheet,
     /// Analysis > Describe Columns: statistics of the selected columns in the inspector.
     Describe,
     /// Analysis > Compare Columns: tests on the selected columns in the inspector.
@@ -330,7 +332,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 47] = [
+    pub const ALL: [Action; 48] = [
         Action::Undo,
         Action::Redo,
         Action::Cut,
@@ -367,6 +369,7 @@ impl Action {
         Action::FillSeries,
         Action::RemoveDuplicates,
         Action::Transpose,
+        Action::InsertSheet,
         Action::Describe,
         Action::Compare,
         Action::Quality,

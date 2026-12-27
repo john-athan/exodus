@@ -257,6 +257,11 @@ fn renumber_ids(p: &mut Project, map: &BTreeMap<WindowId, Option<WindowId>>) {
                 w.set_id(*n);
             }
             if let Window::Graph(g) = w {
+                for p in g.layout.iter_mut().flatten() {
+                    if let Some(to) = p.window.and_then(|id| map.get(&id)) {
+                        p.window = *to;
+                    }
+                }
                 g.refs_mut(&mut |r| {
                     if let Some(Some(n)) = map.get(&r.book_id) {
                         r.book_id = *n;
@@ -1665,7 +1670,7 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
-    /// A layout page places windows by numbers Exodus does not follow.
+    /// A layout page places windows by name, and Exodus does not rewrite those names.
     fn no_layout_page(&self) -> Result<()> {
         if self.rf.windows.iter().any(|w| {
             w.header
@@ -1674,7 +1679,7 @@ impl<'a> Job<'a> {
                 .is_some_and(|b| b & !0x03 == LAYOUT_PAGE)
         }) {
             return Err(refuse(
-                "the project has a layout page, which may refer to a window in a way Exodus does not read",
+                "the project has a layout page, which places windows by name; Exodus does not delete windows or sheets beside one",
             ));
         }
         Ok(())
@@ -2599,6 +2604,9 @@ fn duplicate_graph(bytes: Vec<u8>, id: WindowId) -> Result<Applied> {
     let Some(Window::Graph(g)) = root.window(id) else {
         return Err(refuse("only a graph can be duplicated this way"));
     };
+    if g.layout.is_some() {
+        return Err(refuse("Exodus does not duplicate a layout page"));
+    }
     if let Some(w) = read.warnings.iter().find(|w| w.subject == g.name) {
         return Err(refuse(format!(
             "a copy would hold only what Exodus reads of {}, and not all of it is read: {}",

@@ -279,6 +279,7 @@ impl Figure {
                     .collect(),
                 ..Layer::default()
             }],
+            layout: None,
         }
     }
 

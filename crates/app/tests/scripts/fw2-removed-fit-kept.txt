@@ -1,0 +1,75 @@
+# file: example:
+# A removed fit after a crash: Restore takes the same workbook out, with a rename in the same
+# Save. A workbook that a copy of the graph plots stays with its removed fit.
+motion off
+size 1440 900
+click trace:0,4
+click panel:Fit
+click chip:4
+click fitbtn:0
+expect "Fit Gauss"
+key esc
+click tree:Graph15
+click trace:0,2
+click panel:Fit
+click chip:4
+click fitbtn:0
+expect "Fit Gauss"
+filesave
+panel $DIR/One.opju
+expect "One.opju edited false"
+open $DIR/One.opju
+recovery $DIR/journals
+click tool:FocusPage
+click tree:Graph15
+click trace:0,2
+click panel:Fit
+click fitbtn:2
+expect "Removed Gaussian fit"
+tree
+expectnot "FitCurve2"
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 1 change was saved"
+button Restore
+expect "Restored"
+tree
+expectnot "FitCurve2"
+rclick tree:Book2
+choose Rename
+type Spare\r
+settle
+filesave
+state
+expect edited false asks false
+verify
+expect "0 differences"
+reopen
+recovery $DIR/journals
+expectnot "Exodus closed"
+tree
+expectnot "FitCurve2"
+tree
+expect "Spare"
+verify
+expect "0 differences"
+# Copy the graph: the copy plots the curve, so the workbook stays when the fit goes.
+rclick tree:Graph15
+choose Duplicate
+settle
+state
+click tree:Graph15
+click trace:0,4
+click panel:Fit
+shot fw2-before
+click fitbtn:2
+state
+expect "FitCurve1 stays: Graph"
+tree
+expect "FitCurve1"
+shot fw2-kept
+filesave
+state
+expect "of a removed fit stays in the file"
+verify
+expect "0 differences"

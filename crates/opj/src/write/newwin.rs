@@ -213,7 +213,12 @@ pub(super) fn rename_lgs(b2: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
 
 /// The two blocks of [`GRID`] with the sheet's name `from` replaced by `to`, of any length.
 /// `None` where the block does not have the form described there.
-fn rename_grid(b1: &[u8], b2: &[u8], from: &str, to: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+pub(super) fn rename_grid(
+    b1: &[u8],
+    b2: &[u8],
+    from: &str,
+    to: &str,
+) -> Option<(Vec<u8>, Vec<u8>)> {
     let size = u32::from_le_bytes(b1.get(LGS_SIZE..LGS_SIZE + 4)?.try_into().ok()?);
     if usize::try_from(size).ok()? != b2.len() || from.is_empty() || from.len() >= 255 {
         return None;
@@ -246,7 +251,7 @@ fn rename_grid(b1: &[u8], b2: &[u8], from: &str, to: &str) -> Option<(Vec<u8>, V
 
 /// A record that holds the sheet name once, as a field with its length in the byte before, with
 /// `to` for `from`: only for a name of the same length, so no size in the record changes.
-fn patch_name(b: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
+pub(super) fn patch_name(b: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
     if from.len() != to.len() || from.len() >= 256 {
         return None;
     }

@@ -571,6 +571,7 @@ fn get_layer(d: &mut Dec<'_>, project: &Project) -> R<Layer> {
         width: 0.0,
         height: 0.0,
         layers: vec![layer],
+        layout: None,
     };
     fix_refs(project, &mut g);
     Ok(g.layers.remove(0))
@@ -2383,6 +2384,14 @@ impl Viewer {
     }
 
     fn replay_fit(&mut self, actions: Vec<Action>, label: &str) -> R<()> {
+        let leaving: Vec<String> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Remove(t) => Some(self.fits.records[self.fits.find(t)?].curve_book.clone()),
+                _ => None,
+            })
+            .collect();
+        self.note_linked_books(&leaving);
         let swap = crate::fitting::redo(&mut self.project, &mut self.fits, actions)?;
         self.history.record(Command {
             label: label.to_string(),

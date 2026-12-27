@@ -33,6 +33,8 @@ const TEXT_SIZE: f64 = 12.0;
 const LEGEND_SIZE: f64 = 10.0;
 const DEFAULT_LINE_WIDTH: f64 = 1.0;
 const DEFAULT_SYMBOL_SIZE: f64 = 6.0;
+mod space;
+
 const ERROR_CAP: f64 = 3.0;
 const KAPPA: f64 = 0.552_284_749_8;
 /// At most this many ticks on a categorical axis, whatever its range or columns hold.
@@ -121,8 +123,18 @@ fn layout_observed<'a>(
         page: (graph.width, graph.height),
         extent: (graph.width, graph.height),
     };
-    for (i, layer) in graph.layers.iter().enumerate() {
-        cx.layer(i, layer)?;
+    if let Some(placed) = &graph.layout {
+        // A layout page: its windows first, so that its texts stand over them.
+        for p in placed {
+            crate::placed::draw(&mut cx, p);
+        }
+        for (i, layer) in graph.layers.iter().enumerate() {
+            cx.page_objects(i, layer)?;
+        }
+    } else {
+        for (i, layer) in graph.layers.iter().enumerate() {
+            cx.layer(i, layer)?;
+        }
     }
     Ok(Layout {
         // A legend stored partly past the page's right or bottom edge is shown whole, as in
@@ -139,14 +151,14 @@ fn layout_observed<'a>(
 
 mod table;
 
-struct Ctx<'a> {
+pub(crate) struct Ctx<'a> {
     samples: Option<&'a mut dyn FnMut(PlacedSample)>,
-    data: &'a dyn DataSource,
+    pub(crate) data: &'a dyn DataSource,
     /// Every layer of the graph: a legend may name plots of other layers (`\l(2.1)`).
     layers: &'a [m::Layer],
-    metrics: &'a dyn TextMetrics,
-    items: Vec<Item>,
-    warnings: Vec<Warning>,
+    pub(crate) metrics: &'a dyn TextMetrics,
+    pub(crate) items: Vec<Item>,
+    pub(crate) warnings: Vec<Warning>,
     /// The titles the current layer's first plot gives its cells, for `%(?X)` and `%(?Y)`.
     cell_titles: Option<[String; 2]>,
     /// X and Y column of the current layer's first plot, for `%(?X)` and `%(?Y)`.
@@ -1862,6 +1874,21 @@ impl<'a> Ctx<'a> {
         };
         let xm = AxisMap::new(&layer.x, frame.w).map_err(axis_err("x"))?;
         let ym = AxisMap::new(&layer.y, frame.h).map_err(axis_err("y"))?;
+        if let Some(space) = &layer.space {
+            self.space(layer, space, &frame)?;
+            if let Some(cs) = &layer.color_scale {
+                self.color_scale(li, layer, cs, &frame);
+            }
+            self.shapes(layer, &frame, &xm, &ym, true);
+            self.shapes(layer, &frame, &xm, &ym, false);
+            for pic in &layer.pictures {
+                self.picture(pic, &frame);
+            }
+            for (ti, t) in layer.texts.iter().enumerate() {
+                self.text_label(li, ti, layer, t, &frame);
+            }
+            return Ok(());
+        }
         let mut prepared = Vec::new();
         for (pi, plot) in layer.plots.iter().enumerate() {
             prepared.push(self.prepare(li, pi, plot, xm.scale, ym.scale)?);
@@ -2016,6 +2043,35 @@ impl<'a> Ctx<'a> {
         // A table is opaque and lies over the legend where the two meet (`20425941` Graph14).
         for table in &layer.tables {
             self.table(li, table, &frame);
+        }
+        Ok(())
+    }
+
+    /// The objects of a layout page's layer: drawn shapes, pictures and texts, no axes.
+    /// Shapes attached to axis scales use the layer's stored ranges.
+    fn page_objects(&mut self, li: usize, layer: &m::Layer) -> Result<(), PlotError> {
+        let r = layer.frame;
+        let frame = Frame {
+            x: r.x,
+            y: r.y,
+            w: r.width,
+            h: r.height,
+        };
+        for pic in &layer.pictures {
+            self.picture(pic, &frame);
+        }
+        if let (Ok(xm), Ok(ym)) = (
+            AxisMap::new(&layer.x, frame.w),
+            AxisMap::new(&layer.y, frame.h),
+        ) {
+            self.shapes(layer, &frame, &xm, &ym, true);
+            self.shapes(layer, &frame, &xm, &ym, false);
+        }
+        for (ti, t) in layer.texts.iter().enumerate() {
+            self.text_label(li, ti, layer, t, &frame);
+        }
+        if let Some(l) = &layer.legend {
+            self.legend(&format!("layer {li} legend"), li, layer, l, &frame, true);
         }
         Ok(())
     }
@@ -2881,11 +2937,14 @@ impl<'a> Ctx<'a> {
     /// at the left.
     fn color_scale(&mut self, li: usize, layer: &m::Layer, cs: &m::ColorScale, frame: &Frame) {
         let context = format!("layer {li} colour scale");
-        let Some(map) = layer
-            .plots
-            .get(cs.plot)
-            .and_then(|p| p.style.color_map.as_ref())
-        else {
+        let map = match &layer.space {
+            Some(s) => s.surfaces.get(cs.plot).map(|s| &s.map),
+            None => layer
+                .plots
+                .get(cs.plot)
+                .and_then(|p| p.style.color_map.as_ref()),
+        };
+        let Some(map) = map else {
             self.warn(
                 &context,
                 "names no colour-mapped plot; not drawn".to_string(),

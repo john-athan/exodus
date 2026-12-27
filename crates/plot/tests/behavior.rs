@@ -12,6 +12,7 @@ fn graph(l: Layer) -> Graph {
         width: 300.0,
         height: 220.0,
         layers: vec![l],
+        layout: None,
     }
 }
 

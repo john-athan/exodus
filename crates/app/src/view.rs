@@ -136,6 +136,12 @@ pub enum Drag {
         from: Point,
         at: Point,
     },
+    /// A 3D graph held to turn it: where the press was and the angles then.
+    Turn {
+        graph: usize,
+        at: Point,
+        from: (f64, f64),
+    },
     /// Over cells of a worksheet grid (or its headers): the selection spans to the pointer.
     Cells {
         key: GridKey,
@@ -328,6 +334,8 @@ pub struct Viewer {
     pub other_view: std::collections::BTreeMap<crate::folderview::FolderId, Workspace>,
     /// The folder Origin was left in, if the file says.
     pub left_in: Option<crate::folderview::FolderId>,
+    /// Azimuth and elevation of the 3D graphs turned by dragging (`turn3d.rs`).
+    pub turns: HashMap<exodus_model::WindowId, (f64, f64)>,
     /// Every axis range as the file has it, for a double click that resets a zoom.
     pub file_ranges: HashMap<AxisId, (f64, f64)>,
     /// A worksheet cell or column field being typed into (`sheetview.rs`).
@@ -582,6 +590,7 @@ impl Viewer {
             view: Default::default(),
             other_view: std::collections::BTreeMap::new(),
             left_in: None,
+            turns: HashMap::new(),
             file_ranges: HashMap::new(),
             cell_edit: None,
             sheet_warning: None,
@@ -634,9 +643,16 @@ impl Viewer {
         // Graphs made in Exodus join the tree before the layout file names them.
         v.load_matrices(std::path::Path::new(file));
         v.load_companion(&crate::graphstore::path_for(std::path::Path::new(file)));
-        // A fit on a graph the file could not take is drawn by the graph read just now.
-        v.fits = crate::fitsave::restore(&mut v.project);
-        v.note_fit_books();
+        // A fit on a graph the file could not take is drawn by the graph read just now, so the
+        // cards are made again. The first pass's folder goes, or it would stand there twice.
+        if !v.newgraph.created.is_empty() {
+            if let Some(i) = v.fits.folder.take() {
+                v.project.root.folders.remove(i);
+            }
+            v.fits = crate::fitsave::restore(&mut v.project);
+            v.rows = rows::flatten(&v.project);
+            v.note_fit_books();
+        }
         let path = crate::interact::layout_path_for(std::path::Path::new(file));
         // What is on screen now counts as saved: the file is written only once the layout
         // changes, so opening and closing never rewrites (or replaces an ignored) file.
@@ -772,6 +788,8 @@ impl Viewer {
             self.graphs.insert(row, view);
             return;
         }
+        let turned = self.turned(g);
+        let g = turned.as_ref().unwrap_or(g);
         let data = ProjectData::from_project(&self.project);
         let t0 = exodus_model::host::Instant::now();
         let (laid, mut geom) = figure::layout(g, &data, &self.metrics);
@@ -1619,6 +1637,12 @@ impl Viewer {
         if self.objects_press(v.id, tab, v.parts.body, pos, clicks, mods) {
             return;
         }
+        if self.press_turn(tab, pos, clicks) {
+            return;
+        }
+        if clicks >= 2 && self.is_layout(tab) && self.open_placed(v.id, tab, v.parts.body, pos) {
+            return;
+        }
         let Some((hit, pl)) = self.figure_hit(v.id, tab, v.parts.body, pos) else {
             return;
         };
@@ -1792,6 +1816,7 @@ impl Viewer {
                 }
             }
             Drag::Object { pane, graph } => self.object_drag(pane, graph, pos),
+            Drag::Turn { graph, at, from } => self.drag_turn(graph, at, from, pos),
             Drag::Frame { .. } => self.drag_frame(pos),
             Drag::None => {}
         }

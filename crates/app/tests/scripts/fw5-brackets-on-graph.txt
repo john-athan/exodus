@@ -1,0 +1,65 @@
+# file: example:
+# The brackets of a comparison go on a box chart of the compared columns that is already
+# there: lines by the axes' values and texts, the y range grown in the same undo step. This
+# file holds no box chart to make one from, so the chart stays in the companion file, with its
+# brackets.
+motion off
+size 1900 900
+mkfile $DIR/g.csv utf8 "n;ctrl;low;high\r\n1;4.64;5.35;7.75\r\n2;5.11;5.03;7.26\r\n3;5.19;5.62;7.15\r\n4;4.33;5.37;6.52\r\n5;5.02;4.74;7.38\r\n6;5.59;5.77;6.82\r\n7;4.09;5.70;6.90\r\n8;4.86;5.83;6.53\r\n"
+import $DIR/g.csv
+importgo
+click head:1
+click head:2 shift
+click head:3 shift
+click an:compare
+analysisinfo
+click an:pair-0
+click an:pair-1
+click an:pair-2
+click head:1
+click head:2 shift
+click head:3 shift
+menu Plot
+key 6
+key return
+settle
+state
+tree
+shot before
+click tree:Book3
+click head:1
+click head:2 shift
+click head:3 shift
+click an:compare
+analysisinfo
+shot offered
+click an:bracketson
+expect undo: Some(Add brackets to Graph16)
+expect flash: Add brackets to Graph16
+shot put
+# They are there: nothing left to put, and Add this graph still works.
+key z cmd
+state
+expect redo: Some(Add brackets to Graph16)
+shot undone
+key z cmd shift
+click tree:Graph16
+graphinfo
+shot graph
+theme dark
+shot graph-dark
+theme light
+filesave
+panel $DIR/Result.opju
+state
+expect Saved as Result.opju
+expect the file holds no box chart
+verify
+expect "0 differences"
+open $DIR/Result.opju
+click tree:Graph16
+graphinfo
+shot reopened
+theme dark
+shot reopened-dark
+theme light

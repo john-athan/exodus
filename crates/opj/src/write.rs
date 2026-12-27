@@ -46,6 +46,7 @@ mod colorder;
 mod graph_edit;
 pub use graph_edit::{AxisSupport, GraphAxis, has_fill_field};
 mod newgraph;
+mod newmatrix;
 mod newwin;
 pub use newgraph::differs as graph_differs;
 pub use newwin::{NewColumn, NewSheet};
@@ -499,6 +500,10 @@ pub struct ProjectEdit {
     news: newwin::News,
     /// New graphs and their folders, written after every other edit (`newgraph.rs`).
     graphs_new: Vec<(exodus_model::Graph, Vec<String>)>,
+    /// New matrix windows and their folders, written last (`newmatrix.rs`).
+    matrices_new: Vec<(exodus_model::MatrixBook, Vec<String>)>,
+    /// The datasets of the matrix window being written.
+    matrices_data: Vec<newmatrix::NewData>,
     /// Column formulas set or dropped (`colformula.rs`).
     formulas: colformula::Formulas,
 }
@@ -756,6 +761,8 @@ impl ProjectEdit {
             graph,
             news: newwin::News::default(),
             graphs_new: Vec::new(),
+            matrices_new: Vec::new(),
+            matrices_data: Vec::new(),
             formulas: colformula::Formulas::new(),
             reorder: Vec::new(),
         })
@@ -1898,6 +1905,9 @@ impl ProjectEdit {
         for (graph, folder) in &self.graphs_new {
             out = newgraph::apply(&out, graph, folder)?.0;
         }
+        for (book, folder) in &self.matrices_new {
+            out = newmatrix::apply(&out, book, folder)?.0;
+        }
         Ok(out)
     }
 
@@ -2009,6 +2019,13 @@ impl ProjectEdit {
             rf.windows[col.win].layers[col.layer].curves.push(CurveRec {
                 header: Record::new(col.curve_header.clone()),
                 data: Record::new(col.label.clone()),
+            });
+        }
+        for d in &self.matrices_data {
+            rf.datasets.push(DatasetRec {
+                header: Record::new(d.header.clone()),
+                data: Record::new(d.values.iter().flat_map(|v| v.to_le_bytes()).collect()),
+                mask: Record::new(Vec::new()),
             });
         }
         let mut gone: Vec<&Col> = self.cols.iter().filter(|c| c.deleted).collect();
@@ -2123,6 +2140,21 @@ impl ProjectEdit {
             .extras
             .last()
             .map_or(last.blob.0 + last.blob.1, |e| e.end);
+        for d in &self.matrices_data {
+            let blob = encode::numbers_blob(&d.values);
+            ch.insert(
+                ds_end,
+                vec![
+                    Item::Token(d.header.clone()),
+                    Item::Raw(encode::trailer(&blob).to_vec()),
+                    Item::Blob(blob),
+                    Item::Raw(Vec::new()),
+                    Item::Raw(Vec::new()),
+                    Item::Label(Vec::new()),
+                    Item::Raw(Vec::new()),
+                ],
+            );
+        }
         for col in new_cols {
             let cells = self.final_cells(col);
             let blob = self.blob_of(col, &cells)?;
@@ -2324,12 +2356,10 @@ impl ProjectEdit {
     /// warnings of a book that shares its name with an edited one are not compared either.
     fn edited_book_named(&self, name: &str) -> bool {
         self.edited_books.iter().any(|&id| {
-            self.before
-                .project
-                .root
-                .window(id)
-                .or_else(|| self.after.root.window(id))
-                .is_some_and(|w| w.name() == name)
+            // A new window has an id some note had before: both are asked.
+            [&self.before.project, &self.after]
+                .iter()
+                .any(|p| p.root.window(id).is_some_and(|w| w.name() == name))
         })
     }
 

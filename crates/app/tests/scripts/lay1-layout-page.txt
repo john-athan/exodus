@@ -1,0 +1,69 @@
+# file: corpus:22077956__layout4.opju
+# LAY1: a layout page is a window of its own. It draws the graphs placed on it live, a double
+# click goes to one, texts edit as on a graph, the tree renames it and refuses to copy or
+# delete it, and the edits survive a crash and Save.
+size 1440 900
+open corpus:22077956__layout4.opju
+recovery $DIR/journals
+view grid
+tree
+expect "Graph Layout2"
+click treerow:7
+expectnot "Layer 1"
+shot lay1-page
+theme dark
+shot lay1-page-dark
+theme light
+export png 150 150 $DIR/lay1.png
+# The graph on the page opens, and an edit of it shows on the page.
+dclick page:0.5,0.2
+state
+expect Graph16
+settle
+dclick page:0.482,0.281
+type " edited"
+key return
+state
+expect edited true
+click treerow:7
+shot lay1-after-graph-edit
+rclick treerow:7
+choose Duplicate
+expect "does not duplicate a layout page"
+rclick treerow:7
+choose Delete
+expect "does not delete windows"
+# Its own stored text holds its short name, so only the long name changes.
+rclick treerow:7
+choose "Change Short Name"
+type Figure
+key return
+expect "change the long name instead"
+key esc
+click treerow:7
+key return
+type Spectra_page
+key return
+tree
+expect "Graph Layout2  Spectra_page"
+# The window goes away unsaved; Restore brings the steps back.
+reopen
+recovery $DIR/journals
+button Restore
+expect "Restored"
+view grid
+tree
+expect "Graph Layout2  Spectra_page"
+filesaveas
+panel $DIR/lay1.opju
+settle
+state
+expect lay1.opju edited false asks false
+verify
+expect "0 differences"
+open $DIR/lay1.opju
+view grid
+tree
+expect "Graph Layout2  Spectra_page"
+click treerow:7
+shot lay1-reopened

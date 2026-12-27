@@ -1,0 +1,26 @@
+# file: corpus:22932706__fig.7.opju
+# A 3D surface graph is drawn by Exodus in Origin's view. A drag turns it, a double click goes
+# back to the file's view. Turning is a setting of the window: the file and the unsaved state
+# are as before. Origin's own picture stays one click away.
+view grid
+size 1400 900
+open "corpus:22932706__fig.7.opju"
+click tree:Graph5
+origin
+expect "origin: Incomplete | shown=false"
+shot g1-surface
+drag frame:0.5,0.5 frame:0.3,0.6
+expect "Save keeps the file's view"
+expectnot "edited true"
+shot g1-turned
+export png 100 $DIR/g1-turned-export.png
+dclick frame:0.5,0.5
+expect "Back to the file's view"
+shot g1-back
+theme dark
+shot g1-dark
+theme light
+click origintoggle:origin
+origin
+expect "shown=true"
+shot g1-origin

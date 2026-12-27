@@ -1,7 +1,7 @@
 # file: corpus:11043571__Figure_3.opju
 # C3: right-click on a sheet tab shows that sheet (as a click does) and offers Select All Cells
 # and Copy Sheet, which use the menu bar's Select All and Copy. Renaming, inserting, duplicating
-# and deleting sheets are not built and so not offered (docs/features.md).
+# and deleting sheets are items of the same menu.
 size 1400 900
 open "corpus:11043571__Figure_3.opju"
 click treerow:2

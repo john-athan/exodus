@@ -163,6 +163,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
             }),
             ..Layer::default()
         }],
+        layout: None,
     }
 }
 

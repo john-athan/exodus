@@ -66,7 +66,7 @@ The 15 missing or partial items worth most, in order.
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
 | New empty project | missing | no File > New; the app only opens files |
-| New workbook, matrix, graph, note in a project | partial | New Workbook (Cmd-N) copies a plain worksheet of the file; New Note copies a note of the file; New Folder ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t2-tree-notes`). A new graph from columns is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`). No new matrix; refused where the file holds nothing to copy |
+| New workbook, matrix, graph, note in a project | partial | New Workbook (Cmd-N) copies a plain worksheet of the file; New Note copies a note of the file; New Folder ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t2-tree-notes`). A new graph from columns is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`). A new matrix (made or imported) is written by Save where the file holds a matrix to copy (`opj/tests/new_matrices.rs`); refused where the file holds nothing to copy |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
 | Crash recovery: unsaved edits restored after a crash | done | every run, undo and redo is journalled, fit steps with all their settings (test `fits_survive_a_crash_to_the_same_file`, script `fit-recovery`); the next open of the same bytes asks to Restore, Discard or Keep; desktop only; [recovery.md](recovery.md), `recovery_kill`, `rc1-recovery`, `rc2-recovery-import` |
@@ -92,7 +92,7 @@ The 15 missing or partial items worth most, in order.
 | Excel workbook windows inside a project | missing | not handled by the reader: such a window is not shown as a workbook |
 | Origin column data filters stored in files | missing | where a sheet stores a filter is not known, no corpus file holds one; a filtered column would show and plot all its rows ([format/filter.md](format/filter.md)) |
 | Import other formats (`.dat`, instrument, HDF5, NetCDF, MATLAB) | partial | Delimited text in `.dat` files works. Binary instrument formats need separate readers. |
-| Import images into a matrix | partial | PNG, JPEG and TIFF through File > Import or a drop, on the Mac: the stored samples (16-bit grey without loss), colour as three sheets, no question asked; palette images, partly transparent ones and builds other than the Mac are refused. Kept beside the file, not in it (`imageimport.rs`, `platform-mac/src/decode.rs`; script `im1-image-panel`) |
+| Import images into a matrix | partial | PNG, JPEG and TIFF through File > Import or a drop, on the Mac: the stored samples (16-bit grey without loss), colour as three sheets, no question asked; palette images, partly transparent ones and builds other than the Mac are refused. Written into the file where it holds a matrix to copy, else kept beside it (`imageimport.rs`, `platform-mac/src/decode.rs`; script `im1-image-panel`) |
 | Re-import / data connectors | partial | an imported book, sheet or run of appended columns remembers its file, size, modification time and import settings in the layout file; the window looks at them when Exodus becomes the active app again and after events (never on a clock, so an idle window stays asleep) and, when one changed, shows a bar "<file> changed on disk" with Re-import and Dismiss; also Re-import from and Show Source in the book, tab and sheet tab menus; the same import code writes the new data into the columns the import made (names, designations, formats kept; new columns appended, missing ones left empty with a note, masks past the new rows dropped), one Undo step; a missing file says so; no web (no paths), no folders or Data Connector dialog; script `i6-reimport` |
 | Export a book or sheet as CSV / ASCII | done | File > Export Sheet as CSV or TSV (sheet or selection), sheet tab and cell menus, Edit > Copy With Labels, `exodus --csv` for every sheet; [worksheet.md](worksheet.md) "Export"; script `sh1-export-sheet` |
 | **Export a graph as PNG from the window** | done | Toolbar Export or Cmd-E shows the page preview, print size, pixel dimensions, smallest text and drawing warnings. PNG defaults to 114 mm at 600 dpi. See `e1-export-graph`, `ui2-figure-style` and the light and dark browser exports. |
@@ -226,7 +226,7 @@ The 15 missing or partial items worth most, in order.
 | Cell formulas and links: edit | missing | refused at edit time: the file also lists these cells in a `_Storage_Cell_Ref_Data_` node whose rules are not established, and Origin is not here to check a change |
 | Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
 | Right-click menus of the worksheet: cell, column header, row number | done | Cut, Copy, Paste (the menu bar's code), Clear, Plot, Plot As (Line, Scatter, Line + Symbol, Column in one go), Set As, Statistics and Properties; scripts `c2-worksheet-menus` |
-| Right-click menu of a sheet tab | partial | Select All Cells, Copy Sheet, Export, Rename, Duplicate and Delete Sheet; a book of one sheet has the menu on the sheet name above the grid (`c3-sheet-tab-menu`, `t3-tree-sheets`). Insert Sheet missing |
+| Right-click menu of a sheet tab | done | Select All Cells, Copy Sheet, Export, Insert, Rename, Duplicate and Delete Sheet; a book of one sheet has the menu on the sheet name above the grid (`c3-sheet-tab-menu`, `t3-tree-sheets`). Insert Sheet (also Data > Insert Sheet) adds an empty X and Y sheet at the end, saved; refused where the file cannot take a new sheet (`fw3-insert-sheet`, `fw4-insert-sheet-recovery`) |
 | Sort a column or a range from its menu | done | sheet by columns, column alone, selected rows; refused where rows are named by number (`sheetsort.rs`, script `sh2-sort`) |
 | Mask and unmask cells from the menu | done | cell, row, header and Data menus; saved (scripts `sh4-mask`, `sh5-mask-point`) |
 | Fill a range with a series or a value from the menu | partial | Fill Down and Fill Series (step from the first two cells); no typed start and step (script `sh7-fill`) |
@@ -264,7 +264,7 @@ The 15 missing or partial items worth most, in order.
 | Matrix: edit cells, set values, dimensions, XY mapping | missing | only the pixel size of a matrix made in Exodus can be typed |
 | Matrix: convert to worksheet and back | missing | |
 | Matrix with values not decoded | partial | left empty with a warning (`17879999__TiO2 DHQ 457nm_final.opj`) |
-| Fit curve books from a fit | done | one workbook per fit, sheets Parameters, Curve, Residuals (`fitsave.rs`), also for a graph made here, in the same Save; a removed fit's workbook stays in the file and Save says so; scripts `fit-saved`, `fit-new-graph`, `ui6-fit-and-copy` |
+| Fit curve books from a fit | done | one workbook per fit, sheets Parameters, Curve, Residuals (`fitsave.rs`), also for a graph made here, in the same Save; a removed fit takes its workbook out of the file at the next Save (Undo brings it back), unless something uses it or the writer cannot, and Save says why; scripts `fit-saved`, `fit-new-graph`, `ui6-fit-and-copy`, `fw1-removed-fit`, `fw2-removed-fit-kept` |
 
 ## Plotting (Plot menu)
 
@@ -298,14 +298,16 @@ The 15 missing or partial items worth most, in order.
 | Contour of a matrix | partial | drawn as colour bands; contour lines and labels not drawn |
 | Contour from XYZ columns | missing | curve type 243 warned |
 | Colour scale | read-only | `ColorScale` read and drawn: side, direction, title, labelled levels, number format; the bar's thickness is not read |
-| 3D surface, 3D scatter, 3D bars, wireframe | missing | warned, not decoded |
+| 3D surface | partial | colour-mapped surfaces from XYZ columns are read and drawn as vectors in Origin's view ([format/graph3d.md](format/graph3d.md)); 10 corpus graphs; drag turns the view (not saved), double click goes back (script `g1-3d-surface`); no contour or mesh lines, lighting or wall settings; no matrix surface in the corpus |
+| 3D scatter, 3D bars | missing | warned; Origin's preview is shown (6 corpus graphs) |
+| 3D waterfall | partial | drawn flat with a warning (3 corpus graphs) |
 | Polar | read-only | `Polar` in the model; radius axis drawn along a spoke, not as Origin's side axis |
 | Ternary | missing | warned "ternary graph; not decoded" |
 | Smith chart | missing | |
 | Waterfall, offset Y | partial | `Plot::y_offset` read; no waterfall plot type |
 | Vector XYAM / XYXY | missing | warned (`21872405` Graph2) |
 | Statistical charts (QQ, Pareto, scatter matrix) | partial | Q-Q plot made from Describe, groups with significance brackets from Compare, control charts from Quality; no Pareto, no scatter matrix ([statistics.md](statistics.md) "In the app") |
-| Significance brackets on a graph of groups | done | Compare, "Graph of the groups": ticked pairs, stars or p values; saved into the file with the group names as tick-indexed labels, checked by reading back, not in Origin; script `qc2-brackets`, `new_graphs` |
+| Significance brackets on a graph of groups | done | Compare, "Graph of the groups": ticked pairs, stars or p values, as a new graph or put on a box chart or groups graph that is there (`fw5-brackets-on-graph`, `fw6-brackets-on-saved-graph`, `fw7-brackets-recovery`); saved into the file with the group names as tick-indexed labels, checked by reading back, not in Origin; script `qc2-brackets`, `new_graphs` |
 | Function plot (`y = f(x)`) | read-only | `FunctionCurve`: formula computed and drawn; cannot be made or edited |
 | Hidden plots (Show unticked) | done | read, kept, listed in the graph inspector and shown again by its Show toggle |
 | Multi-panel / multi-layer graph from a template | missing | |
@@ -513,7 +515,7 @@ The 15 missing or partial items worth most, in order.
 |---|---|---|
 | Image: line profile, region statistics, histogram | done | Image panel of a matrix or of a graph that shows one; drag a line or a box; results added as workbooks, profile and histogram with a graph (`imagepanel.rs`, `crates/image/tests/known.rs`; script `im1-image-panel`) |
 | Image: filters, background, threshold, objects, geometry, arithmetic, FFT | done | live preview; Apply makes a new matrix or a table that says how it was made, one undo step; the matrix read is never changed; missing values stay missing (`crates/image`; script `im1-image-panel` covers Gaussian and turn) |
-| Image: keep made matrices in the Origin file | missing | the writer cannot add a matrix window; Save keeps them in `<file>.exodus-matrices` ([companion-graphs.md](companion-graphs.md)), bit for bit |
+| Image: keep made matrices in the Origin file | partial | a copy of a matrix window of the same file, values as doubles, read back bit for bit; 10 of 14 corpus files with a matrix ([format/new-windows.md](format/new-windows.md); scripts `im1-image-panel`, `im3-matrix-taken-back`). Else in `<file>.exodus-matrices` ([companion-graphs.md](companion-graphs.md); script `im2-matrix-beside`). Not opened in Origin |
 | Image windows: hue, saturation, artistic filters, layers, video, DICOM | missing | not wanted |
 | Gadgets: Quick Fit, Integrate, Statistics, Cluster, Rise Time | missing | a QuickFit gadget in a file is not drawn |
 | Region of interest on a graph | partial | a drag box selects points; no persistent ROI |
@@ -522,7 +524,7 @@ The 15 missing or partial items worth most, in order.
 | Notes: scroll a long note | done | wheel; the editor follows the caret (`draw.rs` `note`, `treeedit.rs`) |
 | Notes: create, rename, delete | partial | a new note copies one of the file, so a file with none gets none ([format/tree-edit.md](format/tree-edit.md)) |
 | Notes: rich text / HTML | missing | plain text, wrapped by measured width to the pane (`draw.rs` `note_wrap`; script `u5-note-wrap`) |
-| Layout pages (Origin's layout windows) | missing | warned and skipped (`crates/opj/src/graph.rs`) |
+| Layout pages (Origin's layout windows) | partial | a window of its own: placed graphs drawn live, embedded bitmaps, texts, lines, boxes; export; double click opens the graph; texts edit and save; the long name renames, delete and duplicate are refused. Missing: EMF pictures (named frame), worksheet tables, moving or resizing a placed window, new pages ([format/layout.md](format/layout.md); corpus test `layout_pages`, script `lay1-layout-page`) |
 
 ## Scripting, batch, preferences
 
@@ -545,7 +547,7 @@ The 15 missing or partial items worth most, in order.
 | Feature | Status | Note |
 |---|---|---|
 | Thumbnails of every window | done | `opju_thumbs.rs`; one PNG per window, 200 px at most (the largest in the corpus is 200 x 200; the table at `PrvwOPJU` points at the same PNGs, `.opj` stores none) |
-| Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D, pie, ternary, layout page, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
+| Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D bars and scatter, pie, ternary, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
 | Compare with Origin’s saved preview | done | Side-by-side or adjustable divider. `compare.rs` distinguishes the exported drawing from the saved preview, lists omissions and links to the report. Export repeats the warning. See `ui2-figure-style`, `o1-origin-preview` and browser touch checks. |
 | Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
 | Per-text font families | partial | only by `\f:Name(...)` |

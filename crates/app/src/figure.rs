@@ -74,7 +74,13 @@ pub fn layout(
     FigureGeom,
 ) {
     let mut g = FigureGeom::default();
-    for (li, layer) in graph.layers.iter().enumerate() {
+    // A layout page has no axes to hit.
+    let axes = if graph.layout.is_some() {
+        &[]
+    } else {
+        graph.layers.as_slice()
+    };
+    for (li, layer) in axes.iter().enumerate() {
         let f = layer.frame;
         if !(f.width > 0.0 && f.height > 0.0) {
             continue;
@@ -92,6 +98,10 @@ pub fn layout(
             height: f.height,
         };
         g.frames.push(frame);
+        // A 3D box has no flat axes to click.
+        if layer.space.is_some() {
+            continue;
+        }
         let bottom = f.y + f.height;
         g.axes.push(AxisGeom {
             layer: li,
@@ -602,6 +612,7 @@ pub(crate) mod tests {
             width: 600.0,
             height: 400.0,
             layers: vec![Layer {
+                space: None,
                 frame: MRect {
                     x: 100.0,
                     y: 50.0,
@@ -632,6 +643,7 @@ pub(crate) mod tests {
                 polar: None,
                 color_scale: None,
             }],
+            layout: None,
         };
         let project = Project {
             version: None,

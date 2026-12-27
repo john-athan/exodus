@@ -116,6 +116,7 @@ fn unchanged(file: &Project, now: &Project, computed: &crate::links::Computed) -
     plan.steps.is_empty()
         && plan.unwritable.is_empty()
         && crate::savegraph::gone(file, now).is_empty()
+        && crate::savegraph::fit_gone(file, now).is_empty()
 }
 
 fn plain_error(e: &exodus_opj::Error) -> String {

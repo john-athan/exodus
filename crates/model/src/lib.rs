@@ -10,6 +10,8 @@ pub const MISSING: f64 = -1.23456789e-300;
 pub mod formula;
 pub mod host;
 pub mod plotkind;
+mod space;
+pub use space::{Space, SpaceAxis, Surface, View3d};
 mod setformula;
 pub use setformula::SetFormula;
 
@@ -181,8 +183,8 @@ impl Folder {
 }
 
 impl Graph {
-    /// Calls `f` on every column reference of the graph: each plot's columns, and the axes'
-    /// category columns.
+    /// Calls `f` on every column reference of the graph: each plot's columns, each 3D
+    /// surface's and the axes' category columns.
     pub fn refs_mut(&mut self, f: &mut dyn FnMut(&mut ColumnRef)) {
         for l in &mut self.layers {
             for p in &mut l.plots {
@@ -196,6 +198,9 @@ impl Graph {
                 if let Some(c) = &mut p.cells {
                     c.columns.iter_mut().chain(&mut c.down).for_each(&mut *f);
                 }
+            }
+            for s in l.space.iter_mut().flat_map(|s| &mut s.surfaces) {
+                [&mut s.x, &mut s.y, &mut s.z].into_iter().for_each(&mut *f);
             }
             for a in [&mut l.x, &mut l.y] {
                 match &mut a.categories {
@@ -477,6 +482,20 @@ pub struct Graph {
     pub width: f64,
     pub height: f64,
     pub layers: Vec<Layer>,
+    /// `Some` for a layout page: the windows placed on it, in the order stored. Its texts,
+    /// drawn objects and pictures are those of its one layer, which has no axes and no plots.
+    pub layout: Option<Vec<Placed>>,
+}
+
+/// A window shown on a layout page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placed {
+    /// Position and size on the page, in points from the top-left corner.
+    pub frame: Rect,
+    /// The name the file gives it, which names it on the page when it cannot be drawn.
+    pub name: String,
+    /// The window shown; `None` when the project has no window of that name.
+    pub window: Option<WindowId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -499,6 +518,8 @@ pub struct Layer {
     /// Polar axes: the x axis is the angle in degrees, the y axis the radius from the centre,
     /// the circle inscribed in the frame. `None` for cartesian axes.
     pub polar: Option<Polar>,
+    /// The third dimension of a 3D layer. Such a layer has no [`Layer::plots`].
+    pub space: Option<Box<Space>>,
 }
 
 /// How a polar layer turns.

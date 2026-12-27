@@ -39,6 +39,13 @@ panel previews with the same layout that draws them after Add).
   named by tick-indexed labels from the sheet's columns "Group at" and "Group"
   ([format/new-graphs.md](format/new-graphs.md)). A categorical axis would not do: Origin
   places its plots on the row numbers and ignores their x values.
+- **Put on <graph>** draws the ticked brackets on a graph that is already there
+  (`bracketon.rs`), with nothing to pick: the first graph of the project with a layer that
+  draws exactly the values of every group of a ticked pair at one place of the x axis (a box of
+  a box chart, points or one column per group) and lacks one of the brackets. They go above
+  what is drawn, and the y range grows in the same undo step where they need room. The control
+  is disabled with the reason if there is no such graph. A graph that stays in the companion
+  file (a box chart where the file holds none to copy) keeps its brackets there.
 - **Correlations** also shows the matrix as colours with the coefficients. It is a picture in
   the inspector: a colour map is not written into a new graph.
 - **Quality** draws control charts of one measured column, or of several when each row is a

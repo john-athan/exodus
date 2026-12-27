@@ -90,6 +90,9 @@ impl Viewer {
         };
         let name = shown_name(&self.project, window.id(), window.name());
         let sub = match window {
+            Window::Graph(g) if g.layout.is_some() => {
+                given_name(&g.label, &g.name).unwrap_or_else(|| "Layout page".into())
+            }
             Window::Workbook(b) => {
                 let sheets = crate::draw::plural(b.sheets.len(), "sheet", "sheets");
                 match given_name(&b.label, &b.name) {
@@ -259,7 +262,15 @@ impl Viewer {
             return None;
         };
         let mut budget = 12_000_usize;
-        for layer in &g.layers {
+        let placed =
+            g.layout
+                .iter()
+                .flatten()
+                .filter_map(|p| match self.window(self.row_of(p.window?)?) {
+                    Some(Window::Graph(g)) => Some(g),
+                    _ => None,
+                });
+        for layer in std::iter::once(g).chain(placed).flat_map(|g| &g.layers) {
             budget = budget.checked_sub(250)?;
             if !layer.pictures.is_empty() || layer.plots.len() > 40 {
                 return None;

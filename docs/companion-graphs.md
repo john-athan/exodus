@@ -158,8 +158,10 @@ A template for a similar graph.
 
 ## Matrices made here
 
-Exodus cannot add a matrix window to an Origin file. A matrix made from the Image panel or
-imported from a picture is kept beside the project in `<file>.exodus-matrices`, written by Save
+A matrix made from the Image panel or imported from a picture is written into the Origin file
+by Save where the file holds a matrix window to copy
+([format/new-windows.md](format/new-windows.md)). Where it does not, the matrix is kept beside
+the project in `<file>.exodus-matrices`, written by Save
 only (not while working, unlike the graphs file) and read when the project is opened. The
 journal of recovery carries the steps that were not saved.
 

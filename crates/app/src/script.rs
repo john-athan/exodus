@@ -291,6 +291,7 @@ fn action_of(name: &str) -> Option<Action> {
         "FillSeries" => Action::FillSeries,
         "RemoveDuplicates" => Action::RemoveDuplicates,
         "Transpose" => Action::Transpose,
+        "InsertSheet" => Action::InsertSheet,
         "Unmask" => Action::Unmask,
         "SortAscending" => Action::SortAscending,
         "SortDescending" => Action::SortDescending,
@@ -1443,6 +1444,9 @@ impl Run {
             let _ = writeln!(s, "  made here: {:?}", self.v.newgraph.created);
         }
         for m in self.v.made_matrices() {
+            if self.v.images.in_file.contains(&m.book.name) {
+                continue;
+            }
             let b = &m.book;
             let _ = write!(s, "  matrix made here: {} \"{}\"", b.name, b.label);
             for sheet in &b.sheets {

@@ -201,7 +201,7 @@ impl History {
     /// sheet the file holds.
     fn saveable(&self, cmd: &Command) -> bool {
         cmd.sheet.as_ref().is_some_and(|s| {
-            !s.ops.is_empty()
+            (!s.ops.is_empty() || s.new_sheet.is_some())
                 && self
                     .file_sheets
                     .as_ref()
@@ -245,7 +245,10 @@ impl History {
     /// Records a command whose changes are already in the store (a drag shown live).
     pub fn record(&mut self, cmd: Command) {
         let fit_same = cmd.fit.as_ref().is_none_or(|s| s.before == s.after);
-        let sheet_same = cmd.sheet.as_ref().is_none_or(|s| s.ops.is_empty());
+        let sheet_same = cmd
+            .sheet
+            .as_ref()
+            .is_none_or(|s| s.ops.is_empty() && s.new_sheet.is_none());
         if cmd.changes.iter().all(|c| c.before == c.after)
             && fit_same
             && sheet_same

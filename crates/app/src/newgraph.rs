@@ -590,6 +590,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
             legend,
             ..Layer::default()
         }],
+        layout: None,
     }
 }
 

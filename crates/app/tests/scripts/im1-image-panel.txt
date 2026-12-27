@@ -1,7 +1,7 @@
 # file: corpus:22643708__AlGaAs_data.opju
 # A matrix of the file is drawn as a picture and measured: a line profile and a smoothed copy,
-# each added as one step. Save keeps the new matrix beside the file, which stays as it was.
-# Undo after the save is an unsaved change. Steps a killed window had not saved come back.
+# each added as one step. Save writes the new matrix into the file, as a copy of one of its
+# matrix windows. Undo after the save is an unsaved change. Steps a killed window had not saved come back.
 # A picture file becomes a matrix without a question.
 motion off
 size 1440 900
@@ -29,6 +29,7 @@ shot im1-region
 click cu:img:add-stats
 expect "flash: Added Statistics of MBook31"
 click treerow:14
+click cu:img:group:0
 click cu:img:op:0
 settle
 shot im1-preview
@@ -52,12 +53,16 @@ expect edited false asks false
 reopen
 tree
 expect "Matrix MBook1"
+# The file holds it: nothing is kept beside it, and it is read as any matrix of the file.
+state
+expectnot "matrix made here"
 # Not saved, then killed: a turn, on the matrix that was saved.
 recovery $DIR/journals
-click treerow:39
+click treerow:38
 menu ToggleInspector
 settle
 shot im1-reopened
+click cu:img:group:3
 click cu:img:op:8
 settle
 click cu:img:apply
@@ -102,16 +107,27 @@ expectnot "Imported from graph.png"
 rclick tree:fig2a
 choose Rename
 type Spectra\r
-state
+tree
 expect Gaussian smoothing, sigma 2 px, of MBook31
 tree
 expect Spectra
+tree
 expect Turned 90 degrees clockwise, of MBook1
 menu Undo
-state
+tree
 expect Gaussian smoothing, sigma 2 px, of MBook31
-rclick treerow:39
+# The matrix the save wrote is renamed and deleted the normal way.
+rclick treerow:38
+choose Rename
+type Smoothed\r
+tree
+expect Smoothed
+rclick treerow:38
 choose Delete
-state
-expect Delete MBook1 refused: the window is not in the file
-shot im1-delete-made
+tree
+expectnot Smoothed
+filesave
+expect Saved
+reopen
+tree
+expectnot Smoothed

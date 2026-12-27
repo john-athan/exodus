@@ -385,6 +385,8 @@ pub(crate) struct Decoder<'a> {
     pub tables: Vec<crate::graph_table::PendingTable>,
     pub graph_tables: Vec<crate::graph_table::PendingTable>,
     pub page_px: (f64, f64),
+    /// Set while the layer of a layout page is decoded.
+    pub layout: Option<crate::layout::Page>,
     /// Which workbook column each dataset index became.
     pub col_of_ds: HashMap<usize, ColumnRef>,
     /// Dataset index of each worksheet column, for edits.
@@ -470,6 +472,7 @@ impl<'a> Decoder<'a> {
             tables: Vec::new(),
             graph_tables: Vec::new(),
             page_px: (0.0, 0.0),
+            layout: None,
             col_of_ds: HashMap::new(),
             ds_of_col: HashMap::new(),
             matrix_of_ds: HashMap::new(),
@@ -603,6 +606,7 @@ impl<'a> Decoder<'a> {
                 windows[i] = Some(Window::Graph(g));
             }
         }
+        self.resolve_layouts(&mut windows);
         let notes = self.notes(n_windows)?;
         let mut root = self.folders(windows, notes)?;
         root.windows.extend(loose.into_iter().map(Window::Workbook));

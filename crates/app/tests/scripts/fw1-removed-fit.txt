@@ -1,0 +1,105 @@
+# file: example:
+# Removing a saved fit takes its workbook out of the file at the next Save. Undo brings both
+# back, before and after that Save.
+motion off
+size 1440 900
+click trace:0,4
+click panel:Fit
+click chip:4
+click fitbtn:0
+expect "Fit Gauss"
+key esc
+click tree:Graph15
+click trace:0,2
+click panel:Fit
+click chip:4
+click fitbtn:0
+expect "Fit Gauss"
+filesave
+panel $DIR/One.opju
+expect "One.opju edited false"
+open $DIR/One.opju
+tree
+expect "FitCurve2"
+click tool:FocusPage
+key esc
+click tree:Graph15
+click trace:0,2
+click panel:Fit
+click fitbtn:2
+expect "Removed Gaussian fit"
+expectnot stays
+tree
+expectnot "FitCurve2"
+shot fw1-removed
+menu Undo
+tree
+expect "FitCurve2"
+state
+expect edited false asks false
+menu Redo
+tree
+expectnot "FitCurve2"
+state
+expect edited true asks true
+filesave
+state
+expect edited false
+expectnot stays
+verify
+expect "0 differences"
+shot fw1-saved
+# Undo of what a Save has written is an unsaved change, and Save writes the workbook again.
+menu Undo
+state
+expect edited true asks true
+tree
+expect "FitCurve2"
+menu Redo
+state
+expect edited false asks false
+menu Undo
+filesave
+expect "edited false"
+verify
+expect "0 differences"
+open $DIR/One.opju
+tree
+expect "FitCurve2"
+click tool:FocusPage
+key esc
+click tree:Graph15
+click trace:0,2
+click panel:Fit
+shot fw1-back
+click fitbtn:2
+filesave
+open $DIR/One.opju
+tree
+expectnot "FitCurve2"
+tree
+expect "FitCurve1"
+verify
+expect "0 differences"
+# A workbook another graph plots stays with its removed fit, and Save says why. So does one
+# the file's own settings name, as this example's do for FitCurve1: it stays in the window
+# too, and its curve is only hidden.
+click tool:FocusPage
+click tree:Graph15
+click trace:0,4
+click panel:Fit
+click fitbtn:2
+expect "FitCurve1 stays"
+tree
+expect "FitCurve1"
+filesave
+state
+expect "FitCurve1 of a removed fit stays in the file"
+verify
+expect "0 differences"
+shot fw1-stays
+theme dark
+shot fw1-stays-dark
+open $DIR/One.opju
+tree
+expect "FitCurve1"

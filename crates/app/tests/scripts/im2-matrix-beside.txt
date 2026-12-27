@@ -1,0 +1,18 @@
+# file: corpus:1482093__R0-2.opj
+# A file without a matrix has no window to copy: a matrix made here is kept beside it, and the
+# panel and the save say so.
+motion off
+size 1440 900
+open corpus:1482093__R0-2.opj
+tree
+click tree:Graph1
+export png 60 100 $DIR/graph.png
+import $DIR/graph.png
+state
+expect "(Save keeps it beside the file, not in it)"
+shot im2-note
+filesave
+expect Saved
+reopen
+state
+expect matrix made here: MBook1
