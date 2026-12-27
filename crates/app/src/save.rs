@@ -862,6 +862,17 @@ pub fn plan(base: &Project, now: &Project) -> Plan {
             }
         };
         let Some(nb) = nb else {
+            // Undo after a save takes out a workbook the file now holds.
+            if !ob.id.is_none() {
+                out.unwritable.push((
+                    (ob.id, ob.name.clone(), String::new()),
+                    Refused {
+                        subject: ob.name.clone(),
+                        change: "the workbook taken out by Undo".into(),
+                        why: "the writer cannot remove a window from a file".into(),
+                    },
+                ));
+            }
             continue;
         };
         for (os, ns) in ob.sheets.iter().zip(&nb.sheets) {
