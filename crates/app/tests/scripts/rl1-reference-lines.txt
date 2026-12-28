@@ -9,6 +9,8 @@ open corpus:22932706__fig.6.opju
 recovery $DIR/journals
 click tree:h
 click axis:y
+shot rl1-axis
+scroll 0 -900 1300 500
 click axfmt:addline
 type 999
 key return

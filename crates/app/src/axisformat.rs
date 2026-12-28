@@ -396,35 +396,6 @@ impl Viewer {
             top
         };
 
-        let t = row(&mut lay, &mut y, "Line at");
-        match self.fmt.line.as_ref().filter(|f| f.0 == id) {
-            Some(_) => {
-                add(
-                    &mut lay,
-                    Ctl::LineValue,
-                    rect(x0, t, cw - 48.0, BOX_H),
-                    "",
-                    false,
-                    Kind::Field,
-                );
-                add(
-                    &mut lay,
-                    Ctl::LineApply,
-                    rect(x0 + cw - 42.0, t, 42.0, BOX_H),
-                    "Add",
-                    false,
-                    Kind::Button,
-                );
-            }
-            None => add(
-                &mut lay,
-                Ctl::AddLine,
-                rect(x0, t, cw, BOX_H),
-                "Add line at value",
-                false,
-                Kind::Button,
-            ),
-        }
         let t = row(&mut lay, &mut y, "Labels");
         seg(
             &mut lay,
@@ -694,6 +665,35 @@ impl Viewer {
             );
             y += ROW_H - 4.0;
         }
+        let t = row(&mut lay, &mut y, "Line at");
+        match self.fmt.line.as_ref().filter(|f| f.0 == id) {
+            Some(_) => {
+                add(
+                    &mut lay,
+                    Ctl::LineValue,
+                    rect(x0, t, cw - 48.0, BOX_H),
+                    "",
+                    false,
+                    Kind::Field,
+                );
+                add(
+                    &mut lay,
+                    Ctl::LineApply,
+                    rect(x0 + cw - 42.0, t, 42.0, BOX_H),
+                    "Add",
+                    false,
+                    Kind::Button,
+                );
+            }
+            None => add(
+                &mut lay,
+                Ctl::AddLine,
+                rect(x0, t, cw, BOX_H),
+                "Add line at value",
+                false,
+                Kind::Button,
+            ),
+        }
         lay.note_y = y;
         lay.bottom = y;
         Some(lay)
@@ -788,7 +788,7 @@ impl Viewer {
             Ctl::BreakFrom | Ctl::BreakTo => "Value at the edge of the break: type, Return adds.".into(),
             Ctl::BreakApply => "Add the break.".into(),
             Ctl::RemoveBreak(_) => "Remove this break.".into(),
-            Ctl::AddLine => "Draw a line across the graph at a value of this axis. Origin shows it too. For the mean or median of a plot, select the plot.".into(),
+            Ctl::AddLine => "Draw a line across the graph at a value of this axis. For the mean or median of a plot, select the plot.".into(),
             Ctl::LineValue => "The value on this axis: type, Return draws the line.".into(),
             Ctl::LineApply => "Draw the line.".into(),
         }

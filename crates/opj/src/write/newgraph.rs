@@ -961,7 +961,10 @@ impl ProjectEdit {
         }
         // Header 0x6F sees through the box's fill; the template's own value is not ours.
         let through = t.frame.and_then(|f| f.fill).map_or(0, Rgba::transparency);
-        put_at(&mut a.header, 0x6F, &[through])?;
+        // Older files end the header before it: nothing to write for an opaque box.
+        if through > 0 || a.header.len() > 0x6F {
+            put_at(&mut a.header, 0x6F, &[through])?;
+        }
         if let Some(f) = t.frame {
             let width = (f.width * 500.0).round().clamp(0.0, 65535.0) as u16;
             put_at(&mut a.block1, 0x28, &width.to_le_bytes())?;
