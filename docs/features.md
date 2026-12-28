@@ -339,7 +339,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Add / remove a layer | partial | adding by second Y axis or inset; Delete Layer in the layer inspector and graph menu (of a graph in the file only the last layer); no empty layer by hand |
 | Layer frame size and position | done | see above |
 | Page size, journal widths 85, 114, 174 mm | partial | layers scale with the page, texts keep their point size, so a large cut can crowd or clip titles. Saved; a graph with page-attached objects may be refused at Save (not covered by a test) |
-| Draw lines, arrows, rectangles, ellipses (L, A, R, O) | partial | drawn by a drag, Shift constrains; saved only where the file holds an object of that kind to copy, else the tool says so when picked (`shapes.rs`, `y4-draw-shapes`) |
+| Draw lines, arrows, rectangles, ellipses (L, A, R, O) | partial | drawn by a drag, Shift constrains; saved where the layer in the file already holds an object of any kind, else the tool says so when picked (`shapes.rs`, `y4-draw-shapes`) |
 | Select, move, resize, delete and restyle drawn objects | done | colour (Origin's palette), width, dash, fill, arrow heads; Shift-click edits several; saved (`finish.rs`, `figsave.rs`; `graph_figure`) |
 | Snap dragged objects and frames to edges and centres | done | with a guide line; dragged texts snap too where their box is known (`shapes.rs`) |
 | Insets (small layers) | done | "Add Inset" (graph menu or layer inspector): a linked layer in the corner with the most room, X range from a box dragged over points or where the curves change most, moved and resized by its frame; saved into the file |
