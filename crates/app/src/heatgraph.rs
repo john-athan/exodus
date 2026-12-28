@@ -5,14 +5,22 @@ use std::ops::Range;
 
 use exodus_model::{
     ColorScale, Column, ColumnData, ColumnRef, Designation, Graph, Heat, HeatDraw, Layer, Plot,
-    PlotKind, PlotStyle, Rgba, TextLabel, WindowId, Xyz,
+    PlotKind, PlotStyle, Rect, Rgba, TextLabel, WindowId, Xyz, is_missing,
 };
 use exodus_plot::{DataSource, Field, color_map, heat_field};
 
 use crate::newgraph::{self, FRAME, PAGE, Source};
 
-/// Where the note on how the grid came about stands: below the x axis title.
-const NOTE_AT: (f64, f64) = (0.0, 1.17);
+/// The height of a heatmap's layer frame, less than other graphs', so that a note of up to
+/// [`NOTE_LINES`] lines fits below the x axis title.
+const HEIGHT: f64 = 380.0;
+#[cfg(test)]
+const NOTE_LINES: f64 = 5.0;
+/// How far below the frame the note stands, in points.
+const NOTE_BELOW: f64 = 60.0;
+const NOTE_SIZE: f64 = 11.0;
+/// Where the note on how the grid came about stands.
+const NOTE_AT: (f64, f64) = (0.0, 1.0 + NOTE_BELOW / HEIGHT);
 /// Where the colour scale stands, as fractions of the layer frame.
 const SCALE_AT: (f64, f64) = (1.04, 0.09);
 
@@ -101,7 +109,17 @@ type Colored = (Plot, Vec<(usize, String)>, std::rc::Rc<Field>);
 /// scale, and the grid.
 pub fn colored(data: &dyn DataSource, plot: &Plot) -> Result<Colored, String> {
     let heat = plot.heat.as_deref().ok_or("not made as a heatmap")?;
-    let field = heat_field(data, plot)?;
+    let mut field = heat_field(data, plot)?;
+    let unplaced = field
+        .values
+        .iter()
+        .filter(|&&v| v <= 0.0 && !is_missing(v))
+        .count();
+    if heat.log && unplaced > 0 {
+        std::rc::Rc::make_mut(&mut field).notes.push(format!(
+            "{unplaced} value(s) of the grid left empty: not positive on a logarithmic scale"
+        ));
+    }
     let (map, labels) = color_map(heat, &field.values)?;
     let mut out = plot.clone();
     out.style = PlotStyle {
@@ -131,19 +149,30 @@ fn extent(at: &[f64], cells: bool) -> (f64, f64) {
 
 /// The note a graph carries when its grid was interpolated.
 pub fn grid_note(field: &Field) -> Option<TextLabel> {
-    let text = field.notes.iter().find(|n| n.starts_with("Gridded"))?;
-    let text = text.replacen(", no value", ",\r\nno value", 1);
+    // What was done to the points: the gridding, missing places, doubled points.
+    if field.notes.is_empty() {
+        return None;
+    }
+    let text = field
+        .notes
+        .join("\r\n")
+        .replacen(", no value", ",\r\nno value", 1);
     Some(TextLabel {
         text,
         x: NOTE_AT.0,
         y: NOTE_AT.1,
-        size: 12.0,
+        size: NOTE_SIZE,
         rotation: 0.0,
         color: Rgba(0, 0, 0, 255),
         frame: None,
         sample_length: 0.0,
         sample_width: 0.0,
     })
+}
+
+/// Whether `t` is the note a heatmap made here carries.
+pub fn is_note(t: &TextLabel) -> bool {
+    (t.x, t.y) == NOTE_AT
 }
 
 /// The graph `name` of `from` with the choices `heat`: one layer whose axes end at the data,
@@ -165,7 +194,10 @@ pub fn build(
     let cells = heat.draw == HeatDraw::Cells;
     let axis = |at: &[f64], title: String| newgraph::axis(extent(at, cells), title);
     let layer = Layer {
-        frame: FRAME,
+        frame: Rect {
+            height: HEIGHT,
+            ..FRAME
+        },
         x: axis(&field.x, x_title),
         y: axis(&field.y, y_title),
         plots: vec![plot],
@@ -207,6 +239,12 @@ mod tests {
             data: ColumnData::Numeric(v.to_vec()),
             ..Column::default()
         }
+    }
+
+    #[test]
+    fn the_longest_note_ends_above_the_page_edge() {
+        let lines = NOTE_LINES * NOTE_SIZE * 1.3;
+        assert!(FRAME.y + HEIGHT + NOTE_BELOW + lines < PAGE.1 - 6.0);
     }
 
     #[test]

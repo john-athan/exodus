@@ -19,6 +19,15 @@ Cells, filled levels, contour lines, or both. Levels are automatic round steps, 
 levels, from and to, or a step. Six colour maps, reverse, logarithmic, percentiles to clip,
 and a centre value for the diverging map. More than 40 000 cells are drawn as a picture.
 
+Automatic levels on a logarithmic scale are 1, 2 and 5 of each decade (1, 1.5, 2, 3, 5 and 7
+under a decade and a half), rounded outward, or ending at the percentile where one cuts.
+Values of zero and below are left empty and counted in the note; values below a percentile
+cut keep the lowest colour.
+
+A filled band, and each colour of cells, is one path round everything at or above it, so no
+seam shows on screen, in print or in an export. A value on a contour line is written where it
+overlaps no other value and stays inside the frame, and left out where there is no room.
+
 ## What the file takes
 
 Exodus cannot write a new heatmap into an Origin project: it is kept in the companion file,

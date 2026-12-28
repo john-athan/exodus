@@ -451,6 +451,11 @@ impl Viewer {
             p.text(at.x, at.y, text, 12.0, true, th.muted, HAlign::Left);
         }
         let heat = t.plot().heat.as_deref();
+        // A heatmap of the file keeps no choices: its colours say which map they are.
+        let file = heat
+            .is_none()
+            .then(|| t.map().and_then(shown_scheme))
+            .flatten();
         for &(ctl, b) in &pn.controls {
             let off = self.heat_refusal(ctl).is_some();
             let ink = if off { th.muted } else { th.text };
@@ -476,7 +481,11 @@ impl Viewer {
                     heat.is_some_and(|h| h.draw == DRAWS[i]),
                     draw_name(DRAWS[i]),
                 ),
-                HeatCtl::Reverse => chip(p, heat.is_some_and(|h| h.reverse), "Reverse"),
+                HeatCtl::Reverse => chip(
+                    p,
+                    heat.map_or(file.is_some_and(|f| f.1), |h| h.reverse),
+                    "Reverse",
+                ),
                 HeatCtl::Log => chip(p, heat.is_some_and(|h| h.log), "Logarithmic"),
                 HeatCtl::Labels => chip(p, heat.is_some_and(|h| h.labels), "Values on lines"),
                 HeatCtl::Auto => chip(
@@ -492,7 +501,7 @@ impl Viewer {
                 ),
                 HeatCtl::Scheme(i) => {
                     let s = SCHEMES[i];
-                    let on = heat.is_some_and(|h| h.scheme == s);
+                    let on = heat.map_or(file.is_some_and(|f| f.0 == s), |h| h.scheme == s);
                     let edge = if on { th.accent } else { th.line };
                     p.round(b, 6.0, Some(th.field), Some(edge));
                     let bar = r(b.x + 6.0, b.y + 5.0, b.width - 12.0, 11.0);
@@ -804,8 +813,20 @@ impl Viewer {
 }
 
 /// Puts the grid note into the texts of a layer, takes it away, or updates it where it stands.
+/// The map whose colours `map` shows, and whether the other way round.
+fn shown_scheme(map: &ColorMap) -> Option<(Scheme, bool)> {
+    SCHEMES.into_iter().find_map(|s| {
+        let plain = recolor(map, s);
+        if plain == *map {
+            Some((s, false))
+        } else {
+            (reversed(&plain) == *map).then_some((s, true))
+        }
+    })
+}
+
 fn put_note(texts: &mut Vec<TextLabel>, note: Option<TextLabel>) {
-    let at = texts.iter().position(|t| t.text.starts_with("Gridded"));
+    let at = texts.iter().position(heatgraph::is_note);
     match (at, note) {
         (Some(i), Some(n)) => texts[i].text = n.text,
         (Some(i), None) => {
