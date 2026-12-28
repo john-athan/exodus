@@ -18,6 +18,7 @@ use crate::plotstyle::{
 };
 use crate::selection::Selection;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
+use crate::transparency::{self, Part};
 use crate::view::Viewer;
 use exodus_model::{ColumnRef, Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
 use exodus_scene::{Color, HAlign, Point, Rect, Stroke, TextMetrics};
@@ -185,6 +186,8 @@ pub enum Ctl {
     /// Draw this plot earlier (behind) or later (in front).
     Backward,
     Forward,
+    /// The transparency slider of a part.
+    Alpha(Part),
 }
 
 impl Ctl {
@@ -227,6 +230,7 @@ impl Ctl {
             "hollow" => Ctl::Hollow,
             "hide" => Ctl::Hide,
             "match" => Ctl::Match,
+            "alpha" => Ctl::Alpha(Part::named(n)?),
             _ => return None,
         })
     }
@@ -251,6 +255,8 @@ pub struct Panel {
     pub palette: Vec<Rect>,
     pub used: Vec<Rect>,
     pub hex: Rect,
+    /// A transparency slider for each part, under the colours.
+    pub alpha: Vec<(Part, Rect)>,
     pub line_label: f64,
     pub w: [Rect; 3],
     pub dashes: Vec<Rect>,
@@ -279,7 +285,14 @@ pub fn content_top(y0: f64) -> f64 {
 
 /// The panel for inspector `ins`: `used` colours beyond the palette (at most 12), the parts
 /// that take a colour, and whether symbol edge and error bar rows are shown.
-pub fn panel(ins: Rect, used: usize, parts: &[ColorOf], edge: bool, errors: bool) -> Panel {
+pub fn panel(
+    ins: Rect,
+    used: usize,
+    parts: &[ColorOf],
+    edge: bool,
+    errors: bool,
+    alpha: &[Part],
+) -> Panel {
     let x = ins.x + INSPECTOR_PAD;
     let w = ins.width - 2.0 * INSPECTOR_PAD;
     let ty = tabs_top(ins.y + INSPECTOR_PAD);
@@ -322,7 +335,24 @@ pub fn panel(ins: Rect, used: usize, parts: &[ColorOf], edge: bool, errors: bool
         y += cell + 6.0;
     }
     let hex = r(x, y, w, 28.0);
-    y += 28.0 + 16.0;
+    y += 28.0 + 8.0;
+    let alpha: Vec<(Part, Rect)> = alpha
+        .iter()
+        .map(|&part| {
+            let b = r(x, y, w, transparency::ROW);
+            y += transparency::ROW;
+            (part, b)
+        })
+        .collect();
+    if !alpha.is_empty() {
+        // Their caption.
+        y += 18.0;
+    }
+    let alpha: Vec<(Part, Rect)> = alpha
+        .into_iter()
+        .map(|(part, b)| (part, r(b.x, b.y + 18.0, b.width, b.height)))
+        .collect();
+    y += 8.0;
     let line_label = y;
     y += 18.0;
     let w3 = [
@@ -422,6 +452,7 @@ pub fn panel(ins: Rect, used: usize, parts: &[ColorOf], edge: bool, errors: bool
         palette,
         used: used_rects,
         hex,
+        alpha,
         line_label,
         w: w3,
         dashes,
@@ -623,6 +654,7 @@ impl Viewer {
             &ColorOf::of(primary.kind, st),
             st.symbol_hollow && exodus_model::plotkind::draws_symbols(primary.kind),
             st.error_bar.is_some(),
+            &transparency::parts(primary.kind, st),
         ))
     }
 
@@ -635,7 +667,7 @@ impl Viewer {
             .map(|(c, _)| c)
     }
 
-    fn style_visible(&self, c: Ctl) -> bool {
+    pub(crate) fn style_visible(&self, c: Ctl) -> bool {
         matches!(
             c,
             Ctl::TabStyle | Ctl::TabFit | Ctl::TabProcess | Ctl::TabPeaks
@@ -669,6 +701,7 @@ impl Viewer {
         );
         v.extend(pn.used.iter().enumerate().map(|(i, b)| (Ctl::Used(i), *b)));
         v.push((Ctl::Hex, pn.hex));
+        v.extend(pn.alpha.iter().map(|&(p, b)| (Ctl::Alpha(p), b)));
         v.extend([
             (Ctl::WMinus, pn.w[0]),
             (Ctl::WField, pn.w[1]),
@@ -724,6 +757,7 @@ impl Viewer {
                 return None;
             }
             Ctl::Kind(_) => Prop::Kind,
+            Ctl::Alpha(_) => Prop::Transparency,
             Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => match self.color_part() {
                 ColorOf::Line => Prop::Color,
                 ColorOf::Symbols => Prop::SymbolColor,
@@ -793,6 +827,10 @@ impl Viewer {
         let used = self.style_used(t.graph);
         Some(match ctl {
             Ctl::TabStyle => "Colour, line and symbol of this plot.".into(),
+            Ctl::Alpha(p) => format!(
+                "How much shows through the {}: 0 % is opaque. Drag.{many}",
+                p.name()
+            ),
             Ctl::TabFit => "Fit a curve to this plot.".into(),
             Ctl::TabProcess => "Smooth, differentiate, spectrum and more, with a live preview.".into(),
             Ctl::TabPeaks => "Baseline, peaks and their fit on the graph.".into(),
@@ -1075,12 +1113,13 @@ impl Viewer {
         match self.color_part() {
             ColorOf::Symbols => {
                 self.style_run(Prop::SymbolColor, false, "Symbol colour", &|s, _| {
+                    let c = transparency::keeping(c, Some(s.symbol_color.unwrap_or(s.color)));
                     ps::set_symbol_color(s, c)
                 })
             }
-            ColorOf::Fill => {
-                self.style_run(Prop::Fill, false, "Fill colour", &|s, _| s.fill = Some(c))
-            }
+            ColorOf::Fill => self.style_run(Prop::Fill, false, "Fill colour", &|s, _| {
+                s.fill = Some(transparency::keeping(c, s.fill))
+            }),
             ColorOf::Errors => {
                 self.style_run(Prop::ErrorBars, false, "Error bar colour", &|s, _| {
                     let line = s.color;
@@ -1089,9 +1128,9 @@ impl Viewer {
                     }
                 })
             }
-            ColorOf::Line => {
-                self.style_run(Prop::Color, false, "Colour", &|s, k| ps::set_color(s, k, c))
-            }
+            ColorOf::Line => self.style_run(Prop::Color, false, "Colour", &|s, k| {
+                ps::set_color(s, k, transparency::keeping(c, Some(s.color)))
+            }),
         }
     }
 
@@ -1432,6 +1471,8 @@ impl Viewer {
             Ctl::ColumnNext(k) => self.style_column(k, 1),
             Ctl::Backward => self.style_move(-1),
             Ctl::Forward => self.style_move(1),
+            // A slider is dragged (`transparency.rs`).
+            Ctl::Alpha(_) => {}
         }
     }
 
@@ -1689,15 +1730,15 @@ impl Viewer {
             if on {
                 p.round(inset(b, -2.5), 5.0, None, Some(th.accent));
             }
-            p.round(b, 3.5, Some(col(c)), Some(th.line));
+            p.round(b, 3.5, Some(col(c.opaque())), Some(th.line));
             veil(p, b, dim);
         };
         let colour_off = off(Ctl::Swatch(0));
         for (b, c) in pn.palette.iter().zip(COLORS.iter()) {
-            swatch(p, *b, *c, *c == shown_color, colour_off);
+            swatch(p, *b, *c, *c == shown_color.opaque(), colour_off);
         }
         for (b, c) in pn.used.iter().zip(&used) {
-            swatch(p, *b, *c, *c == shown_color, colour_off);
+            swatch(p, *b, *c, *c == shown_color.opaque(), colour_off);
         }
         // The hex field.
         let hb = pn.hex;
@@ -1710,7 +1751,7 @@ impl Viewer {
                 p.round(
                     r(hb.x + 6.0, hb.y + 6.0, 16.0, 16.0),
                     3.5,
-                    Some(col(shown_color)),
+                    Some(col(shown_color.opaque())),
                     Some(th.line),
                 );
                 p.text(
@@ -1724,6 +1765,16 @@ impl Viewer {
                 );
                 veil(p, hb, colour_off);
             }
+        }
+        if let Some(&(_, first)) = pn.alpha.first() {
+            caption(p, first.y - 18.0, "Transparency", "");
+        }
+        for &(part, b) in &pn.alpha {
+            let value = self.plot_slider(primary.kind, st, part);
+            let off = off(Ctl::Alpha(part));
+            let mut name = part.name().to_string();
+            name[..1].make_ascii_uppercase();
+            transparency::draw(p, b, &name, value, off);
         }
         // Line.
         caption(p, pn.line_label, "Line", "");

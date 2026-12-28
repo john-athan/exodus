@@ -1232,6 +1232,23 @@ pub struct FunctionCurve {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
 
+impl Rgba {
+    /// This colour, opaque, seen through by `percent` (Origin's "Transparency", 0 to 100).
+    pub fn seen_through(self, percent: u8) -> Rgba {
+        let alpha = u16::from(100 - percent.min(100)) * 255 / 100;
+        Rgba(self.0, self.1, self.2, alpha as u8)
+    }
+
+    /// The transparency in percent of this colour's alpha: what [`Rgba::seen_through`] took.
+    pub fn transparency(self) -> u8 {
+        100 - (u16::from(self.3) * 100).div_ceil(255) as u8
+    }
+
+    pub fn opaque(self) -> Rgba {
+        Rgba(self.0, self.1, self.2, 255)
+    }
+}
+
 /// Origin's 24 indexed colours, in index order (names as liborigin's `RegularColor`): plots,
 /// objects name colours by these indices (the `\c<n>(...)` text escape by index + 1). `None` past 23.
 pub fn indexed_color(index: u8) -> Option<Rgba> {

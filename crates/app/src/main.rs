@@ -155,6 +155,7 @@ mod theme;
 mod toolbar;
 mod trace;
 mod transitions;
+mod transparency;
 mod treeedit;
 mod treejob;
 mod turn3d;

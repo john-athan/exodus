@@ -578,6 +578,10 @@ impl ProjectEdit {
         h[ANN_NAME..ANN_UID].fill(0);
         h[ANN_NAME..ANN_NAME + name.len()].copy_from_slice(name.as_bytes());
         h[ANN_UID..ANN_UID + 4].fill(0);
+        // The template's box may be see-through (header 0x6F); a new one is not.
+        if let Some(t) = h.get_mut(0x6F) {
+            *t = 0;
+        }
         put(&mut h, ANN_COLOUR, &colour, "text colour")?;
         if matches!(self.backend, Backend::Opj(_)) {
             let n = u16::try_from(b2.len())

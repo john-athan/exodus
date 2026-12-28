@@ -204,7 +204,7 @@ fn layer_factor(header: &[u8]) -> f64 {
 fn rgb_field(c: Rgba) -> Result<[u8; 4]> {
     if c.3 != 255 {
         return Err(refuse(
-            "Origin's plot colours have no transparency; only opaque colours are written",
+            "where Origin stores a transparency here is not known; only opaque colours are written",
         ));
     }
     Ok([c.0, c.1, c.2, 1])

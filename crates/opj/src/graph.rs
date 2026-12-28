@@ -1236,7 +1236,14 @@ impl Decoder<'_> {
             font: crate::font::of_id(font),
             color_auto,
             on_page: h.u8(0x28).is_ok_and(|v| v & 0x0F == 1),
-            frame: text_frame(&a.block1.payload),
+            // The box's fill is seen through by header 0x6F, its outline and the text are not
+            // (`20412964__FIGURE 1.opju` Graph6: 80, pale blue banners with black outline and
+            // text; `17948755__Material_characterization.opju` Figure3a, the pale yellow region).
+            frame: text_frame(&a.block1.payload).map(|mut f| {
+                let t = h.u8(0x6F).ok().filter(|&t| t <= 100).unwrap_or(0);
+                f.fill = f.fill.map(|c| c.seen_through(t));
+                f
+            }),
             uid: h.u32(0x67).ok(),
             sample: self
                 .legend_samples
@@ -1391,10 +1398,7 @@ impl Decoder<'_> {
                 .map(|x| f64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
         };
         let transparency = h.u8(0x6F).ok().filter(|&t| t <= 100).unwrap_or(0);
-        let seen_through = |c: Rgba| {
-            let a = u16::from(100 - transparency) * u16::from(c.3) / 100;
-            Rgba(c.0, c.1, c.2, a as u8)
-        };
+        let seen_through = |c: Rgba| c.seen_through(transparency);
         let line = matches!(kind, 0x22 | 0x32);
         // An outline stays opaque around its pale fill (`22932706__fig.6.opju` Graph2, a dashed
         // box); a line has nothing else to fade (`19533297__BandAlignment.opju` Graph6).

@@ -29,7 +29,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 2. **Multi-panel figures**: new layers, stacked panels, double Y, insets, panel letters.
 3. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
 4. **Point labels**: drawn, but they cannot be made.
-5. **Transparency** of lines, symbols and fills, and a transparent export.
+5. **Transparency of a plot written into the file** (the field is not decoded), and a transparent export.
 6. Grouped and stacked columns, data points over box charts (box details in progress).
 7. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
 8. Number display formats in worksheets.
@@ -275,6 +275,8 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Error bars from yEr / xEr | done | `newgraph.rs`, plot crate |
 | A plot's columns: X, Y, y error | done | inspector Style tab, "Columns": the column before or after in the sheet; saved through `set_plot_data` (`y9-plot-columns`); refused with x error bars and fits; error bars cannot be added or removed |
 | Draw order of plots | partial | "Backward", "Forward"; saved through `move_plot`, refused where the two curves keep different records of their own, grouped plots, styled points, colour scales |
+| Transparency of drawn lines, box fills and text backgrounds | done | one slider in the object inspector, one undo step per drag, header 0x6F written and read back ([format/graph-objects.md](format/graph-objects.md); script `tr1-transparency-objects`) |
+| Transparency of a plot's line, symbols and fill | partial | a slider per part in the plot's Style panel, drawn on screen and in exports; only for graphs made in Exodus, which then stay beside the file, because Origin's field is not decoded; refused for plots of the file (scripts `tr2-transparency-plots`, `tr3-transparency-columns`) |
 | Error bar style: colour, width, cap | done | drawn as the error curve stores them; inspector Style tab; saved through `set_plot_error_bars` (x and y bars together) |
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
 | **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
