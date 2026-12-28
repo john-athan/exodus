@@ -73,6 +73,8 @@ pub struct NewColumn {
     pub date: bool,
     /// The width stored for the column (`exodus_model::Column::width`).
     pub width: u16,
+    /// Marked hidden.
+    pub hidden: bool,
 }
 
 /// A sheet of a new workbook, or a new sheet of a workbook.
@@ -825,6 +827,7 @@ impl ProjectEdit {
                             name: c.name.clone(),
                             designation: c.designation,
                             width: c.width,
+                            hidden: c.hidden,
                             data: ColumnData::Numeric(Vec::new()),
                             ..Column::default()
                         })
@@ -966,6 +969,7 @@ impl ProjectEdit {
                         name: c.name.clone(),
                         designation: c.designation,
                         width: c.width,
+                        hidden: c.hidden,
                         data: ColumnData::Numeric(Vec::new()),
                         ..Column::default()
                     })
@@ -1083,7 +1087,14 @@ impl ProjectEdit {
             f.fill(0);
             f[..c.name.len()].copy_from_slice(c.name.as_bytes());
             curve_header[CURVE_DESIGNATION] = designation_code(c.designation);
-            // Never the template column's width.
+            // Never the template column's mark or width.
+            if let Some(f) = curve_header.get_mut(crate::decode::CURVE_FLAGS) {
+                if c.hidden {
+                    *f &= !crate::decode::CURVE_SHOWN;
+                } else {
+                    *f |= crate::decode::CURVE_SHOWN;
+                }
+            }
             if let Some(f) = curve_header.get_mut(CURVE_WIDTH..CURVE_WIDTH + 2) {
                 f.copy_from_slice(&c.width.to_le_bytes());
             } else if c.width != 0 {

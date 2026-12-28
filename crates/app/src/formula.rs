@@ -270,6 +270,7 @@ mod tests {
             mask: Default::default(),
             formula: None,
             width: 0,
+            hidden: false,
         }
     }
 

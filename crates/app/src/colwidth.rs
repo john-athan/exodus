@@ -94,15 +94,22 @@ impl Viewer {
             Drag::ColumnEdge(e) if e.key.book == book && e.sheet == sheet => Some(*e),
             _ => None,
         };
-        if held.is_none() && ws.columns.iter().all(|c| c.width == 0) {
+        let shown_too = self.shows_hidden(book, sheet);
+        if held.is_none()
+            && ws
+                .columns
+                .iter()
+                .all(|c| c.width == 0 && (!c.hidden || shown_too))
+        {
             return grid;
         }
         let k = self.width_scale();
         let default = grid.col_w;
         let widths = (0..grid.cols).map(|i| match held {
             Some(e) if e.col == i => e.width,
-            _ => match ws.columns.get(i).map(|c| c.width) {
-                Some(w) if w > 0 => shown(w, k).max(floor(i)),
+            _ => match ws.columns.get(i).map(|c| (c.width, c.hidden)) {
+                Some((_, true)) if !shown_too => 0.0,
+                Some((w, _)) if w > 0 => shown(w, k).max(floor(i)),
                 _ => default,
             },
         });
@@ -123,7 +130,8 @@ impl Viewer {
         }
         let sx = self.scroll_of(key).0;
         let x = p.x - g.body.x - g.num_w + sx;
-        (0..ws.columns.len().min(g.cols)).find(|&c| (g.left(c) + g.width(c) - x).abs() <= GRAB)
+        (0..ws.columns.len().min(g.cols))
+            .find(|&c| g.width(c) > 0.0 && (g.left(c) + g.width(c) - x).abs() <= GRAB)
     }
 
     /// A press on the edge of column `col`: a drag follows, or a double click fits the content.

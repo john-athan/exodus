@@ -172,6 +172,13 @@ A double click on a column's header, or Rename Column in its menu, types the sho
 Return renames; a refused name stays in the field with the reason
 ([format/tree-edit.md](format/tree-edit.md) "Column short name").
 
+## Hidden columns
+
+A column the file marks hidden is not shown; the caption says how many there are. Show Hidden
+Columns in a header's menu shows them until it is chosen again. Clear, Paste and Delete Column
+do nothing where they would reach into a hidden column that is not shown. Copy, Sort and the
+row commands work on the whole sheet, hidden columns included.
+
 ## Selection
 
 | Gesture | Selects |

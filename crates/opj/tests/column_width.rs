@@ -58,3 +58,32 @@ fn a_width_written_is_read_back() {
     eprintln!("written {written}, refused {}: {refused:?}", refused.len());
     assert!(written > 400);
 }
+
+/// The columns a file marks hidden are those its own preview leaves out.
+#[test]
+fn hidden_columns_are_read_as_the_preview_shows_them() {
+    let Some(dir) = std::env::var_os("EXODUS_CORPUS") else {
+        return;
+    };
+    let path = std::path::Path::new(&dir).join("19160428__ErSbTe-graphs.opju");
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let project = exodus_opj::read_project(&bytes).expect("reads").project;
+    let hidden = project
+        .root
+        .all_windows()
+        .into_iter()
+        .find_map(|w| match w {
+            exodus_model::Window::Workbook(b) if b.name == "Book1" => Some(
+                b.sheets[0]
+                    .columns
+                    .iter()
+                    .filter(|c| c.hidden)
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        });
+    assert_eq!(hidden.expect("Book1"), ["C", "F", "I", "L"]);
+}

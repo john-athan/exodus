@@ -257,7 +257,7 @@ The 15 missing or partial items worth most, in order.
 | Move columns | done | header menu; refused where something names a column by its place (`write/colorder.rs`, script `sh14-move-columns`) |
 | Normalize, unstack, stack, split | missing | |
 | Mask cells | done | read from `.opj` and `.opju`, set and cleared in the window, saved ([format/mask.md](format/mask.md)); refused for a mask of unknown form and for new sheets |
-| Hide columns | missing | where the file marks a hidden column is not established |
+| Hide columns | partial | the file's hidden columns have no width, the sheet caption counts them, the header menu shows and hides them on request, the cursor steps over them and Clear, Paste and Delete Column refuse to reach into one that is not shown; the mark is saved as it was (`hc1-hidden-columns`, [format/opju.md](format/opju.md) "Hidden columns"). Hiding or unhiding a column in the file is not offered |
 | Freeze panes | missing | |
 | Worksheet query, filter rows | missing | |
 | Matrix: show its values | done | a picture with row and column positions and a value scale, grey or colour (`imageview.rs`), or the grid of numbers (`table.rs`, not editable). The pixels of an image matrix are drawn from the file ([format/matrix-images.md](format/matrix-images.md)); script `im1-image-panel` |

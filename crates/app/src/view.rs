@@ -387,6 +387,8 @@ pub struct Viewer {
     /// The worksheet columns that hold dates (book, sheet, column): shown and typed as dates
     /// (`dates.rs`).
     pub date_cols: std::collections::HashSet<(exodus_model::WindowId, String, String)>,
+    /// The sheets whose hidden columns are shown on request.
+    pub(crate) hidden_shown: std::collections::HashSet<(exodus_model::WindowId, String)>,
     /// The worksheet commands' state (`sheettools.rs`).
     pub tools: crate::sheettools::Tools,
     /// Per date column (book, sheet, column): whether all its dates fall in one year, as of
@@ -614,6 +616,7 @@ impl Viewer {
             computed: crate::links::Computed::default(),
             reports: exodus_opj::report::Reports::default(),
             date_cols: std::collections::HashSet::new(),
+            hidden_shown: std::collections::HashSet::new(),
             tools: crate::sheettools::Tools::default(),
             one_year: std::cell::RefCell::new(HashMap::new()),
             has_time: std::cell::RefCell::new(HashMap::new()),

@@ -311,6 +311,10 @@ fn column_mask(info: &DsInfo<'_>, data: &ColumnData, warnings: &mut Vec<Warning>
 
 /// The column's width in its worksheet column header (`docs/format/opju.md`).
 pub(crate) const CURVE_WIDTH: usize = 0x4A;
+/// The byte of a curve header whose bit [`CURVE_SHOWN`] is clear for a hidden worksheet
+/// column (and for a hidden curve of a graph).
+pub(crate) const CURVE_FLAGS: usize = 0x26;
+pub(crate) const CURVE_SHOWN: u8 = 0x40;
 
 fn designation(code: u8) -> Option<Designation> {
     Some(match code {
@@ -774,6 +778,7 @@ impl<'a> Decoder<'a> {
                 } else {
                     0
                 };
+                let hidden = ch.len() > CURVE_FLAGS && ch.u8(CURVE_FLAGS)? & CURVE_SHOWN == 0;
                 let c1 = ch.u8(0x1E)?;
                 let text_numeric = c1 & 0x0F == 0x09;
                 let mut notes = Vec::new();
@@ -807,6 +812,7 @@ impl<'a> Decoder<'a> {
                     mask,
                     formula,
                     width,
+                    hidden,
                 });
             }
             sheets.push((

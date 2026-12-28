@@ -61,6 +61,8 @@ pub enum MenuCmd {
     DeleteColumns,
     /// The short name of one column, typed in its header.
     RenameColumn,
+    /// Shows a sheet's hidden columns, or hides them again (`hidden.rs`).
+    ToggleHidden,
     InsertRowsAbove,
     InsertRowsBelow,
     DeleteRows,
@@ -1109,6 +1111,7 @@ impl Viewer {
             | MenuCmd::InsertColumnsRight
             | MenuCmd::DeleteColumns
             | MenuCmd::RenameColumn
+            | MenuCmd::ToggleHidden
             | MenuCmd::InsertRowsAbove
             | MenuCmd::InsertRowsBelow
             | MenuCmd::DeleteRows

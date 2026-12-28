@@ -714,9 +714,15 @@ the scaling was found, so Exodus takes it from the commonest of the four default
 project. Written and read back in 476 corpus files (`crates/opj/tests/column_width.rs`); not
 opened in Origin.
 
-## Hidden columns (not established)
+## Hidden columns
 
-Where a hidden column is marked is not known.
+A worksheet column is hidden when bit 0x40 of the byte at 0x26 of its column header is clear,
+the same bit that hides a curve of a graph; `.opj` and `.opju`. In
+`19160428__ErSbTe-graphs.opju` the columns C, F, I and L of `Book1` have it clear (`21`), and
+the book's preview shows A, B, D, E, G with those left out. The first column of an analysis
+report's curve sheets has it clear too (`01`, width 0;
+`10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit.opju`, `20394635__data_QCM2.opju`).
+Exodus keeps the mark as it is, and clears it in a column it makes by copying another's header.
 
 ## Column display format (not established)
 

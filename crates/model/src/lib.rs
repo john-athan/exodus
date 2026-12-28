@@ -333,6 +333,8 @@ pub struct Column {
     /// The column's width in the worksheet as the file stores it, in screen pixels of the
     /// machine that saved it; `0`: none is stored and the default width is used.
     pub width: u16,
+    /// Not shown in the worksheet (the file's mark, which Exodus keeps).
+    pub hidden: bool,
 }
 
 /// The rows of one column that Origin masked: left out of fits and statistics, drawn red.

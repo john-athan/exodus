@@ -68,6 +68,7 @@ mod formula;
 mod graphstore;
 mod gridscroll;
 mod gridsel;
+mod hidden;
 #[cfg(not(target_arch = "wasm32"))]
 mod icon;
 mod imageimport;

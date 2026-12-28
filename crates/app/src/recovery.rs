@@ -267,9 +267,12 @@ fn put_designation_width(e: &mut Enc, designation: Designation, width: u16) {
     }
 }
 
+/// Set in the same byte of a column that is hidden.
+const IS_HIDDEN: u8 = 0x40;
+
 fn get_designation_width(d: &mut Dec<'_>) -> R<(Designation, u16)> {
     let code = d.u8()?;
-    let designation = get_designation(&mut Dec(&[code & !HAS_WIDTH]))?;
+    let designation = get_designation(&mut Dec(&[code & !(HAS_WIDTH | IS_HIDDEN)]))?;
     let width = match code & HAS_WIDTH {
         0 => 0,
         _ => u16::from_le_bytes(d.take(2)?.try_into().expect("2")),
@@ -314,12 +317,17 @@ fn put_column(e: &mut Enc, c: &Column) {
         mask,
         formula,
         width,
+        hidden,
     } = c;
     e.str(name);
     e.str(long_name);
     e.str(units);
     e.str(comments);
+    let at = e.0.len();
     put_designation_width(e, *designation, *width);
+    if *hidden {
+        e.0[at] |= IS_HIDDEN;
+    }
     put_data(e, data);
     put_mask(e, mask);
     put_formula(e, formula.as_deref());
@@ -327,8 +335,10 @@ fn put_column(e: &mut Enc, c: &Column) {
 
 fn get_column(d: &mut Dec<'_>) -> R<Column> {
     let (name, long_name, units, comments) = (d.str()?, d.str()?, d.str()?, d.str()?);
+    let hidden = d.0.first().is_some_and(|b| b & IS_HIDDEN != 0);
     let (designation, width) = get_designation_width(d)?;
     Ok(Column {
+        hidden,
         name,
         long_name,
         units,

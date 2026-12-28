@@ -32,7 +32,10 @@ must be the old project with the edit applied. What cannot be done that way is r
 | Anything | the written file does not read back as intended (for example a `.opju` with bytes after the project tree that the reader keeps but does not read) |
 
 New empty project: not made. Window, layer, dataset and curve headers hold many fields nobody
-has decoded, and Exodus ships no template, so there is nothing honest to start from.
+has decoded, and Exodus ships no template, so there is nothing honest to start from. A file
+with those bytes left zero would read back in Exodus and prove nothing about Origin, and a
+project in a format of Exodus's own would be a second writer and reader that does not exist
+yet. So there is no File > New.
 
 ## Column short name
 

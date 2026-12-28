@@ -1532,6 +1532,7 @@ pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
                 .columns
                 .iter()
                 .map(|c| exodus_opj::NewColumn {
+                    hidden: c.hidden,
                     name: c.name.clone(),
                     designation: c.designation,
                     data: c.data.clone(),

@@ -1078,8 +1078,9 @@ impl Viewer {
             } else if cap.width < 450. {
                 format!("{} rows", count(t.rows))
             } else {
+                let hidden = self.hidden_note(key.book, sheet);
                 format!(
-                    "{} rows  ·  {} columns",
+                    "{} rows  ·  {} columns{hidden}",
                     count(t.rows),
                     count(t.heads.len())
                 )
@@ -1162,6 +1163,9 @@ impl Viewer {
             );
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
+                if g.width(c) <= 0.0 {
+                    continue;
+                }
                 let (s, text, computed, muted) = self.shown_cell(key.book, win, sheet, c, row);
                 let masked = Viewer::cell_masked(win, sheet, c, row);
                 let cx = col_x(c);
@@ -1294,7 +1298,9 @@ impl Viewer {
         p.clip(hd);
         let cy = hd.y + hd.height / 2.0;
         for c in first_col..last_col {
-            let Some(h) = t.heads.get(c) else { continue };
+            let Some(h) = t.heads.get(c).filter(|_| g.width(c) > 0.0) else {
+                continue;
+            };
             let picked = block.as_ref().is_some_and(|b| b.cols.contains(&c));
             if picked {
                 p.fill(r(col_x(c), hd.y, g.width(c), hd.height), th.selected);

@@ -591,6 +591,9 @@ impl Viewer {
             // One column at a time, as its fields in the inspector.
             let one = self.target().is_some_and(|t| t.block.width() == 1);
             it.add(MenuItem::new("Rename Column", MenuCmd::RenameColumn).when(one));
+            if let Some(title) = self.hidden_toggle(key.book, sheet) {
+                it.add(MenuItem::new(title, MenuCmd::ToggleHidden));
+            }
             it.sep();
             self.sort_items(&mut it, false);
             it.sep();
@@ -776,6 +779,7 @@ impl Viewer {
                 return false;
             }
             let next = sel.moved(m, mods.shift, mods.cmd, page, ext);
+            let next = self.past_hidden(b, s, next, m);
             self.select_cells(b, s, next);
             self.reveal_cursor();
             return true;
@@ -788,6 +792,7 @@ impl Viewer {
             textedit::KEY_TAB => {
                 let m = if mods.shift { Move::Left } else { Move::Right };
                 let next = sel.moved(m, false, false, page, ext);
+                let next = self.past_hidden(b, s, next, m);
                 self.select_cells(b, s, next);
                 self.reveal_cursor();
                 true
@@ -1099,6 +1104,7 @@ impl Viewer {
         let Some(m) = mv else { return };
         let ext = self.extent(b, s);
         let next = GridSel::cell(p.row, p.col).moved(m, false, false, 1, ext);
+        let next = self.past_hidden(b, s, next, m);
         self.select_cells(b, s, next);
         self.reveal_cursor();
     }
@@ -1745,6 +1751,9 @@ impl Viewer {
             self.say_off_screen("cleared");
             return false;
         };
+        if self.reaches_hidden(t.book_row, t.sheet, t.block.cols.clone()) {
+            return false;
+        }
         let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
             return false;
         };
@@ -1850,6 +1859,12 @@ impl Viewer {
                 return false;
             }
         };
+        if self.reaches_hidden(t.book_row, t.sheet, target.cols.clone()) {
+            return false;
+        }
+        let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
+            return false;
+        };
         // Dates pasted into a date column are their day numbers, as typed (QA4 D1).
         let dated: Vec<bool> = (0..w)
             .map(|j| self.is_date_col(t.book_row, t.sheet, target.cols.start + j))
@@ -1937,6 +1952,9 @@ impl Viewer {
             return;
         };
         let cols = t.block.cols.clone();
+        if c == MenuCmd::DeleteColumns && self.reaches_hidden(t.book_row, t.sheet, cols.clone()) {
+            return;
+        }
         let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
             return;
         };
@@ -1972,6 +1990,7 @@ impl Viewer {
                 self.run_sheet(t.book_row, t.sheet, ops, &label);
                 self.select_cells(t.book_row, t.sheet, GridSel::columns(at, at + n - 1));
             }
+            MenuCmd::ToggleHidden => self.toggle_hidden(t.book_row, t.sheet),
             MenuCmd::RenameColumn => {
                 self.begin_column_name(t.book_row, t.sheet, cols.start);
             }
