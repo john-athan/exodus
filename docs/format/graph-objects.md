@@ -186,7 +186,7 @@ A text on a graph names a value of an analysis report (`docs/worksheet.md`, "Rep
 `%([Book6]FitPeaks12,@WL,RegStats.C1.N)`: book, sheet, `@WL`, node. With a number format it is
 `$(%([Book6]FitPeaks12,@WL,RegStats.C1.SSR), %9.5E)`, C's format. Both are read in
 `graph_codes.rs`; the peak analysis graphs of `19114867__PL` (Graph76C to Graph105A) show the
-values in Origin's preview. A code whose report cannot be found is left out of the picture and
+values in Origin's preview. A `$(...)` of numbers and operators only, such as `$(%(1)*1000)` once the plot's name stands for `%(1)`, is computed (`19550276__Figures_v19` Graph_Rxx shows 270). A code whose report cannot be found is left out of the picture and
 warned; the stored text is kept. So is `$(@D,D0)`, the date of showing, which no file holds.
 
 Appending one project to another renames windows with an added letter and leaves references as
@@ -194,6 +194,11 @@ they were (`19114867__PL`): the table `Table118` on `Graph95A` is the workbook `
 `[Book6]` in its texts is the book `Book6A`. A table takes its graph's letter when no workbook
 has the written name. A report link takes a book with one more letter when no report is in a
 book of the written name and one such book has the sheet.
+
+The label of a sheet's report, which ties the report to the sheet, stands in an LZ4 block
+(`81`, expanded size, stored size) where a repeated run of it can be stored as a copy: the
+FitPeaks12 sheet of `Book6A` in `19114867__PL` holds "13:13:10" as "13:" and a copy, and its
+label is found only in the expanded block (`report.rs` `packed_labels`).
 
 ## Polygons and polylines
 

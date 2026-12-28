@@ -207,6 +207,7 @@ names!(Anchor, anchor_name, parse_anchor {
 
 names!(BoxForm, box_form_name, parse_box_form {
     Box => "box",
+    Plain => "plain",
     BoxSd => "box-sd",
     Data => "data",
     Column => "column",

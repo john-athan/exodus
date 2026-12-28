@@ -1260,6 +1260,9 @@ pub enum BoxForm {
     Mean,
     /// A symbol at the mean with a standard deviation whisker.
     MeanSd,
+    /// A box chart whose settings are in an older form that is not read: a box whose lines
+    /// keep the plot's colour.
+    Plain,
 }
 
 /// How a plot's error bars are drawn.

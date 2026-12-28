@@ -1132,25 +1132,26 @@ fn text_frames() {
     );
 }
 
-/// Embedded pictures and tables are named in a warning, not dropped silently.
+/// Embedded pictures are named in a warning, not dropped silently. The tables of
+/// `19114867__PL` under a renamed workbook are found (Graph76C names `Table96`, the file holds
+/// `Table96C`).
 #[test]
 fn undecoded_objects_are_named() {
-    for (file, subject, what) in [
-        ("15110945__XRD.opju", "Graph4", "embedded picture \"EMF\""),
-        // A table whose worksheet the file no longer holds.
-        ("19114867__PL.opju", "Graph76C", "table \"Table96\""),
-    ] {
-        let Some(d) = corpus_file(file) else {
-            return;
-        };
-        assert!(
-            d.warnings
-                .iter()
-                .any(|w| w.subject.contains(subject) && w.message.starts_with(what)),
-            "{file}: {:?}",
-            d.warnings
-        );
+    if let Some(d) = corpus_file("19114867__PL.opju") {
+        let g = find(&d.project.root, "Graph76C").expect("Graph76C");
+        assert!(g.layers.iter().any(|l| !l.tables.is_empty()));
     }
+    let Some(d) = corpus_file("15110945__XRD.opju") else {
+        return;
+    };
+    assert!(
+        d.warnings
+            .iter()
+            .any(|w| w.subject.contains("Graph4")
+                && w.message.starts_with("embedded picture \"EMF\"")),
+        "{:?}",
+        d.warnings
+    );
 }
 
 /// The integration tool's area is a light grey polygon in axis values under the curve.
@@ -1435,6 +1436,11 @@ fn box_chart_types() {
             BoxForm::MeanSd,
         ),
         ("20412964__FIGURE 1.opju", "Graph1A", BoxForm::Box),
+        (
+            "17853876__Figure_4_IOP_origin_flie.opju",
+            "IOPgraph",
+            BoxForm::Plain,
+        ),
     ] {
         let Ok(bytes) = std::fs::read(dir.join(file)) else {
             continue;
@@ -1462,4 +1468,36 @@ fn box_chart_types() {
             "{file} {graph} {got:?}"
         );
     }
+}
+
+/// The FitPeaks12 report of `19114867__PL` is tied to its sheet through a label stored with a
+/// copy inside an LZ4 block: Graph95A shows its values.
+#[test]
+fn a_report_label_stored_with_a_copy_is_found() {
+    let Some(dir) = std::env::var_os("EXODUS_CORPUS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(dir.join("19114867__PL.opju")) else {
+        return;
+    };
+    let d = exodus_opj::read_project(&bytes).expect("reads");
+    let text = d
+        .project
+        .root
+        .all_windows()
+        .into_iter()
+        .find_map(|w| match w {
+            exodus_model::Window::Graph(g) if g.name == "Graph95A" => Some(
+                g.layers
+                    .iter()
+                    .flat_map(|l| &l.texts)
+                    .map(|t| t.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .expect("Graph95A");
+    assert!(text.contains("# of Data Points=1262"), "{text}");
+    assert!(!text.contains("%([Book6]"), "{text}");
 }

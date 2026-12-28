@@ -278,6 +278,18 @@ fn between(majors: &[f64], count: u32, lo: f64, hi: f64) -> Vec<f64> {
         .collect()
 }
 
+/// The value of `$(...)` when it holds numbers and operators only, to ten digits.
+fn arithmetic(code: &str) -> Option<String> {
+    let body = code.strip_prefix("$(")?.strip_suffix(')')?;
+    if !body.chars().all(|c| "0123456789.+-*/() ".contains(c)) {
+        return None;
+    }
+    let v: f64 = format!("{:.9e}", m::formula::eval(body, 0.0)?)
+        .parse()
+        .ok()?;
+    Some(v.to_string())
+}
+
 /// The first label code of Origin's in `text` that nothing resolved: `$(...)` or
 /// `%([...)`, with their nested parentheses.
 fn unresolved_code(text: &str) -> Option<(usize, usize)> {
@@ -1314,7 +1326,10 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
     // Divided by the count: the column whiskers of `15300633__Carbon_Trends_Paper_Data` Figure5a
     // (four values) end there, not at the sample standard deviation.
     let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
-    if !matches!(plot.style.box_form, m::BoxForm::Box | m::BoxForm::BoxSd) {
+    if !matches!(
+        plot.style.box_form,
+        m::BoxForm::Box | m::BoxForm::BoxSd | m::BoxForm::Plain
+    ) {
         return draw_box_values(items, cell, plot, pd, pos, mean, sd);
     }
     let (q1, med, q3) = (
@@ -1361,10 +1376,15 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
         return;
     };
     // A filled box whose outline is left automatic is outlined in black
-    // (`20412964__FIGURE 1` Graph1A).
+    // (`20412964__FIGURE 1` Graph1A). The older form keeps a coloured outline
+    // (`23487298__FA_AA_FIRST_SECOND`), a white or gray box needs the black one to be seen
+    // (`17853876__Figure_4_IOP_origin_flie`).
+    let c = plot.style.color;
+    let grey = c.0 == c.1 && c.1 == c.2;
     let outline = match plot.style.fill {
         Some(f)
-            if (f.0, f.1, f.2) == (plot.style.color.0, plot.style.color.1, plot.style.color.2) =>
+            if (f.0, f.1, f.2) == (c.0, c.1, c.2)
+                && (grey || plot.style.box_form != m::BoxForm::Plain) =>
         {
             m::Rgba(0, 0, 0, 255)
         }
@@ -1723,6 +1743,12 @@ impl<'a> Ctx<'a> {
         }
         // A code left here has no value: the raw code would be read as part of the text.
         while let Some((at, end)) = unresolved_code(&out) {
+            // Plain arithmetic is computed: a legend's `$(%(1)*1000)` is "270" in Origin's
+            // preview once `%(1)` is the column's name (`19550276__Figures_v19` Graph_Rxx).
+            if let Some(v) = arithmetic(&out[at..end]) {
+                out.replace_range(at..end, &v);
+                continue;
+            }
             self.warn(context, format!("{} has no value; left out", &out[at..end]));
             out.replace_range(at..end, "");
         }
@@ -2477,7 +2503,12 @@ impl<'a> Ctx<'a> {
                 &context,
             );
             self.items.push(Item::Text {
-                at: pt(side_axis.unwrap_or(cx - rad) - TITLE_GAP - reach, cy),
+                // Kept on the page where the labels leave no room.
+                at: pt(
+                    (side_axis.unwrap_or(cx - rad) - TITLE_GAP - reach)
+                        .max(runs_height(self.metrics, &runs)),
+                    cy,
+                ),
                 runs,
                 h: HAlign::Center,
                 v: VAlign::Bottom,
@@ -4532,5 +4563,12 @@ mod line_tests {
         let got = super::between(&[0.0, 10.0, 20.0], 1, 0.0, 20.0);
         assert_eq!(got, [5.0, 15.0]);
         assert!(super::between(&[5.0], 1, 0.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn label_arithmetic() {
+        assert_eq!(super::arithmetic("$(0.055*1000)").as_deref(), Some("55"));
+        assert_eq!(super::arithmetic("$(@D,D0)"), None);
+        assert_eq!(super::arithmetic("$(x*2)"), None);
     }
 }
