@@ -429,6 +429,7 @@ impl Extent {
 fn style(kind: PlotKind, i: usize) -> PlotStyle {
     let symbols = matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol);
     PlotStyle {
+        labels: None,
         color: COLORS[i % COLORS.len()],
         line_width: LINE_WIDTH,
         symbol: if symbols {

@@ -1,0 +1,36 @@
+# file: corpus:22932706__fig.6.opju
+# The point menu labels single points and takes the label away, the plot menu labels all, each
+# is one undo step, and reopening keeps them.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+click tree:Book2
+click head:1
+menu Plot
+key 4
+key return
+click 1112 38
+rclick 600 274
+shot pl2-menu
+choose "Label This Point"
+plotstyle
+expect "rows [1]"
+rclick 600 274
+choose "Remove This Label"
+plotstyle
+expectnot "rows [1]"
+menu Undo
+plotstyle
+expect "rows [1]"
+# The made graph stays beside the file, so a new start has its labels.
+reopen
+click tree:Graph3
+plotstyle
+expect "labels Y Above 10 rows [1]"
+rclick 600 274
+choose "Point Labels"
+plotstyle
+expect "labels Y Above 10"
+expectnot "rows [1]"
+shot pl2-all

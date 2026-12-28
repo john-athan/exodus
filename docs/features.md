@@ -28,7 +28,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 1. **Open a saved file in Origin**: no file Exodus wrote was ever opened there.
 2. **Multi-panel figures**: new layers, stacked panels, double Y, insets, panel letters.
 3. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
-4. **Point labels**: drawn, but they cannot be made.
+4. **Point labels written into the file**: made for graphs made in Exodus only.
 5. **Transparency of a plot written into the file** (the field is not decoded).
 6. Grouped and stacked columns, data points over box charts (box details in progress).
 7. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
@@ -352,7 +352,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
 | Read a plotted measurement | done | Hover a sampled point to see its trace, row and source values. Click it for Source. See `probe.rs` and the placement tests in `figure.rs`. |
 | **Source beside a figure** | done | `sourcedock.rs` keeps the X and Y roles visible with their source row. The inspector separates stored values and display offsets. Move through rows, open the workbook to edit and return. Ambiguous references have a reason. See `ui1-linked-source` and `trace.rs`. |
-| Point labels | read-only | [format/opju.md](format/opju.md) "Point labels"; script `q15-point-labels-follow-cells` |
+| Point labels | partial | the file's own labels linked to points are drawn. Made in Exodus: Y, X, row number or a column's cells, position, size, colour, decimal places, avoid overlap, single points from the point menu; only for graphs made in Exodus, which then stay beside the file (scripts `pl1-point-labels`, `pl2-point-label-menu`; [format/opju.md](format/opju.md) "Point labels") |
 | Mask points from a graph | partial | a data point menu masks the point or the selected points (y cells); no "hide masked points" setting found in the files |
 | Remove bad points from a graph | missing | |
 

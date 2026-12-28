@@ -84,6 +84,7 @@ mod ink;
 mod inspector;
 mod interact;
 mod job;
+mod labels;
 mod layout;
 mod layoutfile;
 mod layoutpage;

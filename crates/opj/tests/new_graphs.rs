@@ -127,6 +127,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                 x_error: None,
                 y_offset: 0.0,
                 style: PlotStyle {
+                    labels: None,
                     color: Rgba(0x51, 0x51, 0x51, 255),
                     line_width: 0.5,
                     symbol: if symbols {

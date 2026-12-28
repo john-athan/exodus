@@ -8,6 +8,7 @@
 
 use crate::edit::Command;
 use crate::interact::ProjectAxes;
+use crate::labels::{self, LabelCtl};
 use crate::layout::{self, HEADING_H, INSPECTOR_PAD};
 use crate::newgraph::COLORS;
 use crate::paint::{self, Painter, inset, stroke, with_alpha};
@@ -20,7 +21,7 @@ use crate::selection::Selection;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::transparency::{self, Part};
 use crate::view::Viewer;
-use exodus_model::{ColumnRef, Graph, Plot, PlotKind, PlotStyle, Rgba, Window};
+use exodus_model::{ColumnRef, Graph, LabelFrom, Plot, PlotKind, PlotStyle, Rgba, Window};
 use exodus_scene::{Color, HAlign, Point, Rect, Stroke, TextMetrics};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -63,6 +64,8 @@ pub enum ColorOf {
     Fill,
     /// The error bars.
     Errors,
+    /// The point labels.
+    Labels,
 }
 
 impl ColorOf {
@@ -72,6 +75,7 @@ impl ColorOf {
             ColorOf::Symbols => "Symbols",
             ColorOf::Fill => "Fill",
             ColorOf::Errors => "Errors",
+            ColorOf::Labels => "Labels",
         }
     }
 
@@ -87,6 +91,9 @@ impl ColorOf {
         if style.error_bar.is_some() {
             v.push(ColorOf::Errors);
         }
+        if style.labels.is_some() {
+            v.push(ColorOf::Labels);
+        }
         v
     }
 
@@ -97,6 +104,11 @@ impl ColorOf {
             ColorOf::Symbols => st.symbol_color.unwrap_or(st.color),
             ColorOf::Fill => st.fill.unwrap_or(st.color),
             ColorOf::Errors => st.error_bar.and_then(|e| e.color).unwrap_or(st.color),
+            ColorOf::Labels => st
+                .labels
+                .as_ref()
+                .and_then(|l| l.color)
+                .unwrap_or(Rgba(0, 0, 0, 255)),
         }
     }
 }
@@ -188,6 +200,8 @@ pub enum Ctl {
     Forward,
     /// The transparency slider of a part.
     Alpha(Part),
+    /// A control of the point labels (`labels.rs`).
+    Labels(LabelCtl),
 }
 
 impl Ctl {
@@ -204,6 +218,7 @@ impl Ctl {
             "colorof" if n == "symbols" => Ctl::ColorOf(ColorOf::Symbols),
             "colorof" if n == "fill" => Ctl::ColorOf(ColorOf::Fill),
             "colorof" if n == "errors" => Ctl::ColorOf(ColorOf::Errors),
+            "colorof" if n == "labels" => Ctl::ColorOf(ColorOf::Labels),
             "edge-" => Ctl::EdgeMinus,
             "edge+" => Ctl::EdgePlus,
             "err-" => Ctl::ErrMinus,
@@ -231,6 +246,7 @@ impl Ctl {
             "hide" => Ctl::Hide,
             "match" => Ctl::Match,
             "alpha" => Ctl::Alpha(Part::named(n)?),
+            "labels" => Ctl::Labels(LabelCtl::named(n)?),
             _ => return None,
         })
     }
@@ -248,6 +264,8 @@ pub struct Panel {
     pub edge: Option<(f64, [Rect; 3])>,
     /// Error bars: label position, the width stepper and the cap stepper.
     pub errors: Option<(f64, [Rect; 3], [Rect; 3])>,
+    /// Point labels: where their caption stands, and the controls.
+    pub labels: (f64, Vec<(LabelCtl, Rect)>),
     /// Columns: label position and a stepper each for X, Y and, with error bars, the error.
     pub data: (f64, Vec<[Rect; 3]>),
     /// Draw order: label position, the plot earlier and later.
@@ -292,6 +310,7 @@ pub fn panel(
     edge: bool,
     errors: bool,
     alpha: &[Part],
+    labels: (bool, bool),
 ) -> Panel {
     let x = ins.x + INSPECTOR_PAD;
     let w = ins.width - 2.0 * INSPECTOR_PAD;
@@ -421,6 +440,9 @@ pub fn panel(
         (at, b.0, b.1)
     });
     y += 12.0;
+    let labels_at = y;
+    let label_controls = labels::controls(x, y, w, labels.0, labels.1);
+    y += labels::height(labels.0, labels.1) + 12.0;
     let data_at = y;
     y += 18.0;
     let rows = if errors.is_some() { 3 } else { 2 };
@@ -462,6 +484,7 @@ pub fn panel(
         fills,
         edge,
         errors,
+        labels: (labels_at, label_controls),
         data: (data_at, data),
         order: (order_at, order),
         hide,
@@ -655,6 +678,12 @@ impl Viewer {
             st.symbol_hollow && exodus_model::plotkind::draws_symbols(primary.kind),
             st.error_bar.is_some(),
             &transparency::parts(primary.kind, st),
+            (
+                st.labels.is_some(),
+                st.labels
+                    .as_ref()
+                    .is_some_and(|l| matches!(l.from, LabelFrom::Column(_))),
+            ),
         ))
     }
 
@@ -702,6 +731,7 @@ impl Viewer {
         v.extend(pn.used.iter().enumerate().map(|(i, b)| (Ctl::Used(i), *b)));
         v.push((Ctl::Hex, pn.hex));
         v.extend(pn.alpha.iter().map(|&(p, b)| (Ctl::Alpha(p), b)));
+        v.extend(pn.labels.1.iter().map(|&(c, b)| (Ctl::Labels(c), b)));
         v.extend([
             (Ctl::WMinus, pn.w[0]),
             (Ctl::WField, pn.w[1]),
@@ -758,11 +788,13 @@ impl Viewer {
             }
             Ctl::Kind(_) => Prop::Kind,
             Ctl::Alpha(_) => Prop::Transparency,
+            Ctl::Labels(_) => Prop::Labels,
             Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => match self.color_part() {
                 ColorOf::Line => Prop::Color,
                 ColorOf::Symbols => Prop::SymbolColor,
                 ColorOf::Fill => Prop::Fill,
                 ColorOf::Errors => Prop::ErrorBars,
+                ColorOf::Labels => Prop::Labels,
             },
             Ctl::EdgeMinus | Ctl::EdgePlus => Prop::Edge,
             Ctl::ErrMinus | Ctl::ErrPlus | Ctl::CapMinus | Ctl::CapPlus => Prop::ErrorBars,
@@ -842,6 +874,8 @@ impl Viewer {
             Ctl::ColorOf(ColorOf::Line) => "The swatches colour the line.".into(),
             Ctl::ColorOf(ColorOf::Fill) => "The swatches colour the inside of the columns.".into(),
             Ctl::ColorOf(ColorOf::Errors) => "The swatches colour the error bars.".into(),
+            Ctl::ColorOf(ColorOf::Labels) => "The swatches colour the point labels.".into(),
+            Ctl::Labels(c) => format!("{}.{many}", c.tip()),
             Ctl::EdgeMinus => format!("Thinner symbol edge by 0.25 pt.{many}"),
             Ctl::EdgePlus => format!("Thicker symbol edge by 0.25 pt.{many}"),
             Ctl::ErrMinus => format!("Thinner error bars by 0.25 pt.{many}"),
@@ -1128,6 +1162,11 @@ impl Viewer {
                     }
                 })
             }
+            ColorOf::Labels => self.style_run(Prop::Labels, false, "Label colour", &|s, _| {
+                if let Some(l) = &mut s.labels {
+                    l.color = Some(c);
+                }
+            }),
             ColorOf::Line => self.style_run(Prop::Color, false, "Colour", &|s, k| {
                 ps::set_color(s, k, transparency::keeping(c, Some(s.color)))
             }),
@@ -1473,6 +1512,7 @@ impl Viewer {
             Ctl::Forward => self.style_move(1),
             // A slider is dragged (`transparency.rs`).
             Ctl::Alpha(_) => {}
+            Ctl::Labels(c) => self.label_do(c),
         }
     }
 
@@ -1776,6 +1816,9 @@ impl Viewer {
             name[..1].make_ascii_uppercase();
             transparency::draw(p, b, &name, value, off);
         }
+        caption(p, pn.labels.0, "Point labels", "");
+        let labels_off = off(Ctl::Labels(LabelCtl::From(1)));
+        labels::draw(p, &pn.labels.1, st, labels_off);
         // Line.
         caption(p, pn.line_label, "Line", "");
         let line_off = off(Ctl::WField);

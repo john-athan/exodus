@@ -196,6 +196,9 @@ fn not_written(g: &Graph) -> Option<&'static str> {
                     "a function plot needs a function dataset of its own, which is not written",
                 );
             }
+            if p.style.labels.is_some() {
+                return Some("where Origin stores a plot's data labels is not known");
+            }
             if !p.style.points.is_empty() {
                 return Some("single points with colours of their own are not written yet");
             }

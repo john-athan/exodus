@@ -149,6 +149,7 @@ fn layout_observed<'a>(
     })
 }
 
+mod labels;
 mod table;
 
 pub(crate) struct Ctx<'a> {
@@ -1920,6 +1921,7 @@ impl<'a> Ctx<'a> {
                     yscale: ym.scale,
                 };
                 self.items.push(Item::PushClip(cell.rect()));
+                let (mut texts, mut taken) = (Vec::new(), Vec::new());
                 for (pi, plot) in layer.plots.iter().enumerate() {
                     if plot.kind == m::PlotKind::ColorMap && plot.heat.is_some() {
                         self.heat(li, plot, &cell);
@@ -1937,11 +1939,23 @@ impl<'a> Ctx<'a> {
                     }
                     let (placed, shift) =
                         draw_plot(&mut self.items, &cell, plot, &prepared[pi], groups[pi]);
+                    labels::draw(
+                        &mut texts,
+                        &mut taken,
+                        self.data,
+                        self.metrics,
+                        &cell,
+                        plot,
+                        &prepared[pi],
+                        &placed,
+                    );
                     if let Some(sink) = &mut self.samples {
                         report_samples(*sink, (li, pi), &cell, plot, &prepared[pi], &placed, shift);
                     }
                 }
                 self.items.push(Item::PopClip);
+                // Point labels may stand a little outside the frame.
+                self.items.append(&mut texts);
                 // Symbols get a clip of their own, grown by the largest symbol, so a symbol on
                 // the frame edge is whole.
                 let with_symbols =

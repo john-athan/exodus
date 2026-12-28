@@ -3338,6 +3338,7 @@ pub(crate) fn derive_plot_style(
         })
     };
     Ok(PlotStyle {
+        labels: None,
         fill,
         color,
         line_width,

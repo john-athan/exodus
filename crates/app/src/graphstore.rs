@@ -20,6 +20,7 @@ use exodus_model::{
     Space, SpaceAxis, Surface, Symbol, Table, TableAlign, TableCell, TableText, TextFrame,
     TextLabel, TickDir, View3d, WindowId, Xyz,
 };
+use exodus_model::{LabelAt, LabelFrom, PointLabels};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -1047,6 +1048,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         points,
         color_map,
         hatch,
+        labels,
     } = style;
     w.line(&format!("color {}", rgba(*color)));
     w.line(&format!("line-width {}", num(*line_width)));
@@ -1080,6 +1082,9 @@ fn write_plot(w: &mut W, p: &Plot) {
     }
     if let Some(Hatch { cross, color }) = hatch {
         w.line(&format!("hatch {cross} {}", opt(*color)));
+    }
+    if let Some(l) = labels {
+        write_labels(w, l);
     }
     for PointStyle {
         row,
@@ -2198,6 +2203,113 @@ fn read_axis(p: &mut P) -> R<Axis> {
     })
 }
 
+/// Rows of a plot that can be labelled one by one.
+const MAX_LABEL_ROWS: usize = 10_000;
+
+const LABEL_AT: [(&str, LabelAt); 5] = [
+    ("above", LabelAt::Above),
+    ("below", LabelAt::Below),
+    ("left", LabelAt::Left),
+    ("right", LabelAt::Right),
+    ("center", LabelAt::Center),
+];
+
+/// `labels FROM AT SIZE DECIMALS AVOID COLOUR`, `labels-column` for a column source and
+/// `labels-rows` for single points.
+fn write_labels(w: &mut W, l: &PointLabels) {
+    let PointLabels {
+        from,
+        at,
+        size,
+        color,
+        decimals,
+        avoid_overlap,
+        rows,
+    } = l;
+    let name = match from {
+        LabelFrom::Y => "y",
+        LabelFrom::X => "x",
+        LabelFrom::Row => "row",
+        LabelFrom::Column(_) => "column",
+    };
+    let at = LABEL_AT
+        .iter()
+        .find(|a| a.1 == *at)
+        .map_or("above", |a| a.0);
+    w.line(&format!(
+        "labels {name} {at} {} {} {avoid_overlap} {}",
+        num(*size),
+        decimals.map_or_else(|| "none".to_string(), |d| d.to_string()),
+        color.map_or_else(|| "none".to_string(), rgba)
+    ));
+    if let LabelFrom::Column(c) = from {
+        w.line(&format!("labels-column {}", colref(c)));
+    }
+    if !rows.is_empty() {
+        let r: Vec<String> = rows.iter().map(usize::to_string).collect();
+        w.line(&format!("labels-rows {}", r.join(" ")));
+    }
+}
+
+fn read_labels(p: &mut P) -> R<Option<PointLabels>> {
+    if p.peek() != Some("labels") {
+        return Ok(None);
+    }
+    let mut a = p.take("labels")?;
+    let from = a.word()?;
+    let at = a.word()?;
+    let size = a.num()?;
+    let decimals = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+        a.i += 1;
+        None
+    } else {
+        Some(a.int::<u8>()?)
+    };
+    let avoid_overlap = a.boolean()?;
+    let color = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+        a.i += 1;
+        None
+    } else {
+        Some(a.rgba()?)
+    };
+    let Some(at) = LABEL_AT.iter().find(|x| x.0 == at).map(|x| x.1) else {
+        return a.err("an unknown label position");
+    };
+    let from = match from.as_str() {
+        "y" => LabelFrom::Y,
+        "x" => LabelFrom::X,
+        "row" => LabelFrom::Row,
+        "column" => {
+            a.done(())?;
+            let mut c = p.take("labels-column")?;
+            let r = c.colref()?;
+            LabelFrom::Column(c.done(r)?)
+        }
+        _ => return a.err("an unknown label source"),
+    };
+    let mut rows = Vec::new();
+    if p.peek() == Some("labels-rows") {
+        let mut r = p.take("labels-rows")?;
+        while r.more() {
+            if rows.len() >= MAX_LABEL_ROWS {
+                return r.err("too many labelled rows");
+            }
+            rows.push(r.int::<usize>()?);
+        }
+        rows.sort_unstable();
+        r.done(())?;
+    }
+    Ok(Some(PointLabels {
+        from,
+        at,
+        size,
+        color,
+        decimals,
+        avoid_overlap,
+        rows,
+    }))
+}
+
 fn read_plot(p: &mut P) -> R<Plot> {
     let name = one_string(p, "name")?;
     let kind = one_named(p, "kind", parse_kind)?;
@@ -2279,6 +2391,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    let labels = read_labels(p)?;
     let mut points = Vec::new();
     while p.peek() == Some("point") {
         if points.len() >= MAX_POINT_STYLES {
@@ -2384,6 +2497,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
             points,
             color_map,
             hatch,
+            labels,
         },
     })
 }
@@ -2584,6 +2698,15 @@ mod tests {
                             titles: ("Raman Shift".into(), "a \"b\"".into()),
                         }),
                         style: PlotStyle {
+                            labels: Some(PointLabels {
+                                from: LabelFrom::Column(r("C")),
+                                at: LabelAt::Left,
+                                size: 8.0,
+                                color: Some(Rgba(1, 2, 3, 255)),
+                                decimals: Some(2),
+                                avoid_overlap: true,
+                                rows: vec![4, 17],
+                            }),
                             error_bar: Some(exodus_model::ErrorBar {
                                 width: 0.75,
                                 cap: 6.0,

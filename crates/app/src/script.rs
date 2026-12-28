@@ -2139,7 +2139,7 @@ impl Run {
                             .map_or("other".to_string(), |k| k.name().to_lowercase());
                         let _ = writeln!(
                             self.log,
-                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {} connect {:?} fill {}{}{}{}",
+                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {} connect {:?} fill {}{}{}{}{}",
                             pl.y.column,
                             pl.kind,
                             crate::plotstyle::hex(s.color),
@@ -2167,6 +2167,7 @@ impl Run {
                                 .filter(|&(_, t)| t > 0)
                                 .map(|(p, t)| format!(" transparency {} {t}", p.name()))
                                 .collect::<String>(),
+                            s.labels.as_ref().map_or_else(String::new, labels_note),
                         );
                     }
                 }
@@ -3508,6 +3509,31 @@ pub fn run(file: &str, script: &str, dir: &str) -> i32 {
             1
         }
     }
+}
+
+/// ` labels FROM AT SIZE ...` for a plot with point labels.
+fn labels_note(l: &exodus_model::PointLabels) -> String {
+    use exodus_model::LabelFrom;
+    let from = match &l.from {
+        LabelFrom::Y => "Y",
+        LabelFrom::X => "X",
+        LabelFrom::Row => "Row",
+        LabelFrom::Column(c) => &c.column,
+    };
+    let mut s = format!(" labels {from} {:?} {}", l.at, l.size);
+    if let Some(d) = l.decimals {
+        s += &format!(" places {d}");
+    }
+    if let Some(c) = l.color {
+        s += &format!(" colour {}", crate::plotstyle::hex(c));
+    }
+    if l.avoid_overlap {
+        s += " apart";
+    }
+    if !l.rows.is_empty() {
+        s += &format!(" rows {:?}", l.rows);
+    }
+    s
 }
 
 /// ` transparency N` for a see-through colour.
