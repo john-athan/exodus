@@ -11,7 +11,7 @@ use crate::paint::{Painter, inset, with_alpha};
 use crate::platform::Modifiers;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::view::Viewer;
-use exodus_model::{Axis, AxisBreak, GridLine, Notation, Rgba, TickDir, Window};
+use exodus_model::{Axis, AxisBreak, Font, GridLine, Notation, Rgba, TickDir, Window};
 use exodus_opj::{AxisSupport, GraphAxis};
 use exodus_scene::{Color, HAlign, Point, Rect};
 
@@ -43,6 +43,9 @@ pub enum Ctl {
     Paint(Part, u8),
     TitleMinus,
     TitlePlus,
+    /// The font of the axis title and of the tick labels; `None` is the default font.
+    TitleFont(Option<Font>),
+    LabelFont(Option<Font>),
     Major(TickDir),
     Minor(TickDir),
     LengthMinus,
@@ -111,6 +114,12 @@ impl Ctl {
             "width+" => Ctl::WidthPlus,
             "title-" => Ctl::TitleMinus,
             "title+" => Ctl::TitlePlus,
+            "titlefont-default" => Ctl::TitleFont(None),
+            "titlefont-arial" => Ctl::TitleFont(Some(Font::Arial)),
+            "titlefont-times" => Ctl::TitleFont(Some(Font::TimesNewRoman)),
+            "labelfont-default" => Ctl::LabelFont(None),
+            "labelfont-arial" => Ctl::LabelFont(Some(Font::Arial)),
+            "labelfont-times" => Ctl::LabelFont(Some(Font::TimesNewRoman)),
             "len-" => Ctl::LengthMinus,
             "len+" => Ctl::LengthPlus,
             "opp-on" => Ctl::Opposite(true),
@@ -248,6 +257,14 @@ fn dir_name(d: TickDir) -> &'static str {
     }
 }
 
+fn font_name(f: Option<Font>) -> &'static str {
+    match f {
+        None => "the default font, drawn as Arial",
+        Some(Font::Arial) => "Arial",
+        Some(Font::TimesNewRoman) => "Times New Roman",
+    }
+}
+
 fn notation_name(n: Notation) -> &'static str {
     match n {
         Notation::Decimal => "Dec",
@@ -265,6 +282,11 @@ const NOTATIONS: [Notation; 5] = [
     Notation::Engineering,
     Notation::DecimalThousands,
     Notation::ScientificE,
+];
+const FONTS: [(Option<Font>, &str); 3] = [
+    (None, "Default"),
+    (Some(Font::Arial), "Arial"),
+    (Some(Font::TimesNewRoman), "Times"),
 ];
 const DIRS: [TickDir; 4] = [TickDir::In, TickDir::Out, TickDir::Both, TickDir::None];
 
@@ -410,6 +432,15 @@ impl Viewer {
                 format!("{} (auto)", pt(DEFAULT_LABEL))
             },
         );
+        let t = row(&mut lay, &mut y, "Label font");
+        seg(
+            &mut lay,
+            t,
+            FONTS
+                .iter()
+                .map(|(f, n)| (Ctl::LabelFont(*f), n.to_string(), axis.label_font == *f))
+                .collect(),
+        );
         let t = row(&mut lay, &mut y, "Label angle");
         stepper(
             &mut lay,
@@ -460,6 +491,15 @@ impl Viewer {
             } else {
                 format!("{} (auto)", pt(DEFAULT_TITLE))
             },
+        );
+        let t = row(&mut lay, &mut y, "Title font");
+        seg(
+            &mut lay,
+            t,
+            FONTS
+                .iter()
+                .map(|(f, n)| (Ctl::TitleFont(*f), n.to_string(), axis.title_font == *f))
+                .collect(),
         );
         let t = row(&mut lay, &mut y, "Major ticks");
         seg(
@@ -647,6 +687,8 @@ impl Viewer {
             Ctl::Paint(Part::Labels, _) => s.label_color.clone(),
             Ctl::Paint(Part::Title, _) => s.title_color.clone(),
             Ctl::TitleMinus | Ctl::TitlePlus => s.title_size.clone(),
+            Ctl::TitleFont(_) => s.title_font.clone(),
+            Ctl::LabelFont(_) => s.label_font.clone(),
             Ctl::Major(_) | Ctl::Minor(_) => s.ticks.clone(),
             Ctl::LengthMinus | Ctl::LengthPlus => s.tick_length.clone(),
             Ctl::Opposite(_) => s.opposite.clone(),
@@ -688,6 +730,8 @@ impl Viewer {
             Ctl::Paint(Part::Title, _) => "Colour of the axis title.".into(),
             Ctl::TitleMinus => "Axis title font 1 pt smaller.".into(),
             Ctl::TitlePlus => "Axis title font 1 pt larger.".into(),
+            Ctl::TitleFont(f) => format!("Axis title in {}.", font_name(f)),
+            Ctl::LabelFont(f) => format!("Tick labels in {}.", font_name(f)),
             Ctl::Major(d) => format!("Major tick marks: {}.", dir_name(d).to_lowercase()),
             Ctl::Minor(d) => format!("Minor tick marks: {}.", dir_name(d).to_lowercase()),
             Ctl::LengthMinus => "Shorter tick marks (Origin's unit; 8 is the default).".into(),
@@ -998,6 +1042,14 @@ impl Viewer {
                 a.title_size =
                     (base + if ctl == Ctl::TitlePlus { 1.0 } else { -1.0 }).clamp(4.0, 72.0);
                 "title size"
+            }
+            Ctl::TitleFont(f) => {
+                a.title_font = f;
+                "title font"
+            }
+            Ctl::LabelFont(f) => {
+                a.label_font = f;
+                "tick label font"
             }
             Ctl::Major(d) => {
                 a.line.major = d;

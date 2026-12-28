@@ -228,6 +228,9 @@ pub enum AxisChange {
     BreakAdd(f64, f64),
     /// By its place among the breaks the axis shows when the step runs.
     BreakRemove(usize),
+    /// `None`: the default font.
+    TitleFont(Option<exodus_model::Font>),
+    LabelFont(Option<exodus_model::Font>),
 }
 
 impl Step {
@@ -365,6 +368,8 @@ impl Step {
                     AxisChange::TitleColor(_) => "title colour",
                     AxisChange::LabelRotation(_) => "tick label angle",
                     AxisChange::TitleSize(_) => "title size",
+                    AxisChange::TitleFont(_) => "title font",
+                    AxisChange::LabelFont(_) => "tick label font",
                     AxisChange::Notation(_) => "tick label format",
                     AxisChange::Decimals(_) => "decimal places",
                     AxisChange::Factor(_) => "divide-by factor",
@@ -567,6 +572,12 @@ fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Ax
     }
     if fbits(old.title_size) != fbits(new.title_size) {
         changes.push(AxisChange::TitleSize(new.title_size));
+    }
+    if old.title_font != new.title_font {
+        changes.push(AxisChange::TitleFont(new.title_font));
+    }
+    if old.label_font != new.label_font {
+        changes.push(AxisChange::LabelFont(new.label_font));
     }
     if old.format.notation != new.format.notation {
         changes.push(AxisChange::Notation(new.format.notation));
@@ -1639,6 +1650,8 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 AxisChange::LabelColor(c) => pe.set_axis_label_color(g, l, a, *c),
                 AxisChange::TitleColor(c) => pe.set_axis_title_color(g, l, a, *c),
                 AxisChange::TitleSize(v) => pe.set_axis_title_size(g, l, a, *v),
+                AxisChange::TitleFont(v) => pe.set_axis_title_font(g, l, a, *v),
+                AxisChange::LabelFont(v) => pe.set_axis_label_font(g, l, a, *v),
                 AxisChange::Notation(n) => pe.set_axis_notation(g, l, a, *n),
                 AxisChange::Decimals(d) => pe.set_axis_decimals(g, l, a, *d),
                 AxisChange::Factor(f) => pe.set_axis_factor(g, l, a, *f),

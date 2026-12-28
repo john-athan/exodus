@@ -8,7 +8,9 @@ use crate::selection::Selection;
 use crate::shapes;
 use crate::textedit::{self, Outcome, TextEdit};
 use crate::view::Viewer;
-use exodus_model::{ArrowHead, Rect, Rgba, ShapeKind, TextFrame, TextLabel, Window, indexed_color};
+use exodus_model::{
+    ArrowHead, Font, Rect, Rgba, ShapeKind, TextFrame, TextLabel, Window, indexed_color,
+};
 use exodus_scene::{HAlign, Point, Rect as Area};
 
 /// Points in a millimetre.
@@ -17,7 +19,8 @@ const MM: f64 = 72.0 / 25.4;
 const SWATCHES: u8 = 12;
 /// Column widths journals ask for, in millimetres.
 const PRESETS: [u16; 3] = [85, 114, 174];
-const FONTS: [&str; 3] = ["Arial", "Times New Roman", "Courier New"];
+/// Set with `\f:Name(...)` inside the text: the file's font field names no monospaced font.
+const COURIER: &str = "Courier New";
 /// Line style codes offered, with their names.
 const DASHES: [(u8, &str); 4] = [(0, "Solid"), (1, "Dash"), (2, "Dot"), (3, "Dash dot")];
 
@@ -55,7 +58,10 @@ pub enum Ctl {
     Rotate,
     Outline,
     Backing(Option<u8>),
-    Font(u8),
+    /// The whole text in Courier New.
+    Courier,
+    /// The font the file keeps for the text: `None` is the default font.
+    FileFont(Option<Font>),
     Type(Field),
     Page(u16),
 }
@@ -63,7 +69,7 @@ pub enum Ctl {
 impl Ctl {
     /// A control named as scripts do: `obj:color:3`, `obj:width:+`, `obj:dash:1`,
     /// `obj:fill:none`, `obj:head-end:1`, `obj:shape:ellipse`, `obj:rotate`, `obj:outline`,
-    /// `obj:backing:7`, `obj:font:0`, `obj:field:w`, `obj:page:85`.
+    /// `obj:backing:7`, `obj:font:times`, `obj:field:w`, `obj:page:85`.
     pub fn named(s: &str) -> Option<Ctl> {
         let (what, arg) = s.split_once(':').unwrap_or((s, ""));
         let n = || arg.parse::<u8>().ok();
@@ -83,7 +89,13 @@ impl Ctl {
             "rotate" => Ctl::Rotate,
             "outline" => Ctl::Outline,
             "backing" => Ctl::Backing(colour()?),
-            "font" => Ctl::Font(n()?),
+            "font" => match arg {
+                "default" => Ctl::FileFont(None),
+                "arial" => Ctl::FileFont(Some(Font::Arial)),
+                "times" => Ctl::FileFont(Some(Font::TimesNewRoman)),
+                "courier" => Ctl::Courier,
+                _ => return None,
+            },
             "field" => Ctl::Type(FIELDS.iter().find(|f| f.1 == arg)?.0),
             "page" => Ctl::Page(arg.parse().ok()?),
             _ => return None,
@@ -114,7 +126,10 @@ impl Ctl {
             Ctl::Outline => "A thin black box around the text, on or off".into(),
             Ctl::Backing(None) => "Clear background".into(),
             Ctl::Backing(Some(_)) => "Background colour of the text's box".into(),
-            Ctl::Font(k) => format!("Set the whole text in {}", FONTS[usize::from(k).min(2)]),
+            Ctl::Courier => format!("Set the whole text in {COURIER}"),
+            Ctl::FileFont(None) => "The default font, drawn as Arial".into(),
+            Ctl::FileFont(Some(Font::Arial)) => "Set the text in Arial".into(),
+            Ctl::FileFont(Some(Font::TimesNewRoman)) => "Set the text in Times New Roman".into(),
             Ctl::Type(_) => "Type a value in millimetres, then press Return".into(),
             Ctl::Page(w) => format!(
                 "Page {w} mm wide, a journal's column width. Layers scale with it; texts keep their size in points"
@@ -334,12 +349,18 @@ impl Viewer {
                     t.frame = Some(f);
                 }
             }),
-            Ctl::Font(k) => self.change_selected("Font", |o, w| {
+            Ctl::Courier => self.change_selected("Font", |o, w| {
                 if let Some(t) = o.label_mut(w)
                     && w != Which::Legend
                 {
-                    let font = FONTS[usize::from(k).min(2)];
-                    t.text = format!("\\f:{font}({})", without_font(&t.text));
+                    t.text = format!("\\f:{COURIER}({})", without_font(&t.text));
+                }
+            }),
+            Ctl::FileFont(font) => self.change_selected("Font", |o, w| {
+                if let Some(t) = o.label_mut(w) {
+                    t.font = font;
+                    // A font around the whole text would win over the chosen one.
+                    t.text = without_font(&t.text).to_string();
                 }
             }),
             Ctl::Type(f) => {
@@ -678,19 +699,28 @@ impl Viewer {
                 swatches(p, &mut y, Some(f.fill), Some(Ctl::Backing(None)), &|k| {
                     Ctl::Backing(Some(k))
                 });
+                caption(p, &mut y, "Font");
+                // A font around the whole text wins over the file's field.
+                let wrapped = without_font(&t.text) != t.text;
+                let field = |f: Option<Font>| !wrapped && t.font == f;
+                let mut items = vec![
+                    ("Default", set(Ctl::FileFont(None)), field(None)),
+                    (
+                        "Arial",
+                        set(Ctl::FileFont(Some(Font::Arial))),
+                        field(Some(Font::Arial)),
+                    ),
+                    (
+                        "Times",
+                        set(Ctl::FileFont(Some(Font::TimesNewRoman))),
+                        field(Some(Font::TimesNewRoman)),
+                    ),
+                ];
                 if matches!(which, Which::Text(_)) {
-                    caption(p, &mut y, "Font");
-                    let font = |k: usize| t.text.starts_with(&format!("\\f:{}(", FONTS[k]));
-                    buttons(
-                        p,
-                        &mut y,
-                        &[
-                            ("Arial", set(Ctl::Font(0)), font(0)),
-                            ("Times", set(Ctl::Font(1)), font(1)),
-                            ("Courier", set(Ctl::Font(2)), font(2)),
-                        ],
-                    );
+                    let on = t.text.starts_with(&format!("\\f:{COURIER}("));
+                    items.push(("Courier", set(Ctl::Courier), on));
                 }
+                buttons(p, &mut y, &items);
             }
             Which::Shape(i) => {
                 let Some(s) = o.shapes.get(i) else { return };

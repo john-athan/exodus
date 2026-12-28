@@ -1293,6 +1293,9 @@ fn look_steps(g: &Graph, li: usize, at: Option<usize>, o: &TextLabel, n: &TextLa
     if o.color != n.color {
         out.push(step(g, li, FigureOp::TextColor(at, n.color)));
     }
+    if o.font != n.font {
+        out.push(step(g, li, FigureOp::TextFont(at, n.font)));
+    }
     if o.frame != n.frame
         && let Some(f) = n.frame
         && (o.frame.is_some() || f.fill.is_some() || f.border.is_some())
