@@ -1166,11 +1166,15 @@ impl Decoder<'_> {
     fn unknown_font(&mut self, offset: usize, gname: &str, id: u16) {
         let message = format!("font number {id} is not known; drawn in the default font");
         if !self
-            .warnings
+            .font_warnings
             .iter()
             .any(|w| w.subject == gname && w.message == message)
         {
-            self.warn(offset, gname, message);
+            self.font_warnings.push(crate::Warning {
+                offset,
+                subject: gname.to_string(),
+                message,
+            });
         }
     }
 

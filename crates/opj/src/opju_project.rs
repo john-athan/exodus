@@ -591,6 +591,7 @@ pub(crate) fn project_with(
     );
     // graph.rs flags text with two bytes from 0xA1..=0xFE in a row as possibly East Asian;
     // in UTF-8 every non-ASCII character is such a pair, and the text decoded right.
+    let fonts = std::mem::take(&mut d.font_warnings);
     warnings.extend(d.warnings.into_iter().filter(|w| {
         !w.message
             .starts_with("text may be in a double-byte code page")
@@ -607,6 +608,7 @@ pub(crate) fn project_with(
         });
     }
     warnings.sort_by_key(|w| w.offset);
+    warnings.extend(fonts);
     Ok(Decoded {
         project,
         warnings,

@@ -128,6 +128,7 @@ impl Opj {
             &mut d.warnings,
             || self.to_bytes(),
         );
+        d.warnings.append(&mut d.font_warnings);
         Ok(Decoded {
             project,
             warnings: d.warnings,

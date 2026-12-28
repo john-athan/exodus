@@ -17,8 +17,9 @@ shot u3-linked
 click badge:1
 tooltip badge:1
 expect "tooltip: Link X, off:"
-# Folder1's windows share the grid, so each row but the focused one carries the dot.
-tooltip treedot:8
+# Folder1's windows share the grid, so each row but the focused one carries the dot. Row 5
+# has no drawing warning, whose dot would come first.
+tooltip treedot:5
 expect "tooltip: Open in another view: this window is shown in a view other than the focused one."
 # A folder row has no dot, so no tooltip.
 tooltip treedot:1
