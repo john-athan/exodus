@@ -368,6 +368,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Scale: Log2, Probability, Reciprocal | partial | read and drawn; offered only when already set |
 | Scale: logit, offset reciprocal, custom formula | missing | |
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
+| Reference line at a value | done | "Add line at value" in the axis menu and the axis format section (typed value); Mean, Median, +SD, -SD of the selected plot in its Style panel. An ordinary line object placed by axis values, written like any line; it does not follow later edits of the data; refused outside the axis range (scripts `rl1` to `rl3`) |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
 | **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font: default, Arial or Times New Roman, read, drawn, chosen in the inspector and saved (`fn1-fonts`, `fn2-font-inspector`). Open: other fonts are drawn in the default one |
 | **Axis title size, colour, offset** | partial | size done: stepper, saved where the file has the title object; colour and offset read-only |

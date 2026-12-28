@@ -897,6 +897,10 @@ impl Viewer {
                 .checked(reversed),
         );
         it.add(MenuItem::new(
+            "Add Line at Value...",
+            MenuCmd::Axis(crate::axisformat::Ctl::AddLine),
+        ));
+        it.add(MenuItem::new(
             "Add Break...",
             MenuCmd::Axis(crate::axisformat::Ctl::AddBreak),
         ));
@@ -1234,7 +1238,8 @@ impl Viewer {
             MenuCmd::Axis(ctl) => {
                 if let Some(id) = self.selected_axis() {
                     self.fmt_do(id, ctl);
-                    if ctl == crate::axisformat::Ctl::AddBreak {
+                    use crate::axisformat::Ctl as Axis;
+                    if matches!(ctl, Axis::AddBreak | Axis::AddLine) {
                         self.inspector = true;
                     }
                     self.show_axis_refusal();

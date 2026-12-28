@@ -7,6 +7,7 @@
 //! selects the plot, one on an axis row selects the axis (and with it its fields).
 
 use crate::edit::Command;
+use crate::inspector::{segment, short};
 use crate::interact::ProjectAxes;
 use crate::labels::{self, LabelCtl};
 use crate::layout::{self, HEADING_H, INSPECTOR_PAD};
@@ -17,6 +18,7 @@ use crate::plotstyle::{
     self as ps, LineKind, MATCH, PlotEdit, PlotType, Prop, StyleChange, Where, hex, parse_hex,
     parse_points,
 };
+use crate::refline::{self, Stat};
 use crate::selection::Selection;
 use crate::textedit::{Outcome as KeyOutcome, TextEdit};
 use crate::transparency::{self, Part};
@@ -202,6 +204,8 @@ pub enum Ctl {
     Alpha(Part),
     /// A control of the point labels (`labels.rs`).
     Labels(LabelCtl),
+    /// A reference line at a statistic of the plot (`refline.rs`).
+    Stat(Stat),
 }
 
 impl Ctl {
@@ -247,6 +251,7 @@ impl Ctl {
             "match" => Ctl::Match,
             "alpha" => Ctl::Alpha(Part::named(n)?),
             "labels" => Ctl::Labels(LabelCtl::named(n)?),
+            "stat" => Ctl::Stat(Stat::named(n)?),
             _ => return None,
         })
     }
@@ -266,6 +271,8 @@ pub struct Panel {
     pub errors: Option<(f64, [Rect; 3], [Rect; 3])>,
     /// Point labels: where their caption stands, and the controls.
     pub labels: (f64, Vec<(LabelCtl, Rect)>),
+    /// Reference lines: where their caption stands, and the buttons.
+    pub stats: (f64, Vec<(Stat, Rect)>),
     /// Columns: label position and a stepper each for X, Y and, with error bars, the error.
     pub data: (f64, Vec<[Rect; 3]>),
     /// Draw order: label position, the plot earlier and later.
@@ -443,6 +450,9 @@ pub fn panel(
     let labels_at = y;
     let label_controls = labels::controls(x, y, w, labels.0, labels.1);
     y += labels::height(labels.0, labels.1) + 12.0;
+    let stats_at = y;
+    let stat_controls = refline::controls(x, y, w);
+    y += 18.0 + 24.0 + 12.0;
     let data_at = y;
     y += 18.0;
     let rows = if errors.is_some() { 3 } else { 2 };
@@ -485,6 +495,7 @@ pub fn panel(
         edge,
         errors,
         labels: (labels_at, label_controls),
+        stats: (stats_at, stat_controls),
         data: (data_at, data),
         order: (order_at, order),
         hide,
@@ -732,6 +743,7 @@ impl Viewer {
         v.push((Ctl::Hex, pn.hex));
         v.extend(pn.alpha.iter().map(|&(p, b)| (Ctl::Alpha(p), b)));
         v.extend(pn.labels.1.iter().map(|&(c, b)| (Ctl::Labels(c), b)));
+        v.extend(pn.stats.1.iter().map(|&(s, b)| (Ctl::Stat(s), b)));
         v.extend([
             (Ctl::WMinus, pn.w[0]),
             (Ctl::WField, pn.w[1]),
@@ -789,6 +801,7 @@ impl Viewer {
             Ctl::Kind(_) => Prop::Kind,
             Ctl::Alpha(_) => Prop::Transparency,
             Ctl::Labels(_) => Prop::Labels,
+            Ctl::Stat(s) => return self.stat_refusal(s),
             Ctl::Swatch(_) | Ctl::Used(_) | Ctl::Hex => match self.color_part() {
                 ColorOf::Line => Prop::Color,
                 ColorOf::Symbols => Prop::SymbolColor,
@@ -876,6 +889,7 @@ impl Viewer {
             Ctl::ColorOf(ColorOf::Errors) => "The swatches colour the error bars.".into(),
             Ctl::ColorOf(ColorOf::Labels) => "The swatches colour the point labels.".into(),
             Ctl::Labels(c) => format!("{}.{many}", c.tip()),
+            Ctl::Stat(s) => s.tip(),
             Ctl::EdgeMinus => format!("Thinner symbol edge by 0.25 pt.{many}"),
             Ctl::EdgePlus => format!("Thicker symbol edge by 0.25 pt.{many}"),
             Ctl::ErrMinus => format!("Thinner error bars by 0.25 pt.{many}"),
@@ -1513,6 +1527,7 @@ impl Viewer {
             // A slider is dragged (`transparency.rs`).
             Ctl::Alpha(_) => {}
             Ctl::Labels(c) => self.label_do(c),
+            Ctl::Stat(s) => self.add_stat_line(s),
         }
     }
 
@@ -1819,6 +1834,16 @@ impl Viewer {
         caption(p, pn.labels.0, "Point labels", "");
         let labels_off = off(Ctl::Labels(LabelCtl::From(1)));
         labels::draw(p, &pn.labels.1, st, labels_off);
+        caption(p, pn.stats.0, "Reference line", "");
+        for &(s, b) in &pn.stats.1 {
+            let ink = if off(Ctl::Stat(s)) {
+                p.th.muted
+            } else {
+                p.th.text
+            };
+            segment(p, b, false, false);
+            short(p, b, s.label(), 12.0, false, ink, HAlign::Center);
+        }
         // Line.
         caption(p, pn.line_label, "Line", "");
         let line_off = off(Ctl::WField);

@@ -116,6 +116,7 @@ mod projectreport;
 mod quality;
 mod qualityview;
 mod recovery;
+mod refline;
 mod reimport;
 mod rows;
 mod save;

@@ -2293,6 +2293,8 @@ impl Viewer {
             || self.find_key(text, key, mods)
             || self.search_key(text, key, mods)
             || (!mods.cmd && !mods.ctrl && self.report_key(text, key, mods.shift))
+            // A form of the selected axis comes before the tree, whose Return renames.
+            || (self.axis_form_open() && self.fmt_key(text, key, mods))
             || self.tree_key(text, key, mods)
             || self.strip_key(text, key, mods)
             || self.analysis_key(text, key, mods)

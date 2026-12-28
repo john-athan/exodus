@@ -1,0 +1,51 @@
+# file: corpus:22932706__fig.6.opju
+# Reference lines: a typed value from the axis (one outside the axis is refused), and the mean
+# and the median of a plot from its Style panel, each one undo step. Save writes them into the
+# file as line objects and a crash keeps them.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+recovery $DIR/journals
+click tree:h
+click axis:y
+click axfmt:addline
+type 999
+key return
+objects
+expectnot "999.000"
+shot rl1-outside
+key esc
+click axfmt:addline
+type 11.5
+key return
+objects
+expect "Data"
+shot rl1-typed
+menu Undo
+objects
+expectnot "11.500"
+menu Redo
+objects
+expect "11.500"
+# The first plot, by its line.
+click 494 345
+click 1199 226
+click style:stat:mean
+click style:stat:plus
+objects
+expect "shape 4: Line Data"
+shot rl1-stats
+theme dark
+shot rl1-dark
+theme light
+filesaveas
+panel $DIR/rl1.opju
+expect "Saved"
+verify
+expect "0 differences"
+reopen
+click tree:h
+objects
+expect "11.500"
+shot rl1-reopened

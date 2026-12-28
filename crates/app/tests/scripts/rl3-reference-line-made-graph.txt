@@ -1,0 +1,28 @@
+# file: corpus:22932706__fig.6.opju
+# A median line on a graph made here is written into the file with the graph.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+click tree:Book2
+click head:1
+menu Plot
+key 4
+key return
+click 1112 38
+click 1199 226
+click style:stat:median
+objects
+expect "Line Data"
+shot rl3-made
+filesaveas
+panel $DIR/rl3.opju
+expect "Saved"
+verify
+expect "0 differences"
+reopen
+tree
+click tree:Graph3
+objects
+expect "Line Data"
+shot rl3-reopened

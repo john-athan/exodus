@@ -1,0 +1,29 @@
+# file: corpus:22932706__fig.6.opju
+# A vertical line from the X axis' menu comes back after a crash, is saved and verifies.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+recovery $DIR/journals
+click tree:h
+rclick axis:x
+shot rl2-menu
+choose "Add Line at Value..."
+type 70
+key return
+objects
+expect "Line Data 70.000,10.500 to 70.000,12.900"
+reopen
+recovery $DIR/journals
+button Restore
+click tree:h
+objects
+expect "Line Data 70.000,10.500 to 70.000,12.900"
+filesave
+verify
+expect "0 differences"
+reopen
+click tree:h
+objects
+expect "Line Data 70.000,10.500 to 70.000,12.900"
+shot rl2-reopened
