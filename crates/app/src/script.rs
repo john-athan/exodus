@@ -852,6 +852,7 @@ impl Run {
                 use crate::exportview::Chip;
                 let want = match arg {
                     "custom" => Chip::Custom,
+                    "transparent" => Chip::Transparent,
                     a if a.starts_with('w') => {
                         let mm: f64 = a[1..].parse().ok()?;
                         Chip::Preset(
@@ -2894,8 +2895,14 @@ impl Run {
                 self.requests();
             }
             "export" => {
-                // export pdf|svg|png|tiff MM [DPI] PATH
-                let usage = "export pdf|svg|png|tiff MM [DPI] PATH";
+                // export pdf|svg|png|tiff MM [DPI] [transparent] PATH
+                let usage = "export pdf|svg|png|tiff MM [DPI] [transparent] PATH";
+                let transparent = rest.iter().any(|a| a == "transparent");
+                let rest: Vec<String> = rest
+                    .iter()
+                    .filter(|a| *a != "transparent")
+                    .cloned()
+                    .collect();
                 let format = rest
                     .first()
                     .and_then(|f| crate::figexport::FigFormat::parse(f))
@@ -2911,6 +2918,7 @@ impl Run {
                     format,
                     width_mm,
                     dpi,
+                    transparent,
                 };
                 let t0 = Instant::now();
                 let note = self.v.export_focused(&spec, &target)?;

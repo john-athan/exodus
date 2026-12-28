@@ -1,0 +1,18 @@
+# file: example:
+# The export sheet's switch for a transparent background, off by default, for all four formats.
+size 1440 900
+motion off
+menu ExportGraph
+expectnot Transparent background |
+shot tr5-off
+click exp:transparent
+expect "Transparent background"
+shot tr5-on
+theme dark
+shot tr5-dark
+key esc
+export png 85 300 transparent $DIR/t.png
+export tiff 85 300 transparent $DIR/t.tiff
+export svg 85 transparent $DIR/t.svg
+export pdf 85 transparent $DIR/t.pdf
+export png 85 300 $DIR/white.png

@@ -24,6 +24,8 @@ pub enum Chip {
     Preset(usize),
     Custom,
     Dpi(u32),
+    /// The switch for a background that shows what the graph is put on.
+    Transparent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,7 @@ enum Focus {
     Width,
     Field,
     Dpi,
+    Transparent,
     Cancel,
     Export,
 }
@@ -65,6 +68,7 @@ impl Default for ExportState {
                 format: FigFormat::Png,
                 width_mm: PRESETS[1].1,
                 dpi: 600,
+                transparent: false,
             },
             custom: TextEdit::new("114"),
             is_custom: false,
@@ -235,6 +239,10 @@ impl Viewer {
             Some(Width) => format!("Print width. {}", Self::choice_name(self.width_choice())),
             Some(Field) => format!("Custom width. {} mm", s.custom.text),
             Some(Dpi) => format!("Resolution. {} dpi", s.spec.dpi),
+            Some(Transparent) => format!(
+                "Transparent background. {}",
+                if s.spec.transparent { "On" } else { "Off" }
+            ),
             Some(Cancel) => "Cancel".into(),
             Some(Export) => format!("Export {}", s.spec.format.label()),
             None => format!(
@@ -339,8 +347,11 @@ impl Viewer {
         let raster = self.export.spec.format.raster();
         let compact = narrow || content.height < 416.;
         let interval = if compact { 68. } else { 78. };
-        let controls_h =
-            interval * if raster { 3. } else { 2. } + if compact { 95. } else { 105. } + alert_h;
+        let switch_h = 30.;
+        let controls_h = interval * if raster { 3. } else { 2. }
+            + switch_h
+            + if compact { 95. } else { 105. }
+            + alert_h;
         let preview_h = if narrow {
             (content.height - controls_h - 12.).clamp(0., 286.)
         } else {
@@ -448,7 +459,13 @@ impl Viewer {
             .export
             .is_custom
             .then(|| rect(x + ctl * 0.47 + 11., choice.y, ctl * 0.53 - 43., row_h));
-        let metrics = start + if raster { 3. } else { 2. } * interval;
+        let switch = start + if raster { 3. } else { 2. } * interval;
+        chips.push((
+            Chip::Transparent,
+            "Transparent background".into(),
+            rect(x, switch + 2., ctl, switch_h - 4.),
+        ));
+        let metrics = switch + switch_h;
         let mut lines = vec!["Export Graph".to_owned(), self.row_labels(row).0];
         let mut info = vec![];
         if let Some(spec) = self.export_spec() {
@@ -456,6 +473,9 @@ impl Viewer {
             let mm = figexport::trim(figexport::height_mm(scene, w));
             lines.push(figexport::size_text(scene, &spec));
             info.push(("Page size", format!("{w} × {mm} mm")));
+            if spec.transparent {
+                lines.push("Transparent background".into());
+            }
             if raster {
                 let (pw, ph) = figexport::pixels(scene, &spec);
                 info.push(("Image size", format!("{pw} × {ph} px")))
@@ -541,6 +561,7 @@ impl Viewer {
             }
             Chip::Custom => self.export.is_custom,
             Chip::Dpi(d) => self.export.spec.dpi == d,
+            Chip::Transparent => self.export.spec.transparent,
         }
     }
 
@@ -610,6 +631,28 @@ impl Viewer {
         }
         for (chip, label, r) in &g.chips {
             if matches!(chip, Chip::Preset(_) | Chip::Custom) {
+                continue;
+            }
+            if *chip == Chip::Transparent {
+                let on = self.chip_selected(*chip);
+                let b = rect(r.x, mid(*r).y - 9., 18., 18.);
+                let fill = if on { th.accent } else { th.field };
+                p.round(b, 5., Some(fill), Some(th.line));
+                if on {
+                    p.symbol(Symbol::Check, mid(b).x, mid(b).y, 13., Color::WHITE)
+                }
+                if self.export.focus == Some(Focus::Transparent) {
+                    ring(p, b)
+                }
+                short(
+                    p,
+                    rect(r.x + 27., r.y, r.width - 27., r.height),
+                    label,
+                    13.,
+                    false,
+                    th.text,
+                    HAlign::Left,
+                );
                 continue;
             }
             let chosen = self.chip_selected(*chip);
@@ -823,7 +866,7 @@ impl Viewer {
                 if self.export.spec.format.raster() {
                     all.push(Dpi)
                 }
-                all.extend([Cancel, Export]);
+                all.extend([Transparent, Cancel, Export]);
                 let len = all.len();
                 let next = all.iter().position(|f| Some(*f) == focus).map_or(
                     if mods.shift { len - 1 } else { 0 },
@@ -864,6 +907,7 @@ impl Viewer {
                 self.press_export(ExportButton::Cancel)
             }
             KEY_RETURN | KEY_ENTER | 49 if focus == Some(Width) => self.width_menu(true),
+            49 if focus == Some(Transparent) => self.press_chip(Chip::Transparent),
             KEY_RETURN | KEY_ENTER | 49 if focus != Some(Field) || key != 49 => {
                 self.press_export(ExportButton::Export)
             }
@@ -1016,6 +1060,10 @@ impl Viewer {
             Chip::Dpi(d) => {
                 self.export.spec.dpi = d;
                 Focus::Dpi
+            }
+            Chip::Transparent => {
+                self.export.spec.transparent = !self.export.spec.transparent;
+                Focus::Transparent
             }
         })
     }

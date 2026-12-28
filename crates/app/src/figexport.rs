@@ -72,6 +72,8 @@ pub struct Spec {
     pub format: FigFormat,
     pub width_mm: f64,
     pub dpi: u32,
+    /// No page behind the graph: not white, and not the page colour the graph names.
+    pub transparent: bool,
 }
 
 impl Default for Spec {
@@ -80,6 +82,7 @@ impl Default for Spec {
             format: FigFormat::Pdf,
             width_mm: PRESETS[0].1,
             dpi: DPIS[0],
+            transparent: false,
         }
     }
 }
@@ -174,7 +177,10 @@ fn svg(scene: &Scene, spec: &Spec) -> Vec<u8> {
 /// The file for `spec`.
 pub fn export(scene: &Scene, spec: &Spec) -> Result<Vec<u8>, String> {
     valid(scene, spec)?;
-    let scene = page(scene);
+    let mut scene = page(scene);
+    if spec.transparent {
+        scene.background = None;
+    }
     let w_pt = mm_to_pt(spec.width_mm);
     let h_pt = w_pt * scene.height / scene.width;
     match spec.format {
@@ -309,6 +315,7 @@ mod tests {
             format: FigFormat::Png,
             width_mm: 85.0,
             dpi: 300,
+            ..Spec::default()
         };
         assert_eq!(pixels(&s, &spec), (1004, 753));
         assert_eq!(
@@ -356,6 +363,7 @@ mod tests {
             format,
             width_mm,
             dpi,
+            transparent: false,
         };
         // PDF: the media box is the width in points.
         let pdf = export(&s, &spec(FigFormat::Pdf, 85.0, 300)).unwrap();
@@ -383,6 +391,22 @@ mod tests {
         let items = pasteboard_items(&s).unwrap();
         assert_eq!(items[0].0, "com.adobe.pdf");
         assert_eq!(items[1].0, "public.png");
+    }
+
+    #[test]
+    fn a_transparent_export_has_no_page_behind_the_graph() {
+        let mut s = scene();
+        s.background = Some(Color::WHITE);
+        let svg = |transparent| {
+            let spec = Spec {
+                format: FigFormat::Svg,
+                transparent,
+                ..Spec::default()
+            };
+            String::from_utf8(export(&s, &spec).unwrap()).unwrap()
+        };
+        assert!(svg(false).contains("<rect"));
+        assert!(!svg(true).contains("<rect"));
     }
 
     #[test]

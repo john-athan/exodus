@@ -99,15 +99,16 @@ open. Increase Contrast, Reduce Transparency and Reduce Motion affect the worksp
 ## Export
 
 Export Graph shows the drawing, fidelity warnings and output controls in a sheet
-(`exportview.rs`). Choose the format (PDF, SVG, PNG, TIFF), width
+(`exportview.rs`). "Transparent background" (off by default) leaves out the page behind the
+graph in all four formats. Choose the format (PDF, SVG, PNG, TIFF), width
 (single column 85 mm, 1.5 column 114 mm, double column 174 mm, or a typed width of 20 to 1000
 mm) and, for PNG and TIFF, 300, 600 or 1200 dpi. The height follows the page's aspect. The sheet
 says the size in mm and pixels and the size of the smallest text at that width ("Smallest text
 6.2 pt"); under 6 pt it warns. Export... asks for the file in the native save panel, named after
-the graph's long name, else its short name. The file is the page as laid out, on white, light
+the graph's long name, else its short name. The file is the page as laid out, on white unless transparent, light
 theme, no window chrome. PDF is written through a CoreGraphics PDF context (text stays text, fonts
 embedded), SVG by the scene's own writer, PNG and TIFF through ImageIO with the dpi recorded.
-Scripts: `export pdf|svg|png|tiff MM [DPI] PATH`, `menu ExportGraph`, `click exp:png|w114|d600|custom`
+Scripts: `export pdf|svg|png|tiff MM [DPI] [transparent] PATH`, `menu ExportGraph`, `click exp:png|w114|d600|custom|transparent`
 (`crates/app/tests/scripts/e1-export-graph.txt`). The [Mac dialog checks](testing.md#mac-window-and-system-dialogs)
 exercise the system panel separately from the export writer.
 

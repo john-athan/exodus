@@ -29,7 +29,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 2. **Multi-panel figures**: new layers, stacked panels, double Y, insets, panel letters.
 3. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
 4. **Point labels**: drawn, but they cannot be made.
-5. **Transparency of a plot written into the file** (the field is not decoded), and a transparent export.
+5. **Transparency of a plot written into the file** (the field is not decoded).
 6. Grouped and stacked columns, data points over box charts (box details in progress).
 7. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
 8. Number display formats in worksheets.
@@ -98,7 +98,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | **Export a graph as PNG from the window** | done | Toolbar Export or Cmd-E shows the page preview, print size, pixel dimensions, smallest text and drawing warnings. PNG defaults to 114 mm at 600 dpi. See `e1-export-graph`, `ui2-figure-style` and the light and dark browser exports. |
 | **Export a graph as SVG from the window** | done | same sheet; width and height in mm, text stays text (`crates/plot/src/svg.rs`) |
 | **Export a graph as PDF / EPS** | partial | PDF and TIFF through CoreGraphics and ImageIO, fonts embedded; no EPS (skip) |
-| Export at a chosen size, DPI, transparent background | partial | journal widths 85, 114, 174 mm or custom, with pixel size and smallest text in pt; the page is always white, no transparent background; TIFF is uncompressed |
+| Export at a chosen size, DPI, transparent background | partial | journal widths 85, 114, 174 mm or custom, with pixel size and smallest text in pt; a transparent background for PDF, SVG, PNG and TIFF (switch in the sheet, off by default; script `tr5-export-transparent`); TIFF is uncompressed |
 | Copy Graph to the pasteboard | done | Edit > Copy Graph (Cmd-Shift-C): PDF and PNG |
 | Batch export of every graph | partial | `--svg` / `--png` export every graph of a project from the shell, no UI |
 | **Copy a graph as an image (Copy Page)** | done | Copy Graph (menu bar, graph page menu, tree row menu) |
