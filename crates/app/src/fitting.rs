@@ -2235,6 +2235,7 @@ pub fn install(
         width: page_w,
         height: page_h,
         layers: vec![Layer {
+            link: None,
             space: None,
             frame: residual_frame(layer.frame, &layer.y, r_lim),
             // A fresh residual graph labels both axes, whatever the source layer hides (the
@@ -2594,6 +2595,7 @@ pub(crate) mod tests {
             width: 600.0,
             height: 400.0,
             layers: vec![Layer {
+                link: None,
                 space: None,
                 frame: MRect {
                     x: 100.0,

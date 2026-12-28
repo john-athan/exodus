@@ -520,6 +520,18 @@ pub struct Layer {
     pub polar: Option<Polar>,
     /// The third dimension of a 3D layer. Such a layer has no [`Layer::plots`].
     pub space: Option<Box<Space>>,
+    /// The layer of the same graph this one is linked to (Origin's layer link): a second Y
+    /// axis on the same frame, a panel that shares X, an inset. `None` for a layer of its own.
+    pub link: Option<Link>,
+}
+
+/// A layer's link to an earlier layer of its graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// The index of the other layer in [`Graph::layers`], smaller than the linked layer's.
+    pub layer: usize,
+    /// The X axis is linked one to one: both layers show the same X range.
+    pub x: bool,
 }
 
 /// How a polar layer turns.

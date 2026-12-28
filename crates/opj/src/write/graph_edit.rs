@@ -902,6 +902,10 @@ impl ProjectEdit {
         let stored = self.graph.text_of(&old);
         let new_file = if to_file(shown).is_ok_and(|t| t == stored) {
             to_file(text)?
+        } else if self.legend_over_hidden && to_file(shown).is_ok_and(|t| has_all(&stored, &t)) {
+            // A new layer took curves over. Their lines, not shown since the curves left this
+            // layer, go: the new text names the curves where they are now.
+            to_file(text)?
         } else if let Some(lines) = added_lines(shown, text) {
             // The stored text differs from the one shown, but only lines at its end are new:
             // what is stored stays as it is and the lines follow it.
@@ -1402,6 +1406,15 @@ impl ProjectEdit {
         self.structure_into_opju(t, ch)?;
         self.axis_into_opju(t, ch)
     }
+}
+
+/// Whether every line of `shown` is a line of `stored`.
+fn has_all(stored: &str, shown: &str) -> bool {
+    let stored: Vec<&str> = stored.lines().map(str::trim_end).collect();
+    shown
+        .trim_end()
+        .lines()
+        .all(|l| stored.contains(&l.trim_end()))
 }
 
 #[cfg(test)]
