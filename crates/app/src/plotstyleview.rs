@@ -138,6 +138,8 @@ pub struct StyleUi {
     pub color_of: ColorOf,
     pub group: Option<Group>,
     pub edit: Option<StyleEdit>,
+    /// The field being typed into on a heatmap's panel (`heatview.rs`).
+    pub heat: Option<(crate::heatview::HeatField, TextEdit)>,
     /// Why the last choice did nothing, or what a match left out; shown under the controls.
     pub note: Option<String>,
     /// The rows of the graph inspector as drawn in the last frame.
@@ -1335,6 +1337,16 @@ impl Viewer {
             return false;
         }
         self.style_sync();
+        if self.heat_selected() {
+            // The tabs stay the plot's; the rest of the panel is the heatmap's.
+            match self.style_ctl_at(ins, pos) {
+                Some(c @ (Ctl::TabStyle | Ctl::TabFit | Ctl::TabProcess | Ctl::TabPeaks)) => {
+                    self.style_do(c);
+                    return true;
+                }
+                _ => return self.heat_press(ins, pos),
+            }
+        }
         let Some(ctl) = self.style_ctl_at(ins, pos) else {
             return false;
         };
@@ -1538,6 +1550,9 @@ impl Viewer {
     }
 
     pub fn style_key(&mut self, text: &str, key: u16, mods: Modifiers) -> bool {
+        if self.heat_key(text, key, mods) {
+            return true;
+        }
         let Some(e) = self.style.edit.as_mut() else {
             return false;
         };
@@ -1595,6 +1610,9 @@ impl Viewer {
 
     /// The style tab: header, tabs and every control.
     pub fn draw_plot_style(&self, p: &mut Painter<'_>, ins: Rect) {
+        if self.heat_selected() {
+            return self.draw_heat_panel(p, ins);
+        }
         self.draw_card_header(p, ins);
         self.draw_plot_tabs(p, ins);
         let (Some(t), Some(pn)) = (self.style_targets(), self.style_panel(ins)) else {

@@ -198,6 +198,9 @@ impl Graph {
                 if let Some(c) = &mut p.cells {
                     c.columns.iter_mut().chain(&mut c.down).for_each(&mut *f);
                 }
+                if let Some(z) = p.heat.as_mut().and_then(|h| h.xyz.as_mut()) {
+                    f(&mut z.y);
+                }
             }
             for s in l.space.iter_mut().flat_map(|s| &mut s.surfaces) {
                 [&mut s.x, &mut s.y, &mut s.z].into_iter().for_each(&mut *f);

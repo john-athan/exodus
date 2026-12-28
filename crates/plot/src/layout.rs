@@ -2976,15 +2976,7 @@ impl<'a> Ctx<'a> {
         let style = Style::new(12.0, FontFamily::Sans, Color::BLACK);
         let largest = map.levels.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
         for line in lines {
-            // Six significant digits of the largest level, without trailing zeros.
-            let digits = (5 - largest.max(1e-300).log10().floor() as i32).clamp(0, 9) as usize;
-            let mut text = format!("{:.digits$}", line.level);
-            if text.contains('.') {
-                text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-            }
-            if largest != 0.0 && !(1e-4..1e7).contains(&largest) {
-                text = format!("{:.2E}", line.level);
-            }
+            let text = crate::heat::level_text(line.level, largest);
             let at = crate::heat::draw::middle(&line.points);
             let runs = richtext::plain(&text, &style);
             let w = runs_width(self.metrics, &runs) + 4.0;

@@ -342,6 +342,9 @@ impl Viewer {
     pub fn plot_panel(&self, ins: Rect) -> Option<Panel> {
         use Control::*;
         let row = self.inspector_row()?;
+        if self.heat_selected() {
+            return None;
+        }
         let ui = &self.studio.traces;
         if ui.details && self.sel == Selection::None
             || ui.advanced && matches!(self.sel, Selection::Plot { .. })

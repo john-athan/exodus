@@ -31,7 +31,7 @@ pub use data::{DataSource, ProjectData};
 pub use error::PlotError;
 pub use heat::{
     DEFAULT_SIDE, Field, MAX_BANDS, MAX_SIDE, color_map, contour_lines, field as heat_field,
-    from_xyz, percentile, recolor, scheme_color,
+    from_xyz, percentile, recolor, reversed, scheme_color,
 };
 pub use layout::{
     AXIS_WIDTH, Layout, PlacedSample, Warning, layout, layout_with_samples, layout_with_warnings,

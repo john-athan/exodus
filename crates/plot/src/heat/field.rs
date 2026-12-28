@@ -169,7 +169,7 @@ fn interpolate(
     let (sx, sy) = ((nx - 1) as f64 / side, (ny - 1) as f64 / side);
     // A node on an edge counts as inside.
     const EDGE: f64 = 1e-7;
-    for t in triangles.chunks_exact(3) {
+    for t in triangles.as_chunks::<3>().0 {
         let [a, b, c] = [t[0], t[1], t[2]].map(|i| {
             let ((u, v), z) = at[i];
             (u as f64 * sx, v as f64 * sy, z)

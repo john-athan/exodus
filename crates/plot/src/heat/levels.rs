@@ -30,15 +30,25 @@ pub fn scheme_color(scheme: Scheme, t: f64) -> Rgba {
 
 /// The colours of `map`'s own levels taken from `scheme`, evenly by band: what changing the
 /// colour map of a heatmap read from a file does. The levels stay.
-pub fn recolor(map: &ColorMap, scheme: Scheme, reverse: bool) -> ColorMap {
+pub fn recolor(map: &ColorMap, scheme: Scheme) -> ColorMap {
     let n = map.fills.len();
-    let color = |t: f64| Some(scheme_color(scheme, if reverse { 1.0 - t } else { t }));
+    let color = |t: f64| Some(scheme_color(scheme, t));
     ColorMap {
         levels: map.levels.clone(),
-        fills: (0..n).map(|i| color((i as f64 + 0.5) / n as f64)).collect(),
+        fills: (0..n)
+            .map(|i| map.fills[i].and(color((i as f64 + 0.5) / n as f64)))
+            .collect(),
         below: map.below.and(color(0.0)),
         above: map.above.and(color(1.0)),
     }
+}
+
+/// `map` with its colours in the other order.
+pub fn reversed(map: &ColorMap) -> ColorMap {
+    let mut out = map.clone();
+    out.fills.reverse();
+    (out.below, out.above) = (map.above, map.below);
+    out
 }
 
 /// The value at percent `p` of sorted `v`, linear between neighbours (numpy's default).
@@ -94,6 +104,24 @@ fn number_text(v: f64, step: f64) -> String {
     }
 }
 
+/// A level as text: four significant digits without trailing zeros. `largest` is the
+/// largest level, against which a rounding rest near zero reads as zero.
+pub fn level_text(v: f64, largest: f64) -> String {
+    if v.abs() <= largest * 1e-9 {
+        return "0".to_string();
+    }
+    if !(1e-4..1e7).contains(&v.abs()) {
+        return format!("{v:.2E}");
+    }
+    let digits = (3 - v.abs().log10().floor() as i32).clamp(0, 9) as usize;
+    let text = format!("{v:.digits$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    }
+}
+
 /// The colour map that `heat` makes of `values`, and the labels of its colour scale (empty for
 /// the scale's own choice).
 pub fn color_map(heat: &Heat, values: &[f64]) -> Result<(ColorMap, Vec<(usize, String)>), String> {
@@ -124,7 +152,7 @@ pub fn color_map(heat: &Heat, values: &[f64]) -> Result<(ColorMap, Vec<(usize, S
         let half = (hi - heat.centre).abs().max((heat.centre - lo).abs());
         (lo, hi) = (heat.centre - half, heat.centre + half);
     }
-    if !(hi > lo) {
+    if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) {
         let d = if lo == 0.0 { 0.5 } else { lo.abs() * 0.5 };
         (lo, hi) = if heat.log {
             (lo / 2.0, lo * 2.0)
@@ -213,6 +241,13 @@ pub fn color_map(heat: &Heat, values: &[f64]) -> Result<(ColorMap, Vec<(usize, S
             (a + b) / 2.0
         }
     };
+    if labels.is_empty() {
+        let largest = first.abs().max(last.abs());
+        labels = (0..levels.len())
+            .step_by(levels.len().div_ceil(if cells { 9 } else { 11 }))
+            .map(|i| (i, level_text(levels[i], largest)))
+            .collect();
+    }
     let map = ColorMap {
         fills: levels
             .windows(2)

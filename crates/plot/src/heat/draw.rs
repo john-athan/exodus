@@ -78,7 +78,7 @@ fn picture(
     let (dx, dy) = ((x1 - x0) / f64::from(w), (y1 - y0) / f64::from(h));
     for (j, row) in rgba.chunks_exact_mut(4 * w as usize).enumerate() {
         let py = y0 + (j as f64 + 0.5) * dy;
-        for (i, pixel) in row.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             if let Some(c) = color(x0 + (i as f64 + 0.5) * dx, py) {
                 pixel.copy_from_slice(&[c.0, c.1, c.2, c.3]);
             }
@@ -196,9 +196,10 @@ fn filled(
                 }
             }
             if let Some(v) = cell {
-                for b in (lo + 1).max(1)..=hi {
+                let first = (lo + 1).max(1);
+                for (b, path) in paths.iter_mut().enumerate().take(hi + 1).skip(first) {
                     for polygon in contour::above(f, c, r, v, level(b)) {
-                        put(&mut paths[b], &polygon);
+                        put(path, &polygon);
                     }
                 }
             }
@@ -209,7 +210,8 @@ fn filled(
         if let (false, Some(c)) = (commands.is_empty(), band_fill(map, b)) {
             items.push(Item::Path {
                 commands,
-                stroke: None,
+                // A hair of the same colour closes the seams between the rows.
+                stroke: (c.3 == 255).then(|| crate::layout::stroke(crate::layout::color(c), 0.3)),
                 fill: Some(crate::layout::color(c)),
             });
         }

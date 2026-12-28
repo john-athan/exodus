@@ -120,8 +120,8 @@ pub fn lines(f: &Field, level: f64) -> Option<Vec<Vec<(f64, f64)>>> {
             } else {
                 // A saddle: the lines go round the two corners that the middle cuts off.
                 let middle_high = v.iter().sum::<f64>() / 4.0 > level;
-                for k in 0..4 {
-                    if high[k] != middle_high {
+                for (k, &h) in high.iter().enumerate() {
+                    if h != middle_high {
                         join((k + 3) % 4, k);
                     }
                 }

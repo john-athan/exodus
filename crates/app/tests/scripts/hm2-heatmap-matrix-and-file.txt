@@ -1,0 +1,113 @@
+# file: corpus:22643708__AlGaAs_data.opju
+# A heatmap made from a matrix of the file is kept beside it, and the colours of a heatmap the
+# file holds are changed, saved into the file, read back and reopened.
+motion off
+size 1440 900
+open corpus:22643708__AlGaAs_data.opju
+recovery $DIR/journals
+click treerow:14
+settle
+menu Plot
+settle
+key 7
+settle
+shot hm2-strip
+key d
+key d
+key d
+settle
+shot hm2-strip-lines
+theme dark
+shot hm2-strip-lines-dark
+theme light
+key return
+settle
+expect kept in a file beside the project
+tree
+shot hm2-made
+# The heatmap of the file.
+click tree:figure4c1
+settle
+click 999 37
+settle
+shot hm2-file-before
+click 600 450
+settle
+state
+expect sel: Plot
+settle
+shot hm2-file-panel
+click heat:scheme:2
+settle
+expect flash: Colour map
+click heat:reverse
+settle
+shot hm2-file-recoloured
+theme dark
+shot hm2-file-recoloured-dark
+theme light
+filesave
+expect Saved
+state
+expect edited false asks false
+verify
+expect 0 differences
+menu Undo
+state
+expect edited true asks true
+menu Redo
+state
+expect edited false asks false
+reopen
+click tree:figure4c1
+settle
+click 999 37
+settle
+shot hm2-file-reopened
+# Not saved, then killed: new colours, a rename and a heatmap of another matrix come back.
+recovery $DIR/journals
+click 600 450
+settle
+click heat:scheme:0
+settle
+rclick tree:fig2a
+choose Rename
+type Spectra\r
+settle
+click tree:MBook32
+settle
+menu Plot
+settle
+key 7
+settle
+key return
+settle
+state
+reopen
+recovery $DIR/journals
+expect "Exodus closed before 3 changes were saved"
+button Restore
+settle
+tree
+expect Spectra
+tree
+expect Graph2
+state
+expect edited true asks true
+click tree:Graph2
+settle
+shot hm2-restored
+filesave
+expect Saved
+state
+expect edited false asks false
+verify
+expect 0 differences
+reopen
+tree
+expect Graph2
+tree
+expect Graph1
+click tree:Graph2
+settle
+shot hm2-restored-reopened

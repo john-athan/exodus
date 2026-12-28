@@ -542,6 +542,7 @@ impl Viewer {
                 ("Scatter", PlotKind::Scatter),
                 ("Line + Symbol", PlotKind::LineSymbol),
                 ("Column", PlotKind::Column),
+                ("Heatmap", PlotKind::ColorMap),
             ];
             it.add(MenuItem::submenu(
                 "Plot As",

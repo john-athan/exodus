@@ -673,6 +673,11 @@ pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
             } => {
                 if let Some(p) = layer.plots.get_mut(*plot) {
                     let to = if forward { after } else { before };
+                    // A heatmap made here changes its choices and colours this way too.
+                    if to.heat.is_some() {
+                        *p = (**to).clone();
+                        continue;
+                    }
                     p.name = to.name.clone();
                     p.x = to.x.clone();
                     p.y = to.y.clone();

@@ -66,6 +66,8 @@ mod formula;
 mod graphstore;
 mod gridscroll;
 mod gridsel;
+mod heatgraph;
+mod heatview;
 #[cfg(not(target_arch = "wasm32"))]
 mod icon;
 mod imageimport;
