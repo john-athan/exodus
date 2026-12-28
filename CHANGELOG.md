@@ -14,6 +14,11 @@ All notable changes to this project are documented here. Format loosely follows
 - A column's short name can be changed: double click its header. Graphs and texts that use the column follow. Where something in the file names the column in a way Exodus cannot change, it says so and renames nothing.
 - Columns hidden in Origin stay hidden, and the sheet says how many there are. A click shows them, dimmed, and Copy says when it takes hidden columns along.
 - Texts, axis titles, tick labels and legends are drawn in Times New Roman where Origin set it; until now everything was drawn in Arial. The inspector changes the font, and Save writes it. A text in another font is drawn in the default font, with a warning.
+- A second Y axis: right click a plot and move it there, or switch on "Second Y axis" when you make a graph from columns.
+- Figures of panels, one per column: choose the number of columns, the gap, a shared X axis, letters (a), (b) and a journal width. Text shrinks with the panels unless "Keep text size" is on.
+- Several graphs become one figure: choose them in the sidebar and combine them. The originals stay as they are.
+- Insets: "Add Inset" puts a small graph into the corner with the most room. It shows the X range of the points you dragged over, else where the curves change most. Move it and resize it by its handles.
+- A layer added by a second Y axis or an inset can be deleted again; of a graph in the file only the last layer. Save writes new figures into the project file where it can, else keeps them in the companion file. It cannot do that for a layer added to a graph already in the file: where the file takes none, Save says why, leaves the file unchanged and offers a partial copy.
 
 ### Fixed
 

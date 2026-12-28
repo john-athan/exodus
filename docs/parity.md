@@ -18,7 +18,7 @@ capability that only OriginPro has.
 
 ## How far we are
 
-**About 70 % of a typical Origin user's day, about 45 % of the catalogue rows that are not
+**About 75 % of a typical Origin user's day, about 50 % of the catalogue rows that are not
 skipped** (done counts whole, partial half, read-only a quarter).
 
 Weights and shares are judgements, checked against the rows below.
@@ -28,16 +28,16 @@ Weights and shares are judgements, checked against the rows below.
 | Open a project and read it as Origin shows it | 15 | 80 % | 12 | 2D graphs, sheets, masks, layouts and XYZ surfaces drawn; pie, ternary, 3D scatter and bars, EMF and data filters not |
 | Enter and edit worksheet data | 12 | 88 % | 10.5 | typing, structure, formulas, sort, find, fill, masks, column widths and names; no number formats |
 | Get data in from files | 8 | 75 % | 6 | CSV, text, Excel and images with a preview, re-import; no instrument or HDF5 formats |
-| Make a 2D graph | 12 | 50 % | 6 | basic types, histogram, comparison and control charts; no grouped columns, panels, double Y or templates |
-| Edit a graph's look | 18 | 80 % | 14 | styles, axes, texts and their font, legend, objects, page; no transparency, point labels or new layers |
+| Make a 2D graph | 12 | 65 % | 8 | basic types, histogram, comparison and control charts, double Y, panels, insets; no grouped columns or templates |
+| Edit a graph's look | 18 | 82 % | 14.5 | styles, axes, texts and their font, legend, objects, page, insets; no transparency or point labels |
 | Get the figure out | 10 | 85 % | 8.5 | PNG, SVG, PDF, TIFF and Copy at journal widths; no transparent background or print |
 | Fit curves | 10 | 85 % | 8.5 | NIST checked, bounds, bands, global and batch; no X errors |
 | Process data | 7 | 80 % | 5.5 | smoothing, calculus, baselines, peaks, spectrum; several methods are engine only |
 | Statistics beyond the descriptive | 4 | 70 % | 3 | the common tests, ANOVA, nonparametric, survival, ROC; no regression models |
-| Save the work back into the project | 4 | 75 % | 3 | read back and compared; no layers, and never opened in Origin |
-| **Total** | **100** | | **77, taken as 70** | rounded down because no saved file was opened in Origin and multi-panel figures are missing |
+| Save the work back into the project | 4 | 75 % | 3 | read back and compared; layers only through double Y and insets, and never opened in Origin |
+| **Total** | **100** | | **79.5, taken as 75** | rounded down because no saved file was opened in Origin |
 
-By rows of this file: 194 have, 165 need, 82 rethink, 57 file-only, 112 skip (610 rows).
+By rows of this file: 199 have, 161 need, 81 rethink, 57 file-only, 112 skip (610 rows).
 
 Where Exodus is ahead of Origin: saves that are read back before they replace a file; several
 projects open at once; honest fits (convergence badges, NIST checked); live statistics; a
@@ -49,17 +49,17 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 "In progress" means someone is working on it now.
 
 1. No file saved by Exodus was ever opened in Origin.
-2. Multi-panel figures: new layers, stacked panels, double Y, insets, panel letters.
-3. Fonts other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
-4. Making point labels.
-5. Transparency of lines, symbols and fills; transparent export.
-6. Grouped and stacked columns, data points over box charts (box details in progress).
-7. Data filters in files are not applied, so plots and fits can show rows Origin hides.
-8. Number display formats in worksheets.
-9. Heatmaps and contours made in Exodus are not written into the project file.
-10. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
-11. New empty project: Exodus writes a project by copying records of an existing one. Revert to saved.
-12. Layout pages: moving placed graphs, new pages.
+2. Fonts other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
+3. Making point labels.
+4. Transparency of lines, symbols and fills; transparent export.
+5. Grouped and stacked columns, data points over box charts (box details in progress).
+6. Data filters in files are not applied, so plots and fits can show rows Origin hides.
+7. Number display formats in worksheets.
+8. Heatmaps and contours made in Exodus are not written into the project file.
+9. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
+10. New empty project: Exodus writes a project by copying records of an existing one. Revert to saved.
+11. Layout pages: moving placed graphs, new pages.
+12. Multi-panel figures, what is left: templates, panels by group, extracting and rearranging panels, linked layers beyond a second Y axis and shared X.
 13. Colour and size from a column, error bands, reference lines.
 14. "Like this graph" and batch plotting.
 15. The Windows app is tested by scripts on GitHub only, never by a person at a screen.
@@ -73,7 +73,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 | Unchanged project written back byte for byte | done | have | Origin itself rewrites the whole file on every save |
 | Save worksheet edits into the file | done | have | cells, rows, columns, labels, designations; read back and compared before replacing |
 | Save graph value edits (axes) into the file | partial | need | axis, plot style, label and legend edits are written and read back; some fields depend on what the file holds, and the control says why |
-| Save new and deleted graph objects (plots, texts, layers) | partial | need | plots, texts, legends and drawn objects are added and deleted; no new layers |
+| Save new and deleted graph objects (plots, texts, layers) | partial | need | plots, texts, legends and drawn objects are added and deleted; a second Y axis or an inset adds a layer; of a graph in the file only the last layer can be removed; refused where the file cannot take it |
 | Save new graphs into the `.opju` itself | partial | need | Save copies a graph window of the file and sets it from the new graph ([format/new-graphs.md](format/new-graphs.md)); refused, and kept in `<file>.exodus-graphs`, when there is nothing to copy; not opened in Origin |
 | Save fits (curve, report, parameters) into the project | partial | need | curve, bands and parameters are saved and come back as a live fit; the report note and the residual graph are made again |
 | Save note, matrix edits | partial | need | note texts and new matrices are saved, the latter where the file holds a matrix to copy; matrix cells cannot be edited |
@@ -301,14 +301,14 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Multi-layer graphs | read-only | need | drawn and listed in the layer inspector; add, remove, move layers missing |
-| Double-Y (right axis for a second plot) | read-only | need | drawn from the file; making one from the plot strip is missing |
+| Multi-layer graphs | partial | need | drawn and listed in the layer inspector; a second Y axis, panels and insets add layers, Delete Layer removes them; no empty layer by hand |
+| Double-Y (right axis for a second plot) | done | have | from the plot menu or the plot strip; the layer is linked and saved |
 | Double-X, Arrhenius top axis (2026) | read-only | have | opposite-axis tick label formulas are read and drawn (`OppositeLabels`); making one is part of axis editing |
 | 3Ys, 4Ys, multiple offset Y axes | read-only | need | papers with three quantities over time |
-| Vertical / horizontal stack of panels (shared X) | missing | need | plot each Y in its own panel; the commonest multi-panel figure |
-| Multi-panel M x N, 4-panel, 9-panel templates | missing | rethink | one figure canvas with a grid of panels (Rethinks, "One figure canvas") |
+| Vertical / horizontal stack of panels (shared X) | done | have | "Panels..." in the plot strip: one panel per column, shared X, letters, journal widths |
+| Multi-panel M x N, 4-panel, 9-panel templates | partial | rethink | up to four panels side by side, rows as needed, from columns or graphs; no templates |
 | Trellis plot (panels by group) | missing | rethink | the same canvas, panels made from a group column |
-| Zoomed inset / zoom graph | read-only | need | insets drawn as their layers; making one from a drag box is a natural gesture |
+| Zoomed inset / zoom graph | done | have | Add Inset; a box dragged over points sets its X range |
 | Stack lines by Y offset (offset spectra) | partial | need | `Plot::y_offset` drawn; no command to set offsets; this field stacks spectra daily |
 | 2D waterfall (X and Y offset) | partial | need | Y offset only; the X shift and the hidden-line fill are missing |
 | Scatter matrix | missing | need | low priority |
@@ -470,7 +470,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Axis title: edit text | done | have | inspector or double-click |
 | Axis title size, colour, offset | partial | need | size and colour are saved; offset is read only |
 | Axis title from column long name and units (`%(?Y)`) | done | have | new graphs; file titles keep their substitution |
-| Linked axes between layers (Origin's link by formula) | read-only | file-only | read so linked layers draw right; Exodus's own Link X spans graphs |
+| Linked axes between layers (Origin's link by formula) | partial | file-only | 1:1 X links are read, written and followed; other links are not; Exodus's own Link X spans graphs |
 | Link X across graphs | done | have | Origin cannot link axes across graph windows |
 | Axis dialog (tabbed, apply to all layers) | missing | rethink | the axis inspector with an "all axes like this" action |
 | Arrows at axis ends | missing | skip | rare in papers |
@@ -480,10 +480,10 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
 | Layer frame position and size | done | have | typed in the inspector, saved |
-| Add / delete layers, add linked right Y or top X layer | missing | need |  |
-| Insets (small layers) | read-only | need | make by dragging a zoom box into the page |
-| Layer Management dialog (arrange M x N, gaps, sizes) | missing | rethink | the figure canvas lays out panels on a grid with aligned frames; no numeric dialog |
-| Merge Graph Windows | missing | rethink | drag a graph tab onto another graph's page to make it a panel |
+| Add / delete layers, add linked right Y or top X layer | partial | need | linked right Y layers and insets are added, layers deleted (in a file graph only the last); no top X layer, no empty layer |
+| Insets (small layers) | done | have | Add Inset, moved and resized by its frame, saved; a box dragged over points sets its X range, else where the curves change most |
+| Layer Management dialog (arrange M x N, gaps, sizes) | partial | rethink | columns and gap are chosen when a figure of panels is made; a typed panel size is taken by its column or row; no rearranging later, no numeric dialog |
+| Merge Graph Windows | done | have | choose graphs in the sidebar, Combine into One Figure; a new graph, the originals stay; no layout page or 3D graph |
 | Extract layers to new graphs | missing | rethink | drag a panel out of the canvas |
 | Swap layers (2025) | missing | rethink | drag panels |
 | Clip data to the frame | missing | file-only |  |
@@ -516,7 +516,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Rich text toolbar | missing | rethink | type `\+(2)` or use shortcut keys on a selection (Cmd-= superscript); show the escapes as their result while editing |
 | LaTeX labels (built-in since 2023b, math escape 2025) | partial | need | `\q(...)` drawn; LaTeX objects warned; a small TeX-math subset drawn by the plot crate is enough |
 | Dynamic text: `%(...)`, `$(...)`, text linked to a cell value | partial | need | some substitutions filled on read; fit values in a label are common |
-| Panel letters (a), (b) (Add Panel Labels) | missing | need | automatic on the figure canvas |
+| Panel letters (a), (b) (Add Panel Labels) | partial | need | automatic on figures made as panels; no command for a graph already there |
 | Date / time stamp, page title | missing | skip |  |
 | Unicode input, vertical writing | done | have | system input methods; vertical text skip |
 | Sticky notes on windows (2027) | missing | skip | notes windows cover it |
@@ -570,7 +570,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Remove bad points | missing | rethink | masking with an undo is safer than deleting data |
 | Data Slicer, filter plots on the graph (2025) | missing | rethink | the sheet's live row filter drives the plots; no second filter on the graph |
 | Zoom, pan, scale-in, enlarger, magnifier tools | partial | have | pinch, Cmd-scroll, Option-drag, page zoom; no tool modes |
-| Zoom region to a new graph or inset | missing | need | drag-to-inset |
+| Zoom region to a new graph or inset | partial | need | a box dragged over points, then Add Inset; no new graph from a region |
 | Gadgets (Quick Fit, Integrate, Statistics, Differentiate, FFT, Cluster, Rise Time, Intersect, Quick Peaks, Profile, Data Extraction) | partial | rethink | selected points show numbers and can be fitted; no other region tools |
 | Gadgets stored in a file (ROI rectangles on graphs) | missing | file-only | a QuickFit gadget in a file is not drawn today |
 | Graph animation, Movie Creator | missing | skip |  |

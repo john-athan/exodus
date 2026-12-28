@@ -26,17 +26,17 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 The 15 missing or partial items worth most, in order. [parity.md](parity.md) argues them.
 
 1. **Open a saved file in Origin**: no file Exodus wrote was ever opened there.
-2. **Multi-panel figures**: new layers, stacked panels, double Y, insets, panel letters.
-3. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
-4. **Point labels**: drawn, but they cannot be made.
-5. **Transparency** of lines, symbols and fills, and a transparent export.
-6. Grouped and stacked columns, data points over box charts (box details in progress).
-7. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
-8. Number display formats in worksheets.
-9. Heatmaps and contours made in Exodus are not written into the project file; contour lines of the file are not drawn.
-10. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
-11. New empty project, revert to saved.
-12. Layout pages: move placed graphs, make new pages.
+2. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
+3. **Point labels**: drawn, but they cannot be made.
+4. **Transparency** of lines, symbols and fills, and a transparent export.
+5. Grouped and stacked columns, data points over box charts (box details in progress).
+6. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
+7. Number display formats in worksheets.
+8. Heatmaps and contours made in Exodus are not written into the project file; contour lines of the file are not drawn.
+9. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
+10. New empty project, revert to saved.
+11. Layout pages: move placed graphs, make new pages.
+12. **Multi-panel figures**, what is left: templates, panels by group, extracting and rearranging panels, linked layers beyond a second Y axis and shared X.
 13. Colour and size from a column, error bands, reference lines.
 14. "Like this graph" and batch plotting.
 15. Run the Windows build on Windows.
@@ -119,13 +119,13 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Copy with full precision, no locale | done | [worksheet.md](worksheet.md) |
 | Select All in a worksheet | done | `menus.rs` `Action::SelectAll` |
 | Select All objects in a graph | missing | Cmd-A is disabled in a graph |
-| Delete key on a selected graph object | missing | Backspace / Delete do nothing in a graph (`view.rs` `key`) |
+| Delete key on a selected graph object | done | Backspace or Delete removes the selected text, legend or drawn object (`objects.rs` `object_key`) and the selected plot |
 | Duplicate a window | partial | Edit > Duplicate (Cmd-D) for workbooks and graphs ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t4-graph-undo-duplicate`). A graph copy holds what Exodus reads of it; refused when the reader warns about it. Matrices and notes: no |
 | Paste data onto a graph as a new plot | missing | |
 | Paste an image into a graph | missing | |
 | Find in project | partial | Cmd-F or Search covers folder, window, sheet and column names, units, comments, cells as shown, notes, graph titles, legends, texts, plot names; live filtered tree, counts, results list; matrix values and report-link cells are not searched; the index stops at 64 MB of cell text ([mac-app.md](mac-app.md) "Search"; `s1-project-search`) |
-| Find in sheet, Replace | missing | |
-| Replace in sheet | missing | |
+| Find in sheet, Replace | done | Edit menu, a bar over the sheet (`sheetfind.rs`, script `sh3-find-replace`) |
+| Replace in sheet | done | one undo step for Replace All (`sheetfind.rs`, script `sh3-find-replace`) |
 | Go to row | done | Edit > Go to Row (Cmd-L); [worksheet.md](worksheet.md) |
 
 ## View and window management
@@ -240,11 +240,11 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Column statistics in the inspector | done | `stats.rs`, the numbers of `exodus_stats::describe` |
 | Selection by click, drag, header, row number, keys | done | [worksheet.md](worksheet.md) "Selection" |
 | Selected rows mark their points in graphs | done | `selection.rs` |
-| Add a sheet | missing | |
+| Add a sheet | done | Insert Sheet in the sheet tab menu or Data menu; saved, refused where the file cannot take a new sheet (`fw3-insert-sheet`) |
 | Rename a sheet | partial | refused where the file names the sheet inside formulas or stored analyses, which is common ([format/tree-edit.md](format/tree-edit.md); `t3-tree-sheets`) |
-| Delete / move / duplicate a sheet | missing | |
+| Delete / move / duplicate a sheet | partial | Delete Sheet and Duplicate Sheet in the sheet tab menu, saved, refused with the reason ([format/tree-edit.md](format/tree-edit.md); `t3-tree-sheets`); sheets cannot be moved |
 | Rename a column (short name) | partial | double click its header or Rename Column in its menu; 1 to 11 letters and digits, unique in the sheet; one undo step; the curves of graphs follow. Refused, with the reason, where a formula, saved fit, import link or stored text names the column, which is common ([format/tree-edit.md](format/tree-edit.md) "Column short name"; `cn1-column-rename`, corpus test `graphs_draw_the_same_after_a_column_rename_over_the_corpus`). Not opened in Origin |
-| Move a column (drag, Move Left / Right) | missing | refused at save too ([saving.md](saving.md)) |
+| Move a column (drag, Move Left / Right) | done | header menu, "Move Column" first, left, right, last; no drag; refused where something names a column by its place (`write/colorder.rs`, script `sh14-move-columns`) |
 | Swap columns | missing | |
 | Resize column width | done | the file's width is shown (scaled by the display scaling it was saved at); drag a header's right edge, double click it to fit the content; one undo step, saved and journalled; date columns stay wide enough for their dates (`cw1-column-width`, `cw2-column-width-opj`, `column_width` over the corpus; [format/opju.md](format/opju.md) "Column width"). Not opened in Origin |
 | Column display format (decimals, scientific, engineering) | missing | cells show seven significant digits |
@@ -278,7 +278,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Error bar style: colour, width, cap | done | drawn as the error curve stores them; inspector Style tab; saved through `set_plot_error_bars` (x and y bars together) |
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
 | **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
-| Plot into an existing graph / layer | missing | every plot strip makes a new graph |
+| Plot into an existing graph / layer | partial | drag a column header onto a graph pane (below); the plot strip always makes a new graph |
 | Plot each Y in its own layer / stacked panels | partial | plot strip "Panels...": one panel per column in rows and columns, gap, shared X, letters (a), (b), journal widths, live preview; text shrinks with the panels unless Keep text size is on, room between panels follows their texts (`figfit.rs`) (`panels.rs`, `panelview.rs`; script `l4-panels`). Not Origin's templates |
 | Plot templates: save and apply "like this graph" | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
 | Plot setup dialog (pick X, Y, error columns by hand) | missing | the strip takes the selection's designations |
@@ -331,10 +331,10 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Colour increment / plot group | missing | |
 | **Delete a plot from a graph** | partial | Backspace, Delete or Hide Plot takes the selected plot off the page; Save hides it in the file, and deletes its record only where it cannot be hidden (`hide_plot`, `delete_plot`) |
 | **Add a plot through Layer Contents** | missing | no dialog; dragging a column is the one way (next rows) |
-| Reorder plots | missing | |
+| Reorder plots | partial | "Backward" and "Forward"; see "Draw order of plots" |
 | Show / hide a plot | done | the graph inspector lists the layer's hidden plots with a Show toggle (undoable); Hide puts a plot into the list; Save shows or hides it in the file (`show_plot`, `hide_plot`); a type change of a plot that is then hidden is not written with it |
 | **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. several added plots in one layer save (`plot_edit.rs`, three per layer), with a vertical offset |
-| Change a plot's data columns | missing | |
+| Change a plot's data columns | done | X, Y and y error step through the columns of the sheet; see "A plot's columns: X, Y, y error" |
 | Move and resize a layer | done | Alt-click or Graph > Layer and Page selects it; drag, corner handles or typed millimetres; its objects follow; saved (`layerframe.rs`, `graph_figure` 84 written, 0 wrong; `y3-finish-figure`). Refused for a layer with grouped objects |
 | Add / remove a layer | partial | adding by second Y axis or inset; Delete Layer in the layer inspector and graph menu (of a graph in the file only the last layer); no empty layer by hand |
 | Layer frame size and position | done | see above |
@@ -368,14 +368,14 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
 | **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font: default, Arial or Times New Roman, read, drawn, chosen in the inspector and saved (`fn1-fonts`, `fn2-font-inspector`). Open: other fonts are drawn in the default one |
-| **Axis title size, colour, offset** | partial | size done: stepper, saved where the file has the title object; colour and offset read-only |
+| **Axis title size, colour, offset** | partial | size and colour: inspector, saved where the file has the title object; offset read-only |
 | **Number format: decimals, scientific, engineering, comma** | done | notation segment (decimal, scientific, engineering, 1,000, E), decimals and divide-by steppers, saved; refused with a tooltip where the labels are dates or text or the file has no factor object. Prefix and suffix are not stored |
 | Tick direction (in, out, both, none) and length | done | major and minor segments and a length stepper, drawn and saved (script `x2-axis-format`, [format/axis.md](format/axis.md)) |
-| Axis line colour and width | read-only | |
+| Axis line colour and width | done | inspector: colour swatches and a width stepper for the line (`axisformat.rs`); saved where the file allows, else the control says why |
 | Opposite axes (top, right) on / off | done | Hidden / Shown segment for its line and ticks, saved; refused where the reader would then draw the axis on its other side |
 | Axis position (at zero, offset) | read-only | `AxisPosition` |
 | Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula, a factor or any formula in x (`Axis::label_formula`); the formulas of the opposite axis' tick labels are read and drawn too (`OppositeLabels`, `crates/model/src/formula.rs`) |
-| Axis breaks | read-only | listed in the inspector as text; drawn, with a zero-length break (from = to) as two touching segments with their own range and step, at its stored percent (`axis.rs` `AxisMap::new`, test `a_zero_length_break_gives_each_side_its_own_scale_and_step`); labels of a segment are thinned to every n-th with a gap when they would touch |
+| Axis breaks | partial | drawn, with a zero-length break (from = to) as two touching segments with their own range and step, at its stored percent (`axis.rs` `AxisMap::new`, test `a_zero_length_break_gives_each_side_its_own_scale_and_step`); labels of a segment are thinned to every n-th with a gap when they would touch; added and removed in the inspector (next row) |
 | Add / edit an axis break | partial | add with From and To typed, remove with x; saved, refused outside the range or overlapping another; editing a break is remove and add |
 | Categorical axis labels | read-only | |
 | Date axis ticks | done | `date_step`, [worksheet.md](worksheet.md) "Dates" |
@@ -404,26 +404,26 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Legend: rebuild / update from plots | partial | made automatically for new graphs; not for file graphs |
 | Second legend in a layer | missing | warned "second legend not drawn" |
 | Lines, arrows, rectangles, ellipses: drawn | read-only | `Shape` |
-| Draw lines, arrows, rectangles, circles | missing | |
-| Move / resize / delete a drawn object | missing | |
+| Draw lines, arrows, rectangles, circles | partial | lines, arrows, rectangles and ellipses; see "Draw lines, arrows, rectangles, ellipses" |
+| Move / resize / delete a drawn object | done | drag, handles, Backspace; saved (`finish.rs`, `figsave.rs`) |
 | Brackets, polygons, polylines | partial | Polygons and polylines drawn ([format/graph-objects.md](format/graph-objects.md) "Polygons and polylines"); read only, a change to a polyline's piece is refused. A polygon stored white on white stays warned. Brackets warned, not drawn |
 | Embedded PNG pictures | read-only | [format/opju.md](format/opju.md) "Embedded PNG pictures" |
 | Embedded EMF, BMP, DIB pictures | missing | warned, not drawn |
 | Embedded worksheet tables on a graph | read-only | Grid sizes and merged cells from the object, cells from its hidden workbook, report links as their values ([format/graph-objects.md](format/graph-objects.md) "Tables"; test `graph_table`). Cell styles are not read; a title or unit row marks the graph approximate; a table without its workbook is not drawn. A cell edit in that workbook shows in the table; a report value is as read |
 | Insert an image into a graph | missing | |
-| Panel letters, date/time stamp, page title | missing | |
+| Panel letters, date/time stamp, page title | partial | letters (a), (b) on figures made as panels, as texts you can edit (`panels.rs`); no date stamp or page title |
 | Object grouping, alignment, z-order | missing | |
 | Object properties dialog | missing | |
-| Select an object on the page | missing | only axes, plots and points can be selected (`selection.rs`) |
+| Select an object on the page | done | a click selects a text, legend or drawn object (`Selection::Object`, `objects.rs`) |
 
 ## Graph: page, themes, templates
 
 | Feature | Status | Note |
 |---|---|---|
-| Page size | read-only | shown in the inspector |
+| Page size | partial | typed width and height in millimetres, or a journal width; saved (see "Page size, journal widths") |
 | Graph inspector: wrapped titles, ranges low to high ("reversed" when stored high to low), and per plot the points drawn or why none (empty column, every value missing, text column, unresolved link) | done | `draw.rs` `inspect_window`, `range_text`, `plot_points`; script `u4-inspector-graph` |
 | Worksheet grid: column wide enough for its header (up to 260 pt), header aligned with its cells, a fade and a bar when columns wait to the right | done | `view.rs` `grid_for`, `draw.rs` `grid`; scripts `u1-sheet-tabs-and-headers`, `u2-header-alignment` |
-| Change page size / orientation | missing | |
+| Change page size / orientation | partial | width and height are typed in the inspector; no orientation switch |
 | Page background colour | missing | page is drawn white |
 | Graph themes (apply a look to many graphs) | missing | |
 | Copy Format / Paste Format | missing | Origin's Edit > Copy Format |
