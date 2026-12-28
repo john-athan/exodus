@@ -8,8 +8,8 @@ not hold. Ids, the folder tree entry, offsets and the thumbnail table are as in
 
 There is no built-in template. The new window is a copy of a 2D graph window of the same file,
 and every field the writer understands is set from the wanted graph. Every other byte stays as
-the copied window has it. Candidates are graph windows with at least as many layers as wanted
-and no polar axes or colour scale; an exact layer count, titles and a legend, and few objects
+the copied window has it. Candidates are 2D graph windows with no polar axes or colour scale
+(every layer of the new window is a copy of the first layer of the candidate); an exact layer count, titles and a legend, and few objects
 rank first, and up to eight are tried.
 
 | Part | From |
@@ -47,11 +47,39 @@ file of the corpus whose tick places the reader resolves (four graphs, each on t
 an empty layer). On a bottom axis with plots it is read back here and not yet seen in Origin.
 The far side is refused. `tests/new_graphs.rs`: 44 written, 8 refused for want of a copy, 0 wrong.
 
+## Linked layers
+
+A graph layer header holds these fields, read from the corpus (graph windows fully decoded,
+5 444 layer rows):
+
+| Offset | Meaning | Seen in |
+|---|---|---|
+| 0x2E, bit 0x08 | X axis linked 1:1 to the parent: in 320 of 321 `.opju` and 39 of 39 `.opj` layers with value 9 the two X ranges are equal | `20181598__I-V.opju` Graph1, `5771137__SP_20171121_1-800eV_positions.opj` Graph7 |
+| 0x67 | unit of the frame: 0 % of page, 6 % of the linked layer (490 of 535 linked `.opju` and 87 of 110 linked `.opj` layers) | `14919799__2025_02_25_FigureForSupFinal.opju` FigS7 (0) and FigS5 (6) |
+| 0x71 | frame in page units, also for linked layers | |
+| 0xAB | number of the parent layer from 1, 0 for none; it always names an earlier layer | the files above, layer 2 |
+| 0x101 | unique id of the layer | |
+| 0x12D | number of the layer in its window | |
+
+Bit 0x40 of 0x2E is set on some linked layers (`18163766__Fig.4.opj` Graph1, value 65); its
+meaning is not known and it is not written.
+
+`add_layer` appends a copy of one of the window's layers and sets it like a layer of a new
+graph; `delete_layer` removes the last layer (refused while another layer's text names its
+plots). Both read the file back and compare. When the new layer takes curves over, the legend
+of its parent is rewritten and the old lines of those curves, which are no longer shown, go.
+Test: `crates/opj/tests/layers.rs`. Over 321 corpus files with a graph (7 `.opj`, 314 `.opju`,
+files up to 40 MB): layers added 6 `.opj` and 639 `.opju`, refused 10 and 146, wrong 0; removed
+6 and 639, wrong 0; new double Y and four panel graphs 242 and 247 each written, refused 79 and
+74, wrong 0. Refusals: a search index the writer cannot update, no axis title object or curve
+to copy, and read-back differences (factor, label position, axis side, name case, sample
+length). Origin itself has not opened a file written this way.
+
 ## Refused
 
 Before anything is written, with the reason:
 
-- no 2D graph to copy (with enough layers);
+- no 2D graph to copy;
 - no curve to copy for the plot type (line, scatter, column, bar and area records serve each
   other; a box chart needs a box chart);
 - no error bar curve of the same direction (233 is an x error, 231 a y error);

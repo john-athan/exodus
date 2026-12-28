@@ -110,6 +110,20 @@ pub enum Step {
         book: Box<exodus_model::MatrixBook>,
         folder: Vec<String>,
     },
+    /// A layer the graph in the file does not have, at its end; `legend` is the new legend
+    /// text of the layer it is linked to, when that legend names the new layer's plots.
+    AddLayer {
+        graph: String,
+        graph_id: WindowId,
+        layer: Box<exodus_model::Layer>,
+        legend: Option<String>,
+    },
+    /// The last layer of a graph the file holds goes.
+    DeleteLayer {
+        graph: String,
+        graph_id: WindowId,
+        layer: usize,
+    },
     /// One field of an axis of a graph the file holds.
     Axis {
         graph: String,
@@ -262,7 +276,9 @@ impl Step {
             Step::Axis { graph_id, .. }
             | Step::Plot { graph_id, .. }
             | Step::Text { graph_id, .. }
-            | Step::Figure { graph_id, .. } => *graph_id,
+            | Step::Figure { graph_id, .. }
+            | Step::AddLayer { graph_id, .. }
+            | Step::DeleteLayer { graph_id, .. } => *graph_id,
         };
         let (b, s) = self.sheet();
         (id, b.to_string(), s.to_string())
@@ -289,7 +305,9 @@ impl Step {
             Step::Axis { graph, .. }
             | Step::Plot { graph, .. }
             | Step::Text { graph, .. }
-            | Step::Figure { graph, .. } => (graph, ""),
+            | Step::Figure { graph, .. }
+            | Step::AddLayer { graph, .. }
+            | Step::DeleteLayer { graph, .. } => (graph, ""),
         }
     }
 
@@ -305,6 +323,10 @@ impl Step {
         let col = |c: &ColumnRef| format!("Column {} in {place}", c.column);
         match self {
             Step::NewGraph { .. } => (place.clone(), "new graph".into()),
+            Step::AddLayer { .. } => (place.clone(), "new layer".into()),
+            Step::DeleteLayer { layer, .. } => {
+                (place.clone(), format!("layer {} removed", layer + 1))
+            }
             Step::NewMatrix { .. } => (place.clone(), "new matrix".into()),
             Step::InsertRows { at, count, .. } => (
                 place.clone(),
@@ -898,6 +920,25 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
             continue;
         };
         out.extend(crate::figsave::layout_steps(og, ng));
+        // Layers the file's graph does not have. Their plots may look up columns made here.
+        let mut added = Vec::new();
+        let mut named: Vec<usize> = Vec::new();
+        for (li, l) in ng.layers.iter().enumerate().skip(og.layers.len()) {
+            let legend = l.link.and_then(|k| {
+                let text = &ng.layers.get(k.layer)?.legend.as_ref()?.text;
+                if !text.contains(&format!("\\l({}.", li + 1)) {
+                    return None;
+                }
+                named.push(k.layer);
+                Some(text.clone())
+            });
+            added.push(Step::AddLayer {
+                graph: og.name.clone(),
+                graph_id: og.id,
+                layer: Box::new(l.clone()),
+                legend,
+            });
+        }
         for (li, (ol, nl)) in og.layers.iter().zip(&ng.layers).enumerate() {
             out.extend(axis_steps(og, li, GraphAxis::X, &ol.x, &nl.x));
             out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
@@ -931,6 +972,22 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
                     .fold(crate::objects::Objects::of(ol), |o, &pi| o.without_plot(pi));
                 objs.put(&mut after_hides);
             }
+            // The legend that names a new layer's plots is written with that layer.
+            if named.contains(&li)
+                && let (Some(a), Some(b)) = (after_hides.legend.as_mut(), nl.legend.as_ref())
+            {
+                a.text = b.text.clone();
+            }
+            if ol.link != nl.link {
+                unwritable.push((
+                    (og.id, og.name.clone(), String::new()),
+                    Refused {
+                        subject: format!("{}, layer {}", og.name, li + 1),
+                        change: "what the layer is linked to".into(),
+                        why: "the file writer does not store this yet".into(),
+                    },
+                ));
+            }
             out.extend(crate::objects::text_steps(og, li, &after_hides, nl));
             out.extend(crate::figsave::shape_steps(og, li, &after_hides, nl));
             unwritable.extend(bad.into_iter().map(|what| {
@@ -943,6 +1000,14 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
                     },
                 )
             }));
+        }
+        out.extend(added);
+        for layer in (ng.layers.len()..og.layers.len()).rev() {
+            out.push(Step::DeleteLayer {
+                graph: og.name.clone(),
+                graph_id: og.id,
+                layer,
+            });
         }
     }
     (out, unwritable)
@@ -1498,7 +1563,9 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         | Step::Text { .. }
         | Step::NewGraph { .. }
         | Step::NewMatrix { .. }
-        | Step::Figure { .. } => false,
+        | Step::Figure { .. }
+        | Step::AddLayer { .. }
+        | Step::DeleteLayer { .. } => false,
     });
     for s in shared {
         let (subject, change) = s.describe();
@@ -1570,6 +1637,15 @@ pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
 fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
     let r = match step {
         Step::NewGraph { graph, folder } => pe.add_graph(graph, folder).map(|_| ()),
+        Step::AddLayer {
+            graph_id,
+            layer,
+            legend,
+            ..
+        } => pe.add_layer(*graph_id, layer, legend.as_deref()),
+        Step::DeleteLayer {
+            graph_id, layer, ..
+        } => pe.delete_layer(*graph_id, *layer),
         Step::NewMatrix { book, folder } => pe.add_matrix(book, folder).map(|_| ()),
         Step::InsertRows {
             book_id,

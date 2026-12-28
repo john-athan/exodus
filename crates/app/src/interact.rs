@@ -59,6 +59,9 @@ impl AxisRead for ReadAxes<'_> {
     fn layers(&self, graph: usize) -> usize {
         read_layers(self.project, self.rows, graph)
     }
+    fn x_family(&self, id: AxisId) -> Vec<usize> {
+        x_family(self.project, self.rows, id)
+    }
 }
 
 impl AxisRead for ProjectAxes<'_> {
@@ -68,6 +71,28 @@ impl AxisRead for ProjectAxes<'_> {
     fn layers(&self, graph: usize) -> usize {
         read_layers(self.project, self.rows, graph)
     }
+    fn x_family(&self, id: AxisId) -> Vec<usize> {
+        x_family(self.project, self.rows, id)
+    }
+}
+
+fn x_family(project: &exodus_model::Project, rows: &[crate::rows::Row], id: AxisId) -> Vec<usize> {
+    let Some(Window::Graph(g)) = rows.get(id.graph).and_then(|r| rows::window(project, r)) else {
+        return Vec::new();
+    };
+    let root = |mut i: usize| {
+        while let Some(k) = g.layers[i].link.filter(|k| k.x && k.layer < i) {
+            i = k.layer;
+        }
+        i
+    };
+    if id.layer >= g.layers.len() {
+        return Vec::new();
+    }
+    let mine = root(id.layer);
+    (0..g.layers.len())
+        .filter(|&i| i != id.layer && root(i) == mine)
+        .collect()
 }
 
 impl AxisStore for ProjectAxes<'_> {

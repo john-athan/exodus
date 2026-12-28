@@ -2385,7 +2385,7 @@ impl Viewer {
         }
         if let Event::Files(paths) = &event
             && !self.import_open()
-            && self.newgraph.strip.is_none()
+            && (self.newgraph.strip.is_none() && self.newgraph.figure.is_none())
             && !self.studio.guide
             && self.save.sheet.is_none()
             && !self.export_open()
@@ -2595,7 +2595,7 @@ impl App for Viewer {
             || self.studio.guide
             || self.context_menu.is_some()
             || self.studio.traces.palette
-            || self.newgraph.strip.is_some()
+            || (self.newgraph.strip.is_some() || self.newgraph.figure.is_some())
             || self.export_open()
             || self.import_open()
             || self.save.sheet.is_some()
@@ -2913,7 +2913,7 @@ impl Viewer {
         if self.context_menu.is_some()
             || self.drag != Drag::None
             || self.studio.guide
-            || self.newgraph.strip.is_some()
+            || (self.newgraph.strip.is_some() || self.newgraph.figure.is_some())
             || self.import_open()
             || self.export_open()
             || self.save.sheet.is_some()

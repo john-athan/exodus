@@ -1,0 +1,32 @@
+# file: corpus:22871430__6.opju
+# An inset: a small linked layer in the corner with the most room, its own X range. It is
+# moved by dragging its frame and saved into the file; Delete Layer takes it out again.
+view grid
+motion off
+size 1440 900
+open corpus:22871430__6.opju
+click tree:Graph2
+rclick page:0.45,0.45
+ctxmenu
+choose "Add Inset"
+objects
+expect layer 1 plots
+shot l3-inset
+# The inset is moved by dragging inside its frame, as any layer.
+menu LayerAndPage
+click obj:next-layer
+objects
+drag page:0.25,0.25 page:0.65,0.65
+objects
+shot l3-moved
+filesave
+expect flash: Saved 22871430__6.opju
+verify
+expect 0 differences
+reopen
+click tree:Graph2
+objects
+expect layer 1 plots
+shot l3-reopened
+theme dark
+shot l3-dark

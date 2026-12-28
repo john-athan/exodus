@@ -317,7 +317,7 @@ fn clean(v: f64) -> f64 {
 
 /// A major step for `lo..hi` from the plot crate's tick rules (1, 2 or 5 times a power of ten,
 /// about six ticks).
-fn step_for(lo: f64, hi: f64) -> Option<f64> {
+pub(crate) fn step_for(lo: f64, hi: f64) -> Option<f64> {
     let t = exodus_plot::ticks(Scale::Linear, lo, hi, None, 0, 6).ok()?;
     let m = &t.majors;
     if m.len() < 2 {

@@ -15,10 +15,10 @@
 use exodus_model::{
     Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
     CellGrid, ColorMap, ColorScale, ColumnRef, Connect, Font, FunctionCurve, Graph, GridLine,
-    Hatch, Heat, HeatDraw, Layer, Levels, Notation, NumberFormat, OppositeLabels, Picture, Placed,
-    Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Scheme, Shape, ShapeKind,
-    Space, SpaceAxis, Surface, Symbol, Table, TableAlign, TableCell, TableText, TextFrame,
-    TextLabel, TickDir, View3d, WindowId, Xyz,
+    Hatch, Heat, HeatDraw, Layer, Levels, Link, Notation, NumberFormat, OppositeLabels, Picture,
+    Placed, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Scheme, Shape,
+    ShapeKind, Space, SpaceAxis, Surface, Symbol, Table, TableAlign, TableCell, TableText,
+    TextFrame, TextLabel, TickDir, View3d, WindowId, Xyz,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -591,6 +591,7 @@ fn write_layer(w: &mut W, l: &Layer) {
         tables,
         polar,
         space,
+        link,
     } = l;
     w.open("layer");
     let Rect {
@@ -606,6 +607,9 @@ fn write_layer(w: &mut W, l: &Layer) {
         num(width),
         num(height)
     ));
+    if let Some(l) = link {
+        w.line(&format!("link {} {}", l.layer, l.x));
+    }
     w.open("axis x");
     write_axis(w, x);
     w.close();
@@ -1746,6 +1750,17 @@ fn read_layer(p: &mut P) -> R<Layer> {
         };
         a.done(r)?
     };
+    // Layer links came later; most layers have none.
+    let link = if p.peek() == Some("link") {
+        let mut a = p.take("link")?;
+        let v = Link {
+            layer: a.int()?,
+            x: a.boolean()?,
+        };
+        Some(a.done(v)?)
+    } else {
+        None
+    };
     p.take("axis x")?.done(())?;
     let x = read_axis(p)?;
     read_end(p)?;
@@ -1907,6 +1922,7 @@ fn read_layer(p: &mut P) -> R<Layer> {
         tables,
         polar,
         space,
+        link,
     })
 }
 
@@ -2552,6 +2568,7 @@ mod tests {
             height: 590.76,
             layers: vec![
                 Layer {
+                    link: Some(Link { layer: 0, x: true }),
                     frame: Rect {
                         x: 138.12,
                         y: 68.52,

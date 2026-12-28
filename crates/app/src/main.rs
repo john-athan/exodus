@@ -100,6 +100,8 @@ mod originview;
 mod overlay;
 mod pagecache;
 mod paint;
+mod panels;
+mod panelview;
 mod peaks;
 mod peaksview;
 mod platform;
