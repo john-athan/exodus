@@ -17,17 +17,20 @@ use crate::matrixstore::Stored;
 use crate::newgraph::{GraphChange, Rescale};
 use crate::plotstyle::{PlotEdit, StyleChange};
 use crate::saveview::Button;
+use crate::session::Session;
 use crate::sheetedit::{Meta, Op, SheetChange};
+use crate::treeedit::TreeChange;
 use crate::view::Viewer;
 use exodus_model::{
     Axis, Cell, Column, ColumnData, Designation, Folder, Graph, Layer, Mask, Plot, Project,
     SetFormula, Window, WindowId, Workbook, Worksheet,
 };
 use exodus_opj::TreeEdit;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 /// The first bytes of a journal; the number is the format's version.
@@ -1499,6 +1502,79 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
     })
 }
 
+/// A structural step being taken back that the journal does not hold: the file as it was
+/// before it, which is what Undo puts in its place.
+fn put_taken_back(e: &mut Enc, t: &TreeChange) -> R<()> {
+    let TreeChange {
+        before,
+        after: _,
+        ids,
+        back,
+        record,
+        session,
+        created,
+    } = t;
+    if !session.iter().all(Session::is_empty) {
+        return Err("what the file does not hold cannot be kept".into());
+    }
+    e.u8(3);
+    e.size(before.len());
+    e.0.extend_from_slice(before);
+    for map in [ids, back] {
+        e.size(map.len());
+        for (from, to) in map {
+            e.u32(from.0);
+            e.u8(u8::from(to.is_some()));
+            e.u32(to.map_or(0, |w| w.0));
+        }
+    }
+    for names in created {
+        e.size(names.len());
+        names.iter().for_each(|n| e.str(n));
+    }
+    e.u8(u8::from(record.is_ok()));
+    if let Ok(r) = record {
+        e.size(r.len());
+        e.0.extend_from_slice(r);
+    }
+    Ok(())
+}
+
+/// The step [`put_taken_back`] wrote, on the file as the restore has it now.
+fn get_taken_back(d: &mut Dec<'_>, v: &Viewer) -> R<TreeChange> {
+    let n = d.count(1)?;
+    let before = Rc::new(d.take(n)?.to_vec());
+    let after = Rc::new(v.file_bytes().ok_or("the window has no file")?.to_vec());
+    let mut map = || -> R<BTreeMap<WindowId, Option<WindowId>>> {
+        (0..d.count(9)?)
+            .map(|_| {
+                let from = WindowId(d.u32()?);
+                let some = d.u8()? != 0;
+                let to = WindowId(d.u32()?);
+                Ok((from, some.then_some(to)))
+            })
+            .collect()
+    };
+    let (ids, back) = (map()?, map()?);
+    let mut names = || -> R<Vec<String>> { (0..d.count(1)?).map(|_| d.str()).collect() };
+    let created = [names()?, names()?];
+    let record = if d.u8()? != 0 {
+        let n = d.count(1)?;
+        Ok(d.take(n)?.to_vec())
+    } else {
+        Err("this step cannot be kept".into())
+    };
+    Ok(TreeChange {
+        before,
+        after,
+        ids,
+        back,
+        record,
+        session: Default::default(),
+        created,
+    })
+}
+
 enum Decoded {
     Command(Box<Command>),
     Fit(Vec<Action>),
@@ -1686,6 +1762,18 @@ fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Dec
         0 => {}
         1 => return Ok(Decoded::Fit(get_fit(d, &v.project)?)),
         2 => return Ok(Decoded::Tree(get_tree(d, &v.project)?)),
+        3 => {
+            let change = get_taken_back(d, v)?;
+            return Ok(Decoded::Command(Box::new(Command {
+                label: label.to_string(),
+                changes: Vec::new(),
+                fit: None,
+                sheet: None,
+                graph: None,
+                style: None,
+                tree: Some(Box::new(change)),
+            })));
+        }
         _ => return Err("unknown step".into()),
     }
     let mut cmd = Command {
@@ -2170,7 +2258,9 @@ impl Viewer {
 
     /// Appends what the history did since the last call. Called after every event.
     pub fn recovery_flush(&mut self) {
-        if self.history.noted.is_empty() {
+        // A structural step under way has not reached the window: what is safe is not yet
+        // known, so the records wait for it.
+        if self.history.noted.is_empty() || self.tree_running().is_some() {
             return;
         }
         let noted = std::mem::take(&mut self.history.noted);
@@ -2237,7 +2327,14 @@ impl Viewer {
                 // Taking back a structural step needs the file as it was before it,
                 // which a journal begun after a save does not have.
                 let done = match (tag, &cmd.fit) {
-                    (UNDO | REDO, _) if cmd.tree.is_some() => Err("no earlier file".into()),
+                    // A structural step the journal does not have (it was done before a save,
+                    // or before an Undo that left nothing unsaved): done again it is that
+                    // step run anew, taken back it needs the file as it was before it.
+                    (REDO, _) if cmd.tree.is_some() => {
+                        e = Enc::record(RUN, &cmd.label);
+                        put_command(&mut e, self, cmd)
+                    }
+                    (UNDO, _) if let Some(t) = &cmd.tree => put_taken_back(&mut e, t),
                     // Taking back a fit step that is not in the journal is the opposite fit.
                     (UNDO, Some(swap)) => {
                         j.known.remove(&id);
@@ -2247,7 +2344,9 @@ impl Viewer {
                     }
                     _ => put_command(&mut e, self, cmd),
                 };
-                if done.is_err() {
+                // A journal past what is read back would lose its end without a word.
+                let length = j.file.metadata().map_or(0, |m| m.len());
+                if done.is_err() || length + e.0.len() as u64 > MAX_BYTES - 4096 {
                     e = Enc::record(LOST, &cmd.label);
                 }
             }
@@ -2540,6 +2639,9 @@ impl Viewer {
                     return Err("the steps are out of order".into());
                 }
                 self.after_command(&done, !back);
+                // A large file's structural step runs beside the window: the next record
+                // builds on it.
+                self.tree_wait();
             }
             IMPORT => self.replay_import(d)?,
             LOST => return Err("this kind of change could not be kept".into()),

@@ -71,6 +71,9 @@ const HEAVY_COMMANDS: usize = 20_000;
 /// So does a figure of more items than this (the symbols of a scatter).
 const HEAVY_ITEMS: usize = 5_000;
 
+/// How strong the text of a hidden column shown on request is.
+const HIDDEN_INK: f64 = 0.5;
+
 impl Viewer {
     pub fn paint(&mut self) -> Frame {
         self.curves_poll();
@@ -1114,6 +1117,12 @@ impl Viewer {
         let col_x = |c: usize| x0 + g.num_w + g.left(c) - sx;
         let first_col = g.index_at(sx);
         let last_col = (g.index_at(sx + g.body.width) + 2).min(g.cols);
+        // A hidden column shown on request is fainter than the others.
+        let hidden = |c: usize| {
+            self.worksheet(key.book, sheet)
+                .and_then(|ws| ws.columns.get(c))
+                .is_some_and(|c| c.hidden)
+        };
         // Body: only the rows and columns on screen are drawn, however long the sheet.
         p.clip(g.body);
         let first = (sy / layout::GRID_ROW).floor() as usize;
@@ -1169,6 +1178,13 @@ impl Viewer {
                 let (s, text, computed, muted) = self.shown_cell(key.book, win, sheet, c, row);
                 let masked = Viewer::cell_masked(win, sheet, c, row);
                 let cx = col_x(c);
+                let fade = |ink| {
+                    if hidden(c) {
+                        with_alpha(ink, HIDDEN_INK)
+                    } else {
+                        ink
+                    }
+                };
                 if computed {
                     crate::sheetview::draw_computed_mark(p, r(cx, y, g.width(c), layout::GRID_ROW));
                 }
@@ -1185,11 +1201,11 @@ impl Viewer {
                     } else {
                         th.text
                     };
-                    let run = p.fit_run(sans(&s, 12.0, false, ink), g.width(c) - 24.0);
+                    let run = p.fit_run(sans(&s, 12.0, false, fade(ink)), g.width(c) - 24.0);
                     p.runs(cx + 12.0, cy, vec![run], HAlign::Left);
                 } else {
                     let ink = if masked { th.masked } else { th.text };
-                    let run = p.fit_run(mono(&s, 12.0, ink), g.width(c) - 24.0);
+                    let run = p.fit_run(mono(&s, 12.0, fade(ink)), g.width(c) - 24.0);
                     let edge = cx + g.width(c) - 12.;
                     // A clipped sign or exponent can look like a different
                     // measurement. Only draw complete numeric runs.
@@ -1308,6 +1324,11 @@ impl Viewer {
             p.vline(col_x(c), hd.y + 4., hd.y + hd.height - 4., th.line);
             let s = crate::table::head_label(h);
             let col = if picked { th.selected_text } else { th.text };
+            let col = if hidden(c) {
+                with_alpha(col, HIDDEN_INK)
+            } else {
+                col
+            };
             let run = p.fit_run(sans(&s, 12.0, picked, col), g.width(c) - 24.0);
             // The header sits over its cells: text left, numbers right.
             if self.column_is_text(key.book, win, sheet, c, t.rows) {

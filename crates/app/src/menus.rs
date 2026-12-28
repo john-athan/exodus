@@ -368,11 +368,12 @@ impl Viewer {
                     }
                 } else if let Some((text, what)) = self.copy_cells() {
                     done.copied = Some(text);
+                    let hidden = self.hidden_taken();
                     if action == Action::Cut {
                         self.clear_cells();
-                        self.flash = Some(format!("Cut {what}"));
+                        self.flash = Some(format!("Cut {what}{hidden}"));
                     } else {
-                        self.flash = Some(format!("Copied {what} as tab-separated values"));
+                        self.flash = Some(format!("Copied {what} as tab-separated values{hidden}"));
                     }
                 } else if action == Action::Cut {
                     return Performed::NOTHING;

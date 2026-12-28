@@ -41,6 +41,37 @@ impl Viewer {
         format!("  \u{b7}  {what}{shown}")
     }
 
+    /// What the header of a hidden column that is shown says to the pointer.
+    pub(crate) fn hidden_tip(&self, book: usize, sheet: usize, col: usize) -> Option<String> {
+        let c = self.worksheet(book, sheet)?.columns.get(col)?;
+        c.hidden
+            .then(|| format!("Column {} is hidden in Origin", c.name))
+    }
+
+    /// What a copy or cut of the selected cells adds when hidden columns go along.
+    pub(crate) fn hidden_taken(&self) -> String {
+        let Some((book, sheet, sel)) = self.cells_sel() else {
+            return String::new();
+        };
+        let Some(ws) = self.worksheet(book, sheet) else {
+            return String::new();
+        };
+        let cols = sel.block(usize::MAX, ws.columns.len()).cols;
+        let names: Vec<&str> = ws
+            .columns
+            .get(cols)
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c.hidden)
+            .map(|c| c.name.as_str())
+            .collect();
+        match names.len() {
+            0 => String::new(),
+            1 => format!(", with hidden column {}", names[0]),
+            _ => format!(", with hidden columns {}", names.join(", ")),
+        }
+    }
+
     /// The title of the header menu's item, for a sheet that has hidden columns.
     pub(crate) fn hidden_toggle(&self, book: usize, sheet: usize) -> Option<String> {
         let n = self.hidden_count(book, sheet);

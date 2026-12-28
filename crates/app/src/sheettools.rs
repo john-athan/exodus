@@ -391,6 +391,9 @@ impl Viewer {
     pub(crate) fn cell_tooltip(&mut self, pos: Point) -> Option<String> {
         let (key, sheet, g) = self.pane_at(pos)?.grid?;
         let (sx, sy) = self.scroll_of(key);
+        if crate::layout::contains(g.head, pos) {
+            return self.hidden_tip(key.book, sheet, g.col_at(pos, sx)?);
+        }
         let (row, col) = (g.row_at(pos, sy)?, g.col_at(pos, sx)?);
         let win = self.window(key.book)?;
         let (shown, text, _, unresolved) = self.shown_cell(key.book, win, sheet, col, row);

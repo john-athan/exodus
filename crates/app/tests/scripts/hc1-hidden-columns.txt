@@ -22,8 +22,16 @@ state
 expect grid widths: 101 101 252
 shot hc1-shown
 theme dark
+tooltip head:2
+expect "is hidden in Origin"
+tooltip head:1
+expect "tooltip: (none)"
 shot hc1-shown-dark
 theme light
+click head:1
+key right shift
+menu Copy
+expect "with hidden column"
 rclick head:1
 choose "Hide 4 Hidden Columns"
 state
