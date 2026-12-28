@@ -38,6 +38,13 @@ fn crossing(f: &Field, c: usize, r: usize, v: [f64; 4], k: usize, level: f64) ->
     let (i, j) = if k < 2 { (i, j) } else { (j, i) };
     let t = (level - v[i]) / (v[j] - v[i]);
     let (a, b) = (corner_at(f, c, r, i), corner_at(f, c, r, j));
+    // A crossing on a node is the node itself, to the last bit.
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
     (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
 }
 
