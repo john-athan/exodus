@@ -2,7 +2,7 @@
 
 Choose **Try Example** in Exodus. The example is a local copy of `Urbach.opju`. It opens on Graph15, a set of six spectra. You can try editing, fitting, saving and exporting without overwriting the bundled file.
 
-[Opening screen](../assets/interface/launch.png) · [Folder on the desktop](../assets/interface/overview.png) · [Folder as a grid](../assets/interface/grid.png) · [Dark appearance](../assets/interface/night.png) · [Narrow window](../assets/interface/compact.png)
+[Opening screen](../assets/interface/launch.png) · [Folder on the desktop](../assets/interface/overview.png) · [Folder as a grid](../assets/interface/grid.png) · [Dark appearance](../assets/interface/night.png) · [Narrow window](../assets/interface/compact.png) · [Peak fit](../assets/interface/analysis.png) · [Figure with two panels](../assets/interface/panels.png)
 
 ![Hovering over the blue spectrum in Graph15 identifies the 120 K trace and row 770.](../assets/interface/figure.png)
 
@@ -18,15 +18,15 @@ The compact Source table is read-only. X and Y stay visible even when their colu
 
 ## Change a line
 
-Use **Style** to change the color, width or connection. Drag the width slider to preview a change. Release to record one undo step, or press Esc during the drag to cancel. Choose the additional style controls for symbols and plot types. **Fit** opens the curve fitting tools. Fit reports and plotted fits last for the session. Save checks whether the project can hold the separate curve workbook.
+Use **Style** to change the color, width or connection. Drag the width slider to preview a change. Release to record one undo step, or press Esc during the drag to cancel. Choose the additional style controls for symbols and plot types. **Fit** opens the curve fitting tools. **Process** smooths, differentiates and more, and **Peaks** finds and fits peaks over a baseline. Save writes fits into the project file where it can take them, otherwise into a file beside it, and Exodus says which.
 
 ## Check what will travel
 
 Choose **Graph3** in the sidebar and open **Compare**. The left page is the drawing Exodus can export. The right page is the preview Origin stored in the file. The preview may be small or out of date. Choose **Slider** to move a divider across the two images.
 
-![The comparison names the missing picture and Table8. Both can be seen in the stored preview.](../assets/interface/compare.png)
+![Graph3 drawn by Exodus beside the preview Origin stored, both with the fit table.](../assets/interface/compare.png)
 
-Exodus omits a picture and Table8 from this drawing. The warning remains visible in Export. **Report** explains this figure's issues. **Project Report** in the sidebar covers the whole project. For a graph that Exodus cannot draw, the stored picture may be the only available view. Look for its preview badge. Export and Copy Graph are unavailable in that case.
+When the drawing leaves something out, the page names it and the warning remains visible in Export. **Report** explains the figure's issues. **Project Report** in the sidebar covers the whole project. For a graph that Exodus cannot draw, the stored picture may be the only available view. Look for its preview badge. Export and Copy Graph are unavailable in that case.
 
 ## Share a figure or a project
 
@@ -34,7 +34,7 @@ Exodus omits a picture and Table8 from this drawing. The warning remains visible
 - **Save** in the toolbar reviews the destination. **Save a Copy** leaves the original alone and continues editing in the copy after a successful write. The File menu and the usual save shortcut still save directly. Desktop keeps a backup before the first overwrite.
 - If a change cannot be saved, review the affected items. **Save Partial Copy** skips unsupported new workbooks and leaves affected sheets or graphs as they were. Your session keeps every change.
 - When the browser offers a download, check the downloaded file before choosing **I Kept the Copy**. **Keep Editing** retains the unsaved changes in this tab. The download leaves the original file alone.
-- New graphs made from worksheet columns travel in a [companion file](companion-graphs.md) on desktop. Include that file beside the project when sharing. In a browser, export a picture of each new graph before closing the tab.
+- Save writes new graphs into the project file. One the file cannot take, such as a new heatmap, stays in a [companion file](companion-graphs.md) on desktop: include it when sharing. In a browser, export a picture of it before closing the tab.
 
 ![Graph15 in the export sheet with the PNG preview and a print width of 114 mm.](../assets/interface/export.png)
 
