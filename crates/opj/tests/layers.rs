@@ -298,6 +298,9 @@ fn further_layers_are_written_into_corpus_files() {
         .unwrap_or(40);
     let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
     let mut t: BTreeMap<(&str, &str), Tally> = BTreeMap::new();
+    let mut skipped: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    // Every corpus file with EXODUS_GRAPH_FILES above the default, the large ones too.
+    let largest: u64 = if limit > 40 { 40_000_000 } else { 8_000_000 };
     let order = (0..3).flat_map(|k| files.iter().skip(k).step_by(3));
     for path in order {
         let format = if path
@@ -308,15 +311,20 @@ fn further_layers_are_written_into_corpus_files() {
         } else {
             "opju"
         };
-        if *taken.get(format).unwrap_or(&0) >= limit / 2
-            || std::fs::metadata(path).is_ok_and(|m| m.len() > 8_000_000)
-        {
+        if *taken.get(format).unwrap_or(&0) >= limit / 2 {
+            continue;
+        }
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > largest) {
+            *skipped.entry(("too large", format)).or_default() += 1;
             continue;
         }
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
         let Ok(edit) = ProjectEdit::open(bytes.clone()) else {
+            *skipped
+                .entry(("not opened for writing", format))
+                .or_default() += 1;
             continue;
         };
         let before = edit.original().project.clone();
@@ -327,6 +335,9 @@ fn further_layers_are_written_into_corpus_files() {
             .find(|w| w.subject == "loose datasets")
             .map_or(String::new(), |w| w.message.clone());
         let Some((x, y, _)) = columns(&before.root, &loose) else {
+            *skipped
+                .entry(("no two number columns", format))
+                .or_default() += 1;
             continue;
         };
         *taken.entry(format).or_insert(0) += 1;
@@ -444,6 +455,7 @@ fn further_layers_are_written_into_corpus_files() {
         }
         wrong += t.wrong;
     }
+    println!("skipped: {skipped:?}");
     println!("files: {taken:?}");
     assert_eq!(wrong, 0, "wrong layers");
     let written: usize = t.values().map(|t| t.written).sum();
