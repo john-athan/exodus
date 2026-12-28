@@ -29,7 +29,7 @@ Weights and shares are judgements, checked against the rows below.
 | Enter and edit worksheet data | 12 | 88 % | 10.5 | typing, structure, formulas, sort, find, fill, masks, column widths and names; no number formats |
 | Get data in from files | 8 | 75 % | 6 | CSV, text, Excel and images with a preview, re-import; no instrument or HDF5 formats |
 | Make a 2D graph | 12 | 50 % | 6 | basic types, histogram, comparison and control charts; no grouped columns, panels, double Y or templates |
-| Edit a graph's look | 18 | 80 % | 14 | styles, axes, texts, legend, objects, page; no fonts, transparency, point labels or new layers |
+| Edit a graph's look | 18 | 80 % | 14 | styles, axes, texts and their font, legend, objects, page; no transparency, point labels or new layers |
 | Get the figure out | 10 | 85 % | 8.5 | PNG, SVG, PDF, TIFF and Copy at journal widths; no transparent background or print |
 | Fit curves | 10 | 85 % | 8.5 | NIST checked, bounds, bands, global and batch; no X errors |
 | Process data | 7 | 80 % | 5.5 | smoothing, calculus, baselines, peaks, spectrum; several methods are engine only |
@@ -50,7 +50,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 
 1. No file saved by Exodus was ever opened in Origin.
 2. Multi-panel figures: new layers, stacked panels, double Y, insets, panel letters.
-3. Text fonts, also of tick labels (in progress).
+3. Fonts other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
 4. Making point labels.
 5. Transparency of lines, symbols and fills; transparent export.
 6. Grouped and stacked columns, data points over box charts (box details in progress).
@@ -459,7 +459,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Axis position: frame, at a value, offset | read-only | need |  |
 | Opposite axes (top, right) on / off | done | have | saved |
 | Tick direction, length, width; axis line colour and width | done | have | saved |
-| Tick label font, size, colour, rotation, offset | partial | need | size, colour and angle are saved; font and offset are read only |
+| Tick label font, size, colour, rotation, offset | partial | need | font (Arial, Times New Roman), size, colour and angle are saved; the offset is read only |
 | Number format: decimal, scientific, engineering, thousands, decimals, prefix / suffix, factor | partial | need | all but prefix and suffix, saved; the factor only where the file has its object |
 | Tick labels from a column, tick-indexed labels, categories | read-only | need |  |
 | Tick label table (rows under the axis, 2020b) | missing | file-only |  |
@@ -512,7 +512,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 |---|---|---|---|
 | Text labels drawn with rich text escapes | done | have | sub, super, Greek, bold, italic, symbol font |
 | Insert, edit, move, delete text labels | done | have | saved; refused where the file holds no text to copy |
-| Text font, size, colour, rotation, frame, background | partial | have | size, colour, box and quarter turns are saved; font family is being worked on |
+| Text font, size, colour, rotation, frame, background | partial | have | font (Arial, Times New Roman), size, colour, box and quarter turns are saved |
 | Rich text toolbar | missing | rethink | type `\+(2)` or use shortcut keys on a selection (Cmd-= superscript); show the escapes as their result while editing |
 | LaTeX labels (built-in since 2023b, math escape 2025) | partial | need | `\q(...)` drawn; LaTeX objects warned; a small TeX-math subset drawn by the plot crate is enough |
 | Dynamic text: `%(...)`, `$(...)`, text linked to a cell value | partial | need | some substitutions filled on read; fit values in a label are common |

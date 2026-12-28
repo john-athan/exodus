@@ -27,7 +27,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 
 1. **Open a saved file in Origin**: no file Exodus wrote was ever opened there.
 2. **Multi-panel figures**: new layers, stacked panels, double Y, insets, panel letters.
-3. **Fonts of texts and tick labels** (in progress).
+3. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
 4. **Point labels**: drawn, but they cannot be made.
 5. **Transparency** of lines, symbols and fills, and a transparent export.
 6. Grouped and stacked columns, data points over box charts (box details in progress).
@@ -367,7 +367,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Scale: logit, offset reciprocal, custom formula | missing | |
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
-| **Tick label font, size, colour** | partial | size done: stepper in the inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font and colour read-only |
+| **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font: default, Arial or Times New Roman, read, drawn, chosen in the inspector and saved (`fn1-fonts`, `fn2-font-inspector`). Open: other fonts are drawn in the default one |
 | **Axis title size, colour, offset** | partial | size done: stepper, saved where the file has the title object; colour and offset read-only |
 | **Number format: decimals, scientific, engineering, comma** | done | notation segment (decimal, scientific, engineering, 1,000, E), decimals and divide-by steppers, saved; refused with a tooltip where the labels are dates or text or the file has no factor object. Prefix and suffix are not stored |
 | Tick direction (in, out, both, none) and length | done | major and minor segments and a length stepper, drawn and saved (script `x2-axis-format`, [format/axis.md](format/axis.md)) |
@@ -394,7 +394,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | **Edit a text label's text** | done | double-click types in place, Cmd-B and Cmd-I wrap bold and italic escapes |
 | **Move a text label** | done | drag; not written for rotated texts |
 | **Delete a text label** | done | Backspace or the inspector |
-| Text font, size, colour, rotation, frame | read-only | |
+| Text font, size, colour, rotation, frame | partial | inspector, saved (`finish.rs`, `y3-finish-figure`, `fn2-font-inspector`). Font: default, Arial, Times New Roman; turns in quarters |
 | Rich text: sub-, superscript, Greek, bold, italic | read-only | `exodus_plot::parse_rich_text`; typed escapes work in axis titles |
 | Rich text toolbar (buttons for sub/super/Greek) | missing | |
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
@@ -550,7 +550,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D bars and scatter, pie, ternary, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
 | Compare with Origin’s saved preview | done | Side-by-side or adjustable divider. `compare.rs` distinguishes the exported drawing from the saved preview, lists omissions and links to the report. Export repeats the warning. See `ui2-figure-style`, `o1-origin-preview` and browser touch checks. |
 | Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
-| Per-text font families | partial | only by `\f:Name(...)` |
+| Per-text font families | partial | `\f:Name(...)`, and the object's own font field for Times New Roman and Arial, read, drawn, chosen in the inspector and saved; other fonts warn and are drawn in the default one; fonts of colour scales, tables and 3D axes are not read ([format/graph-objects.md](format/graph-objects.md#fonts)) |
 | Origin's dark-mode thumbnails | missing | stored colours used |
 | Imported `.dat` books not saved with the project | missing | warned, not drawn |
 | Sheets of old `.opj` with two sheets of one name: edit | missing | refused ([saving.md](saving.md)) |

@@ -763,6 +763,9 @@ pub struct Axis {
     /// title beside the tick labels. The title stays centred along the axis.
     pub title_offset: Option<f64>,
     pub label_size: f64,
+    /// The fonts of the title and of the tick labels.
+    pub title_font: Option<Font>,
+    pub label_font: Option<Font>,
     /// Angle of the tick labels in degrees, counter-clockwise.
     pub label_rotation: f64,
     pub breaks: Vec<AxisBreak>,
@@ -868,6 +871,8 @@ impl Default for Axis {
             title_size: 0.0,
             title_offset: None,
             label_size: 0.0,
+            title_font: None,
+            label_font: None,
             label_rotation: 0.0,
             line_width: 0.0,
             opposite_color: None,
@@ -1389,6 +1394,14 @@ pub enum Connect {
     Segments3,
 }
 
+/// A font a file names for a text, an axis title or tick labels. `None` where a model field
+/// holds it is the default font, which is drawn in the sans family like Arial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Font {
+    Arial,
+    TimesNewRoman,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextLabel {
     /// Origin rich-text escape syntax, see [`Axis::title`]. In a legend, `\l(n)` draws the
@@ -1407,6 +1420,7 @@ pub struct TextLabel {
     /// Counter-clockwise, in degrees, around the start point.
     pub rotation: f64,
     pub color: Rgba,
+    pub font: Option<Font>,
     /// The box around the text as stored. `None` draws a legend in the usual box (a thin grey
     /// line, white fill) and any other text without one.
     pub frame: Option<TextFrame>,

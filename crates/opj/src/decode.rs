@@ -382,6 +382,9 @@ pub(crate) struct Decoder<'a> {
     pub cp: CodePage,
     pub ds: Vec<DsInfo<'a>>,
     pub warnings: Vec<Warning>,
+    /// Fonts drawn in the default one. Kept apart so that they are listed after everything
+    /// that matters more.
+    pub font_warnings: Vec<Warning>,
     /// The hidden plots of the graphs decoded so far, and of the graph being decoded
     /// (`hidden_graph`, by layer; `hidden_layer` is the layer's, taken by the graph).
     pub hidden: Vec<HiddenPlots>,
@@ -473,6 +476,7 @@ impl<'a> Decoder<'a> {
             cp,
             ds,
             warnings: Vec::new(),
+            font_warnings: Vec::new(),
             hidden: Vec::new(),
             hidden_graph: Vec::new(),
             hidden_layer: Vec::new(),

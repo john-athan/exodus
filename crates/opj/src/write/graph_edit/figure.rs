@@ -18,7 +18,7 @@ use crate::graph::{dash_pattern, text_frame};
 use crate::opju_tree::Frame;
 use crate::records::Block2;
 use exodus_model::{
-    Anchor, ArrowHead, Layer, Rgba, Scale, Shape, ShapeKind, TextFrame, TextLabel, WindowId,
+    Anchor, ArrowHead, Font, Layer, Rgba, Scale, Shape, ShapeKind, TextFrame, TextLabel, WindowId,
 };
 
 /// Outline colour of a text's box.
@@ -203,6 +203,29 @@ impl ProjectEdit {
         put(&mut h, ANN_COLOUR, &rgb_field(c)?, "text colour")?;
         t.color = c;
         self.patch(graph, loc, h);
+        self.set_label_model(graph, layer, index, t);
+        Ok(())
+    }
+
+    /// Sets the font of free text `index`, or of the legend (`None`); `font` `None` is the
+    /// default font.
+    pub fn set_text_font(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        index: Option<usize>,
+        font: Option<Font>,
+    ) -> Result<()> {
+        let (wi, k) = self.text_place(graph, layer, index)?;
+        let mut t = self.label_of(graph, layer, index)?;
+        let loc = GRec::AnnBlock1(wi, layer, k);
+        let mut b1 = self.ann_payload(loc, "block 1")?;
+        if b1.len() < crate::font::TEXT_ID + 2 {
+            return Err(refuse("the text's record is too short to hold a font"));
+        }
+        crate::font::set_text(&mut b1, font);
+        t.font = font;
+        self.patch(graph, loc, b1);
         self.set_label_model(graph, layer, index, t);
         Ok(())
     }

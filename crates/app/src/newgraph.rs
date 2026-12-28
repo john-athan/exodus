@@ -572,6 +572,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
         size: 16.0,
         rotation: 0.0,
         color: Rgba(0, 0, 0, 255),
+        font: None,
         frame: None,
         sample_length: 0.0,
         sample_width: 0.0,

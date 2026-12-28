@@ -78,7 +78,7 @@
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `an:ID` (a control of Describe or Compare: `column`, `describe`, `compare`, `q-groups`, `welcht`, `add`, `copy`, ..., scrolled into view), `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`, `xfrom`, `xto`, `toggle:K` (bounds, confidence band, prediction band), `min:K`, `max:K`, `share:K`, `scope:K` (fit all plots, global fit),
-//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `width-`, `width+`, `line:K`, `numbers:K`, `titlecolor:K` (palette colour K), `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `sheetcaption` (the sheet's name above the grid), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
+//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `titlefont-default\|arial\|times`, `labelfont-default\|arial\|times`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `width-`, `width+`, `line:K`, `numbers:K`, `titlecolor:K` (palette colour K), `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `obj:font:default\|arial\|times\|courier` (the font of the selected texts or legend), `pt:F` (point of the first plot at fraction F), `sheetcaption` (the sheet's name above the grid), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -1926,8 +1926,12 @@ impl Run {
                     for (i, x) in l.texts.iter().enumerate() {
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}",
-                            x.text, x.x, x.y, x.size
+                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}{}",
+                            x.text,
+                            x.x,
+                            x.y,
+                            x.size,
+                            font_note(x.font)
                         );
                     }
                     for (i, x) in l.shapes.iter().enumerate() {
@@ -1957,8 +1961,12 @@ impl Run {
                     if let Some(x) = &l.legend {
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} legend: {:?} at {:.3},{:.3} size {:.0}",
-                            x.text, x.x, x.y, x.size
+                            "  layer {li} legend: {:?} at {:.3},{:.3} size {:.0}{}",
+                            x.text,
+                            x.x,
+                            x.y,
+                            x.size,
+                            font_note(x.font)
                         );
                     }
                     let _ = writeln!(self.log, "  layer {li} plots: {}", l.plots.len());
@@ -2050,6 +2058,14 @@ impl Run {
                 };
                 for (li, l) in g.layers.iter().enumerate() {
                     for (name, a) in [("x", &l.x), ("y", &l.y)] {
+                        if (a.title_font, a.label_font) != (None, None) {
+                            let _ = writeln!(
+                                self.log,
+                                "  axisfonts L{li} {name}: title{} labels{}",
+                                font_note(a.title_font),
+                                font_note(a.label_font)
+                            );
+                        }
                         let _ = writeln!(
                             self.log,
                             "  axisinfo L{li} {name}: from {} to {} notation {:?} decimals {:?} factor {:?} label size {} title size {} major {:?} minor {:?} length {} opposite {} grid major {} {} {:?} grid minor {} {} breaks {} angle {} width {} colours {:?} {:?} {:?}",
@@ -3449,6 +3465,11 @@ pub fn run(file: &str, script: &str, dir: &str) -> i32 {
             1
         }
     }
+}
+
+/// ` font <name>` for a text the file sets in a font by name; nothing for the default font.
+fn font_note(font: Option<exodus_model::Font>) -> String {
+    font.map_or_else(String::new, |f| format!(" font {f:?}"))
 }
 
 #[cfg(test)]

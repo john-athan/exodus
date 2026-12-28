@@ -491,6 +491,7 @@ impl ProjectEdit {
         put_at(rec, 0x26, &[show])?;
         let size = a.label_size.round().clamp(0.0, 500.0) as i16;
         put_at(rec, 0x15, &size.to_le_bytes())?;
+        crate::font::set_labels(rec, a.label_font, kind == 0);
         // Tenths of a degree; a copied record that says "automatic" already reads as level.
         let turn = (a.label_rotation.rem_euclid(360.0) * 10.0).round() as i16;
         let held = rec
@@ -891,6 +892,7 @@ impl ProjectEdit {
         let size = t.size.round().clamp(0.0, 255.0);
         put_at(&mut a.block1, 0x02, &0i16.to_le_bytes())?;
         put_at(&mut a.block1, 0x04, &[size as u8])?;
+        crate::font::set_text(&mut a.block1, t.font);
         // Attached to the layer frame and shown; the bytes that tell a legend from a text.
         a.header[0x28] &= 0xC0;
         // The marks and the box, where the record is long enough to hold them.
@@ -1021,6 +1023,7 @@ impl ProjectEdit {
             self.set_ann_text(&mut a, &axis.title)?;
             let size = axis.title_size.round().clamp(0.0, 255.0);
             put_at(&mut a.block1, 0x04, &[size as u8])?;
+            crate::font::set_text(&mut a.block1, axis.title_font);
             put_at(&mut a.header, 0x33, &rgb(axis.title_color)?)?;
             // Beside the tick labels unless the graph says how far: a distance shorter than
             // the labels need is drawn beside them.

@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Format loosely follows
 - Worksheet columns have the width Origin gave them. Drag the edge of a header to change it, or double click the edge to fit it. Save keeps the width.
 - A column's short name can be changed: double click its header. Graphs and texts that use the column follow. Where something in the file names the column in a way Exodus cannot change, it says so and renames nothing.
 - Columns hidden in Origin stay hidden, and the sheet says how many there are. A click shows them.
+- Texts, axis titles, tick labels and legends are drawn in Times New Roman where Origin set it; until now everything was drawn in Arial. The inspector changes the font, and Save writes it. A text in another font is drawn in the default font, with a warning.
 
 ### Fixed
 

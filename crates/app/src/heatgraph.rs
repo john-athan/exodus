@@ -162,6 +162,7 @@ pub fn grid_note(field: &Field) -> Option<TextLabel> {
         x: NOTE_AT.0,
         y: NOTE_AT.1,
         size: NOTE_SIZE,
+        font: None,
         rotation: 0.0,
         color: Rgba(0, 0, 0, 255),
         frame: None,

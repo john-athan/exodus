@@ -61,7 +61,79 @@ at 0x28, outline colour at 0x2A. A record too short for the fill refuses a box (
 files). The angle is the i16 at block 1 0x02; the rectangle and the position fractions give the
 corner where the text starts, turned around that corner. The writer changes an angle only in
 quarter turns, because the rectangle of a text at another angle does not tell the upright size.
-A font is not a record field: the app wraps the text in Origin's `\f:Name(...)` escape.
+A part of a text takes its font from Origin's `\f:Name(...)` escape; the font of a whole
+object is a field, below.
+
+## Fonts
+
+A u16 names the font. No list of font names was found anywhere in a file: two of the Times
+graphs this was found on (`22077956__layout4.opju`) hold no font name at all.
+
+| Record | Font id at | Two bytes that go with it |
+|---|---|---|
+| a text, legend or axis title: block 1 | 0x06 | 0x00 |
+| tick labels: axis records 2 and 4 | 0x17 | 0x11, which holds the dataset instead for labels read from one |
+
+The layout is the same in `.opj` and `.opju`.
+
+| Id | Font | Evidence |
+|---|---|---|
+| `0` | the default font, not stored | Arial in most files, see below |
+| `0x45B3` (with `0x6E69` mostly) | Times New Roman | 130 files |
+| `0x2220` (with `0x6CE9` mostly) | Arial, chosen by name | 108 files |
+
+How the two were told apart:
+
+* **Pictures.** 144 graphs from 144 files, one each, were sorted into serif and not by eye
+  before the field was known. All 35 graphs that hold `0x45B3` in a shown text or tick label
+  are serif (one of them was first noted wrongly and checked again). 88 graphs hold only `0`
+  and `0x2220`: 4 of them are serif.
+* **Text box widths.** A text's rectangle is as wide as its font sets it. For plain one-line
+  texts, box width divided by font size was compared with the advance widths of the fonts.
+  With `0x45B3`, 42 of 48 files fit Times New Roman, none Arial and 6 neither. With `0x2220` all 12
+  files with such a text fit Arial's widths (digits, spaces and words). With `0`, 1 809 texts
+  give a median error of 0.2 % against Arial.
+
+**The default is not always Arial.** `17568142__Fig1.2.S1.S2.opju` FIG1 and
+`19914117__dataset1.opju` Graph36 hold `0` and Origin drew them in Times New Roman;
+`19914117__dataset1.opju` Graph1A looks like a Chinese system font. 10 of 190 files with a
+measurable text have box widths that fit Times better than Arial with id `0`. This looks like
+the author's own default in Origin; where it is stored, if in the file at all, is **not
+established**. Exodus draws `0` in the sans family.
+
+**Other ids** name fonts that are **not established**. Exodus draws them in the default font
+and warns. The ids are not a CRC, FNV or multiply-and-add hash of the name in 8 or 16 bit text
+(tried). The ids the corpus holds, counted over its graphs:
+
+| Id | Texts | Tick label records | Files |
+|---|---|---|---|
+| `0` (default) | 27 047 | 34 684 | 535 |
+| `0x45B3` (Times New Roman) | 2 474 | 1 394 | 130 |
+| `0x2220` (Arial) | 542 | 1 340 | 108 |
+| `0x3002` | 35 | 13 | 8 |
+| `0x51C2` | 0 | 24 | 7 |
+| `0x1C01` | 110 | 96 | 4 |
+| `0x3312` | 8 | 2 | 3 |
+| `0x0641` | 33 | 4 | 3 |
+| `0x2C02` | 33 | 24 | 3 |
+| `0x3233` | 12 | 6 | 3 |
+| `0x3020` | 3 | 0 | 2 |
+| `0x197F` | 0 | 1 | 1 |
+| `0x1C13` | 0 | 11 | 1 |
+| `0x16D9` | 2 | 0 | 1 |
+| `0x2C0F` | 3 | 2 | 1 |
+| `0x3620` | 0 | 1 | 1 |
+| `0x3516` | 1 | 0 | 1 |
+
+The fonts of colour scales, worksheet tables on graphs and 3D axes are not read; they are drawn
+in the default font.
+
+**Writing.** A text or a graph that Exodus writes gets the id of its font, and the inspector
+changes the font of a text, the legend, an axis title and the tick labels of an axis to the
+default, Arial or Times New Roman. Over the corpus 19 231 such changes were written and read
+back with nothing else of the graph changed, 1 218 refused, none wrong
+(`corpus_fonts_read_back_as_set`). No pair saved by Origin before and after a change of font was
+seen, so that Origin opens a changed file with the new font is **not verified**.
 
 ## Drawn objects
 
