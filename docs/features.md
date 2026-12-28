@@ -23,23 +23,23 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 
 ## Next
 
-The 15 missing or partial items worth most, in order.
+The 15 missing or partial items worth most, in order. [parity.md](parity.md) argues them.
 
-1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Colour, box, background, font and quarter turns are edited and saved (`finish.rs`, `y3-finish-figure`). Open: other angles, a file with no text to copy.
-2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, no line, symbol shape and size, hollow or filled (inspector Style tab, saved); symbol edge width, the fill of columns, bars and boxes and the error bars' colour, width and cap too (`y8-plot-marks`); open: area fill.
-3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends, added and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: layers, a title where there is none.
-4. **Change the plot type of an existing plot**: done (inspector Style tab).
-5. **Legend editing (entries, text, position, frame, font size)**: text, position (drag), size, delete and regenerate from the plots are done; saved where the stored position agrees with the model. Open: frame, columns, a second legend.
-6. ~~Export a graph from the window~~: done for PNG, SVG, desktop PDF and TIFF, and Copy Graph (`e1-export-graph`).
-7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
-8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); tick label angle is read, drawn, set in 15 degree steps and saved (`y5-tick-label-angle`); axis line colour and width, tick label colour and title colour are set and saved (`y7-axis-style`); open: tick label font, prefix and suffix (their storage is not established).
-9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: dragging a column adds one, and hiding takes one off; a plot's X, Y and error columns and the draw order are changed in the inspector.
-10. ~~Context menu on the graph, the tree and tabs~~: done 2026-12-07 for the tree, worksheet, sheet tabs, pane tabs, graph page, plots, axes, texts, legend and notes (`c1` to `c8` scripts, [mac-app.md](mac-app.md) "Context menus"); open: Rename, Duplicate and Delete (items 11 and the rows below), Paste on a graph page.
-11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
-12. ~~Write fit results into the project (curve, report, parameters table)~~: done 2026-12-27 for the curve, bands and parameters, which come back as a live fit ([saving.md](saving.md) "Saved fits"); open: the report note and the residual graph.
-13. ~~Scroll the grid of panes in a folder with many views~~: done 2026-12-06 (`g1-folder-grid-scrolls`).
-14. **Sort and simple column math (Data, Column menus)**: everyday preparation before plotting; normalizing, subtracting and dividing curves are done (Process), sorting is open.
-15. ~~Multi-peak and baseline fitting (peak analyzer)~~: done 2026-12-27 (the Peaks tab, [signal.md](signal.md) "In the app"); open: saving the workspace with the project.
+1. **Open a saved file in Origin**: no file Exodus wrote was ever opened there.
+2. **Multi-panel figures**: new layers, stacked panels, double Y, insets, panel letters.
+3. **Fonts of texts and tick labels** (in progress).
+4. **Point labels**: drawn, but they cannot be made.
+5. **Transparency** of lines, symbols and fills, and a transparent export.
+6. Grouped and stacked columns, data points over box charts (box details in progress).
+7. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
+8. Column width and rename (in progress), number display formats.
+9. Making heatmaps and contours (in progress), contour lines.
+10. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
+11. New empty project (in progress), revert to saved.
+12. Layout pages: move placed graphs, make new pages.
+13. Colour and size from a column, error bands, reference lines.
+14. "Like this graph" and batch plotting.
+15. Run the Windows build on Windows.
 
 ## Project files (File menu)
 
