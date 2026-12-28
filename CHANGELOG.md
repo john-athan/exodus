@@ -10,6 +10,9 @@ All notable changes to this project are documented here. Format loosely follows
 
 - New graph > Heatmap draws a matrix, or three columns X, Y and Z, as cells, filled levels, contour lines or both, with a preview before it is made. Scattered points are gridded by linear interpolation, and the graph says so. Six colour maps, reversed or logarithmic, levels of your choice, percentiles to cut, and values on the contour lines. A new heatmap is kept in the companion file, not in the project file.
 - The colours of a heatmap in the file can be changed, and Save writes them into the project file.
+- Worksheet columns have the width Origin gave them. Drag the edge of a header to change it, or double click the edge to fit it. Save keeps the width.
+- A column's short name can be changed: double click its header. Graphs and texts that use the column follow. Where something in the file names the column in a way Exodus cannot change, it says so and renames nothing.
+- Columns hidden in Origin stay hidden, and the sheet says how many there are. A click shows them.
 
 ### Fixed
 

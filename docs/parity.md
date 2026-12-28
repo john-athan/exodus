@@ -26,7 +26,7 @@ Weights and shares are judgements, checked against the rows below.
 | Daily activity | Weight | Exodus covers | Counts | Why |
 |---|---|---|---|---|
 | Open a project and read it as Origin shows it | 15 | 80 % | 12 | 2D graphs, sheets, masks, layouts and XYZ surfaces drawn; pie, ternary, 3D scatter and bars, EMF and data filters not |
-| Enter and edit worksheet data | 12 | 85 % | 10 | typing, structure, formulas, sort, find, fill, masks; no number formats, column drag or rename |
+| Enter and edit worksheet data | 12 | 88 % | 10.5 | typing, structure, formulas, sort, find, fill, masks, column widths and names; no number formats |
 | Get data in from files | 8 | 75 % | 6 | CSV, text, Excel and images with a preview, re-import; no instrument or HDF5 formats |
 | Make a 2D graph | 12 | 50 % | 6 | basic types, histogram, comparison and control charts; no grouped columns, panels, double Y or templates |
 | Edit a graph's look | 18 | 80 % | 14 | styles, axes, texts, legend, objects, page; no fonts, transparency, point labels or new layers |
@@ -35,9 +35,9 @@ Weights and shares are judgements, checked against the rows below.
 | Process data | 7 | 80 % | 5.5 | smoothing, calculus, baselines, peaks, spectrum; several methods are engine only |
 | Statistics beyond the descriptive | 4 | 70 % | 3 | the common tests, ANOVA, nonparametric, survival, ROC; no regression models |
 | Save the work back into the project | 4 | 75 % | 3 | read back and compared; no layers, and never opened in Origin |
-| **Total** | **100** | | **76.5, taken as 70** | rounded down because no saved file was opened in Origin and multi-panel figures are missing |
+| **Total** | **100** | | **77, taken as 70** | rounded down because no saved file was opened in Origin and multi-panel figures are missing |
 
-By rows of this file: 193 have, 166 need, 82 rethink, 57 file-only, 112 skip (610 rows).
+By rows of this file: 194 have, 165 need, 82 rethink, 57 file-only, 112 skip (610 rows).
 
 Where Exodus is ahead of Origin: saves that are read back before they replace a file; several
 projects open at once; honest fits (convergence badges, NIST checked); live statistics; a
@@ -55,10 +55,10 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 5. Transparency of lines, symbols and fills; transparent export.
 6. Grouped and stacked columns, data points over box charts (box details in progress).
 7. Data filters in files are not applied, so plots and fits can show rows Origin hides.
-8. Column width and rename (in progress), number display formats.
+8. Number display formats in worksheets.
 9. Heatmaps and contours made in Exodus are not written into the project file.
 10. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
-11. New empty project (in progress), revert to saved.
+11. New empty project: Exodus writes a project by copying records of an existing one. Revert to saved.
 12. Layout pages: moving placed graphs, new pages.
 13. Colour and size from a column, error bands, reference lines.
 14. "Like this graph" and batch plotting.
@@ -87,7 +87,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 | Save as an older Origin version (`.opju` for Origin 2018) | missing | skip | Origin's own compatibility matrix; not worth chasing |
 | Save a copy without the refused changes | done | have | `saveview.rs` |
 | Revert to Saved | missing | need | cheap: reopen and drop history; the system's File > Revert fits |
-| New empty project | missing | need | no File > New; the app only opens files |
+| New empty project | missing | need | no File > New: too few records are understood to write a project without copying from one ([format/tree-edit.md](format/tree-edit.md)) |
 | New workbook, matrix, graph, note inside a project | partial | need | workbook, note, folder, graph from columns and made matrix are saved; refused where the file holds nothing of the kind to copy ([format/tree-edit.md](format/tree-edit.md)) |
 | Append project (File > Append) | missing | rethink | open both projects side by side and drag windows from one to the other |
 | Several projects open at once | done | have | one window per file; Origin holds one project at a time |
@@ -170,9 +170,9 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 | Cell formulas and links: edit | missing | need | refused: the rules of a second record in the file are not known |
 | Report links into analysis report trees | done | have | 150,094 of 174,177 corpus links resolve |
 | Insert / delete rows and columns | done | have | context menu; graphs that lose data are named |
-| Rename a column's short name | missing | need | being worked on |
+| Rename a column's short name | partial | need | graphs and texts follow; refused where a formula, a saved fit, a link or a search index names the column |
 | Move columns, swap columns (Move to First/Last, Left/Right) | done | have | header menu; refused with the reason where something names a column by its place |
-| Resize column width | partial | need | date columns widen; no drag yet; being worked on |
+| Resize column width | done | have | the file's widths are shown; dragged, fitted by double click and saved |
 | Hide / show columns | missing | file-only | read and keep; offering it is low value |
 | Freeze panes | missing | rethink | pin the X and Label columns automatically when the sheet scrolls sideways |
 | Column data type: Numeric, Text, Text & Numeric | partial | need | explicit choice missing; Numeric becomes Text & Numeric only on intent |
