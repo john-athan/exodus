@@ -62,7 +62,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 12. Layout pages: moving placed graphs, new pages.
 13. Colour and size from a column, error bands, reference lines.
 14. "Like this graph" and batch plotting.
-15. The Windows build has never run.
+15. The Windows app is tested by scripts on GitHub only, never by a person at a screen.
 
 ## File and project
 
@@ -114,7 +114,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 | Origin Viewer (free reader) | done | have | Exodus opens and draws every project it can decode, for free, on a Mac |
 | Quick Look and Spotlight preview of `.opju` in Finder | missing | rethink | `.opju` holds PNG thumbnails of every window; a Quick Look extension shows them with no parse cost |
 | Project password / read-only project | missing | skip | rare; macOS file permissions do it |
-| Windows and Linux builds | partial | need | a Windows build is made from a Mac and has never run on Windows ([windows.md](windows.md)); no Linux build; a web build runs anywhere |
+| Windows and Linux builds | partial | need | built and driven by scripts on a Windows runner for every push, not used by a person yet ([windows.md](windows.md)); no Linux build; a web build runs anywhere |
 
 ## Worksheet and data
 
@@ -848,7 +848,7 @@ quality control and image processing have been in scope since 2026-12-27.
 | Password protection | missing | skip |  |
 | Licensing: node-locked, concurrent, dongle, student, academic, commercial | missing | skip | Exodus has no licence server by design |
 | Origin vs OriginPro split | missing | skip | one product |
-| Windows, Linux, Mac | partial | need | Mac and web; the Windows build has never run; no Linux |
+| Windows, Linux, Mac | partial | need | Mac, web, and Windows as tested by scripts; no Linux |
 | Opening files from newer Origin versions (Origin 2023 stopped writing `.opj`) | done | have | every `.opju` of the corpus opens; records the reader does not know are kept as bytes |
 | Deterministic output (same SVG and bytes on every machine) | done | have | Origin's exports differ by machine fonts and DPI |
 | No locale in numbers | done | have | Origin follows Windows regional settings for decimal commas |
