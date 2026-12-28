@@ -65,7 +65,7 @@ The 15 missing or partial items worth most, in order.
 | Open Recent | done | the system's list ([mac-app.md](mac-app.md)) |
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
-| New empty project | missing | no File > New; the app only opens files |
+| New empty project | missing | no File > New: Exodus writes a project by copying records of an existing one and ships no start file ([format/tree-edit.md](format/tree-edit.md)) |
 | New workbook, matrix, graph, note in a project | partial | New Workbook (Cmd-N) copies a plain worksheet of the file; New Note copies a note of the file; New Folder ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t2-tree-notes`). A new graph from columns is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`). A new matrix (made or imported) is written by Save where the file holds a matrix to copy (`opj/tests/new_matrices.rs`); refused where the file holds nothing to copy |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
