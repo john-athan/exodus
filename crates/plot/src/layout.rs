@@ -178,7 +178,7 @@ pub(crate) struct Ctx<'a> {
     grids: Vec<(m::GridLine, Vec<PathCommand>)>,
 }
 
-fn color(c: m::Rgba) -> Color {
+pub(crate) fn color(c: m::Rgba) -> Color {
     Color {
         r: c.0,
         g: c.1,
@@ -187,7 +187,7 @@ fn color(c: m::Rgba) -> Color {
     }
 }
 
-fn stroke(color: Color, width: f64) -> Stroke {
+pub(crate) fn stroke(color: Color, width: f64) -> Stroke {
     Stroke {
         color,
         width,
@@ -1015,7 +1015,7 @@ fn cell_names(data: &dyn DataSource, g: &m::CellGrid, on_x: bool) -> Option<Vec<
 /// The span of each position, in rising order with the index it came from: up to the middle
 /// between neighbours, and as far out at both ends. Positions that are not all numbers are
 /// 1, 2, 3 ...
-fn spans(at: Vec<Option<f64>>) -> Vec<(usize, (f64, f64))> {
+pub(crate) fn spans(at: Vec<Option<f64>>) -> Vec<(usize, (f64, f64))> {
     let number = |v: &Option<f64>| v.filter(|v| v.is_finite() && !m::is_missing(*v));
     let at: Vec<f64> = match at.iter().map(number).collect::<Option<Vec<f64>>>() {
         Some(v) => v,
@@ -1046,98 +1046,68 @@ fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, grid: &Grid, map: &m::Colo
     if rows == 0 || cols == 0 || grid.values.len() != rows * cols || map.levels.len() < 2 {
         return;
     }
-    let n = map.fills.len();
-    // Band of a value: 0 below, 1..=n the bands, n + 1 above; `None` for no value.
-    let band = |v: f64| -> Option<usize> {
-        if m::is_missing(v) || !v.is_finite() {
-            return None;
-        }
-        let last = *map.levels.last()?;
-        if v < map.levels[0] {
-            return Some(0);
-        }
-        if v > last {
-            return Some(n + 1);
-        }
-        Some(map.levels.partition_point(|&l| l <= v).clamp(1, n))
-    };
-    let fill_of = |b: usize| match b {
-        0 => map.below,
-        b if b == n + 1 => map.above,
-        b => map.fills.get(b - 1).copied().flatten(),
-    };
-    // Two cells that meet inside a pixel each cover part of it and let the ground shine
-    // through. So a cell runs on to the middle of each neighbour that is painted after it, and
-    // of the one above it with the same fill, for a renderer may fill large paths in parts.
-    let opaque = (0..n + 2).all(|b| fill_of(b).is_none_or(|c| c.3 == 255));
-    let covers = |other: Option<usize>, b: usize| {
-        opaque && other.is_some_and(|o| o > b && fill_of(o).is_some())
-    };
-    let at = |r: usize, c: usize| band(grid.values[r * cols + c]);
-    let middle = |(a, b): (f64, f64)| (a + b) / 2.0;
-    let mut paths: Vec<Vec<PathCommand>> = vec![Vec::new(); n + 2];
-    let put = |path: &mut Vec<PathCommand>, x0: f64, y0: f64, x1: f64, y1: f64| {
-        if let (Some(p0), Some(p1)) = (cell.place(false, x0, y0), cell.place(false, x1, y1)) {
-            path.extend(rect_commands(
-                p0.x.min(p1.x),
-                p0.y.min(p1.y),
-                (p1.x - p0.x).abs(),
-                (p1.y - p0.y).abs(),
-            ));
-        }
-    };
-    for r in 0..rows {
-        let (y0, y1) = grid.rows[r];
-        let mut c = 0;
-        while c < cols {
-            let b = band(grid.values[r * cols + c]);
-            let mut e = c + 1;
-            while e < cols && band(grid.values[r * cols + e]) == b {
-                e += 1;
-            }
-            if let Some(b) = b.filter(|&b| fill_of(b).is_some()) {
-                let (mut x0, mut x1) = (grid.columns[c].0, grid.columns[e - 1].1);
-                if c > 0 && covers(at(r, c - 1), b) {
-                    x0 = middle(grid.columns[c - 1]);
-                }
-                if e < cols && covers(at(r, e), b) {
-                    x1 = middle(grid.columns[e]);
-                }
-                put(&mut paths[b], x0, y0, x1, y1);
-                let mut strips = |other: usize, same: bool, from: f64, to: f64| {
-                    let runs_on = |i: usize| {
-                        covers(at(other, i), b) || (same && opaque && at(other, i) == Some(b))
-                    };
-                    let mut i = c;
-                    while i < e {
-                        let start = i;
-                        while i < e && runs_on(i) {
-                            i += 1;
-                        }
-                        if i > start {
-                            let (x0, x1) = (grid.columns[start].0, grid.columns[i - 1].1);
-                            put(&mut paths[b], x0, from, x1, to);
-                        } else {
-                            i += 1;
-                        }
-                    }
-                };
-                if r > 0 {
-                    strips(r - 1, false, middle(grid.rows[r - 1]), middle(grid.rows[r]));
-                }
-                if r + 1 < rows {
-                    strips(r + 1, true, middle(grid.rows[r]), middle(grid.rows[r + 1]));
-                }
-            }
-            c = e;
-        }
+    if rows * cols > crate::heat::draw::MAX_PATH_CELLS {
+        let place = |x, y| cell.place(false, x, y);
+        return crate::heat::draw::cells_picture(
+            items,
+            &place,
+            &grid.columns,
+            &grid.rows,
+            &grid.values,
+            map,
+        );
     }
-    for (b, commands) in paths.into_iter().enumerate() {
-        if let (false, Some(f)) = (commands.is_empty(), fill_of(b)) {
+    let n = map.fills.len();
+    let band = |v: f64| crate::heat::draw::band(map, v);
+    let fill_of = |b: usize| crate::heat::draw::band_fill(map, b);
+    // One path per band, the outline of its cells: rectangles side by side would each cover part
+    // of the pixel between them and let the ground shine through. Where all colours are opaque
+    // a band also runs under the bands painted after it, so none shows between two of them.
+    let opaque = (0..n + 2).all(|b| fill_of(b).is_none_or(|c| c.3 == 255));
+    let bands: Vec<Option<usize>> = grid
+        .values
+        .iter()
+        .map(|&v| band(v).filter(|&b| fill_of(b).is_some()))
+        .collect();
+    // The ends of the spans, with neighbours that meet made to meet to the last bit.
+    let joined = |spans: &[(f64, f64)]| {
+        let mut out: Vec<(f64, f64)> = spans.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+        for i in 1..out.len() {
+            let near = 1e-9 * (out[i].1 - out[i].0);
+            if (out[i].0 - out[i - 1].1).abs() <= near {
+                out[i].0 = out[i - 1].1;
+            } else if (out[i].1 - out[i - 1].0).abs() <= near {
+                out[i].1 = out[i - 1].0;
+            }
+        }
+        out
+    };
+    let (xs, ys) = (joined(&grid.columns), joined(&grid.rows));
+    for b in 0..n + 2 {
+        let Some(colour) = fill_of(b) else {
+            continue;
+        };
+        if !bands.contains(&Some(b)) {
+            continue;
+        }
+        let mut edges = crate::heat::draw::Edges::default();
+        for r in 0..rows {
+            for c in 0..cols {
+                if bands[r * cols + c].is_some_and(|o| o == b || opaque && o > b) {
+                    let ((x0, x1), (y0, y1)) = (xs[c], ys[r]);
+                    edges.add((x0, y0), (x1, y0));
+                    edges.add((x1, y0), (x1, y1));
+                    edges.add((x1, y1), (x0, y1));
+                    edges.add((x0, y1), (x0, y0));
+                }
+            }
+        }
+        let commands = edges.path(|x, y| cell.place(false, x, y));
+        if !commands.is_empty() {
             items.push(Item::Path {
                 commands,
                 stroke: None,
-                fill: Some(color(f)),
+                fill: Some(color(colour)),
             });
         }
     }
@@ -2132,6 +2102,10 @@ impl<'a> Ctx<'a> {
                 };
                 self.items.push(Item::PushClip(cell.rect()));
                 for (pi, plot) in layer.plots.iter().enumerate() {
+                    if plot.kind == m::PlotKind::ColorMap && plot.heat.is_some() {
+                        self.heat(li, plot, &cell);
+                        continue;
+                    }
                     if plot.kind == m::PlotKind::ColorMap {
                         let grid = match &plot.cells {
                             Some(g) => Grid::of_cells(self.data, g),
@@ -2395,11 +2369,14 @@ impl<'a> Ctx<'a> {
             let text = format!("{}\u{B0}", ticks::auto_labels(&[*a])[0].text);
             self.items.push(Item::Text {
                 at,
-                runs: TickLabel {
-                    text,
-                    exponent: None,
-                }
-                .to_runs(size, lc),
+                runs: in_family(
+                    TickLabel {
+                        text,
+                        exponent: None,
+                    }
+                    .to_runs(size, lc),
+                    layer.x.label_font,
+                ),
                 h: HAlign::Center,
                 v: VAlign::Middle,
                 rotation: 0.0,
@@ -2478,7 +2455,7 @@ impl<'a> Ctx<'a> {
             };
             self.items.push(Item::Text {
                 at: pt(p.x - LABEL_GAP, p.y),
-                runs: l.to_runs(ysize, yc),
+                runs: in_family(l.to_runs(ysize, yc), layer.y.label_font),
                 h: HAlign::Right,
                 v: VAlign::Middle,
                 rotation: 0.0,
@@ -2494,7 +2471,7 @@ impl<'a> Ctx<'a> {
                     } else {
                         TITLE_SIZE
                     },
-                    FontFamily::Sans,
+                    family(layer.y.title_font),
                     color(layer.y.title_color),
                 ),
                 &context,
@@ -2732,7 +2709,7 @@ impl<'a> Ctx<'a> {
             return;
         };
         let size = if t.size > 0.0 { t.size } else { TEXT_SIZE };
-        let style = Style::new(size, FontFamily::Sans, color(t.color));
+        let style = Style::new(size, family(t.font), color(t.color));
         let rotation = if t.rotation.is_finite() {
             t.rotation
         } else {
@@ -2965,6 +2942,8 @@ impl<'a> Ctx<'a> {
             }
         }
         for (_, r) in &mut row {
+            // A run in another font than the sample's mark leaves an empty one in front.
+            r.retain(|x| !x.text.is_empty());
             if let Some(f) = r.first_mut() {
                 f.text = f.text.trim_start().to_string();
             }
@@ -2991,7 +2970,7 @@ impl<'a> Ctx<'a> {
         let context = context.to_string();
         let default = if boxed { LEGEND_SIZE } else { TEXT_SIZE };
         let size = if l.size > 0.0 { l.size } else { default };
-        let style = Style::new(size, FontFamily::Sans, color(l.color));
+        let style = Style::new(size, family(l.font), color(l.color));
         // Each row is a list of segments: a sample (or none) and its text.
         let mut entries: Vec<Vec<(Option<Sample>, Vec<TextRun>)>> = Vec::new();
         if l.text.trim().is_empty() {
@@ -3210,6 +3189,92 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// A heatmap or contour plot made in Exodus.
+    fn heat(&mut self, li: usize, plot: &m::Plot, cell: &Cell) {
+        let context = format!("layer {li} heatmap");
+        let (Some(heat), Some(map)) = (&plot.heat, &plot.style.color_map) else {
+            return;
+        };
+        let mut field = match crate::heat_field(self.data, plot) {
+            Ok(f) => f,
+            Err(why) => return self.warn(&context, format!("{why}; not drawn")),
+        };
+        for note in &field.notes {
+            self.warn(&context, note.clone());
+        }
+        let unplaced = |v: f64| v <= 0.0 && !m::is_missing(v);
+        let skipped = field.values.iter().filter(|&&v| unplaced(v)).count();
+        if heat.log && skipped > 0 {
+            self.warn(
+                &context,
+                format!("{skipped} value(s) left empty: not positive on a logarithmic scale"),
+            );
+            let mut emptied = (*field).clone();
+            for v in &mut emptied.values {
+                if unplaced(*v) {
+                    *v = m::MISSING;
+                }
+            }
+            field = std::rc::Rc::new(emptied);
+        }
+        if heat.draw == m::HeatDraw::Cells {
+            let columns = spans(field.x.iter().map(|&v| Some(v)).collect());
+            let rows = spans(field.y.iter().map(|&v| Some(v)).collect());
+            let in_order = |mut v: Vec<(usize, (f64, f64))>| {
+                v.sort_by_key(|s| s.0);
+                v.into_iter().map(|s| s.1).collect()
+            };
+            let grid = Grid {
+                values: Cow::Borrowed(&field.values),
+                columns: in_order(columns),
+                rows: in_order(rows),
+            };
+            draw_color_map(&mut self.items, cell, &grid, map);
+            return;
+        }
+        let place = |x, y| cell.place(false, x, y);
+        let (lines, note) =
+            crate::heat::draw::contours(&mut self.items, &place, &field, map, heat.draw);
+        if let Some(n) = note {
+            self.warn(&context, n);
+        }
+        if !heat.labels {
+            return;
+        }
+        let style = Style::new(12.0, FontFamily::Sans, Color::BLACK);
+        let largest = map.levels.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+        let labels: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let runs = richtext::plain(&crate::heat::level_text(line.level, largest), &style);
+                let w = runs_width(self.metrics, &runs) + 4.0;
+                let h = runs_height(self.metrics, &runs);
+                (runs, (w, h))
+            })
+            .collect();
+        let f = cell.frame;
+        let spots = crate::heat::draw::place_labels(
+            &lines,
+            &labels.iter().map(|l| l.1).collect::<Vec<_>>(),
+            (f.x, f.y, f.w, f.h),
+        );
+        for ((runs, (w, h)), at) in labels.into_iter().zip(spots) {
+            let Some(at) = at else { continue };
+            self.items.push(Item::Path {
+                commands: rect_commands(at.x - w / 2.0, at.y - h / 2.0, w, h),
+                stroke: None,
+                fill: Some(Color::WHITE),
+            });
+            self.items.push(Item::Text {
+                at,
+                runs,
+                h: HAlign::Center,
+                v: VAlign::Middle,
+                rotation: 0.0,
+            });
+        }
+    }
+
     /// A colour scale: the plot's bands as a bar along one side of the stored box, with labels
     /// beside it, and its title. A standing bar has its lowest level at the bottom, a lying one
     /// at the left.
@@ -3256,7 +3321,15 @@ impl<'a> Ctx<'a> {
         };
         for (i, f) in map.fills.iter().enumerate() {
             let Some(f) = f else { continue };
-            let (a, b) = (along(i), along(i + 1));
+            // An opaque step reaches under the opaque ones after it, which are painted over it,
+            // so no ground shows between two steps.
+            let opaque = |f: &Option<m::Rgba>| f.is_some_and(|c| c.3 == 255);
+            let reach = if opaque(&Some(*f)) {
+                map.fills[i + 1..].iter().take_while(|f| opaque(f)).count()
+            } else {
+                0
+            };
+            let (a, b) = (along(i), along(i + 1 + reach));
             let commands = if cs.horizontal {
                 rect_commands(a, by, b - a, bh)
             } else {
@@ -3700,7 +3773,7 @@ impl<'a> Ctx<'a> {
                     } else {
                         TITLE_SIZE
                     },
-                    FontFamily::Sans,
+                    family(axis.title_font),
                     color(axis.title_color),
                 ),
                 &context,
@@ -3822,7 +3895,7 @@ impl<'a> Ctx<'a> {
             if axis.format.decimal_comma {
                 label.text = label.text.replace('.', ",");
             }
-            let runs = label.to_runs(size, c);
+            let runs = in_family(label.to_runs(size, c), axis.label_font);
             let (bw, bh) = turned_box(
                 runs_width(self.metrics, &runs),
                 runs_height(self.metrics, &runs),
@@ -3851,7 +3924,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     TITLE_SIZE
                 },
-                FontFamily::Sans,
+                family(axis.title_font),
                 color(axis.title_color),
             ),
             &context,
@@ -4324,10 +4397,27 @@ fn is_log(scale: m::Scale) -> bool {
 fn label_runs(axis: &m::Axis, label: &TickLabel, size: f64) -> Vec<TextRun> {
     let c = color(axis.label_color);
     if axis.categories.is_some() {
-        richtext::parse(&label.text, &Style::new(size, FontFamily::Sans, c)).runs
+        richtext::parse(&label.text, &Style::new(size, family(axis.label_font), c)).runs
     } else {
-        label.to_runs(size, c)
+        in_family(label.to_runs(size, c), axis.label_font)
     }
+}
+
+/// The family a file's font is drawn in: Times New Roman as the serif family, Arial and the
+/// default font as the sans one.
+fn family(font: Option<m::Font>) -> FontFamily {
+    match font {
+        Some(m::Font::TimesNewRoman) => FontFamily::Serif,
+        Some(m::Font::Arial) | None => FontFamily::Sans,
+    }
+}
+
+/// `runs` of a tick label in the axis's font.
+fn in_family(mut runs: Vec<TextRun>, font: Option<m::Font>) -> Vec<TextRun> {
+    for r in &mut runs {
+        r.family = family(font);
+    }
+    runs
 }
 
 /// `v` rounded to five significant digits.

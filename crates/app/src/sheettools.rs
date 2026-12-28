@@ -391,6 +391,9 @@ impl Viewer {
     pub(crate) fn cell_tooltip(&mut self, pos: Point) -> Option<String> {
         let (key, sheet, g) = self.pane_at(pos)?.grid?;
         let (sx, sy) = self.scroll_of(key);
+        if crate::layout::contains(g.head, pos) {
+            return self.hidden_tip(key.book, sheet, g.col_at(pos, sx)?);
+        }
         let (row, col) = (g.row_at(pos, sy)?, g.col_at(pos, sx)?);
         let win = self.window(key.book)?;
         let (shown, text, _, unresolved) = self.shown_cell(key.book, win, sheet, col, row);
@@ -406,7 +409,7 @@ impl Viewer {
         } else {
             mono(&shown, 12.0, Color::BLACK)
         };
-        (self.ui.width(&run) > g.col_w - 24.0).then_some(shown)
+        (self.ui.width(&run) > g.width(col) - 24.0).then_some(shown)
     }
 
     /// Why rows of a sheet cannot be moved or taken out by `ops`.

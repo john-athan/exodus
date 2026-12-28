@@ -6,8 +6,8 @@
 //! (`EXODUS_REQUIRE_CORPUS=1` makes that a failure).
 
 use exodus_model::{
-    Anchor, ArrowHead, Axis, AxisLine, AxisSide, ColumnData, ColumnRef, Folder, Graph, Layer, Plot,
-    PlotKind, PlotStyle, Rect, Rgba, Shape, ShapeKind, Symbol, TextLabel, TickDir, Window,
+    Anchor, ArrowHead, Axis, AxisLine, AxisSide, ColumnData, ColumnRef, Folder, Font, Graph, Layer,
+    Plot, PlotKind, PlotStyle, Rect, Rgba, Shape, ShapeKind, Symbol, TextLabel, TickDir, Window,
     WindowId, is_missing,
 };
 use exodus_opj::{ProjectEdit, graph_differs, read_project};
@@ -102,7 +102,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
     let symbols = matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol);
     let mut ya = axis(100.0, "Signal (mV)");
     ya.side = AxisSide::Left;
-    Graph {
+    let mut g = Graph {
         id: WindowId::NONE,
         name: "ExodusNew1".into(),
         label: "A new graph".into(),
@@ -118,6 +118,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
             x: axis(10.0, "Time (s)"),
             y: ya,
             plots: vec![Plot {
+                heat: None,
                 name: format!("{}_{}", y.book, y.column),
                 kind,
                 x: Some(x.clone()),
@@ -159,6 +160,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                 size: 16.0,
                 rotation: 0.0,
                 color: Rgba(0, 0, 0, 255),
+                font: Some(Font::Arial),
                 frame: None,
                 sample_length: 0.0,
                 sample_width: 0.0,
@@ -166,7 +168,11 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
             ..Layer::default()
         }],
         layout: None,
-    }
+    };
+    // One axis in a named font and one in the default, whatever the copied graph is set in.
+    g.layers[0].x.title_font = Some(Font::TimesNewRoman);
+    g.layers[0].x.label_font = Some(Font::TimesNewRoman);
+    g
 }
 
 /// `g` with a line, an arrow, a rectangle and an ellipse placed by the layer frame.

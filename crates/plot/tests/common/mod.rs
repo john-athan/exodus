@@ -71,6 +71,7 @@ pub fn layer(frame: (f64, f64, f64, f64), x: Axis, y: Axis, plots: Vec<Plot>) ->
         pictures: vec![],
         tables: vec![],
         polar: None,
+        link: None,
     }
 }
 

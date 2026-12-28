@@ -23,23 +23,23 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 
 ## Next
 
-The 15 missing or partial items worth most, in order.
+The 15 missing or partial items worth most, in order. [parity.md](parity.md) argues them.
 
-1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Colour, box, background, font and quarter turns are edited and saved (`finish.rs`, `y3-finish-figure`). Open: other angles, a file with no text to copy.
-2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, no line, symbol shape and size, hollow or filled (inspector Style tab, saved); symbol edge width, the fill of columns, bars and boxes and the error bars' colour, width and cap too (`y8-plot-marks`); open: area fill.
-3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends, added and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: layers, a title where there is none.
-4. **Change the plot type of an existing plot**: done (inspector Style tab).
-5. **Legend editing (entries, text, position, frame, font size)**: text, position (drag), size, delete and regenerate from the plots are done; saved where the stored position agrees with the model. Open: frame, columns, a second legend.
-6. ~~Export a graph from the window~~: done for PNG, SVG, desktop PDF and TIFF, and Copy Graph (`e1-export-graph`).
-7. **Tooltips on every control whose meaning is not obvious** ("Link X", L / N designation chips, tree dots, scale segments, fit chips): the app has hover text on numbers only.
-8. ~~Axis formatting in the inspector~~: done 2026-12-07 for number format, decimals, divide by, tick label and title size, tick direction and length, opposite axis, grid lines, reverse, rescale to data and breaks (`x2-axis-format`, [format/axis.md](format/axis.md)); tick label angle is read, drawn, set in 15 degree steps and saved (`y5-tick-label-angle`); axis line colour and width, tick label colour and title colour are set and saved (`y7-axis-style`); open: tick label font, prefix and suffix (their storage is not established).
-9. **Add or remove a plot in an existing graph (drag a column onto a graph, Layer Contents)**: dragging a column adds one, and hiding takes one off; a plot's X, Y and error columns and the draw order are changed in the inspector.
-10. ~~Context menu on the graph, the tree and tabs~~: done 2026-12-07 for the tree, worksheet, sheet tabs, pane tabs, graph page, plots, axes, texts, legend and notes (`c1` to `c8` scripts, [mac-app.md](mac-app.md) "Context menus"); open: Rename, Duplicate and Delete (items 11 and the rows below), Paste on a graph page.
-11. **Rename, duplicate and delete windows and folders in the tree**: the project's structure cannot be changed at all.
-12. ~~Write fit results into the project (curve, report, parameters table)~~: done 2026-12-27 for the curve, bands and parameters, which come back as a live fit ([saving.md](saving.md) "Saved fits"); open: the report note and the residual graph.
-13. ~~Scroll the grid of panes in a folder with many views~~: done 2026-12-06 (`g1-folder-grid-scrolls`).
-14. **Sort and simple column math (Data, Column menus)**: everyday preparation before plotting; normalizing, subtracting and dividing curves are done (Process), sorting is open.
-15. ~~Multi-peak and baseline fitting (peak analyzer)~~: done 2026-12-27 (the Peaks tab, [signal.md](signal.md) "In the app"); open: saving the workspace with the project.
+1. **Open a saved file in Origin**: no file Exodus wrote was ever opened there.
+2. **Multi-panel figures**: new layers, stacked panels, double Y, insets, panel letters.
+3. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
+4. **Point labels**: drawn, but they cannot be made.
+5. **Transparency** of lines, symbols and fills, and a transparent export.
+6. Grouped and stacked columns, data points over box charts (box details in progress).
+7. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
+8. Number display formats in worksheets.
+9. Heatmaps and contours made in Exodus are not written into the project file; contour lines of the file are not drawn.
+10. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
+11. New empty project, revert to saved.
+12. Layout pages: move placed graphs, make new pages.
+13. Colour and size from a column, error bands, reference lines.
+14. "Like this graph" and batch plotting.
+15. Run the Windows build on Windows.
 
 ## Project files (File menu)
 
@@ -65,7 +65,7 @@ The 15 missing or partial items worth most, in order.
 | Open Recent | done | the system's list ([mac-app.md](mac-app.md)) |
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
-| New empty project | missing | no File > New; the app only opens files |
+| New empty project | missing | no File > New: Exodus writes a project by copying records of an existing one and ships no start file ([format/tree-edit.md](format/tree-edit.md)) |
 | New workbook, matrix, graph, note in a project | partial | New Workbook (Cmd-N) copies a plain worksheet of the file; New Note copies a note of the file; New Folder ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t2-tree-notes`). A new graph from columns is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`). A new matrix (made or imported) is written by Save where the file holds a matrix to copy (`opj/tests/new_matrices.rs`); refused where the file holds nothing to copy |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
@@ -243,10 +243,10 @@ The 15 missing or partial items worth most, in order.
 | Add a sheet | missing | |
 | Rename a sheet | partial | refused where the file names the sheet inside formulas or stored analyses, which is common ([format/tree-edit.md](format/tree-edit.md); `t3-tree-sheets`) |
 | Delete / move / duplicate a sheet | missing | |
-| Rename a column (short name) | missing | |
+| Rename a column (short name) | partial | double click its header or Rename Column in its menu; 1 to 11 letters and digits, unique in the sheet; one undo step; the curves of graphs follow. Refused, with the reason, where a formula, saved fit, import link or stored text names the column, which is common ([format/tree-edit.md](format/tree-edit.md) "Column short name"; `cn1-column-rename`, corpus test `graphs_draw_the_same_after_a_column_rename_over_the_corpus`). Not opened in Origin |
 | Move a column (drag, Move Left / Right) | missing | refused at save too ([saving.md](saving.md)) |
 | Swap columns | missing | |
-| Resize column width | partial | date columns are widened to fit; no drag to resize |
+| Resize column width | done | the file's width is shown (scaled by the display scaling it was saved at); drag a header's right edge, double click it to fit the content; one undo step, saved and journalled; date columns stay wide enough for their dates (`cw1-column-width`, `cw2-column-width-opj`, `column_width` over the corpus; [format/opju.md](format/opju.md) "Column width"). Not opened in Origin |
 | Column display format (decimals, scientific, engineering) | missing | cells show seven significant digits |
 | Column data type (Text & Numeric, Numeric, Text, Date, Time) | partial | Numeric becomes Text & Numeric on intent; no explicit choice |
 | Sort column / sort worksheet | done | Data menu and header menu; 1 000 000 rows in about 0.15 s |
@@ -257,7 +257,7 @@ The 15 missing or partial items worth most, in order.
 | Move columns | done | header menu; refused where something names a column by its place (`write/colorder.rs`, script `sh14-move-columns`) |
 | Normalize, unstack, stack, split | missing | |
 | Mask cells | done | read from `.opj` and `.opju`, set and cleared in the window, saved ([format/mask.md](format/mask.md)); refused for a mask of unknown form and for new sheets |
-| Hide columns | missing | where the file marks a hidden column is not established |
+| Hide columns | partial | the file's hidden columns have no width, the sheet caption counts them, the header menu shows and hides them on request, the cursor steps over them and Clear, Paste and Delete Column refuse to reach into one that is not shown; the mark is saved as it was (`hc1-hidden-columns`, [format/opju.md](format/opju.md) "Hidden columns"). Hiding or unhiding a column in the file is not offered |
 | Freeze panes | missing | |
 | Worksheet query, filter rows | missing | |
 | Matrix: show its values | done | a picture with row and column positions and a value scale, grey or colour (`imageview.rs`), or the grid of numbers (`table.rs`, not editable). The pixels of an image matrix are drawn from the file ([format/matrix-images.md](format/matrix-images.md)); script `im1-image-panel` |
@@ -279,7 +279,7 @@ The 15 missing or partial items worth most, in order.
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
 | **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
 | Plot into an existing graph / layer | missing | every plot strip makes a new graph |
-| Plot each Y in its own layer / stacked panels | missing | |
+| Plot each Y in its own layer / stacked panels | partial | plot strip "Panels...": one panel per column in rows and columns, gap, shared X, letters (a), (b), journal widths, live preview; text shrinks with the panels unless Keep text size is on, room between panels follows their texts (`figfit.rs`) (`panels.rs`, `panelview.rs`; script `l4-panels`). Not Origin's templates |
 | Plot templates: save and apply "like this graph" | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
 | Plot setup dialog (pick X, Y, error columns by hand) | missing | the strip takes the selection's designations |
 | Line | done | read, drawn, made |
@@ -293,10 +293,10 @@ The 15 missing or partial items worth most, in order.
 | Histogram, distribution, probability plot | partial | histogram (bins as columns, optionally a kernel density curve) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no other fitted distribution curve; scripts `st3-analysis-graphs`, `qc2-brackets` ([statistics.md](statistics.md) "In the app") |
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |
-| Heatmap / image plot of a matrix | read-only | curve types 220 and 226 as `ColorMap` |
+| Heatmap / image plot of a matrix | partial | curve types 220 and 226 as `ColorMap`; New graph > Heatmap makes one of a matrix, kept in the companion file; of a heatmap of the file the colours change and are saved, its levels and way of drawing do not; script `hm2-heatmap-matrix-and-file` |
 | Heatmap of worksheet cells | read-only | curve type 105 over a virtual matrix (`CellGrid`), follows edits of the cells; values printed in the cells are warned, not drawn |
-| Contour of a matrix | partial | drawn as colour bands; contour lines and labels not drawn |
-| Contour from XYZ columns | missing | curve type 243 warned |
+| Contour of a matrix | partial | a graph made here draws cells, filled levels, contour lines or both, with values on the lines; a contour graph of the file is drawn as colour bands, without its lines and labels |
+| Contour from XYZ columns | partial | New graph > Heatmap from three columns: a grid as it stands, else linear interpolation in a Delaunay triangulation (named in the graph); kept in the companion file, not written into the Origin file; curve type 243 of a file is warned; script `hm1-heatmap-xyz`; [heatmaps.md](heatmaps.md) |
 | Colour scale | read-only | `ColorScale` read and drawn: side, direction, title, labelled levels, number format; the bar's thickness is not read |
 | 3D surface | partial | colour-mapped surfaces from XYZ columns are read and drawn as vectors in Origin's view ([format/graph3d.md](format/graph3d.md)); 10 corpus graphs; drag turns the view (not saved), double click goes back (script `g1-3d-surface`); no contour or mesh lines, lighting or wall settings; no matrix surface in the corpus |
 | 3D scatter, 3D bars | missing | warned; Origin's preview is shown (6 corpus graphs) |
@@ -317,7 +317,7 @@ The 15 missing or partial items worth most, in order.
 
 | Feature | Status | Note |
 |---|---|---|
-| Multi-layer graphs | read-only | layers read and drawn; layer inspector lists them |
+| Multi-layer graphs | partial | second Y axis (plot menu, or "Second Y axis" in the plot strip), panels, inset; layers are linked and Save writes them (`add_layer`, `delete_layer`; scripts `l1-double-y`, `l2-double-y-new`, `l3-inset`) |
 | Select a plot | done | Curve, legend or inspector list with miniature traces, layer and column identity. `trace.rs` links points by actual sample placement. |
 | **Plot style: colour** | done | inspector Style tab: Origin's 12 default colours, the colours the graph uses, a hex field; line and symbol colour apart for line + symbol plots; one undo step, saved through `set_plot_color` (`plotstyleview.rs`, `plotstyle.rs`; script `x1-plot-style`) |
 | Line connection types: straight, spline, B-spline, Bezier, steps, segments | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
@@ -336,15 +336,15 @@ The 15 missing or partial items worth most, in order.
 | **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. several added plots in one layer save (`plot_edit.rs`, three per layer), with a vertical offset |
 | Change a plot's data columns | missing | |
 | Move and resize a layer | done | Alt-click or Graph > Layer and Page selects it; drag, corner handles or typed millimetres; its objects follow; saved (`layerframe.rs`, `graph_figure` 84 written, 0 wrong; `y3-finish-figure`). Refused for a layer with grouped objects |
-| Add / remove a layer | missing | the counts and references a new layer record needs are not known |
+| Add / remove a layer | partial | adding by second Y axis or inset; Delete Layer in the layer inspector and graph menu (of a graph in the file only the last layer); no empty layer by hand |
 | Layer frame size and position | done | see above |
 | Page size, journal widths 85, 114, 174 mm | partial | layers scale with the page, texts keep their point size, so a large cut can crowd or clip titles. Saved; a graph with page-attached objects may be refused at Save (not covered by a test) |
 | Draw lines, arrows, rectangles, ellipses (L, A, R, O) | partial | drawn by a drag, Shift constrains; saved only where the file holds an object of that kind to copy, else the tool says so when picked (`shapes.rs`, `y4-draw-shapes`) |
 | Select, move, resize, delete and restyle drawn objects | done | colour (Origin's palette), width, dash, fill, arrow heads; Shift-click edits several; saved (`finish.rs`, `figsave.rs`; `graph_figure`) |
 | Snap dragged objects and frames to edges and centres | done | with a guide line; dragged texts snap too where their box is known (`shapes.rs`) |
-| Insets (small layers) | read-only | drawn as their layers |
-| Merge graphs, extract layers | missing | |
-| Linked layers (Origin's layer linking) | missing | only Exodus's own Link X across graphs |
+| Insets (small layers) | done | "Add Inset" (graph menu or layer inspector): a linked layer in the corner with the most room, X range from a box dragged over points or where the curves change most, moved and resized by its frame; saved into the file |
+| Merge graphs, extract layers | partial | right-click graphs in the sidebar, "Choose for Combining", then "Combine into One Figure": a new graph, the originals stay. No extract |
+| Linked layers (Origin's layer linking) | partial | read and written: parent layer and 1:1 X link; an X range typed on one layer follows on the others. Other link kinds are read as unlinked |
 | **Link X ranges across graphs** | done | `layoutfile.rs` `link-x`; undo as one step |
 | Selected plot highlight | done | `draw.rs` wash along the line |
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
@@ -367,7 +367,7 @@ The 15 missing or partial items worth most, in order.
 | Scale: logit, offset reciprocal, custom formula | missing | |
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
-| **Tick label font, size, colour** | partial | size done: stepper in the inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font and colour read-only |
+| **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font: default, Arial or Times New Roman, read, drawn, chosen in the inspector and saved (`fn1-fonts`, `fn2-font-inspector`). Open: other fonts are drawn in the default one |
 | **Axis title size, colour, offset** | partial | size done: stepper, saved where the file has the title object; colour and offset read-only |
 | **Number format: decimals, scientific, engineering, comma** | done | notation segment (decimal, scientific, engineering, 1,000, E), decimals and divide-by steppers, saved; refused with a tooltip where the labels are dates or text or the file has no factor object. Prefix and suffix are not stored |
 | Tick direction (in, out, both, none) and length | done | major and minor segments and a length stepper, drawn and saved (script `x2-axis-format`, [format/axis.md](format/axis.md)) |
@@ -394,7 +394,7 @@ The 15 missing or partial items worth most, in order.
 | **Edit a text label's text** | done | double-click types in place, Cmd-B and Cmd-I wrap bold and italic escapes |
 | **Move a text label** | done | drag; not written for rotated texts |
 | **Delete a text label** | done | Backspace or the inspector |
-| Text font, size, colour, rotation, frame | read-only | |
+| Text font, size, colour, rotation, frame | partial | inspector, saved (`finish.rs`, `y3-finish-figure`, `fn2-font-inspector`). Font: default, Arial, Times New Roman; turns in quarters |
 | Rich text: sub-, superscript, Greek, bold, italic | read-only | `exodus_plot::parse_rich_text`; typed escapes work in axis titles |
 | Rich text toolbar (buttons for sub/super/Greek) | missing | |
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
@@ -551,7 +551,7 @@ The 15 missing or partial items worth most, in order.
 | Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D bars and scatter, pie, ternary, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
 | Compare with Origin’s saved preview | done | Side-by-side or adjustable divider. `compare.rs` distinguishes the exported drawing from the saved preview, lists omissions and links to the report. Export repeats the warning. See `ui2-figure-style`, `o1-origin-preview` and browser touch checks. |
 | Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
-| Per-text font families | partial | only by `\f:Name(...)` |
+| Per-text font families | partial | `\f:Name(...)`, and the object's own font field for Times New Roman and Arial, read, drawn, chosen in the inspector and saved; other fonts warn and are drawn in the default one; fonts of colour scales, tables and 3D axes are not read ([format/graph-objects.md](format/graph-objects.md#fonts)) |
 | Origin's dark-mode thumbnails | missing | stored colours used |
 | Imported `.dat` books not saved with the project | missing | warned, not drawn |
 | Sheets of old `.opj` with two sheets of one name: edit | missing | refused ([saving.md](saving.md)) |

@@ -32,21 +32,24 @@ pub fn file_ranges(project: &Project, rows: &[Row]) -> HashMap<AxisId, (f64, f64
     out
 }
 
-/// The layer whose plot frame holds page point `q` (the first one, where frames overlap), with
-/// its X and Y axis lines.
+/// The layer whose plot frame holds page point `q` (the smallest one, so an inset before the
+/// layer under it), with its X and Y axis lines.
 pub fn layer_at(geom: &FigureGeom, q: Point) -> Option<(usize, AxisGeom, AxisGeom)> {
     geom.axes
         .iter()
         .filter(|a| a.kind == AxisKind::X)
-        .find_map(|x| {
+        .filter_map(|x| {
             let y = geom
                 .axes
                 .iter()
                 .find(|a| a.kind == AxisKind::Y && a.layer == x.layer)?;
             let (x0, x1) = (x.a.x.min(x.b.x), x.a.x.max(x.b.x));
             let (y0, y1) = (y.a.y.min(y.b.y), y.a.y.max(y.b.y));
-            ((x0..=x1).contains(&q.x) && (y0..=y1).contains(&q.y)).then_some((x.layer, *x, *y))
+            ((x0..=x1).contains(&q.x) && (y0..=y1).contains(&q.y))
+                .then_some(((x1 - x0) * (y1 - y0), (x.layer, *x, *y)))
         })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|a| a.1)
 }
 
 /// Fraction of the way from `a` to `b` that `q` lies along the axis line.

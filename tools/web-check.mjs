@@ -134,7 +134,13 @@ async function main() {
   const send = (method, params = {}, sessionId) =>
     new Promise((res, rej) => {
       const i = ++id;
-      pending.set(i, { res, rej });
+      // A dialog of the browser (print, for one) stops every answer: fail, never hang.
+      const late = setTimeout(() => {
+        pending.delete(i);
+        rej(new Error(`no answer from the browser to ${method} within 60 s`));
+      }, 60000);
+      const done = (then) => (v) => { clearTimeout(late); then(v); };
+      pending.set(i, { res: done(res), rej: done(rej) });
       ws.send(JSON.stringify({ id: i, method, params, sessionId }));
     });
 
@@ -672,7 +678,8 @@ async function main() {
 
   // A new graph is a session change on the web. It needs close protection
   // even when the underlying Origin file has no unsaved worksheet edits.
-  await click(740, 120, 1); // Book2, column B
+  await click(470, 122, 1); // Book2, the header of column B
+  await waitFor(async () => /column B\b/i.test(await selection()), "column B to be selected");
   await key("p", "KeyP", 80, 2);
   await settle();
   await key("Enter", "Enter", 13, 0);

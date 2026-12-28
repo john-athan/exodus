@@ -36,6 +36,8 @@ mod brand;
 mod colcalc;
 mod coldrop;
 mod colformview;
+mod colname;
+mod colwidth;
 mod compare;
 mod ctxmenu;
 #[cfg(test)]
@@ -50,6 +52,7 @@ mod edit;
 mod export;
 mod exportview;
 mod figexport;
+mod figfit;
 mod figsave;
 mod figure;
 mod finish;
@@ -66,6 +69,11 @@ mod formula;
 mod graphstore;
 mod gridscroll;
 mod gridsel;
+mod heatgraph;
+#[cfg(all(test, target_os = "macos"))]
+mod heatseams_tests;
+mod heatview;
+mod hidden;
 #[cfg(not(target_arch = "wasm32"))]
 mod icon;
 mod imageimport;
@@ -93,6 +101,8 @@ mod originview;
 mod overlay;
 mod pagecache;
 mod paint;
+mod panels;
+mod panelview;
 mod peaks;
 mod peaksview;
 mod platform;

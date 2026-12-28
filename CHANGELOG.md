@@ -6,6 +6,26 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- Texts on graphs show the values of the analysis reports they quote.
+- Polar graphs draw the grid lines and the radius axis the file stores.
+- New graph > Heatmap draws a matrix, or three columns X, Y and Z, as cells, filled levels, contour lines or both, with a preview before it is made. Scattered points are gridded by linear interpolation, and the graph says so. Six colour maps, reversed or logarithmic, levels of your choice, percentiles to cut, and values on the contour lines. A new heatmap is kept in the companion file, not in the project file.
+- The colours of a heatmap in the file can be changed, and Save writes them into the project file.
+- Worksheet columns have the width Origin gave them. Drag the edge of a header to change it, or double click the edge to fit it. Save keeps the width.
+- A column's short name can be changed: double click its header. Graphs and texts that use the column follow. Where something in the file names the column in a way Exodus cannot change, it says so and renames nothing.
+- Columns hidden in Origin stay hidden, and the sheet says how many there are. A click shows them, dimmed, and Copy says when it takes hidden columns along.
+- Texts, axis titles, tick labels and legends are drawn in Times New Roman where Origin set it; until now everything was drawn in Arial. The inspector changes the font, and Save writes it. A text in another font is drawn in the default font, with a warning.
+
+### Fixed
+
+- Box charts drew their boxes too large: the quartiles now follow Origin's default rule, or "weighted average right" where the graph stores it.
+- Box charts stored as columns, points or means are drawn as such, not as boxes.
+- Box chart legends name their parts in words and never show Origin's code.
+- Long slanted category labels break into two lines instead of running off the page, and an axis title no longer lies on the tick labels.
+- Filled levels, cells and the colour scale show no fine lines where two steps meet.
+- Crash recovery keeps a change that was undone back to the saved state and then redone. Until now such a change to the structure of a project was lost.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

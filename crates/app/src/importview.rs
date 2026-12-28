@@ -122,6 +122,21 @@ impl ImportState {
         !self.unsaved(p).is_empty()
     }
 
+    /// The columns a re-import finds again by their names.
+    pub fn columns(&self) -> Vec<(WindowId, String, String)> {
+        self.links
+            .iter()
+            .flat_map(|l| {
+                let book = WindowId(l.src.window.id);
+                let sheet = &l.src.sheet;
+                l.src
+                    .columns
+                    .iter()
+                    .map(move |c| (book, sheet.clone(), c.clone()))
+            })
+            .collect()
+    }
+
     /// Everything an import made that Save cannot write, each with its reason.
     pub fn unsaved(&self, p: &Project) -> Vec<Refused> {
         let name = |id: WindowId| p.root.window(id).map(|w| w.name().to_string());

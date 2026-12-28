@@ -23,13 +23,14 @@ use exodus_model::{
 use std::ops::Range;
 
 /// The plot types the strip offers, in its order.
-pub const KINDS: [PlotKind; 6] = [
+pub const KINDS: [PlotKind; 7] = [
     PlotKind::Line,
     PlotKind::Scatter,
     PlotKind::LineSymbol,
     PlotKind::Column,
     PlotKind::Bar,
     PlotKind::Box,
+    PlotKind::ColorMap,
 ];
 
 pub fn kind_title(k: PlotKind) -> &'static str {
@@ -42,7 +43,7 @@ pub fn kind_title(k: PlotKind) -> &'static str {
         PlotKind::Area => "Area",
         PlotKind::Box => "Box",
         PlotKind::StackedColumn => "Stacked Column",
-        PlotKind::ColorMap => "Colour Map",
+        PlotKind::ColorMap => "Heatmap",
         PlotKind::StackedArea => "Stacked Area",
     }
 }
@@ -316,7 +317,7 @@ fn clean(v: f64) -> f64 {
 
 /// A major step for `lo..hi` from the plot crate's tick rules (1, 2 or 5 times a power of ten,
 /// about six ticks).
-fn step_for(lo: f64, hi: f64) -> Option<f64> {
+pub(crate) fn step_for(lo: f64, hi: f64) -> Option<f64> {
     let t = exodus_plot::ticks(Scale::Linear, lo, hi, None, 0, 6).ok()?;
     let m = &t.majors;
     if m.len() < 2 {
@@ -509,6 +510,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
             }
         }
         plots.push(Plot {
+            heat: None,
             name: format!("{}_{}", src.book, src.columns[c.y].name),
             kind,
             x: match c.x {
@@ -572,6 +574,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
         size: 16.0,
         rotation: 0.0,
         color: Rgba(0, 0, 0, 255),
+        font: None,
         frame: None,
         sample_length: 0.0,
         sample_width: 0.0,

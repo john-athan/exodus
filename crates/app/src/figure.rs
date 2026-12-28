@@ -612,6 +612,7 @@ pub(crate) mod tests {
             width: 600.0,
             height: 400.0,
             layers: vec![Layer {
+                link: None,
                 space: None,
                 frame: MRect {
                     x: 100.0,

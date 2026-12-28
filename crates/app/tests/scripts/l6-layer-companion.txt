@@ -1,0 +1,32 @@
+# file: corpus:15863573__Figures_S1 and S2_XPS_CNW_Supplement.opju
+# A file that ends with a search index takes no further layer. A layer added to one of its
+# graphs refuses the save before anything is written; a double Y graph made here goes to the
+# companion file and is back after reopening.
+view grid
+motion off
+size 1440 900
+open corpus:15863573__Figures_S1 and S2_XPS_CNW_Supplement.opju
+click tree:Graph1
+rclick page:0.5,0.5
+choose "Add Inset"
+filesave
+expect KeepOpen
+shot l6-refused
+key esc
+menu Undo
+click tree:Book1
+click head:1
+click head:2 shift
+menu Plot
+click strip:second
+key return
+filesave
+expect stay in the companion file
+shot l6-made
+verify
+reopen
+tree
+click tree:Graph5
+objects
+expect layer 1 plots: 1
+shot l6-reopened

@@ -1,0 +1,44 @@
+# file: corpus:11043571__Figure_3.opju
+# A column is as wide as the file says. Dragging the right edge of its header and a double
+# click on it (fit the content) are one undo step each, and Save writes the width.
+motion off
+size 1400 900
+view grid
+open corpus:11043571__Figure_3.opju
+click treerow:2
+state
+expect grid widths: 101 101 101
+shot cw1-stored
+drag edge:0 700 200
+state
+expect undo: Some(Resize column A
+expectnot grid widths: 101 101 101
+shot cw1-dragged
+menu Undo
+state
+expect grid widths: 101 101 101
+menu Redo
+dclick edge:1
+state
+expect undo: Some(Fit column B
+expect edited true asks true
+shot cw1-fitted
+theme dark
+shot cw1-fitted-dark
+theme light
+filesave
+state
+expect edited false asks false
+verify
+expect "0 differences"
+menu Undo
+state
+expect edited true asks true
+menu Redo
+state
+expect edited false asks false
+reopen
+view grid
+click treerow:2
+state
+shot cw1-reopened

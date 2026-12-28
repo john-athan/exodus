@@ -198,6 +198,9 @@ impl Graph {
                 if let Some(c) = &mut p.cells {
                     c.columns.iter_mut().chain(&mut c.down).for_each(&mut *f);
                 }
+                if let Some(z) = p.heat.as_mut().and_then(|h| h.xyz.as_mut()) {
+                    f(&mut z.y);
+                }
             }
             for s in l.space.iter_mut().flat_map(|s| &mut s.surfaces) {
                 [&mut s.x, &mut s.y, &mut s.z].into_iter().for_each(&mut *f);
@@ -330,6 +333,11 @@ pub struct Column {
     pub mask: Mask,
     /// The formula that fills this column (Origin's F(x)), if it has one.
     pub formula: Option<Box<SetFormula>>,
+    /// The column's width in the worksheet as the file stores it, in screen pixels of the
+    /// machine that saved it; `0`: none is stored and the default width is used.
+    pub width: u16,
+    /// Not shown in the worksheet (the file's mark, which Exodus keeps).
+    pub hidden: bool,
 }
 
 /// The rows of one column that Origin masked: left out of fits and statistics, drawn red.
@@ -520,6 +528,18 @@ pub struct Layer {
     pub polar: Option<Polar>,
     /// The third dimension of a 3D layer. Such a layer has no [`Layer::plots`].
     pub space: Option<Box<Space>>,
+    /// The layer of the same graph this one is linked to (Origin's layer link): a second Y
+    /// axis on the same frame, a panel that shares X, an inset. `None` for a layer of its own.
+    pub link: Option<Link>,
+}
+
+/// A layer's link to an earlier layer of its graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// The index of the other layer in [`Graph::layers`], smaller than the linked layer's.
+    pub layer: usize,
+    /// The X axis is linked one to one: both layers show the same X range.
+    pub x: bool,
 }
 
 /// How a polar layer turns.
@@ -755,6 +775,9 @@ pub struct Axis {
     /// title beside the tick labels. The title stays centred along the axis.
     pub title_offset: Option<f64>,
     pub label_size: f64,
+    /// The fonts of the title and of the tick labels.
+    pub title_font: Option<Font>,
+    pub label_font: Option<Font>,
     /// Angle of the tick labels in degrees, counter-clockwise.
     pub label_rotation: f64,
     pub breaks: Vec<AxisBreak>,
@@ -860,6 +883,8 @@ impl Default for Axis {
             title_size: 0.0,
             title_offset: None,
             label_size: 0.0,
+            title_font: None,
+            label_font: None,
             label_rotation: 0.0,
             line_width: 0.0,
             opposite_color: None,
@@ -1083,6 +1108,9 @@ pub struct Plot {
     /// The worksheet cells a [`PlotKind::ColorMap`] plot draws; `None` when [`Plot::y`] names a
     /// matrix sheet.
     pub cells: Option<CellGrid>,
+    /// How a heatmap made in Exodus was made, so its choices can be changed again; `None` for
+    /// every plot read from a file.
+    pub heat: Option<Box<Heat>>,
 }
 
 impl Plot {
@@ -1093,6 +1121,7 @@ impl Plot {
             .chain(&self.x)
             .chain(&self.y_error)
             .chain(&self.x_error)
+            .chain(self.heat.iter().flat_map(|h| h.xyz.iter().map(|z| &z.y)))
             .chain(cells.flat_map(|c| c.columns.iter().chain(&c.down)))
     }
 }
@@ -1127,6 +1156,79 @@ pub enum Across {
     /// At the numbers in their long names or comments.
     LongName,
     Comments,
+}
+
+/// The choices behind a heatmap or contour plot made in Exodus. The plot's
+/// [`PlotStyle::color_map`] holds the levels and colours that follow from them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Heat {
+    /// Set for a plot of three worksheet columns: [`Plot::x`] holds x, [`Plot::y`] the values.
+    /// `None` when [`Plot::y`] names a matrix sheet.
+    pub xyz: Option<Xyz>,
+    pub draw: HeatDraw,
+    /// Values written on the contour lines.
+    pub labels: bool,
+    pub levels: Levels,
+    pub scheme: Scheme,
+    /// The colour map runs the other way.
+    pub reverse: bool,
+    /// Levels spaced by ratio; values of zero and below are left empty.
+    pub log: bool,
+    /// Percent of the values cut at the low and at the high end before the range is taken.
+    pub clip: (f64, f64),
+    /// The value in the middle of the diverging map.
+    pub centre: f64,
+}
+
+/// The y column of a heatmap of X, Y, Z columns, and the grid.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Xyz {
+    pub y: ColumnRef,
+    /// Columns and rows of an interpolated grid; `None` takes the points as they are when they
+    /// form a grid, and interpolates on 100 x 100 when they do not.
+    pub size: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeatDraw {
+    /// One coloured cell per value.
+    #[default]
+    Cells,
+    /// Filled contour bands.
+    Filled,
+    /// Contour lines in the level colours.
+    Lines,
+    /// Filled bands with black lines between them.
+    FilledLines,
+}
+
+/// Where the level boundaries lie.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Levels {
+    /// 64 bands for cells, about ten round steps for contours.
+    #[default]
+    Auto,
+    /// This many equal bands over the range of the data.
+    Count(usize),
+    Between {
+        from: f64,
+        to: f64,
+        count: usize,
+    },
+    /// Boundaries at the multiples of this step.
+    Step(f64),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scheme {
+    #[default]
+    Viridis,
+    Cividis,
+    Magma,
+    Inferno,
+    Grey,
+    /// Diverging: blue below the centre, white at it, red above.
+    BlueRed,
 }
 
 /// A function plot's formula and the points computed from it when the file was read.
@@ -1340,6 +1442,14 @@ pub enum Connect {
     Segments3,
 }
 
+/// A font a file names for a text, an axis title or tick labels. `None` where a model field
+/// holds it is the default font, which is drawn in the sans family like Arial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Font {
+    Arial,
+    TimesNewRoman,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextLabel {
     /// Origin rich-text escape syntax, see [`Axis::title`]. In a legend, `\l(n)` draws the
@@ -1358,6 +1468,7 @@ pub struct TextLabel {
     /// Counter-clockwise, in degrees, around the start point.
     pub rotation: f64,
     pub color: Rgba,
+    pub font: Option<Font>,
     /// The box around the text as stored. `None` draws a legend in the usual box (a thin grey
     /// line, white fill) and any other text without one.
     pub frame: Option<TextFrame>,

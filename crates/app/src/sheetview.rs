@@ -57,7 +57,12 @@ impl MetaField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Cell(Pos),
-    Meta { col: usize, field: MetaField },
+    Meta {
+        col: usize,
+        field: MetaField,
+    },
+    /// A column's short name, typed in its header (`colname.rs`).
+    ColumnName(usize),
 }
 
 /// A worksheet field being typed into.
@@ -352,6 +357,10 @@ impl Viewer {
                 })
             }
             Target::Meta { field, .. } => Some(column_panel(self.detail_inspector()?).field(field)),
+            Target::ColumnName(col) => {
+                let (key, g, _) = self.grid_of(e.book_row, e.sheet)?;
+                Some(crate::colname::field_rect(&g, col, self.scroll_of(key).0))
+            }
         }
     }
 
@@ -414,7 +423,18 @@ impl Viewer {
             .cells_sel()
             .filter(|(b, s, _)| *b == key.book && *s == sheet)
             .map(|c| c.2);
+        if let Some(c) = self.column_edge_at(key, sheet, &g, pos) {
+            self.press_column_edge(key, sheet, &g, c, pos, clicks);
+            return;
+        }
         if layout::contains(g.head, pos) {
+            if clicks == 2
+                && let Some(c) = g.col_at(pos, sx)
+            {
+                self.select_cells(key.book, sheet, GridSel::columns(c, c));
+                self.begin_column_name(key.book, sheet, c);
+                return;
+            }
             match g.col_at(pos, sx) {
                 Some(c) => {
                     let sel = match current {
@@ -542,6 +562,7 @@ impl Viewer {
                 ("Scatter", PlotKind::Scatter),
                 ("Line + Symbol", PlotKind::LineSymbol),
                 ("Column", PlotKind::Column),
+                ("Heatmap", PlotKind::ColorMap),
             ];
             it.add(MenuItem::submenu(
                 "Plot As",
@@ -568,6 +589,12 @@ impl Viewer {
                 MenuCmd::InsertColumnsRight,
             ));
             it.add(MenuItem::new("Delete Column", MenuCmd::DeleteColumns));
+            // One column at a time, as its fields in the inspector.
+            let one = self.target().is_some_and(|t| t.block.width() == 1);
+            it.add(MenuItem::new("Rename Column", MenuCmd::RenameColumn).when(one));
+            if let Some(title) = self.hidden_toggle(key.book, sheet) {
+                it.add(MenuItem::new(title, MenuCmd::ToggleHidden));
+            }
             it.sep();
             self.sort_items(&mut it, false);
             it.sep();
@@ -753,6 +780,7 @@ impl Viewer {
                 return false;
             }
             let next = sel.moved(m, mods.shift, mods.cmd, page, ext);
+            let next = self.past_hidden(b, s, next, m);
             self.select_cells(b, s, next);
             self.reveal_cursor();
             return true;
@@ -765,6 +793,7 @@ impl Viewer {
             textedit::KEY_TAB => {
                 let m = if mods.shift { Move::Left } else { Move::Right };
                 let next = sel.moved(m, false, false, page, ext);
+                let next = self.past_hidden(b, s, next, m);
                 self.select_cells(b, s, next);
                 self.reveal_cursor();
                 true
@@ -885,6 +914,7 @@ impl Viewer {
                     .map(|ws| sheetedit::cell_name(ws, p.row, p.col))
                     .unwrap_or_default(),
                 Target::Meta { field, .. } => field.label().to_string(),
+                Target::ColumnName(_) => "The column name".into(),
             };
             let why = self
                 .cell_edit
@@ -955,6 +985,7 @@ impl Viewer {
                 self.run_sheet(e.book_row, e.sheet, ops, &label);
                 return true;
             }
+            Target::ColumnName(col) => return self.commit_column_name(e, col),
             Target::Cell(p) => p,
         };
         let Some(c) = ws.columns.get(p.col) else {
@@ -1074,6 +1105,7 @@ impl Viewer {
         let Some(m) = mv else { return };
         let ext = self.extent(b, s);
         let next = GridSel::cell(p.row, p.col).moved(m, false, false, 1, ext);
+        let next = self.past_hidden(b, s, next, m);
         self.select_cells(b, s, next);
         self.reveal_cursor();
     }
@@ -1720,6 +1752,9 @@ impl Viewer {
             self.say_off_screen("cleared");
             return false;
         };
+        if self.reaches_hidden(t.book_row, t.sheet, t.block.cols.clone()) {
+            return false;
+        }
         let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
             return false;
         };
@@ -1825,6 +1860,12 @@ impl Viewer {
                 return false;
             }
         };
+        if self.reaches_hidden(t.book_row, t.sheet, target.cols.clone()) {
+            return false;
+        }
+        let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
+            return false;
+        };
         // Dates pasted into a date column are their day numbers, as typed (QA4 D1).
         let dated: Vec<bool> = (0..w)
             .map(|j| self.is_date_col(t.book_row, t.sheet, target.cols.start + j))
@@ -1911,10 +1952,13 @@ impl Viewer {
         let Some(t) = self.target() else {
             return;
         };
+        let cols = t.block.cols.clone();
+        if c == MenuCmd::DeleteColumns && self.reaches_hidden(t.book_row, t.sheet, cols.clone()) {
+            return;
+        }
         let Some(ws) = self.worksheet(t.book_row, t.sheet) else {
             return;
         };
-        let cols = t.block.cols.clone();
         let col_names = block_name(
             ws,
             &Block {
@@ -1946,6 +1990,10 @@ impl Viewer {
                 };
                 self.run_sheet(t.book_row, t.sheet, ops, &label);
                 self.select_cells(t.book_row, t.sheet, GridSel::columns(at, at + n - 1));
+            }
+            MenuCmd::ToggleHidden => self.toggle_hidden(t.book_row, t.sheet),
+            MenuCmd::RenameColumn => {
+                self.begin_column_name(t.book_row, t.sheet, cols.start);
             }
             MenuCmd::DeleteColumns => {
                 let ops = sheetedit::delete_columns(ws, cols.clone());
@@ -2547,22 +2595,26 @@ impl Viewer {
         let Some(e) = self.cell_edit.clone() else {
             return;
         };
-        let Target::Cell(pos) = e.target else {
-            return;
-        };
         if e.book_row != key.book || e.sheet != sheet {
             return;
         }
         let (sx, sy) = self.scroll_of(key);
-        let c = g.cell_rect(pos.row, pos.col, sx, sy);
-        let b = Rect {
-            x: c.x + 2.0,
-            y: c.y - 3.0,
-            width: c.width - 4.0,
-            height: c.height + 6.0,
+        let (b, clip) = match e.target {
+            Target::Cell(pos) => {
+                let c = g.cell_rect(pos.row, pos.col, sx, sy);
+                let b = Rect {
+                    x: c.x + 2.0,
+                    y: c.y - 3.0,
+                    width: c.width - 4.0,
+                    height: c.height + 6.0,
+                };
+                (b, inset(g.body, -4.0))
+            }
+            Target::ColumnName(col) => (crate::colname::field_rect(g, col, sx), g.head),
+            Target::Meta { .. } => return,
         };
         let th = p.th;
-        p.clip(inset(g.body, -4.0));
+        p.clip(clip);
         p.shadow(b);
         self.edit_box(p, b, &e.edit, e.refusal.is_some());
         p.unclip();

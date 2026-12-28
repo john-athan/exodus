@@ -27,11 +27,14 @@ use super::{Backend, Changes, Item, ProjectEdit, refuse};
 use crate::codepage::CodePage;
 use crate::error::Result;
 use crate::fontcp::decode_annotation_text;
-use crate::graph::{Colour, colour, dash_pattern, scale_of, symbol_of};
+use crate::graph::{
+    Colour, color_map, colour, dash_pattern, level_block, level_colour, scale_of, symbol_of,
+};
 use crate::opju_tree::{Frame, Tree};
 use crate::records::{AnnotationRec, Block2, RecordFile, WindowRec};
 use exodus_model::{
-    AxisSide, Folder, Layer, PlotKind, Rgba, Scale, Symbol, Window, WindowId, indexed_color,
+    AxisSide, ColorMap, Folder, Layer, PlotKind, Rgba, Scale, Symbol, Window, WindowId,
+    indexed_color,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,6 +115,8 @@ pub(super) enum GRec {
     Window(usize),
     Layer(usize, usize),
     Curve(usize, usize, usize),
+    /// A curve's data record (the colour levels of a colour-mapped plot).
+    CurveData(usize, usize, usize),
     AnnHeader(usize, usize, usize),
     AnnText(usize, usize, usize),
     /// An annotation's block 1 (size, rotation and box of a text).
@@ -413,6 +418,7 @@ impl GraphEdits {
             GRec::Window(w) => Some(&self.windows.get(w)?.header.payload),
             GRec::Layer(w, l) => Some(&layer(w, l)?.header.payload),
             GRec::Curve(w, l, c) => Some(&layer(w, l)?.curves.get(c)?.header.payload),
+            GRec::CurveData(w, l, c) => Some(&layer(w, l)?.curves.get(c)?.data.payload),
             GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                 let mut all = Vec::new();
                 flat(&layer(w, l)?.annotations, false, &mut all);
@@ -558,6 +564,12 @@ impl ProjectEdit {
                     .and_then(|x| x.curves.get(c))
                     .map(|x| x.header.frame),
                 Frame::Token,
+            ),
+            GRec::CurveData(w, l, c) => (
+                found(w, l)
+                    .and_then(|x| x.curves.get(c))
+                    .map(|x| x.data.frame),
+                Frame::Raw,
             ),
             GRec::AnnText(w, l, k) => (
                 found(w, l)
@@ -902,6 +914,10 @@ impl ProjectEdit {
         let stored = self.graph.text_of(&old);
         let new_file = if to_file(shown).is_ok_and(|t| t == stored) {
             to_file(text)?
+        } else if self.legend_over_hidden && to_file(shown).is_ok_and(|t| has_all(&stored, &t)) {
+            // A new layer took curves over. Their lines, not shown since the curves left this
+            // layer, go: the new text names the curves where they are now.
+            to_file(text)?
         } else if let Some(lines) = added_lines(shown, text) {
             // The stored text differs from the one shown, but only lines at its end are new:
             // what is stored stays as it is and the lines follow it.
@@ -1236,6 +1252,60 @@ impl ProjectEdit {
         Ok(())
     }
 
+    /// Gives a colour-mapped plot other colours: the levels and the number of bands stay, and
+    /// only the colour bytes of the plot's level block change.
+    pub fn set_plot_color_map(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        plot: usize,
+        want: &ColorMap,
+    ) -> Result<()> {
+        let (wi, l) = self.graph_layer(graph, layer)?;
+        let p = l
+            .plots
+            .get(plot)
+            .ok_or_else(|| refuse(format!("the layer has no plot {}", plot + 1)))?;
+        let (PlotKind::ColorMap, Some(have)) = (p.kind, &p.style.color_map) else {
+            return Err(refuse("the plot is not drawn from a colour map"));
+        };
+        let same = |a: &Option<Rgba>, b: &Option<Rgba>| a.is_some() == b.is_some();
+        if have.levels != want.levels
+            || have.fills.len() != want.fills.len()
+            || !same(&have.below, &want.below)
+            || !same(&have.above, &want.above)
+            || !have.fills.iter().zip(&want.fills).all(|(a, b)| same(a, b))
+        {
+            return Err(refuse(
+                "only the colours of a colour map are written; its levels stay as the file has them",
+            ));
+        }
+        let have: Vec<Option<Rgba>> = entries(have);
+        let ci = self.plot_curves(wi, layer, l)?[plot];
+        let loc = GRec::CurveData(wi, layer, ci);
+        self.check_frame(loc)?;
+        let mut o = self
+            .graph
+            .payload(loc)
+            .ok_or_else(|| refuse("the curve data are missing"))?
+            .to_vec();
+        let (s, _) = level_block(&o).map_err(refuse)?;
+        for (k, (old, new)) in have.iter().zip(entries(want)).enumerate() {
+            if let Some(c) = new
+                && *old != new
+            {
+                let field = rgb_field(c)?;
+                put(&mut o, level_colour(s, k), &field, "level colour")?;
+            }
+        }
+        if color_map(&o).as_ref() != Ok(want) {
+            return Err(refuse("the colours would not read back as given"));
+        }
+        self.patch(graph, loc, o);
+        self.layer_mut(graph, layer).plots[plot].style.color_map = Some(want.clone());
+        Ok(())
+    }
+
     /// Per axis (x, y): what is in Origin's automatic colour (both lines take the first plot's,
     /// the labels and the title the line's).
     fn auto_axis_colours(&self, graph: WindowId, wi: usize, li: usize) -> Result<[AutoColours; 2]> {
@@ -1335,6 +1405,9 @@ impl ProjectEdit {
                 GRec::Curve(w, l, c) => {
                     rf.windows[w].layers[l].curves[c].header.payload = p.clone();
                 }
+                GRec::CurveData(w, l, c) => {
+                    rf.windows[w].layers[l].curves[c].data.payload = p.clone();
+                }
                 GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                     let mut n = k;
                     let a = nth_mut(&mut rf.windows[w].layers[l].annotations, &mut n)
@@ -1376,6 +1449,14 @@ impl ProjectEdit {
                         .header;
                     ch.put(r.offset, r.end, Item::Token(p.clone()));
                 }
+                GRec::CurveData(w, l, c) => {
+                    let r = &layer(w, l)
+                        .and_then(|x| x.curves.get(c))
+                        .ok_or_else(missing)?
+                        .data;
+                    // The stored bytes are the record's tokens, as a label's are.
+                    ch.put(r.offset, r.end, Item::Label(p.clone()));
+                }
                 GRec::AnnText(w, l, k) => {
                     let r = &layer(w, l)
                         .and_then(|x| x.annotations.get(k))
@@ -1402,6 +1483,24 @@ impl ProjectEdit {
         self.structure_into_opju(t, ch)?;
         self.axis_into_opju(t, ch)
     }
+}
+
+/// The colours of a map in the order its level block holds them.
+fn entries(m: &ColorMap) -> Vec<Option<Rgba>> {
+    let fills = m.fills.iter().copied();
+    std::iter::once(m.below)
+        .chain(fills)
+        .chain(std::iter::once(m.above))
+        .collect()
+}
+
+/// Whether every line of `shown` is a line of `stored`.
+fn has_all(stored: &str, shown: &str) -> bool {
+    let stored: Vec<&str> = stored.lines().map(str::trim_end).collect();
+    shown
+        .trim_end()
+        .lines()
+        .all(|l| stored.contains(&l.trim_end()))
 }
 
 #[cfg(test)]

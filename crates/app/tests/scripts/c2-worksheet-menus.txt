@@ -29,7 +29,7 @@ expect "8.5687e-1"
 # A header: the whole column is selected, the items name what they do.
 rclick head:1
 ctxmenu
-expect "Plot As > (Line | Scatter | Line + Symbol | Column) | Set As > (X | Y | Z | X Error | Y Error | Label | Disregard)"
+expect "Plot As > (Line | Scatter | Line + Symbol | Column | Heatmap) | Set As > (X | Y | Z | X Error | Y Error | Label | Disregard)"
 expect "Statistics and Properties"
 shot c2-header-menu
 choose "Set As > Label"

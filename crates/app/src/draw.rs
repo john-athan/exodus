@@ -71,6 +71,9 @@ const HEAVY_COMMANDS: usize = 20_000;
 /// So does a figure of more items than this (the symbols of a scatter).
 const HEAVY_ITEMS: usize = 5_000;
 
+/// How strong the text of a hidden column shown on request is.
+const HIDDEN_INK: f64 = 0.5;
+
 impl Viewer {
     pub fn paint(&mut self) -> Frame {
         self.curves_poll();
@@ -345,7 +348,7 @@ impl Viewer {
         if let Some(area) = v.parts.sheet {
             self.draw_dock(p, area)
         }
-        if let Some((key, sheet, g)) = v.grid {
+        if let Some((key, sheet, g)) = v.grid.clone() {
             self.grid(p, key, sheet, g);
         }
         if desk && self.source_bar_open() {
@@ -1078,8 +1081,9 @@ impl Viewer {
             } else if cap.width < 450. {
                 format!("{} rows", count(t.rows))
             } else {
+                let hidden = self.hidden_note(key.book, sheet);
                 format!(
-                    "{} rows  ·  {} columns",
+                    "{} rows  ·  {} columns{hidden}",
                     count(t.rows),
                     count(t.heads.len())
                 )
@@ -1110,9 +1114,15 @@ impl Viewer {
             p.hline(cap.x, cap.x + cap.width, cap.y + cap.height - 1., th.line);
         }
         let x0 = g.body.x;
-        let col_x = |c: usize| x0 + g.num_w + c as f64 * g.col_w - sx;
-        let first_col = (sx / g.col_w).floor() as usize;
-        let last_col = (((sx + g.body.width) / g.col_w).ceil() as usize + 1).min(g.cols);
+        let col_x = |c: usize| x0 + g.num_w + g.left(c) - sx;
+        let first_col = g.index_at(sx);
+        let last_col = (g.index_at(sx + g.body.width) + 2).min(g.cols);
+        // A hidden column shown on request is fainter than the others.
+        let hidden = |c: usize| {
+            self.worksheet(key.book, sheet)
+                .and_then(|ws| ws.columns.get(c))
+                .is_some_and(|c| c.hidden)
+        };
         // Body: only the rows and columns on screen are drawn, however long the sheet.
         p.clip(g.body);
         let first = (sy / layout::GRID_ROW).floor() as usize;
@@ -1162,11 +1172,21 @@ impl Viewer {
             );
             let cy = y + layout::GRID_ROW / 2.0;
             for c in first_col..last_col {
+                if g.width(c) <= 0.0 {
+                    continue;
+                }
                 let (s, text, computed, muted) = self.shown_cell(key.book, win, sheet, c, row);
                 let masked = Viewer::cell_masked(win, sheet, c, row);
                 let cx = col_x(c);
+                let fade = |ink| {
+                    if hidden(c) {
+                        with_alpha(ink, HIDDEN_INK)
+                    } else {
+                        ink
+                    }
+                };
                 if computed {
-                    crate::sheetview::draw_computed_mark(p, r(cx, y, g.col_w, layout::GRID_ROW));
+                    crate::sheetview::draw_computed_mark(p, r(cx, y, g.width(c), layout::GRID_ROW));
                 }
                 if s.is_empty() {
                     continue;
@@ -1181,12 +1201,12 @@ impl Viewer {
                     } else {
                         th.text
                     };
-                    let run = p.fit_run(sans(&s, 12.0, false, ink), g.col_w - 24.0);
+                    let run = p.fit_run(sans(&s, 12.0, false, fade(ink)), g.width(c) - 24.0);
                     p.runs(cx + 12.0, cy, vec![run], HAlign::Left);
                 } else {
                     let ink = if masked { th.masked } else { th.text };
-                    let run = p.fit_run(mono(&s, 12.0, ink), g.col_w - 24.0);
-                    let edge = cx + g.col_w - 12.;
+                    let run = p.fit_run(mono(&s, 12.0, fade(ink)), g.width(c) - 24.0);
+                    let edge = cx + g.width(c) - 12.;
                     // A clipped sign or exponent can look like a different
                     // measurement. Only draw complete numeric runs.
                     if edge <= x0 + g.body.width
@@ -1209,7 +1229,7 @@ impl Viewer {
             let top = g.body.y + a as f64 * layout::GRID_ROW - sy;
             let h = (b - a) as f64 * layout::GRID_ROW;
             p.fill(
-                r(col_x(c), top, g.col_w, h),
+                r(col_x(c), top, g.width(c), h),
                 with_alpha(th.accent, 0.22 * o),
             );
         }
@@ -1294,20 +1314,27 @@ impl Viewer {
         p.clip(hd);
         let cy = hd.y + hd.height / 2.0;
         for c in first_col..last_col {
-            let Some(h) = t.heads.get(c) else { continue };
+            let Some(h) = t.heads.get(c).filter(|_| g.width(c) > 0.0) else {
+                continue;
+            };
             let picked = block.as_ref().is_some_and(|b| b.cols.contains(&c));
             if picked {
-                p.fill(r(col_x(c), hd.y, g.col_w, hd.height), th.selected);
+                p.fill(r(col_x(c), hd.y, g.width(c), hd.height), th.selected);
             }
             p.vline(col_x(c), hd.y + 4., hd.y + hd.height - 4., th.line);
             let s = crate::table::head_label(h);
             let col = if picked { th.selected_text } else { th.text };
-            let run = p.fit_run(sans(&s, 12.0, picked, col), g.col_w - 24.0);
+            let col = if hidden(c) {
+                with_alpha(col, HIDDEN_INK)
+            } else {
+                col
+            };
+            let run = p.fit_run(sans(&s, 12.0, picked, col), g.width(c) - 24.0);
             // The header sits over its cells: text left, numbers right.
             if self.column_is_text(key.book, win, sheet, c, t.rows) {
                 p.runs(col_x(c) + 12.0, cy, vec![run], HAlign::Left);
             } else {
-                p.runs(col_x(c) + g.col_w - 12.0, cy, vec![run], HAlign::Right);
+                p.runs(col_x(c) + g.width(c) - 12.0, cy, vec![run], HAlign::Right);
             }
         }
         p.fill(r(hd.x, hd.y, g.num_w, hd.height), th.inset);

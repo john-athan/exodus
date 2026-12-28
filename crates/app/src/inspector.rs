@@ -342,6 +342,9 @@ impl Viewer {
     pub fn plot_panel(&self, ins: Rect) -> Option<Panel> {
         use Control::*;
         let row = self.inspector_row()?;
+        if self.heat_selected() {
+            return None;
+        }
         let ui = &self.studio.traces;
         if ui.details && self.sel == Selection::None
             || ui.advanced && matches!(self.sel, Selection::Plot { .. })
@@ -380,6 +383,9 @@ impl Viewer {
             let at = x + 3. + i as f64 * quarter;
             buttons.push((c, rect(at, rule + 22., quarter, 29.)));
         }
+        let mapped = active
+            .and_then(|k| self.plot_at(row, k))
+            .is_some_and(|p| p.kind == exodus_model::PlotKind::ColorMap);
         buttons.push((Color, rect(right - 117., rule + 70., 117., 34.)));
         buttons.push((
             Width,
@@ -389,6 +395,15 @@ impl Viewer {
         buttons.push((Edit(Ctl::WField), rect(right - 74., rule + 112., 48., 34.)));
         buttons.push((Edit(Ctl::WPlus), rect(right - 26., rule + 112., 26., 34.)));
         buttons.push((Connect, rect(x + 82., rule + 152., width - 82., 36.)));
+        if mapped {
+            // A colour map has none of these; its own controls come with its row above.
+            buttons.retain(|b| {
+                !matches!(
+                    b.0,
+                    Color | Width | Connect | Edit(Ctl::WMinus | Ctl::WField | Ctl::WPlus)
+                )
+            });
+        }
         buttons.push((Open, rect(x, source + 9., width, 78.)));
         if self.page_mode() != Page::Source {
             buttons.push((Source, rect(x, source + 185., width, 35.)))
@@ -608,140 +623,150 @@ impl Viewer {
                 HAlign::Center,
             );
         }
-        let color = button(Color);
-        p.text(
-            x,
-            mid(color).y,
-            "Color",
-            12.5,
-            false,
-            th.muted,
-            HAlign::Left,
-        );
-        capsule(p, inset(color, 1.), self.picked(Color));
-        p.round(
-            rect(color.x + 8., color.y + 8., 24., 18.),
-            4.,
-            Some(col(plot.style.color)),
-            Some(with_alpha(th.text, 0.12)),
-        );
-        p.text(
-            color.x + 39.,
-            mid(color).y,
-            &plotstyle::hex(plot.style.color),
-            11.8,
-            true,
-            th.text,
-            HAlign::Left,
-        );
-        p.symbol(Symbol::Down, right - 12., mid(color).y, 12., th.muted);
-        let track = button(Width);
-        let y = mid(track).y;
-        p.text(x, y, "Width", 12.5, false, th.muted, HAlign::Left);
-        let (current, max) = self.width_display(plot);
-        let enabled = plot.kind != PlotKind::Scatter;
-        let rail = inset(track, 6.);
-        let cx = rail.x + rail.width * (current / max).clamp(0., 1.);
-        p.round(
-            rect(rail.x, y - 3., rail.width, 6.),
-            3.,
-            Some(th.line),
-            None,
-        );
-        if enabled {
-            p.round(
-                rect(rail.x, y - 2.5, cx - rail.x, 5.),
-                2.5,
-                Some(th.accent),
-                None,
-            );
-            p.circle(
-                Point { x: cx, y: y + 1.5 },
-                8.,
-                Some(with_alpha(th.shadow, 0.16)),
-                None,
-            );
-            p.circle(
-                Point { x: cx, y },
-                7.5,
-                Some(exodus_scene::Color::WHITE),
-                Some(stroke(with_alpha(th.shadow, 0.18), 1.)),
-            );
-        }
-        let step = rect(right - 100., y - 15., 100., 30.);
-        capsule(p, step, false);
-        for (c, s) in [(Ctl::WPlus, Symbol::Plus), (Ctl::WMinus, Symbol::Minus)] {
-            let b = button(Edit(c));
-            if self.picked(Edit(c)) {
-                p.round(inset(b, 3.), 6., Some(th.inset), None)
+        if plot.kind == exodus_model::PlotKind::ColorMap {
+            for (i, line) in ["Colours and levels:", "click the plot above."]
+                .iter()
+                .enumerate()
+            {
+                let y = pn.rule + 88. + 18. * i as f64;
+                p.text(x, y, line, 12.5, false, th.muted, HAlign::Left);
             }
-            p.symbol(
-                s,
-                mid(b).x,
-                y,
-                13.,
-                if enabled { th.muted } else { th.line },
+        } else {
+            let color = button(Color);
+            p.text(
+                x,
+                mid(color).y,
+                "Color",
+                12.5,
+                false,
+                th.muted,
+                HAlign::Left,
             );
-        }
-        let label = if enabled {
-            format!("{} pt", shown_points(current))
-        } else {
-            "—".into()
-        };
-        short(
-            p,
-            button(Edit(Ctl::WField)),
-            &label,
-            11.5,
-            true,
-            th.text,
-            HAlign::Center,
-        );
-        if let Some(e) = &self.style.edit
-            && let Some(b) = self.compact_field(pn, e.field)
-        {
-            self.edit_box(p, b, &e.edit, false)
-        }
-        let con = button(Connect);
-        let y = mid(con).y;
-        p.text(x, y, "Connection", 12.5, false, th.muted, HAlign::Left);
-        if self.picked(Connect) {
-            p.round(con, 8., Some(th.inset), None)
-        }
-        let name = if enabled {
-            connection(plot.style.connect)
-        } else {
-            "Symbols only"
-        };
-        let size = p.text_width(name, 12., false);
-        if size + 50. < con.width {
-            let px = right - size - 48.;
-            let s = |x: f64, dy: f64| Point {
-                x: px + x,
-                y: y + dy,
+            capsule(p, inset(color, 1.), self.picked(Color));
+            p.round(
+                rect(color.x + 8., color.y + 8., 24., 18.),
+                4.,
+                Some(col(plot.style.color)),
+                Some(with_alpha(th.text, 0.12)),
+            );
+            p.text(
+                color.x + 39.,
+                mid(color).y,
+                &plotstyle::hex(plot.style.color),
+                11.8,
+                true,
+                th.text,
+                HAlign::Left,
+            );
+            p.symbol(Symbol::Down, right - 12., mid(color).y, 12., th.muted);
+            let track = button(Width);
+            let y = mid(track).y;
+            p.text(x, y, "Width", 12.5, false, th.muted, HAlign::Left);
+            let (current, max) = self.width_display(plot);
+            let enabled = plot.kind != PlotKind::Scatter;
+            let rail = inset(track, 6.);
+            let cx = rail.x + rail.width * (current / max).clamp(0., 1.);
+            p.round(
+                rect(rail.x, y - 3., rail.width, 6.),
+                3.,
+                Some(th.line),
+                None,
+            );
+            if enabled {
+                p.round(
+                    rect(rail.x, y - 2.5, cx - rail.x, 5.),
+                    2.5,
+                    Some(th.accent),
+                    None,
+                );
+                p.circle(
+                    Point { x: cx, y: y + 1.5 },
+                    8.,
+                    Some(with_alpha(th.shadow, 0.16)),
+                    None,
+                );
+                p.circle(
+                    Point { x: cx, y },
+                    7.5,
+                    Some(exodus_scene::Color::WHITE),
+                    Some(stroke(with_alpha(th.shadow, 0.18), 1.)),
+                );
+            }
+            let step = rect(right - 100., y - 15., 100., 30.);
+            capsule(p, step, false);
+            for (c, s) in [(Ctl::WPlus, Symbol::Plus), (Ctl::WMinus, Symbol::Minus)] {
+                let b = button(Edit(c));
+                if self.picked(Edit(c)) {
+                    p.round(inset(b, 3.), 6., Some(th.inset), None)
+                }
+                p.symbol(
+                    s,
+                    mid(b).x,
+                    y,
+                    13.,
+                    if enabled { th.muted } else { th.line },
+                );
+            }
+            let label = if enabled {
+                format!("{} pt", shown_points(current))
+            } else {
+                "—".into()
             };
-            let path = match plot.style.connect {
-                exodus_model::Connect::Straight => vec![
-                    PathCommand::MoveTo(s(0., 5.)),
-                    PathCommand::LineTo(s(24., -5.)),
-                ],
-                _ => vec![
-                    PathCommand::MoveTo(s(0., 5.)),
-                    PathCommand::CubicTo(s(12., 6.), s(8., -10.), s(24., -4.)),
-                ],
+            short(
+                p,
+                button(Edit(Ctl::WField)),
+                &label,
+                11.5,
+                true,
+                th.text,
+                HAlign::Center,
+            );
+            if let Some(e) = &self.style.edit
+                && let Some(b) = self.compact_field(pn, e.field)
+            {
+                self.edit_box(p, b, &e.edit, false)
+            }
+            let con = button(Connect);
+            let y = mid(con).y;
+            p.text(x, y, "Connection", 12.5, false, th.muted, HAlign::Left);
+            if self.picked(Connect) {
+                p.round(con, 8., Some(th.inset), None)
+            }
+            let name = if enabled {
+                connection(plot.style.connect)
+            } else {
+                "Symbols only"
             };
-            p.path(path, None, Some(stroke(th.text, 1.35)));
+            let size = p.text_width(name, 12., false);
+            if size + 50. < con.width {
+                let px = right - size - 48.;
+                let s = |x: f64, dy: f64| Point {
+                    x: px + x,
+                    y: y + dy,
+                };
+                let path = match plot.style.connect {
+                    exodus_model::Connect::Straight => vec![
+                        PathCommand::MoveTo(s(0., 5.)),
+                        PathCommand::LineTo(s(24., -5.)),
+                    ],
+                    _ => vec![
+                        PathCommand::MoveTo(s(0., 5.)),
+                        PathCommand::CubicTo(s(12., 6.), s(8., -10.), s(24., -4.)),
+                    ],
+                };
+                p.path(path, None, Some(stroke(th.text, 1.35)));
+            }
+            short(
+                p,
+                rect(con.x, con.y, con.width - 17., con.height),
+                name,
+                12.,
+                false,
+                th.text,
+                HAlign::Right,
+            );
+            p.symbol(Symbol::Down, right - 6., y, 12., th.muted);
         }
-        short(
-            p,
-            rect(con.x, con.y, con.width - 17., con.height),
-            name,
-            12.,
-            false,
-            th.text,
-            HAlign::Right,
-        );
-        p.symbol(Symbol::Down, right - 6., y, 12., th.muted);
         self.draw_source_info(p, pn, active, plot);
         if self.studio.traces.palette {
             let b = rect(x, rule + 106., w, 124.);

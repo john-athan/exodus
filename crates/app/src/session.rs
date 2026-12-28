@@ -350,6 +350,22 @@ impl Session {
             },
             _ => None,
         };
+        // (book, sheet, old, new) of a renamed column.
+        let renamed_column = match op {
+            TreeEdit::ColumnName {
+                book,
+                sheet,
+                column,
+                name,
+            } => match before.root.window(*book) {
+                Some(Window::Workbook(b)) => b
+                    .sheets
+                    .get(*sheet)
+                    .map(|s: &Worksheet| (*book, s.name.clone(), column.clone(), name.clone())),
+                _ => None,
+            },
+            _ => None,
+        };
         let names: BTreeMap<WindowId, String> = after
             .root
             .all_windows()
@@ -367,6 +383,13 @@ impl Session {
                 && r.sheet == *old
             {
                 r.sheet.clone_from(new);
+            }
+            if let Some((book, sheet, old, new)) = &renamed_column
+                && r.book_id == *book
+                && r.sheet == *sheet
+                && r.column == *old
+            {
+                r.column.clone_from(new);
             }
             if let Some(id) = to(r.book_id) {
                 r.book_id = id;
@@ -401,6 +424,17 @@ impl Session {
         }
         for m in &mut out.graphs {
             moved(&mut m.folder);
+            // A curve is named after its column.
+            if let Some((book, sheet, old, new)) = &renamed_column {
+                for p in m.graph.layers.iter_mut().flat_map(|l| &mut l.plots) {
+                    if p.y.book_id == *book && p.y.sheet == *sheet && p.y.column == *old {
+                        let end = format!("_{old}");
+                        if let Some(stem) = p.name.strip_suffix(&end) {
+                            p.name = format!("{stem}_{new}");
+                        }
+                    }
+                }
+            }
             m.graph.refs_mut(&mut |r| follow(r));
             if let Some(id) = to(m.graph.id) {
                 m.graph.id = id;

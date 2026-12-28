@@ -309,6 +309,13 @@ fn column_mask(info: &DsInfo<'_>, data: &ColumnData, warnings: &mut Vec<Warning>
     }
 }
 
+/// The column's width in its worksheet column header (`docs/format/opju.md`).
+pub(crate) const CURVE_WIDTH: usize = 0x4A;
+/// The byte of a curve header whose bit [`CURVE_SHOWN`] is clear for a hidden worksheet
+/// column (and for a hidden curve of a graph).
+pub(crate) const CURVE_FLAGS: usize = 0x26;
+pub(crate) const CURVE_SHOWN: u8 = 0x40;
+
 fn designation(code: u8) -> Option<Designation> {
     Some(match code {
         0 => Designation::Y,
@@ -375,6 +382,9 @@ pub(crate) struct Decoder<'a> {
     pub cp: CodePage,
     pub ds: Vec<DsInfo<'a>>,
     pub warnings: Vec<Warning>,
+    /// Fonts drawn in the default one. Kept apart so that they are listed after everything
+    /// that matters more.
+    pub font_warnings: Vec<Warning>,
     /// The hidden plots of the graphs decoded so far, and of the graph being decoded
     /// (`hidden_graph`, by layer; `hidden_layer` is the layer's, taken by the graph).
     pub hidden: Vec<HiddenPlots>,
@@ -466,6 +476,7 @@ impl<'a> Decoder<'a> {
             cp,
             ds,
             warnings: Vec::new(),
+            font_warnings: Vec::new(),
             hidden: Vec::new(),
             hidden_graph: Vec::new(),
             hidden_layer: Vec::new(),
@@ -766,6 +777,12 @@ impl<'a> Decoder<'a> {
                 let designation = designation(code).ok_or_else(|| {
                     Error::value(ch.at(0x11), format!("unknown column designation {code}"))
                 })?;
+                let width = if ch.len() >= CURVE_WIDTH + 2 {
+                    ch.u16(CURVE_WIDTH)?
+                } else {
+                    0
+                };
+                let hidden = ch.len() > CURVE_FLAGS && ch.u8(CURVE_FLAGS)? & CURVE_SHOWN == 0;
                 let c1 = ch.u8(0x1E)?;
                 let text_numeric = c1 & 0x0F == 0x09;
                 let mut notes = Vec::new();
@@ -798,6 +815,8 @@ impl<'a> Decoder<'a> {
                     data,
                     mask,
                     formula,
+                    width,
+                    hidden,
                 });
             }
             sheets.push((

@@ -1,0 +1,35 @@
+# file: corpus:22871430__6.opju
+# A plot of a graph in the file goes onto a second Y axis: a linked layer on the same frame.
+# Save writes the layer into the file; undo and save takes it out again.
+view grid
+motion off
+size 1440 900
+open corpus:22871430__6.opju
+click tree:Graph1
+rclick pt:0.5
+choose "Plot on a Second Y Axis"
+expect Plot on a second Y axis
+shot l1-two
+recovery $DIR/journals
+menu Undo
+menu Redo
+filesave
+expect flash: Saved 22871430__6.opju
+verify
+expect 0 differences
+menu Undo
+filesave
+expect flash: Saved 22871430__6.opju
+verify
+expect 0 differences
+menu Redo
+filesave
+verify
+expect 0 differences
+reopen
+click tree:Graph1
+objects
+expect layer 1 plots: 1
+shot l1-reopened
+theme dark
+shot l1-dark

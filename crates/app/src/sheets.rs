@@ -98,7 +98,7 @@ impl Viewer {
             || !self.export_open()
                 && self.save.sheet.is_none()
                 && !self.studio.guide
-                && self.newgraph.strip.is_none()
+                && (self.newgraph.strip.is_none() && self.newgraph.figure.is_none())
                 && !self.import_open()
         {
             self.studio.frost = None;

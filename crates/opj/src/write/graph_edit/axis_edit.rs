@@ -15,7 +15,8 @@ use crate::graph::{axis_side, derive_breaks, eval_factor};
 use crate::opju_tree::{Frame, Tree};
 use crate::records::{Block2, RecordFile};
 use exodus_model::{
-    Axis, AxisBreak, AxisLine, AxisSide, GridLine, Notation, Rgba, TickDir, WindowId, indexed_color,
+    Axis, AxisBreak, AxisLine, AxisSide, Font, GridLine, Notation, Rgba, TickDir, WindowId,
+    indexed_color,
 };
 use std::collections::BTreeMap;
 
@@ -76,6 +77,8 @@ pub(in crate::write) struct AxisPatches {
 pub struct AxisSupport {
     pub label_size: Option<String>,
     pub title_size: Option<String>,
+    pub title_font: Option<String>,
+    pub label_font: Option<String>,
     pub notation: Option<String>,
     pub decimals: Option<String>,
     pub factor: Option<String>,
@@ -255,6 +258,25 @@ impl ProjectEdit {
         Ok(())
     }
 
+    /// Sets the font of an axis's tick labels; `None` is the default font.
+    pub fn set_axis_label_font(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        font: Option<Font>,
+    ) -> Result<()> {
+        let (wi, a) = self.axis_of(graph, layer, axis)?;
+        let idx = record_indexes(&a).0;
+        let mut h = self.writable_record(wi, layer, axis, idx, crate::font::LABEL_ID + 2)?;
+        // Records of dates and text keep a dataset where numbers keep the font's companion.
+        let plain = h[LABEL_FORMAT] & 0x0F == 0;
+        crate::font::set_labels(&mut h, font, plain);
+        self.set_axis_record(graph, wi, layer, axis as usize, idx, h);
+        self.model_axis(graph, layer, axis).label_font = font;
+        Ok(())
+    }
+
     /// Sets how tick labels write their numbers. The labels must be numbers (not dates, text or
     /// column headings).
     pub fn set_axis_notation(
@@ -331,6 +353,29 @@ impl ProjectEdit {
         put(&mut b, TITLE_SIZE, &[raw as u8], "title size")?;
         self.set_block1(graph, wi, layer, k, b);
         self.model_axis(graph, layer, axis).title_size = raw * f;
+        Ok(())
+    }
+
+    /// Sets the font of an axis's title; `None` is the default font. The title object must
+    /// exist.
+    pub fn set_axis_title_font(
+        &mut self,
+        graph: WindowId,
+        layer: usize,
+        axis: GraphAxis,
+        font: Option<Font>,
+    ) -> Result<()> {
+        let (wi, a) = self.axis_of(graph, layer, axis)?;
+        let k = self.title_slot(wi, layer, axis, &a).ok_or_else(|| {
+            refuse("the file stores no title object for this axis; adding one is not written yet")
+        })?;
+        let mut b = self.block1_of(wi, layer, k)?;
+        if b.len() < crate::font::TEXT_ID + 2 {
+            return Err(refuse("the title's record is too short to hold a font"));
+        }
+        crate::font::set_text(&mut b, font);
+        self.set_block1(graph, wi, layer, k, b);
+        self.model_axis(graph, layer, axis).title_font = font;
         Ok(())
     }
 
@@ -959,6 +1004,8 @@ impl ProjectEdit {
             return AxisSupport {
                 label_size: why.clone(),
                 title_size: why.clone(),
+                title_font: why.clone(),
+                label_font: why.clone(),
                 notation: why.clone(),
                 decimals: why.clone(),
                 factor: why.clone(),
@@ -1003,6 +1050,8 @@ impl ProjectEdit {
             a.format.notation
         };
         AxisSupport {
+            title_font: ask(&mut |e| e.set_axis_title_font(g, layer, axis, a.title_font)),
+            label_font: ask(&mut |e| e.set_axis_label_font(g, layer, axis, a.label_font)),
             line_color: ask(&mut |e| e.set_axis_line_color(g, layer, axis, Rgba(0, 0, 0, 255))),
             line_width: ask(&mut |e| e.set_axis_line_width(g, layer, axis, a.line_width.max(0.5))),
             label_color: ask(&mut |e| e.set_axis_label_color(g, layer, axis, Rgba(0, 0, 0, 255))),

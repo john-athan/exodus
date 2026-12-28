@@ -53,6 +53,11 @@ pub enum Step {
         col: ColumnRef,
         to: Designation,
     },
+    /// The column's width in its worksheet, in the file's unit.
+    Width {
+        col: ColumnRef,
+        to: u16,
+    },
     /// Long name, units, comments: `None` keeps it.
     Label {
         col: ColumnRef,
@@ -104,6 +109,20 @@ pub enum Step {
     NewMatrix {
         book: Box<exodus_model::MatrixBook>,
         folder: Vec<String>,
+    },
+    /// A layer the graph in the file does not have, at its end; `legend` is the new legend
+    /// text of the layer it is linked to, when that legend names the new layer's plots.
+    AddLayer {
+        graph: String,
+        graph_id: WindowId,
+        layer: Box<exodus_model::Layer>,
+        legend: Option<String>,
+    },
+    /// The last layer of a graph the file holds goes.
+    DeleteLayer {
+        graph: String,
+        graph_id: WindowId,
+        layer: usize,
     },
     /// One field of an axis of a graph the file holds.
     Axis {
@@ -160,6 +179,8 @@ pub enum TextOp {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlotChange {
     Color(Rgba),
+    /// Other colours for the levels of a colour-mapped plot.
+    ColorMap(Box<exodus_model::ColorMap>),
     /// Line width in points.
     Width(f64),
     /// Origin's line style code, 0 to 7.
@@ -228,6 +249,9 @@ pub enum AxisChange {
     BreakAdd(f64, f64),
     /// By its place among the breaks the axis shows when the step runs.
     BreakRemove(usize),
+    /// `None`: the default font.
+    TitleFont(Option<exodus_model::Font>),
+    LabelFont(Option<exodus_model::Font>),
 }
 
 impl Step {
@@ -245,13 +269,16 @@ impl Step {
             Step::Values { col, .. }
             | Step::Mask { col, .. }
             | Step::Designation { col, .. }
+            | Step::Width { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col }
             | Step::Formula { col, .. } => col.book_id,
             Step::Axis { graph_id, .. }
             | Step::Plot { graph_id, .. }
             | Step::Text { graph_id, .. }
-            | Step::Figure { graph_id, .. } => *graph_id,
+            | Step::Figure { graph_id, .. }
+            | Step::AddLayer { graph_id, .. }
+            | Step::DeleteLayer { graph_id, .. } => *graph_id,
         };
         let (b, s) = self.sheet();
         (id, b.to_string(), s.to_string())
@@ -271,13 +298,16 @@ impl Step {
             Step::Values { col, .. }
             | Step::Mask { col, .. }
             | Step::Designation { col, .. }
+            | Step::Width { col, .. }
             | Step::Label { col, .. }
             | Step::DeleteColumn { col }
             | Step::Formula { col, .. } => (&col.book, &col.sheet),
             Step::Axis { graph, .. }
             | Step::Plot { graph, .. }
             | Step::Text { graph, .. }
-            | Step::Figure { graph, .. } => (graph, ""),
+            | Step::Figure { graph, .. }
+            | Step::AddLayer { graph, .. }
+            | Step::DeleteLayer { graph, .. } => (graph, ""),
         }
     }
 
@@ -293,6 +323,10 @@ impl Step {
         let col = |c: &ColumnRef| format!("Column {} in {place}", c.column);
         match self {
             Step::NewGraph { .. } => (place.clone(), "new graph".into()),
+            Step::AddLayer { .. } => (place.clone(), "new layer".into()),
+            Step::DeleteLayer { layer, .. } => {
+                (place.clone(), format!("layer {} removed", layer + 1))
+            }
             Step::NewMatrix { .. } => (place.clone(), "new matrix".into()),
             Step::InsertRows { at, count, .. } => (
                 place.clone(),
@@ -304,6 +338,7 @@ impl Step {
             ),
             Step::Values { col: c, .. } => (col(c), "cell values".into()),
             Step::Mask { col: c, .. } => (col(c), "masked cells".into()),
+            Step::Width { col: c, .. } => (col(c), "column width".into()),
             Step::Designation { col: c, to } => {
                 (col(c), format!("designation {}", designation_name(*to)))
             }
@@ -365,6 +400,8 @@ impl Step {
                     AxisChange::TitleColor(_) => "title colour",
                     AxisChange::LabelRotation(_) => "tick label angle",
                     AxisChange::TitleSize(_) => "title size",
+                    AxisChange::TitleFont(_) => "title font",
+                    AxisChange::LabelFont(_) => "tick label font",
                     AxisChange::Notation(_) => "tick label format",
                     AxisChange::Decimals(_) => "decimal places",
                     AxisChange::Factor(_) => "divide-by factor",
@@ -394,6 +431,7 @@ impl Step {
                 };
                 let what = match change {
                     PlotChange::Color(_) => "colour",
+                    PlotChange::ColorMap(_) => "colour map",
                     PlotChange::Width(_) => "line width",
                     PlotChange::Line(_) => "line style",
                     PlotChange::Symbol(_) => "symbol",
@@ -568,6 +606,12 @@ fn axis_steps(graph: &Graph, layer: usize, axis: GraphAxis, old: &Axis, new: &Ax
     if fbits(old.title_size) != fbits(new.title_size) {
         changes.push(AxisChange::TitleSize(new.title_size));
     }
+    if old.title_font != new.title_font {
+        changes.push(AxisChange::TitleFont(new.title_font));
+    }
+    if old.label_font != new.label_font {
+        changes.push(AxisChange::LabelFont(new.label_font));
+    }
     if old.format.notation != new.format.notation {
         changes.push(AxisChange::Notation(new.format.notation));
     }
@@ -641,6 +685,11 @@ fn style_changes(op: &Plot, np: &Plot) -> (Vec<PlotChange>, Vec<String>) {
     }
     if a.color != b.color {
         steps.push(PlotChange::Color(b.color));
+    }
+    if a.color_map != b.color_map
+        && let Some(map) = &b.color_map
+    {
+        steps.push(PlotChange::ColorMap(Box::new(map.clone())));
     }
     if a.symbol_color != b.symbol_color {
         steps.push(PlotChange::SymbolColor(b.symbol_color.unwrap_or(b.color)));
@@ -871,6 +920,25 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
             continue;
         };
         out.extend(crate::figsave::layout_steps(og, ng));
+        // Layers the file's graph does not have. Their plots may look up columns made here.
+        let mut added = Vec::new();
+        let mut named: Vec<usize> = Vec::new();
+        for (li, l) in ng.layers.iter().enumerate().skip(og.layers.len()) {
+            let legend = l.link.and_then(|k| {
+                let text = &ng.layers.get(k.layer)?.legend.as_ref()?.text;
+                if !text.contains(&format!("\\l({}.", li + 1)) {
+                    return None;
+                }
+                named.push(k.layer);
+                Some(text.clone())
+            });
+            added.push(Step::AddLayer {
+                graph: og.name.clone(),
+                graph_id: og.id,
+                layer: Box::new(l.clone()),
+                legend,
+            });
+        }
         for (li, (ol, nl)) in og.layers.iter().zip(&ng.layers).enumerate() {
             out.extend(axis_steps(og, li, GraphAxis::X, &ol.x, &nl.x));
             out.extend(axis_steps(og, li, GraphAxis::Y, &ol.y, &nl.y));
@@ -904,6 +972,22 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
                     .fold(crate::objects::Objects::of(ol), |o, &pi| o.without_plot(pi));
                 objs.put(&mut after_hides);
             }
+            // The legend that names a new layer's plots is written with that layer.
+            if named.contains(&li)
+                && let (Some(a), Some(b)) = (after_hides.legend.as_mut(), nl.legend.as_ref())
+            {
+                a.text = b.text.clone();
+            }
+            if ol.link != nl.link {
+                unwritable.push((
+                    (og.id, og.name.clone(), String::new()),
+                    Refused {
+                        subject: format!("{}, layer {}", og.name, li + 1),
+                        change: "what the layer is linked to".into(),
+                        why: "the file writer does not store this yet".into(),
+                    },
+                ));
+            }
             out.extend(crate::objects::text_steps(og, li, &after_hides, nl));
             out.extend(crate::figsave::shape_steps(og, li, &after_hides, nl));
             unwritable.extend(bad.into_iter().map(|what| {
@@ -916,6 +1000,14 @@ fn graph_steps(base: &Project, now: &Project) -> (Vec<Step>, Vec<(SheetKey, Refu
                     },
                 )
             }));
+        }
+        out.extend(added);
+        for layer in (ng.layers.len()..og.layers.len()).rev() {
+            out.push(Step::DeleteLayer {
+                graph: og.name.clone(),
+                graph_id: og.id,
+                layer,
+            });
         }
     }
     (out, unwritable)
@@ -1378,6 +1470,12 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
                 to: n.designation,
             });
         }
+        if o.width != n.width {
+            steps.push(Step::Width {
+                col: cref(&n.name),
+                to: n.width,
+            });
+        }
         let ch = |a: &String, b: &String| (a != b).then(|| b.clone());
         let label = (
             ch(&o.long_name, &n.long_name),
@@ -1419,6 +1517,12 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
             sheet: sheet.to_string(),
             column: n.clone(),
         });
+        if n.width != 0 {
+            steps.push(Step::Width {
+                col: cref(&n.name),
+                to: n.width,
+            });
+        }
         if stored_formula(n).is_some() {
             steps.push(Step::Formula {
                 col: cref(&n.name),
@@ -1444,6 +1548,7 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         Step::Values { col, .. }
         | Step::Mask { col, .. }
         | Step::Designation { col, .. }
+        | Step::Width { col, .. }
         | Step::Label { col, .. }
         | Step::DeleteColumn { col }
         | Step::Formula { col, .. } => twice(&col.column),
@@ -1458,7 +1563,9 @@ fn sheet_plan(key: &SheetKey, old: &[Column], new: &[Column]) -> (Vec<Step>, Vec
         | Step::Text { .. }
         | Step::NewGraph { .. }
         | Step::NewMatrix { .. }
-        | Step::Figure { .. } => false,
+        | Step::Figure { .. }
+        | Step::AddLayer { .. }
+        | Step::DeleteLayer { .. } => false,
     });
     for s in shared {
         let (subject, change) = s.describe();
@@ -1511,6 +1618,7 @@ pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
                 .columns
                 .iter()
                 .map(|c| exodus_opj::NewColumn {
+                    hidden: c.hidden,
                     name: c.name.clone(),
                     designation: c.designation,
                     data: c.data.clone(),
@@ -1518,6 +1626,7 @@ pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
                     units: c.units.clone(),
                     comments: c.comments.clone(),
                     date: false,
+                    width: c.width,
                 })
                 .collect(),
         })
@@ -1528,6 +1637,15 @@ pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
 fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
     let r = match step {
         Step::NewGraph { graph, folder } => pe.add_graph(graph, folder).map(|_| ()),
+        Step::AddLayer {
+            graph_id,
+            layer,
+            legend,
+            ..
+        } => pe.add_layer(*graph_id, layer, legend.as_deref()),
+        Step::DeleteLayer {
+            graph_id, layer, ..
+        } => pe.delete_layer(*graph_id, *layer),
         Step::NewMatrix { book, folder } => pe.add_matrix(book, folder).map(|_| ()),
         Step::InsertRows {
             book_id,
@@ -1557,6 +1675,7 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
             pe.set_mask(col, rows)
         }
         Step::Designation { col, to } => pe.set_designation(col, *to),
+        Step::Width { col, to } => pe.set_column_width(col, *to),
         Step::Formula { col, formula } => pe.set_column_formula(col, formula.as_deref()),
         Step::Label {
             col,
@@ -1639,6 +1758,8 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
                 AxisChange::LabelColor(c) => pe.set_axis_label_color(g, l, a, *c),
                 AxisChange::TitleColor(c) => pe.set_axis_title_color(g, l, a, *c),
                 AxisChange::TitleSize(v) => pe.set_axis_title_size(g, l, a, *v),
+                AxisChange::TitleFont(v) => pe.set_axis_title_font(g, l, a, *v),
+                AxisChange::LabelFont(v) => pe.set_axis_label_font(g, l, a, *v),
                 AxisChange::Notation(n) => pe.set_axis_notation(g, l, a, *n),
                 AxisChange::Decimals(d) => pe.set_axis_decimals(g, l, a, *d),
                 AxisChange::Factor(f) => pe.set_axis_factor(g, l, a, *f),
@@ -1757,6 +1878,7 @@ fn plot_change(
 ) -> exodus_opj::Result<()> {
     match change {
         PlotChange::Color(c) => pe.set_plot_color(g, l, p, *c),
+        PlotChange::ColorMap(m) => pe.set_plot_color_map(g, l, p, m),
         PlotChange::Width(w) => pe.set_plot_line_width(g, l, p, *w),
         PlotChange::Line(code) => pe.set_plot_line_style(g, l, p, *code),
         PlotChange::Symbol(s) => pe.set_plot_symbol(g, l, p, *s),

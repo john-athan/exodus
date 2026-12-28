@@ -17,17 +17,20 @@ use crate::matrixstore::Stored;
 use crate::newgraph::{GraphChange, Rescale};
 use crate::plotstyle::{PlotEdit, StyleChange};
 use crate::saveview::Button;
+use crate::session::Session;
 use crate::sheetedit::{Meta, Op, SheetChange};
+use crate::treeedit::TreeChange;
 use crate::view::Viewer;
 use exodus_model::{
     Axis, Cell, Column, ColumnData, Designation, Folder, Graph, Layer, Mask, Plot, Project,
     SetFormula, Window, WindowId, Workbook, Worksheet,
 };
 use exodus_opj::TreeEdit;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 /// The first bytes of a journal; the number is the format's version.
@@ -254,25 +257,55 @@ fn get_mask(d: &mut Dec<'_>) -> R<Mask> {
     })
 }
 
+/// Set in the designation's byte when a column width follows it; a journal of an older
+/// Exodus has none.
+const HAS_WIDTH: u8 = 0x80;
+
+fn put_designation_width(e: &mut Enc, designation: Designation, width: u16) {
+    let at = e.0.len();
+    put_designation(e, designation);
+    if width != 0 {
+        e.0[at] |= HAS_WIDTH;
+        e.0.extend_from_slice(&width.to_le_bytes());
+    }
+}
+
+/// Set in the same byte of a column that is hidden.
+const IS_HIDDEN: u8 = 0x40;
+
+fn get_designation_width(d: &mut Dec<'_>) -> R<(Designation, u16)> {
+    let code = d.u8()?;
+    let designation = get_designation(&mut Dec(&[code & !(HAS_WIDTH | IS_HIDDEN)]))?;
+    let width = match code & HAS_WIDTH {
+        0 => 0,
+        _ => u16::from_le_bytes(d.take(2)?.try_into().expect("2")),
+    };
+    Ok((designation, width))
+}
+
 fn put_meta(e: &mut Enc, m: &Meta) {
     let Meta {
         long_name,
         units,
         comments,
         designation,
+        width,
     } = m;
     e.str(long_name);
     e.str(units);
     e.str(comments);
-    put_designation(e, *designation);
+    put_designation_width(e, *designation, *width);
 }
 
 fn get_meta(d: &mut Dec<'_>) -> R<Meta> {
+    let (long_name, units, comments) = (d.str()?, d.str()?, d.str()?);
+    let (designation, width) = get_designation_width(d)?;
     Ok(Meta {
-        long_name: d.str()?,
-        units: d.str()?,
-        comments: d.str()?,
-        designation: get_designation(d)?,
+        long_name,
+        units,
+        comments,
+        designation,
+        width,
     })
 }
 
@@ -286,24 +319,35 @@ fn put_column(e: &mut Enc, c: &Column) {
         data,
         mask,
         formula,
+        width,
+        hidden,
     } = c;
     e.str(name);
     e.str(long_name);
     e.str(units);
     e.str(comments);
-    put_designation(e, *designation);
+    let at = e.0.len();
+    put_designation_width(e, *designation, *width);
+    if *hidden {
+        e.0[at] |= IS_HIDDEN;
+    }
     put_data(e, data);
     put_mask(e, mask);
     put_formula(e, formula.as_deref());
 }
 
 fn get_column(d: &mut Dec<'_>) -> R<Column> {
+    let (name, long_name, units, comments) = (d.str()?, d.str()?, d.str()?, d.str()?);
+    let hidden = d.0.first().is_some_and(|b| b & IS_HIDDEN != 0);
+    let (designation, width) = get_designation_width(d)?;
     Ok(Column {
-        name: d.str()?,
-        long_name: d.str()?,
-        units: d.str()?,
-        comments: d.str()?,
-        designation: get_designation(d)?,
+        hidden,
+        name,
+        long_name,
+        units,
+        comments,
+        designation,
+        width,
         data: get_data(d)?,
         mask: get_mask(d)?,
         formula: get_formula(d)?,
@@ -745,6 +789,18 @@ pub(crate) fn tree_record(project: &Project, op: &TreeEdit) -> R<Vec<u8>> {
             }
             e.0.extend(tree_record(project, target)?);
         }
+        TreeEdit::ColumnName {
+            book,
+            sheet,
+            column,
+            name,
+        } => {
+            e.u8(17);
+            put_window(&mut e, project, *book)?;
+            e.size(*sheet);
+            e.str(column);
+            e.str(name);
+        }
     }
     Ok(e.0)
 }
@@ -780,6 +836,12 @@ fn get_tree(d: &mut Dec<'_>, project: &Project) -> R<TreeEdit> {
         7 => TreeEdit::MoveWindow {
             id: get_window(d, project)?,
             to: get_path(d)?,
+        },
+        17 => TreeEdit::ColumnName {
+            book: get_window(d, project)?,
+            sheet: d.size()?,
+            column: d.str()?,
+            name: d.str()?,
         },
         8 => TreeEdit::NoteText {
             id: get_window(d, project)?,
@@ -1361,6 +1423,17 @@ fn put_edit(e: &mut Enc, edit: &PlotEdit) {
             put_plot(e, before);
             put_plot(e, after);
         }
+        PlotEdit::Whole { before, after } => {
+            e.u8(10);
+            for f in [before, after] {
+                e.u64(f.size.0.to_bits());
+                e.u64(f.size.1.to_bits());
+                e.size(f.layers.len());
+                for l in &f.layers {
+                    put_layer(e, l);
+                }
+            }
+        }
         PlotEdit::Layers(all) => {
             e.u8(7);
             e.size(all.len());
@@ -1427,6 +1500,10 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
                 after: (v[2], v[3]),
             }
         }
+        10 => PlotEdit::Whole {
+            before: Box::new(get_figure(d, project)?),
+            after: Box::new(get_figure(d, project)?),
+        },
         8 => PlotEdit::Move {
             from: d.size()?,
             to: d.size()?,
@@ -1438,6 +1515,87 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
         },
         _ => return Err("unknown plot change".into()),
     })
+}
+
+/// A structural step being taken back that the journal does not hold: the file as it was
+/// before it, which is what Undo puts in its place.
+fn put_taken_back(e: &mut Enc, t: &TreeChange) -> R<()> {
+    let TreeChange {
+        before,
+        after: _,
+        ids,
+        back,
+        record,
+        session,
+        created,
+    } = t;
+    if !session.iter().all(Session::is_empty) {
+        return Err("what the file does not hold cannot be kept".into());
+    }
+    e.u8(3);
+    e.size(before.len());
+    e.0.extend_from_slice(before);
+    for map in [ids, back] {
+        e.size(map.len());
+        for (from, to) in map {
+            e.u32(from.0);
+            e.u8(u8::from(to.is_some()));
+            e.u32(to.map_or(0, |w| w.0));
+        }
+    }
+    for names in created {
+        e.size(names.len());
+        names.iter().for_each(|n| e.str(n));
+    }
+    e.u8(u8::from(record.is_ok()));
+    if let Ok(r) = record {
+        e.size(r.len());
+        e.0.extend_from_slice(r);
+    }
+    Ok(())
+}
+
+/// The step [`put_taken_back`] wrote, on the file as the restore has it now.
+fn get_taken_back(d: &mut Dec<'_>, v: &Viewer) -> R<TreeChange> {
+    let n = d.count(1)?;
+    let before = Rc::new(d.take(n)?.to_vec());
+    let after = Rc::new(v.file_bytes().ok_or("the window has no file")?.to_vec());
+    let mut map = || -> R<BTreeMap<WindowId, Option<WindowId>>> {
+        (0..d.count(9)?)
+            .map(|_| {
+                let from = WindowId(d.u32()?);
+                let some = d.u8()? != 0;
+                let to = WindowId(d.u32()?);
+                Ok((from, some.then_some(to)))
+            })
+            .collect()
+    };
+    let (ids, back) = (map()?, map()?);
+    let mut names = || -> R<Vec<String>> { (0..d.count(1)?).map(|_| d.str()).collect() };
+    let created = [names()?, names()?];
+    let record = if d.u8()? != 0 {
+        let n = d.count(1)?;
+        Ok(d.take(n)?.to_vec())
+    } else {
+        Err("this step cannot be kept".into())
+    };
+    Ok(TreeChange {
+        before,
+        after,
+        ids,
+        back,
+        record,
+        session: Default::default(),
+        created,
+    })
+}
+
+fn get_figure(d: &mut Dec<'_>, project: &Project) -> R<crate::plotstyle::Figure> {
+    let size = (f64::from_bits(d.u64()?), f64::from_bits(d.u64()?));
+    let layers = (0..d.count(8)?)
+        .map(|_| get_layer(d, project))
+        .collect::<R<Vec<_>>>()?;
+    Ok(crate::plotstyle::Figure { size, layers })
 }
 
 enum Decoded {
@@ -1627,6 +1785,18 @@ fn get_command(d: &mut Dec<'_>, v: &Viewer, label: &str, forward: bool) -> R<Dec
         0 => {}
         1 => return Ok(Decoded::Fit(get_fit(d, &v.project)?)),
         2 => return Ok(Decoded::Tree(get_tree(d, &v.project)?)),
+        3 => {
+            let change = get_taken_back(d, v)?;
+            return Ok(Decoded::Command(Box::new(Command {
+                label: label.to_string(),
+                changes: Vec::new(),
+                fit: None,
+                sheet: None,
+                graph: None,
+                style: None,
+                tree: Some(Box::new(change)),
+            })));
+        }
         _ => return Err("unknown step".into()),
     }
     let mut cmd = Command {
@@ -1756,6 +1926,18 @@ fn check_edit(
         }
         return Ok(());
     }
+    if let PlotEdit::Whole { before, after } = e {
+        if crate::plotstyle::Figure::of(g) != **if forward { before } else { after } {
+            return Err("the graph is not as this step found it".into());
+        }
+        let one = StyleChange {
+            graph: change.graph,
+            layer,
+            edits: vec![e.clone()],
+        };
+        crate::plotstyle::apply(g, &one, forward);
+        return Ok(());
+    }
     let same_page = |a: (f64, f64)| (g.width, g.height) == a;
     let ok = if let PlotEdit::Page { before, after } = e {
         same_page(if forward { *before } else { *after })
@@ -1803,7 +1985,7 @@ fn check_edit(
                 before,
                 after,
             } => same(plot(i), if forward { before } else { after }),
-            PlotEdit::Page { .. } | PlotEdit::Layers(_) => false,
+            PlotEdit::Page { .. } | PlotEdit::Layers(_) | PlotEdit::Whole { .. } => false,
         }
     };
     if !ok {
@@ -2111,7 +2293,9 @@ impl Viewer {
 
     /// Appends what the history did since the last call. Called after every event.
     pub fn recovery_flush(&mut self) {
-        if self.history.noted.is_empty() {
+        // A structural step under way has not reached the window: what is safe is not yet
+        // known, so the records wait for it.
+        if self.history.noted.is_empty() || self.tree_running().is_some() {
             return;
         }
         let noted = std::mem::take(&mut self.history.noted);
@@ -2178,7 +2362,14 @@ impl Viewer {
                 // Taking back a structural step needs the file as it was before it,
                 // which a journal begun after a save does not have.
                 let done = match (tag, &cmd.fit) {
-                    (UNDO | REDO, _) if cmd.tree.is_some() => Err("no earlier file".into()),
+                    // A structural step the journal does not have (it was done before a save,
+                    // or before an Undo that left nothing unsaved): done again it is that
+                    // step run anew, taken back it needs the file as it was before it.
+                    (REDO, _) if cmd.tree.is_some() => {
+                        e = Enc::record(RUN, &cmd.label);
+                        put_command(&mut e, self, cmd)
+                    }
+                    (UNDO, _) if let Some(t) = &cmd.tree => put_taken_back(&mut e, t),
                     // Taking back a fit step that is not in the journal is the opposite fit.
                     (UNDO, Some(swap)) => {
                         j.known.remove(&id);
@@ -2188,7 +2379,9 @@ impl Viewer {
                     }
                     _ => put_command(&mut e, self, cmd),
                 };
-                if done.is_err() {
+                // A journal past what is read back would lose its end without a word.
+                let length = j.file.metadata().map_or(0, |m| m.len());
+                if done.is_err() || length + e.0.len() as u64 > MAX_BYTES - 4096 {
                     e = Enc::record(LOST, &cmd.label);
                 }
             }
@@ -2481,6 +2674,9 @@ impl Viewer {
                     return Err("the steps are out of order".into());
                 }
                 self.after_command(&done, !back);
+                // A large file's structural step runs beside the window: the next record
+                // builds on it.
+                self.tree_wait();
             }
             IMPORT => self.replay_import(d)?,
             LOST => return Err("this kind of change could not be kept".into()),

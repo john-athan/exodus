@@ -1302,7 +1302,7 @@ fn mac_states(file: &str, dir: &Path, dark: bool, tone: &str) -> Result<(), Stri
 fn focused_grid(v: &mut Viewer) -> Option<(usize, usize)> {
     let views = v.pane_views();
     let pv = views.iter().find(|p| p.focused)?;
-    let (key, sheet, _) = pv.grid?;
+    let (key, sheet) = pv.grid.as_ref().map(|g| (g.0, g.1))?;
     Some((key.book, sheet))
 }
 

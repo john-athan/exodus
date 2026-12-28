@@ -362,14 +362,18 @@ pub fn tab_rects(bar: Rect, label_widths: &[f64]) -> Vec<Rect> {
 }
 
 /// Rows and columns of a grid in `area`, optionally under a caption bar.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Grid {
     pub caption: Option<Rect>,
     /// Width of the row-number column: [`GRID_NUM`], or wider for the largest row number.
     pub num_w: f64,
     pub head: Rect,
     pub body: Rect,
+    /// The default width of a column.
     pub col_w: f64,
+    /// The columns' left edges and the last one's right edge, when some have widths of their
+    /// own (`colwidth.rs`).
+    edges: Option<std::rc::Rc<[f64]>>,
     pub cols: usize,
     pub rows: usize,
     /// The sheet tabs below the body, for a book of several sheets.
@@ -407,6 +411,7 @@ impl Grid {
             head,
             body,
             col_w,
+            edges: None,
             cols,
             rows,
             sheet_bar: None,
@@ -435,9 +440,46 @@ impl Grid {
         self
     }
 
+    /// The grid with these widths for its columns, in order.
+    pub fn with_columns(mut self, widths: impl IntoIterator<Item = f64>) -> Grid {
+        let mut at = 0.0;
+        let edges: Vec<f64> = std::iter::once(0.0)
+            .chain(widths.into_iter().map(|w| {
+                at += w;
+                at
+            }))
+            .collect();
+        self.edges = Some(edges.into());
+        self
+    }
+
+    /// Where column `c` starts, from the end of the row numbers, unscrolled.
+    pub fn left(&self, c: usize) -> f64 {
+        match &self.edges {
+            Some(e) => e.get(c).or(e.last()).copied().unwrap_or(0.0),
+            None => c as f64 * self.col_w,
+        }
+    }
+
+    pub fn width(&self, c: usize) -> f64 {
+        match &self.edges {
+            Some(e) => e.get(c + 1).map_or(self.col_w, |r| r - e[c]),
+            None => self.col_w,
+        }
+    }
+
+    /// The column that holds `x`, counted from the end of the row numbers; past the last
+    /// column a number not below the column count.
+    pub fn index_at(&self, x: f64) -> usize {
+        match &self.edges {
+            Some(e) => e.partition_point(|&l| l <= x).saturating_sub(1),
+            None => (x / self.col_w).floor().max(0.0) as usize,
+        }
+    }
+
     pub fn max_scroll(&self) -> (f64, f64) {
         (
-            (self.num_w + self.cols as f64 * self.col_w - self.body.width).max(0.0),
+            (self.num_w + self.left(self.cols) - self.body.width).max(0.0),
             (self.rows as f64 * GRID_ROW + 8.0 - self.body.height).max(0.0),
         )
     }
@@ -458,14 +500,14 @@ impl Grid {
         if x < 0.0 || p.x >= self.body.x + self.body.width {
             return None;
         }
-        let c = ((x + sx) / self.col_w).floor();
-        (c >= 0.0 && (c as usize) < self.cols).then_some(c as usize)
+        let c = self.index_at(x + sx);
+        (x + sx >= 0.0 && c < self.cols).then_some(c)
     }
 
     /// The column nearest to `p` sideways, even outside the grid (a drag past its edge).
     pub fn col_near(&self, p: Point, sx: f64) -> usize {
-        let c = ((p.x - self.body.x - self.num_w + sx) / self.col_w).floor();
-        (c.max(0.0) as usize).min(self.cols.saturating_sub(1))
+        let c = self.index_at(p.x - self.body.x - self.num_w + sx);
+        c.min(self.cols.saturating_sub(1))
     }
 
     /// The row nearest to `p` up and down, even outside the body.
@@ -482,9 +524,9 @@ impl Grid {
     /// Where cell `row`, `col` is on screen, scrolled by `sx`, `sy`.
     pub fn cell_rect(&self, row: usize, col: usize, sx: f64, sy: f64) -> Rect {
         Rect {
-            x: self.body.x + self.num_w + col as f64 * self.col_w - sx,
+            x: self.body.x + self.num_w + self.left(col) - sx,
             y: self.body.y + row as f64 * GRID_ROW - sy,
-            width: self.col_w,
+            width: self.width(col),
             height: GRID_ROW,
         }
     }
@@ -498,8 +540,8 @@ impl Grid {
 
     /// The sideways scroll that brings column `col` into view, starting from `sx`.
     pub fn reveal_col(&self, col: usize, sx: f64) -> f64 {
-        let left = col as f64 * self.col_w;
-        let right = left + self.col_w;
+        let left = self.left(col);
+        let right = left + self.width(col);
         let view = self.body.width - self.num_w;
         if left < sx {
             left

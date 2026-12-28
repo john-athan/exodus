@@ -28,7 +28,7 @@ menu Undo
 # A plot.
 rclick pt:0.5
 ctxmenu
-expect "ctxmenu: Style | Change Type > (Line | Scatter | Line + Symbol (on) | Column | Bar | Area | Step) | Hide Plot | Fit... | Select All Points"
+expect "ctxmenu: Style | Change Type > (Line | Scatter | Line + Symbol (on) | Column | Bar | Area | Step) | Hide Plot | Plot on a Second Y Axis | Fit... | Select All Points"
 shot c4-plot-menu
 choose "Change Type > Scatter"
 plotstyle

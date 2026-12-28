@@ -274,7 +274,9 @@ impl Viewer {
             return Err("This curve comes from a formula.");
         }
         if p.kind == PlotKind::ColorMap {
-            return Err(if p.cells.is_some() {
+            return Err(if p.heat.as_ref().is_some_and(|h| h.xyz.is_some()) {
+                "This heatmap is made from X, Y and Z."
+            } else if p.cells.is_some() {
                 "This heatmap uses a block of cells."
             } else {
                 "This plot uses a matrix."

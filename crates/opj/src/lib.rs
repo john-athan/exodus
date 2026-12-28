@@ -23,6 +23,7 @@ pub mod error;
 pub mod fidelity;
 mod fields;
 mod filter;
+mod font;
 mod fontcp;
 pub mod fpc;
 pub mod framing;
@@ -129,6 +130,7 @@ impl Opj {
             &mut d.warnings,
             || self.to_bytes(),
         );
+        d.warnings.append(&mut d.font_warnings);
         Ok(Decoded {
             project,
             warnings: d.warnings,

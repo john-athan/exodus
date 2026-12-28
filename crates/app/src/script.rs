@@ -78,7 +78,7 @@
 //! `colfield:long|units|comments`, `desig:K`, `setvalues`, `form:formula|from|to|apply|cancel`,
 //! `an:ID` (a control of Describe or Compare: `column`, `describe`, `compare`, `q-groups`, `welcht`, `add`, `copy`, ..., scrolled into view), `gridbar:thumb|above|below` (the grid of panes' scroll bar: its thumb, the track above or
 //! below it), `chip:K`, `fitbtn:K`, `param:K`, `lock:K`, `fitrange`, `fitformula`, `weights:K`, `xfrom`, `xto`, `toggle:K` (bounds, confidence band, prediction band), `min:K`, `max:K`, `share:K`, `scope:K` (fit all plots, global fit),
-//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `width-`, `width+`, `line:K`, `numbers:K`, `titlecolor:K` (palette colour K), `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `pt:F` (point of the first plot at fraction F), `sheetcaption` (the sheet's name above the grid), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
+//! `axfmt:CTL` (a control of the axis format section: `dec\|sci\|eng\|thou\|e`, `dec-`, `dec+`, `factor-`, `factor+`, `label-`, `label+`, `title-`, `title+`, `titlefont-default\|arial\|times`, `labelfont-default\|arial\|times`, `major-in\|out\|both\|none`, `minor-...`, `len-`, `len+`, `width-`, `width+`, `line:K`, `numbers:K`, `titlecolor:K` (palette colour K), `opp-on`, `opp-off`, `grid-major`, `grid-minor`, `gridstyle-major`, `gridcolor-major`, `reverse`, `rescale`, `addbreak`, `breakfrom`, `breakto`, `breakapply`, `rmbreakN`), `style:CTL` (a control of the plot style editor: `tab:style\|fit`, `type:K` (plot type K of Line, Scatter, Line + Symbol, Column, Bar, Area, Step), `swatch:K`, `used:K`, `hex`, `colorof:line\|symbols`, `w-`, `w`, `w+`, `dash:K`, `sym:K`, `s-`, `s`, `s+`, `filled`, `hollow`, `hide`, `match`), `plotrow:L,P`, `hiddenrow:L,K` and `axisrow:L,x\|y` (rows of the graph inspector; `hiddenrow` is the Show toggle of hidden plot K), `legend:K`, `text:K` and `legendbox` (a text or the legend of the first layer), `obj:smaller\|larger\|edit\|delete\|regenerate` (the object inspector), `obj:font:default\|arial\|times\|courier` (the font of the selected texts or legend), `pt:F` (point of the first plot at fraction F), `sheetcaption` (the sheet's name above the grid), `badge:P`, `warning:K` (entry K of the warnings panel), `sheettab:K` (sheet
 //! tab K of the focused grid), `inssheet:K` (sheet row K of the book inspector).
 //! Modifiers: `cmd`, `shift`, `alt` (or `opt`), `ctrl`.
 
@@ -695,6 +695,18 @@ impl Run {
                     y: g.head.y + g.head.height / 2.0,
                 })
             }
+            // The right edge of a column's header, where it is dragged.
+            "edge" => {
+                let col: usize = arg.parse().ok()?;
+                let (b, s) = self.focused_grid()?;
+                let (key, g, _) = self.v.grid_of(b, s)?;
+                let sx = self.v.scroll.get(&key).map_or(0.0, |s| s.0);
+                let c = g.cell_rect(0, col, sx, 0.0);
+                Some(Point {
+                    x: c.x + c.width - 1.0,
+                    y: g.head.y + g.head.height / 2.0,
+                })
+            }
             "rownum" => {
                 let row: usize = arg.parse().ok()?;
                 let (b, s) = self.focused_grid()?;
@@ -922,6 +934,12 @@ impl Run {
                     .find(|(c, _)| *c == ctl)
                     .map(|(_, b)| mid(b))
             }
+            "heat" => {
+                self.v.studio.traces.advanced = true;
+                let ctl = crate::heatview::HeatCtl::named(arg)?;
+                self.v.paint();
+                self.v.heat_ctl_box(ctl).map(mid)
+            }
             "axfmt" => {
                 let ctl = crate::axisformat::Ctl::named(arg)?;
                 let ins = self.v.detail_inspector()?;
@@ -1113,9 +1131,29 @@ impl Run {
                 let k = ((pts.len() as f64 * f) as usize).min(pts.len() - 1);
                 Some(pl.to_screen(pts[k].at))
             }
+            "figure" => {
+                use crate::panelview::Pick;
+                let want = match arg.split_once(':') {
+                    Some(("columns", n)) => Pick::Columns(n.parse().ok()?),
+                    Some(("gap", n)) => Pick::Gap(n.parse().ok()?),
+                    Some(("width", n)) => Pick::Width(n.parse().ok()?),
+                    _ => match arg {
+                        "shared" => Pick::Shared,
+                        "letters" => Pick::Letters,
+                        "keep-text" => Pick::KeepText,
+                        "create" => Pick::Create,
+                        "cancel" => Pick::Cancel,
+                        _ => return None,
+                    },
+                };
+                let rs = self.v.figure_rects()?;
+                rs.picks.iter().find(|p| p.0 == want).map(|p| mid(p.1))
+            }
             "strip" => {
                 let rs = self.v.strip_rects()?;
                 match arg {
+                    "second" => rs.second_y.map(mid),
+                    "panels" => rs.panels.map(mid),
                     "create" => Some(mid(rs.create)),
                     "cancel" => Some(mid(rs.cancel)),
                     "preview" => Some(mid(rs.preview)),
@@ -1187,6 +1225,13 @@ impl Run {
             })
             .collect();
         let (sx, _) = self.v.scroll.get(key).copied().unwrap_or((0.0, 0.0));
+        // Columns with widths of their own are listed.
+        if (0..g.cols).any(|c| g.width(c) != g.col_w) {
+            let widths: Vec<String> = (0..g.cols.min(12))
+                .map(|c| format!("{:.0}", g.width(c)))
+                .collect();
+            let _ = writeln!(s, "  pane {k} grid widths: {}", widths.join(" "));
+        }
         let (mx, _) = g.max_scroll();
         let _ = writeln!(
             s,
@@ -1901,8 +1946,12 @@ impl Run {
                     for (i, x) in l.texts.iter().enumerate() {
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}",
-                            x.text, x.x, x.y, x.size
+                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}{}",
+                            x.text,
+                            x.x,
+                            x.y,
+                            x.size,
+                            font_note(x.font)
                         );
                     }
                     for (i, x) in l.shapes.iter().enumerate() {
@@ -1932,8 +1981,12 @@ impl Run {
                     if let Some(x) = &l.legend {
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} legend: {:?} at {:.3},{:.3} size {:.0}",
-                            x.text, x.x, x.y, x.size
+                            "  layer {li} legend: {:?} at {:.3},{:.3} size {:.0}{}",
+                            x.text,
+                            x.x,
+                            x.y,
+                            x.size,
+                            font_note(x.font)
                         );
                     }
                     let _ = writeln!(self.log, "  layer {li} plots: {}", l.plots.len());
@@ -2025,6 +2078,14 @@ impl Run {
                 };
                 for (li, l) in g.layers.iter().enumerate() {
                     for (name, a) in [("x", &l.x), ("y", &l.y)] {
+                        if (a.title_font, a.label_font) != (None, None) {
+                            let _ = writeln!(
+                                self.log,
+                                "  axisfonts L{li} {name}: title{} labels{}",
+                                font_note(a.title_font),
+                                font_note(a.label_font)
+                            );
+                        }
                         let _ = writeln!(
                             self.log,
                             "  axisinfo L{li} {name}: from {} to {} notation {:?} decimals {:?} factor {:?} label size {} title size {} major {:?} minor {:?} length {} opposite {} grid major {} {} {:?} grid minor {} {} breaks {} angle {} width {} colours {:?} {:?} {:?}",
@@ -2768,7 +2829,9 @@ impl Run {
                     // A corpus file is copied into the output folder and the copy opened: the
                     // corpus is only read.
                     ("open", Some(p)) if p.starts_with("corpus:") => {
-                        let name = &p["corpus:".len()..];
+                        // Corpus names may hold spaces.
+                        let spaced = rest.join(" ");
+                        let name = &spaced["corpus:".len()..];
                         let src = corpus_dir().ok_or("no corpus")?.join(name);
                         let base = Path::new(name).file_name().ok_or("corpus:NAME")?;
                         let dst = self.dir.join(base);
@@ -3424,6 +3487,11 @@ pub fn run(file: &str, script: &str, dir: &str) -> i32 {
             1
         }
     }
+}
+
+/// ` font <name>` for a text the file sets in a font by name; nothing for the default font.
+fn font_note(font: Option<exodus_model::Font>) -> String {
+    font.map_or_else(String::new, |f| format!(" font {f:?}"))
 }
 
 #[cfg(test)]

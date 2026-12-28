@@ -70,3 +70,39 @@ fn a_killed_session_is_restored() {
     assert!(after.contains("Graph Graph2"), "{after}");
     std::fs::remove_dir_all(&out).unwrap();
 }
+
+/// Undone until nothing is unsaved, done again, killed: the step is still there.
+#[test]
+fn a_step_undone_and_done_again_survives_a_kill() {
+    let dir = std::env::var_os("EXODUS_CORPUS").map_or_else(
+        || {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join("Downloads/opju-corpus")
+        },
+        PathBuf::from,
+    );
+    let corpus = dir.join("14016517__rhodamine_diffusion1.opju");
+    if !corpus.exists() {
+        eprintln!("corpus absent: skipping");
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("exodus-kill-redo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let head = "open corpus:14016517__rhodamine_diffusion1.opju\nrecovery $DIR/journals\n";
+    let (status, log) = run(
+        &out,
+        &corpus,
+        "redo",
+        &format!("{head}menu NewFolder\ntype Archive\nkey return\nmenu Undo\nmenu Redo\ncrash\n"),
+    );
+    assert_eq!(status.signal(), Some(9), "{log}");
+    let (status, log) = run(
+        &out,
+        &corpus,
+        "restore",
+        &format!("{head}button Restore\ntree\nexpect \"Folder Archive\"\n"),
+    );
+    assert!(status.success(), "{log}");
+    std::fs::remove_dir_all(&out).unwrap();
+}

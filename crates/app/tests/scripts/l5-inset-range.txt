@@ -1,0 +1,14 @@
+# file: corpus:22871430__6.opju
+# A box dragged over points of the parent sets the X range of the inset added next.
+view grid
+motion off
+size 1440 900
+open corpus:22871430__6.opju
+click tree:Graph2
+drag page:0.62,0.3 page:0.72,0.75
+rclick page:0.3,0.3
+ctxmenu
+choose "Add Inset"
+axisinfo
+expect L1 x: from -0.6
+shot l5-range

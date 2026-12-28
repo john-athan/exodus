@@ -41,6 +41,12 @@ fn plot_kind(code: u8) -> Option<PlotKind> {
     })
 }
 
+/// Graph layer header: the linked (parent) layer's number from 1.
+pub(crate) const LINK_PARENT: usize = 0xAB;
+/// Graph layer header: flags of the axis links; [`LINK_X`] is the one to one X link.
+pub(crate) const LINK_AXES: usize = 0x2E;
+pub(crate) const LINK_X: u8 = 0x08;
+
 /// Curve types that change what the layer's axes mean (3D, ternary, polar, Smith chart, pie,
 /// contour and surface families).
 fn is_special_graph_type(code: u8) -> bool {
@@ -94,6 +100,7 @@ struct RawText {
     size: f64,
     rotation: f64,
     color: Rgba,
+    font: Option<exodus_model::Font>,
     /// The colour is Origin's automatic one (`f7` at header 0x33): an axis title then takes
     /// its axis's colour.
     color_auto: bool,
@@ -310,7 +317,14 @@ struct RawScale {
 
 /// A shown axis title: annotation name (`XB`, `XT`, `YL`, `YR`), text, font size, rectangle
 /// and colour (`None` for the automatic one).
-type Title = (String, String, f64, [f64; 4], Option<Rgba>);
+type Title = (
+    String,
+    String,
+    f64,
+    [f64; 4],
+    Option<Rgba>,
+    Option<exodus_model::Font>,
+);
 
 /// What a layer's annotations say about its axes and legend.
 #[derive(Default)]
@@ -344,11 +358,8 @@ struct LayerTexts {
 }
 
 impl LayerTexts {
-    fn title(&self, name: &str) -> Option<(&str, f64, [f64; 4], Option<Rgba>)> {
-        self.titles
-            .iter()
-            .find(|(n, ..)| n == name)
-            .map(|(_, t, s, r, c)| (t.as_str(), *s, *r, *c))
+    fn title(&self, name: &str) -> Option<&Title> {
+        self.titles.iter().find(|(n, ..)| n == name)
     }
 
     fn factor(&self, name: &str) -> Option<(&str, usize)> {
@@ -471,6 +482,39 @@ const MAX_LEVELS: usize = 4096;
 /// block of the same shape, token-coded, whose levels are not the plot's (Graph1's holds
 /// Fig4b's).
 pub(crate) fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
+    let (s, n) = level_block(o)?;
+    let fill = |k: usize| {
+        let at = level_colour(s, k);
+        match colour(&o[at..at + 4]) {
+            Colour::Rgb(c) => Some(c),
+            Colour::Unresolved(_) => None,
+        }
+    };
+    let level = |k: usize| {
+        let p = level_colour(s, k) + 8;
+        f64::from_le_bytes(o[p..p + 8].try_into().unwrap_or([0; 8]))
+    };
+    let levels: Vec<f64> = (1..=n + 1).map(level).collect();
+    if levels.iter().any(|v| !v.is_finite()) || levels.windows(2).any(|w| w[1] < w[0]) {
+        return Err("levels not finite and ascending".into());
+    }
+    Ok(ColorMap {
+        levels,
+        fills: (1..=n).map(fill).collect(),
+        below: fill(0),
+        above: fill(n + 1),
+    })
+}
+
+/// Where the 4 colour bytes of entry `k` of the level block at `s` lie: 0 is the colour below
+/// the first level, `1..=n` the bands, `n + 1` above the last.
+pub(crate) fn level_colour(s: usize, k: usize) -> usize {
+    s + 0x146 + k * 0x40 + 0x28
+}
+
+/// The level block of a colour-mapped curve's data: where it starts and its number of bands,
+/// with every entry inside `o`.
+pub(crate) fn level_block(o: &[u8]) -> std::result::Result<(usize, usize), String> {
     let u32_at = |p: usize| {
         o.get(p..p + 4)
             .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
@@ -486,28 +530,10 @@ pub(crate) fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
     if n == 0 || n > MAX_LEVELS {
         return Err(format!("{n} colours, outside 1 to {MAX_LEVELS}"));
     }
-    let entry = |k: usize| s + 0x146 + k * 0x40;
-    if o.len() < entry(n + 1) + 0x38 {
+    if o.len() < level_colour(s, n + 1) + 0x10 {
         return Err(format!("{n} colours do not fit the block"));
     }
-    let fill = |k: usize| match colour(&o[entry(k) + 0x28..entry(k) + 0x2C]) {
-        Colour::Rgb(c) => Some(c),
-        Colour::Unresolved(_) => None,
-    };
-    let level = |k: usize| {
-        let p = entry(k) + 0x30;
-        f64::from_le_bytes(o[p..p + 8].try_into().unwrap_or([0; 8]))
-    };
-    let levels: Vec<f64> = (1..=n + 1).map(level).collect();
-    if levels.iter().any(|v| !v.is_finite()) || levels.windows(2).any(|w| w[1] < w[0]) {
-        return Err("levels not finite and ascending".into());
-    }
-    Ok(ColorMap {
-        levels,
-        fills: (1..=n).map(fill).collect(),
-        below: fill(0),
-        above: fill(n + 1),
-    })
+    Ok((s, n))
 }
 
 /// Origin's tick direction code: 0 none, 1 in, 2 out, 3 both. Proof: the default template of
@@ -623,6 +649,12 @@ fn labels_hidden(params: &[Record], side: AxisSide) -> bool {
         .get(index)
         .and_then(|r| r.payload.get(0x26))
         .is_some_and(|&b| b & 0x40 == 0)
+}
+
+/// The tick label record of the side an axis is drawn on: 4 on the far side, else 2.
+fn label_record(params: &[Record], side: AxisSide) -> Option<&Record> {
+    let far = matches!(side, AxisSide::Top | AxisSide::Right);
+    params.get(if far { 4 } else { 2 })
 }
 
 /// Font size of the tick labels of the side an axis is drawn on: liborigin's
@@ -1152,6 +1184,22 @@ pub(crate) fn symbol_of(code: u8) -> Option<Symbol> {
 }
 
 impl Decoder<'_> {
+    /// Names, once per graph and id, a font that is drawn in the default one instead.
+    fn unknown_font(&mut self, offset: usize, gname: &str, id: u16) {
+        let message = format!("font number {id} is not known; drawn in the default font");
+        if !self
+            .font_warnings
+            .iter()
+            .any(|w| w.subject == gname && w.message == message)
+        {
+            self.font_warnings.push(crate::Warning {
+                offset,
+                subject: gname.to_string(),
+                message,
+            });
+        }
+    }
+
     /// A text annotation's text, rectangle, size, rotation and colour. Liborigin's fields: the
     /// rectangle at 0x03 of the header and the colour at 0x33, the rotation (tenths of a
     /// degree) at 0x02 and the font size (points) at 0x04 of the first block.
@@ -1169,6 +1217,10 @@ impl Decoder<'_> {
             _ => Rgba::default(),
         };
         let color_auto = h.u8(0x33).is_ok_and(|b| b == 0xF7);
+        let font = crate::font::id_at(&a.block1.payload, crate::font::TEXT_ID);
+        if let Some(id) = crate::font::unknown(&a.block1.payload, crate::font::TEXT_ID) {
+            self.unknown_font(a.header.offset, gname, id);
+        }
         let end = r
             .payload
             .iter()
@@ -1188,6 +1240,7 @@ impl Decoder<'_> {
             size,
             rotation,
             color,
+            font: crate::font::of_id(font),
             color_auto,
             on_page: h.u8(0x28).is_ok_and(|v| v & 0x0F == 1),
             frame: text_frame(&a.block1.payload),
@@ -1469,7 +1522,7 @@ impl Decoder<'_> {
                     }
                     if let Some(t) = self.raw_text(a, gname)? {
                         let c = (!t.color_auto).then_some(t.color);
-                        out.titles.push((name, t.text, t.size, t.rect, c));
+                        out.titles.push((name, t.text, t.size, t.rect, c, t.font));
                     }
                 }
                 n if n.starts_with("_X") && n.ends_with("UserTicks") => {
@@ -2119,6 +2172,20 @@ impl Decoder<'_> {
                 l.texts.retain(|t| !t.text.trim().is_empty());
             }
         }
+        // The layer link (docs/format/new-graphs.md, "Linked layers"): byte 0xAB of the layer
+        // header is the linked layer's number from 1 (0 for none, always an earlier layer in
+        // the corpus), bit 0x08 of byte 0x2E the one to one link of the X axis.
+        for (li, (l, rec)) in layers.iter_mut().zip(&w.layers).enumerate() {
+            let h = &rec.header.payload;
+            l.link = h
+                .get(LINK_PARENT)
+                .map(|&p| usize::from(p))
+                .filter(|&p| p >= 1 && p <= li)
+                .map(|p| exodus_model::Link {
+                    layer: p - 1,
+                    x: h.get(LINK_AXES).is_some_and(|b| b & LINK_X != 0),
+                });
+        }
         let label = self.window_label_pub(w);
         // `%(page.longname$)` is the window's long name: `22828403__Solubility Data.opju`
         // titles 110 graphs so, Graph2AHN "PBI-G Calibration" as its thumbnail shows.
@@ -2224,9 +2291,12 @@ impl Decoder<'_> {
         let mut title_rects = [None, None];
         let mut title_colours = [None, None];
         for (k, (axis, near, far)) in [(&mut x, xn, xf), (&mut y, yn, yf)].into_iter().enumerate() {
-            if let Some((text, size, rect, c)) = texts.title(near).or(texts.title(far)) {
-                axis.title = text.to_string();
+            if let Some(&(_, ref text, size, rect, c, font)) =
+                texts.title(near).or(texts.title(far))
+            {
+                axis.title.clone_from(text);
                 axis.title_size = size;
+                axis.title_font = font;
                 title_rects[k] = Some(rect);
                 title_colours[k] = c;
             }
@@ -2272,7 +2342,7 @@ impl Decoder<'_> {
                 );
                 continue;
             }
-            let far_title = texts.title(title).map(|(t, ..)| t.to_string());
+            let far_title = texts.title(title).map(|t| t.1.clone());
             // The far title stands above its labels; the near side borrowed it only when it has
             // none of its own (`21128824__Phen_Anth_VIS_repository` Graph21, top-left panel:
             // "Wavenumber" on top, no title below).
@@ -2322,6 +2392,18 @@ impl Decoder<'_> {
         }
         x.label_size = label_size(&layer.axis_params[0], x.side);
         y.label_size = label_size(&layer.axis_params[1], y.side);
+        for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
+            let Some(r) = label_record(&layer.axis_params[k], axis.side) else {
+                continue;
+            };
+            let id = crate::font::id_at(&r.payload, crate::font::LABEL_ID);
+            axis.label_font = crate::font::of_id(id);
+            if let Some(id) = crate::font::unknown(&r.payload, crate::font::LABEL_ID)
+                && !axis.tick_labels_hidden
+            {
+                self.unknown_font(r.offset, gname, id);
+            }
+        }
         x.label_rotation = label_rotation(&layer.axis_params[0], x.side);
         for (k, axis) in [&mut x, &mut y].into_iter().enumerate() {
             let (own, other) = line_widths(&layer.axis_params[k], axis.side);
@@ -2551,6 +2633,7 @@ impl Decoder<'_> {
                 model_index[ci] = Some(plots.len());
                 plot_yid.push(yid);
                 plots.push(Plot {
+                    heat: None,
                     name: self.ds[usize::from(yid) - 1].name.clone(),
                     kind,
                     x: None,
@@ -2674,6 +2757,7 @@ impl Decoder<'_> {
                 _ => None,
             };
             let plot = Plot {
+                heat: None,
                 name,
                 kind,
                 x: x_ref,
@@ -2808,6 +2892,7 @@ impl Decoder<'_> {
                 size: t.size,
                 rotation: t.rotation,
                 color: t.color,
+                font: t.font,
                 frame: t.frame,
                 sample_length: t.sample.0,
                 sample_width: t.sample.1,
@@ -3002,6 +3087,7 @@ impl Decoder<'_> {
                 tables: Vec::new(),
                 polar,
                 space: space.map(Box::new),
+                link: None,
             },
             model_index,
         )))
@@ -3110,6 +3196,7 @@ impl Decoder<'_> {
             .collect();
         let style = self.plot_style(ch, kind, gname)?;
         Ok(Some(Plot {
+            heat: None,
             name: name.clone(),
             kind,
             x: None,

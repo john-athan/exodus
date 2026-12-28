@@ -1,0 +1,51 @@
+# file: corpus:19160428__ErSbTe-graphs.opju
+# Columns the file marks hidden (C, F, I and L of Book1, as its own preview shows) have no
+# width, are counted in the caption and come back on request. A change that would reach into
+# one is refused, and Save keeps the mark.
+motion off
+size 1400 900
+view grid
+open corpus:19160428__ErSbTe-graphs.opju
+click treerow:20
+state
+expect grid widths: 101 101 0 101 101 0 101 101 0 101 101 0
+shot hc1-hidden
+click cell:0,1
+key right
+state
+shot hc1-stepped
+click head:1
+key right shift
+rclick head:1
+choose "Show 4 Hidden Columns"
+state
+expect grid widths: 101 101 252
+shot hc1-shown
+theme dark
+tooltip head:2
+expect "is hidden in Origin"
+tooltip head:1
+expect "tooltip: (none)"
+shot hc1-shown-dark
+theme light
+click head:1
+key right shift
+menu Copy
+expect "with hidden column"
+rclick head:1
+choose "Hide 4 Hidden Columns"
+state
+expect grid widths: 101 101 0 101
+click cell:0,0
+type 7
+key return
+filesave
+state
+expect edited false asks false
+verify
+expect "0 differences"
+reopen
+view grid
+click treerow:20
+state
+expect grid widths: 101 101 0 101 101 0 101 101 0 101 101 0

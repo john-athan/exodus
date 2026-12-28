@@ -484,10 +484,9 @@ The decimal separator is found one way only: a version line written with a comma
 4,3268`, 6 files of the corpus) comes with comma tick labels (`18746519__source data` Graph29
 "0,2" to "0,8", `18565723__Fig. 4d` "0,0" to "2,0"), but a point there says nothing
 (`18803775__QCM_Polymerization` writes `4.3683` and labels TestA "0,15"), so the other files
-keep the point. Not found in the file: per-text font families other than
-by `\f:Name(...)` (block 1 bytes 0x00 to 0x01 and 0x06 to 0x07 of a text are zero in sans
-texts and differ in some serif ones, but `22643708` figure4c1 draws a serif x title with zeros
-there), the colour map of contours from XYZ columns (type 243), the scale labels' own format
+keep the point. Not found in the file: the default font a text without a font
+field was drawn in (`22643708` figure4c1 draws a serif x title; see
+[graph-objects.md](graph-objects.md#fonts)), the colour map of contours from XYZ columns (type 243), the scale labels' own format
 (ours label every few levels with the fewest decimals that show them; levels below 1e-3 or
 from 1e6 are written as `2.1406E-09`, as `4012308` Graph1 shows), and the dark page of three thumbnails (`14016517` Fig8a and
 Fig8b, `14919799` Graph5), which Origin drew in its dark mode: the stored colours are black on
@@ -702,11 +701,28 @@ from the order of the datasets: in 823 of 9 846 worksheet layers of the corpus t
 its record (`.opj`: the column header and label records; `.opju`: header, storage, label and
 extra, as one run of bytes). Not opened in Origin yet.
 
-## Column width and hidden columns (not written)
+## Column width
 
-The column header holds a u16 at 0x4A that reads as the width: 0 in most columns, else values
-such as 67, 84, 101, 134, 201 and up to 1 512 (`14016517__rhodamine_diffusion1.opju`
-Digitize1Digi B). Its unit is not established. Where a hidden column is marked is not known.
+The u16 at 0x4A of the worksheet column header (`.opj` and `.opju`) is the column's width; `0`
+stores none. Its unit is a screen pixel of the machine that saved the project: the default width
+is 67 at 100 % display scaling and 84, 101 and 134 at 125, 150 and 200 %. Proof: the worksheet
+thumbnails of `.opju` files. Over the single-sheet books with at least two different widths, 261
+of 299 fit every column edge of the thumbnail within 1.5 px with one factor for the book (the
+thumbnail is drawn at half of 100 % scaling, so 67 is 34 px at factor 2 and 101 is 34 px at
+factor 3). `19151392__Fig1e，f.opju` Book1 (67, 155: 34 and 77 px) is one. No field holding
+the scaling was found, so Exodus takes it from the commonest of the four default widths in the
+project. Written and read back in 476 corpus files (`crates/opj/tests/column_width.rs`); not
+opened in Origin.
+
+## Hidden columns
+
+A worksheet column is hidden when bit 0x40 of the byte at 0x26 of its column header is clear,
+the same bit that hides a curve of a graph; `.opj` and `.opju`. In
+`19160428__ErSbTe-graphs.opju` the columns C, F, I and L of `Book1` have it clear (`21`), and
+the book's preview shows A, B, D, E, G with those left out. The first column of an analysis
+report's curve sheets has it clear too (`01`, width 0;
+`10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit.opju`, `20394635__data_QCM2.opju`).
+Exodus keeps the mark as it is, and clears it in a column it makes by copying another's header.
 
 ## Column display format (not established)
 

@@ -1,0 +1,66 @@
+# file: corpus:22077956__layout4.opju
+# FN2: the font of a text, an axis title and the tick labels is chosen in the inspector, one
+# undo step each, restored after a crash, written by Save and there after reopening.
+size 1440 900
+view grid
+open corpus:22077956__layout4.opju
+recovery $DIR/journals
+click tree:Graph16
+# The first text: from the file's Times New Roman to Arial.
+click text:0
+shot fn2-text
+click obj:font:arial
+objects
+expect "font Arial"
+menu Undo
+expect edited false
+menu Redo
+objects
+expect "font Arial"
+# The Y axis of another graph: title to Arial, numbers to the default font.
+click tree:Graph18
+click axis:y
+click axfmt:titlefont-arial
+click axfmt:labelfont-default
+axisinfo
+expect "axisfonts L0 y: title font Arial labels\n"
+menu Undo
+axisinfo
+expect "axisfonts L0 y: title font Arial labels font TimesNewRoman"
+menu Redo
+shot fn2-axis
+theme dark
+shot fn2-axis-dark
+theme light
+# The legend goes back to the default font.
+click tree:Graph16
+click legendbox
+click obj:font:default
+# Gone before saving: the journal brings the fonts back.
+reopen
+recovery $DIR/journals
+expect "Exodus closed before"
+button Restore
+click tree:Graph18
+axisinfo
+expect "axisfonts L0 y: title font Arial labels\n"
+click tree:Graph16
+objects
+expect "font Arial"
+filesave
+expect edited false
+menu Undo
+expect edited true asks true
+menu Redo
+expect edited false asks false
+reopen
+recovery $DIR/journals
+click tree:Graph18
+axisinfo
+expect "axisfonts L0 y: title font Arial labels\n"
+click tree:Graph16
+objects
+expect "font Arial"
+verify
+expect "0 differences"
+shot fn2-reopened

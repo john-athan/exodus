@@ -14,11 +14,11 @@
 
 use exodus_model::{
     Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
-    BoxQuartiles, Categories, CellGrid, ColorMap, ColorScale, ColumnRef, Connect, FunctionCurve,
-    Graph, GridLine, Hatch, Layer, Notation, NumberFormat, OppositeLabels, Picture, Placed, Plot,
-    PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Space, SpaceAxis,
-    Surface, Symbol, Table, TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir,
-    View3d, WindowId,
+    BoxQuartiles, Categories, CellGrid, ColorMap, ColorScale, ColumnRef, Connect, Font,
+    FunctionCurve, Graph, GridLine, Hatch, Heat, HeatDraw, Layer, Levels, Link, Notation,
+    NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind, PlotStyle, PointStyle, Polar,
+    Rect, Rgba, Scale, Scheme, Shape, ShapeKind, Space, SpaceAxis, Surface, Symbol, Table,
+    TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir, View3d, WindowId, Xyz,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -606,6 +606,7 @@ fn write_layer(w: &mut W, l: &Layer) {
         tables,
         polar,
         space,
+        link,
     } = l;
     w.open("layer");
     let Rect {
@@ -621,6 +622,9 @@ fn write_layer(w: &mut W, l: &Layer) {
         num(width),
         num(height)
     ));
+    if let Some(l) = link {
+        w.line(&format!("link {} {}", l.layer, l.x));
+    }
     w.open("axis x");
     write_axis(w, x);
     w.close();
@@ -894,6 +898,8 @@ fn write_axis(w: &mut W, a: &Axis) {
         title_size,
         title_offset,
         label_size,
+        title_font,
+        label_font,
         label_rotation,
         line_width,
         opposite_color,
@@ -929,6 +935,8 @@ fn write_axis(w: &mut W, a: &Axis) {
     w.line(&format!("title-size {}", num(*title_size)));
     w.line(&format!("title-offset {}", opt_num(*title_offset)));
     w.line(&format!("label-size {}", num(*label_size)));
+    write_font(w, "title-font", *title_font);
+    write_font(w, "label-font", *label_font);
     if *label_rotation != 0.0 {
         w.line(&format!("label-rotation {}", num(*label_rotation)));
     }
@@ -1028,6 +1036,7 @@ fn write_plot(w: &mut W, p: &Plot) {
         rows,
         function,
         cells,
+        heat,
     } = p;
     let opt_ref = |r: &Option<ColumnRef>| r.as_ref().map_or_else(|| "none".to_string(), colref);
     w.line(&format!("name {}", quote(name)));
@@ -1148,6 +1157,145 @@ fn write_plot(w: &mut W, p: &Plot) {
             w.line(&format!("cells-column {}", colref(c)));
         }
     }
+    if let Some(heat) = heat {
+        write_heat(w, heat);
+    }
+}
+
+const HEAT_DRAW: [(HeatDraw, &str); 4] = [
+    (HeatDraw::Cells, "cells"),
+    (HeatDraw::Filled, "filled"),
+    (HeatDraw::Lines, "lines"),
+    (HeatDraw::FilledLines, "filled-lines"),
+];
+const SCHEMES: [(Scheme, &str); 6] = [
+    (Scheme::Viridis, "viridis"),
+    (Scheme::Cividis, "cividis"),
+    (Scheme::Magma, "magma"),
+    (Scheme::Inferno, "inferno"),
+    (Scheme::Grey, "grey"),
+    (Scheme::BlueRed, "blue-red"),
+];
+
+fn write_heat(w: &mut W, heat: &Heat) {
+    let Heat {
+        xyz,
+        draw,
+        labels,
+        levels,
+        scheme,
+        reverse,
+        log,
+        clip: (low, high),
+        centre,
+    } = heat;
+    let draw = HEAT_DRAW.iter().find(|d| d.0 == *draw).map_or("", |d| d.1);
+    let scheme = SCHEMES.iter().find(|d| d.0 == *scheme).map_or("", |d| d.1);
+    w.line(&format!(
+        "heat {draw} {labels} {scheme} {reverse} {log} {} {} {}",
+        num(*low),
+        num(*high),
+        num(*centre)
+    ));
+    w.line(&match levels {
+        Levels::Auto => "heat-levels auto".to_string(),
+        Levels::Count(n) => format!("heat-levels count {n}"),
+        Levels::Between { from, to, count } => {
+            format!("heat-levels between {} {} {count}", num(*from), num(*to))
+        }
+        Levels::Step(s) => format!("heat-levels step {}", num(*s)),
+    });
+    if let Some(Xyz { y, size }) = xyz {
+        let size = size.map_or_else(|| "auto".to_string(), |(a, b)| format!("{a} {b}"));
+        w.line(&format!("heat-size {size}"));
+        w.line(&format!("heat-y {}", colref(y)));
+    }
+}
+
+fn read_heat(p: &mut P) -> R<Option<Box<Heat>>> {
+    if p.peek() != Some("heat") {
+        return Ok(None);
+    }
+    let mut a = p.take("heat")?;
+    let word = a.word()?;
+    let Some(draw) = HEAT_DRAW.iter().find(|d| d.1 == word).map(|d| d.0) else {
+        return a.err(&format!("`{word}` is no way to draw a heatmap"));
+    };
+    let labels = a.boolean()?;
+    let word = a.word()?;
+    let Some(scheme) = SCHEMES.iter().find(|d| d.1 == word).map(|d| d.0) else {
+        return a.err(&format!("`{word}` is no colour map"));
+    };
+    let v = (a.boolean()?, a.boolean()?, (a.num()?, a.num()?), a.num()?);
+    let (reverse, log, clip, centre) = a.done(v)?;
+    let mut a = p.take("heat-levels")?;
+    let levels = match a.word()?.as_str() {
+        "auto" => Levels::Auto,
+        "count" => Levels::Count(a.int()?),
+        "between" => Levels::Between {
+            from: a.num()?,
+            to: a.num()?,
+            count: a.int()?,
+        },
+        "step" => Levels::Step(a.num()?),
+        w => return a.err(&format!("`{w}` is no choice of levels")),
+    };
+    let levels = a.done(levels)?;
+    let xyz = if p.peek() == Some("heat-size") {
+        let mut a = p.take("heat-size")?;
+        let word = a.word()?;
+        let size = if word == "auto" {
+            None
+        } else {
+            let Ok(columns) = word.parse() else {
+                return a.err(&format!("`{word}` is no grid size"));
+            };
+            Some((columns, a.int()?))
+        };
+        let size = a.done(size)?;
+        let mut a = p.take("heat-y")?;
+        let y = a.colref()?;
+        Some(Xyz {
+            y: a.done(y)?,
+            size,
+        })
+    } else {
+        None
+    };
+    Ok(Some(Box::new(Heat {
+        xyz,
+        draw,
+        labels,
+        levels,
+        scheme,
+        reverse,
+        log,
+        clip,
+        centre,
+    })))
+}
+
+/// A font as one line; the default font has none.
+fn write_font(w: &mut W, key: &str, font: Option<Font>) {
+    match font {
+        Some(Font::Arial) => w.line(&format!("{key} arial")),
+        Some(Font::TimesNewRoman) => w.line(&format!("{key} times-new-roman")),
+        None => {}
+    }
+}
+
+/// The line [`write_font`] wrote, if it is next.
+fn read_font(p: &mut P, key: &str) -> R<Option<Font>> {
+    if p.peek() != Some(key) {
+        return Ok(None);
+    }
+    let mut a = p.take(key)?;
+    let font = match a.word()?.as_str() {
+        "arial" => Font::Arial,
+        "times-new-roman" => Font::TimesNewRoman,
+        w => return a.err(&format!("`{w}` is not a font")),
+    };
+    a.done(Some(font))
 }
 
 fn write_label(w: &mut W, t: &TextLabel) {
@@ -1158,6 +1306,7 @@ fn write_label(w: &mut W, t: &TextLabel) {
         size,
         rotation,
         color,
+        font,
         frame,
         sample_length,
         sample_width,
@@ -1168,6 +1317,7 @@ fn write_label(w: &mut W, t: &TextLabel) {
     w.line(&format!("size {}", num(*size)));
     w.line(&format!("rotation {}", num(*rotation)));
     w.line(&format!("color {}", rgba(*color)));
+    write_font(w, "font", *font);
     let opt = |c: Option<Rgba>| c.map_or_else(|| "none".to_string(), rgba);
     w.line(&match frame {
         None => "frame none".to_string(),
@@ -1626,6 +1776,17 @@ fn read_layer(p: &mut P) -> R<Layer> {
         };
         a.done(r)?
     };
+    // Layer links came later; most layers have none.
+    let link = if p.peek() == Some("link") {
+        let mut a = p.take("link")?;
+        let v = Link {
+            layer: a.int()?,
+            x: a.boolean()?,
+        };
+        Some(a.done(v)?)
+    } else {
+        None
+    };
     p.take("axis x")?.done(())?;
     let x = read_axis(p)?;
     read_end(p)?;
@@ -1787,6 +1948,7 @@ fn read_layer(p: &mut P) -> R<Layer> {
         tables,
         polar,
         space,
+        link,
     })
 }
 
@@ -1907,6 +2069,8 @@ fn read_axis(p: &mut P) -> R<Axis> {
     let title_size = one_num(p, "title-size")?;
     let title_offset = one_opt_num(p, "title-offset")?;
     let label_size = one_num(p, "label-size")?;
+    let title_font = read_font(p, "title-font")?;
+    let label_font = read_font(p, "label-font")?;
     let label_rotation = if p.peek() == Some("label-rotation") {
         one_num(p, "label-rotation")?
     } else {
@@ -2054,6 +2218,8 @@ fn read_axis(p: &mut P) -> R<Axis> {
         title_size,
         title_offset,
         label_size,
+        title_font,
+        label_font,
         label_rotation,
         line_width,
         opposite_color,
@@ -2242,7 +2408,9 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    let heat = read_heat(p)?;
     Ok(Plot {
+        heat,
         name,
         kind,
         x,
@@ -2283,6 +2451,7 @@ fn read_label(p: &mut P) -> R<TextLabel> {
         size: one_num(p, "size")?,
         rotation: one_num(p, "rotation")?,
         color: one_rgba(p, "color")?,
+        font: read_font(p, "font")?,
         // The frame came later; a label without the line has none stored.
         frame: if p.peek() == Some("frame") {
             read_text_frame(p)?
@@ -2410,6 +2579,8 @@ mod tests {
                 formula: "(10^7)/x".into(),
                 title: "Wavenumber (cm\\+(-1))".into(),
             }),
+            title_font: Some(Font::Arial),
+            label_font: Some(Font::TimesNewRoman),
             ..Axis::default()
         };
         let label = TextLabel {
@@ -2419,6 +2590,7 @@ mod tests {
             size: 16.0,
             rotation: 90.0,
             color: Rgba(1, 2, 3, 4),
+            font: Some(Font::TimesNewRoman),
             frame: Some(TextFrame {
                 border: Some(Rgba(5, 6, 7, 8)),
                 width: 0.5,
@@ -2435,6 +2607,7 @@ mod tests {
             height: 590.76,
             layers: vec![
                 Layer {
+                    link: Some(Link { layer: 0, x: true }),
                     frame: Rect {
                         x: 138.12,
                         y: 68.52,
@@ -2444,6 +2617,7 @@ mod tests {
                     x,
                     y,
                     plots: vec![Plot {
+                        heat: None,
                         name: "Book1_B".into(),
                         kind: PlotKind::StackedColumn,
                         x: Some(r("A")),

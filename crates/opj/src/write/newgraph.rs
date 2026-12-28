@@ -14,13 +14,24 @@ use super::newwin::{
     Group, LIST_END, NewWin, Whole, lz4_record, name_bytes, valid_book_name, valid_label,
 };
 use super::*;
-use crate::graph::{connect_of, dash_pattern, derive_plot_style, scale_of};
+use crate::graph::{
+    LINK_AXES, LINK_PARENT, LINK_X, connect_of, dash_pattern, derive_plot_style, scale_of,
+};
 use crate::opju_tree::{AnnotationNode, Frame, Rec, WindowNode};
 use crate::records::{AnnotationRec, Block2, CurveRec, LayerRec, WindowRec};
 use exodus_model::{
     Anchor, Axis, AxisPosition, AxisSide, Categories, Graph, Layer, Notation, Plot, PlotKind, Rgba,
     Scale, ShapeKind, Symbol, TextLabel, TickDir, indexed_color,
 };
+
+/// Graph layer header: the layer's number.
+const LAYER_NUMBER: usize = 0x12D;
+/// Graph layer header: the unit of the frame, `% of page` or `% of linked layer`.
+const LAYER_UNITS: usize = 0x67;
+const UNITS_OF_PAGE: u8 = 0;
+const UNITS_OF_LINKED: u8 = 6;
+/// The other link flag of byte 0x2E seen on linked layers, cleared for a new link.
+const LINK_OTHER: u8 = 0x40;
 
 /// Byte 0x1F of a tick label record whose labels are tick-indexed.
 const TICK_INDEXED: u8 = 0x16;
@@ -62,9 +73,9 @@ struct Curve {
     header: Vec<u8>,
 }
 
-struct NewGraphLayer {
-    src: (usize, usize),
-    header: Vec<u8>,
+pub(super) struct NewGraphLayer {
+    pub(super) src: (usize, usize),
+    pub(super) header: Vec<u8>,
     anns: Vec<Ann>,
     curves: Vec<Curve>,
     /// The x and y axis parameter records.
@@ -80,6 +91,25 @@ fn put_at(h: &mut [u8], at: usize, b: &[u8]) -> Result<()> {
         .ok_or_else(|| no("a record of the copied graph is too short for a field"))?
         .copy_from_slice(b);
     Ok(())
+}
+
+/// The layer link bytes of layer `at` (`docs/format/new-graphs.md`, "Linked layers"), and the
+/// layer's number where the header holds one.
+fn set_link(h: &mut [u8], at: usize, want: &Layer) -> Result<()> {
+    if at > 0 && h.len() > LAYER_NUMBER {
+        h[LAYER_NUMBER] = h[LAYER_NUMBER].wrapping_add(at as u8);
+    }
+    let held = h.get(LINK_PARENT).copied().unwrap_or(0);
+    let (parent, x, units) = match want.link {
+        Some(l) if l.layer < at && l.layer < 255 => (l.layer as u8 + 1, l.x, UNITS_OF_LINKED),
+        Some(_) => return Err(no("a layer is linked to an earlier layer only")),
+        None if held == 0 => return Ok(()),
+        None => (0, false, UNITS_OF_PAGE),
+    };
+    let flags = h.get(LINK_AXES).copied().unwrap_or(1) & !(LINK_X | LINK_OTHER);
+    put_at(h, LINK_AXES, &[flags | if x { LINK_X } else { 0 }])?;
+    put_at(h, LAYER_UNITS, &[units])?;
+    put_at(h, LINK_PARENT, &[parent])
 }
 
 /// A colour field of an RGB colour: `r g b 01`.
@@ -147,71 +177,77 @@ fn not_written(g: &Graph) -> Option<&'static str> {
     if g.layers.is_empty() {
         return Some("a graph without layers is not written");
     }
-    for l in &g.layers {
-        if l.plots.is_empty() {
-            return Some("a layer without plots is not written");
+    g.layers.iter().find_map(not_written_layer)
+}
+
+pub(super) fn set_layer_id(header: &mut [u8], id: u32) -> Result<()> {
+    put_at(header, 0x101, &id.to_le_bytes())
+}
+
+/// What a layer of a graph may hold that the writer cannot write anew, or `None`.
+pub(super) fn not_written_layer(l: &Layer) -> Option<&'static str> {
+    if l.plots.is_empty() {
+        return Some("a layer without plots is not written");
+    }
+    if l.shapes.iter().any(|s| match s.anchor {
+        Anchor::Frame => s.kind == ShapeKind::Polygon,
+        Anchor::Data => s.kind != ShapeKind::Line,
+        Anchor::Page => true,
+    }) {
+        return Some("only lines, and boxes placed by the layer frame, are written in a new graph");
+    }
+    if !l.tables.is_empty() {
+        return Some("a table on a graph is not written in a new graph");
+    }
+    if !l.pictures.is_empty() {
+        return Some("pictures on a graph are not written");
+    }
+    if l.color_scale.is_some()
+        || l.plots
+            .iter()
+            .any(|p| p.kind == PlotKind::ColorMap || p.cells.is_some())
+    {
+        return Some("a colour-mapped plot is not written in a new graph");
+    }
+    if l.polar.is_some() {
+        return Some("polar axes are not written in a new graph");
+    }
+    for a in [&l.x, &l.y] {
+        if a.opposite_labels.is_some() || a.label_formula.is_some() {
+            return Some("tick labels computed by a formula are not written in a new graph");
         }
-        if l.shapes.iter().any(|s| match s.anchor {
-            Anchor::Frame => s.kind == ShapeKind::Polygon,
-            Anchor::Data => s.kind != ShapeKind::Line,
-            Anchor::Page => true,
-        }) {
+        if matches!(a.categories, Some(Categories::Names(_) | Categories::Cells)) {
+            return Some("an axis labelled with these names is not written in a new graph");
+        }
+        if matches!(
+            a.format.notation,
+            Notation::DateYearMonthDay | Notation::DateMonthDay
+        ) {
+            return Some("a date axis is not written in a new graph");
+        }
+    }
+    for p in &l.plots {
+        if p.function.is_some() {
             return Some(
-                "only lines, and boxes placed by the layer frame, are written in a new graph",
+                "a function plot needs a function dataset of its own, which is not written",
             );
         }
-        if l.plots.iter().any(|p| {
-            use exodus_model::BoxForm::{Box, Plain};
-            !matches!(p.style.box_form, Box | Plain) || p.style.box_quartiles != Default::default()
-        }) {
+        if !matches!(
+            p.style.box_form,
+            exodus_model::BoxForm::Box | exodus_model::BoxForm::Plain
+        ) || p.style.box_quartiles != Default::default()
+        {
             return Some(
                 "a box chart drawn as points, means or columns is not written in a new graph",
             );
         }
-        if !l.tables.is_empty() {
-            return Some("a table on a graph is not written in a new graph");
+        if !p.style.points.is_empty() {
+            return Some("single points with colours of their own are not written yet");
         }
-        if !l.pictures.is_empty() {
-            return Some("pictures on a graph are not written");
-        }
-        if l.color_scale.is_some()
-            || l.plots
-                .iter()
-                .any(|p| p.kind == PlotKind::ColorMap || p.cells.is_some())
-        {
-            return Some("a colour-mapped plot is not written in a new graph");
-        }
-        if l.polar.is_some() {
-            return Some("polar axes are not written in a new graph");
-        }
-        for a in [&l.x, &l.y] {
-            if a.opposite_labels.is_some() || a.label_formula.is_some() {
-                return Some("tick labels computed by a formula are not written in a new graph");
-            }
-            if matches!(a.categories, Some(Categories::Names(_) | Categories::Cells)) {
-                return Some("an axis labelled with these names is not written in a new graph");
-            }
-            if matches!(
-                a.format.notation,
-                Notation::DateYearMonthDay | Notation::DateMonthDay
-            ) {
-                return Some("a date axis is not written in a new graph");
-            }
-        }
-        for p in &l.plots {
-            if p.function.is_some() {
-                return Some(
-                    "a function plot needs a function dataset of its own, which is not written",
-                );
-            }
-            if !p.style.points.is_empty() {
-                return Some("single points with colours of their own are not written yet");
-            }
-        }
-        for t in l.texts.iter().chain(&l.legend) {
-            if t.rotation.rem_euclid(90.0) != 0.0 {
-                return Some("only quarter turns of a text are written");
-            }
+    }
+    for t in l.texts.iter().chain(&l.legend) {
+        if t.rotation.rem_euclid(90.0) != 0.0 {
+            return Some("only quarter turns of a text are written");
         }
     }
     None
@@ -263,7 +299,8 @@ impl ProjectEdit {
             .map_err(|_| no("the column's dataset number is too large"))
     }
 
-    /// The windows that may be copied for a graph of `layers` layers, best first.
+    /// The windows that may be copied for a graph of `layers` layers, best first. Every layer
+    /// of the new graph is a copy of the window's first one.
     fn graph_templates(&self, layers: usize) -> Vec<usize> {
         let mut out: Vec<((bool, bool, usize), usize)> = Vec::new();
         for (w, rec) in self.graph.windows.iter().enumerate() {
@@ -272,18 +309,17 @@ impl ProjectEdit {
                 continue;
             };
             let h = &rec.header.payload;
-            if g.layers.len() < layers
+            if g.layers.is_empty()
                 || g.layers.len() != rec.layers.len()
                 || h.len() <= 0x93 + 4
                 || h.get(0x57..0x59).is_none_or(|d| d == [0, 0])
             {
                 continue;
             }
-            let flat2d = g.layers[..layers]
-                .iter()
-                .all(|l| l.polar.is_none() && l.color_scale.is_none());
-            let records = rec.layers[..layers].iter().all(|l| {
-                l.header.payload.len() >= 0x93
+            let first = &g.layers[0];
+            let flat2d = first.polar.is_none() && first.color_scale.is_none();
+            let records = rec.layers[..1].iter().all(|l| {
+                l.header.payload.len() >= if layers > 1 { 0x105 } else { 0x93 }
                     && l.axis_params[..2].iter().all(|a| a.len() >= 6)
                     && l.annotations
                         .iter()
@@ -303,9 +339,8 @@ impl ProjectEdit {
             if !flat2d || !records || names_itself {
                 continue;
             }
-            let titled = g.layers[..layers]
-                .iter()
-                .all(|l| !l.x.title.is_empty() && !l.y.title.is_empty() && l.legend.is_some());
+            let titled =
+                !first.x.title.is_empty() && !first.y.title.is_empty() && first.legend.is_some();
             let objects: usize = rec
                 .layers
                 .iter()
@@ -318,10 +353,11 @@ impl ProjectEdit {
     }
 
     /// The layout of a new graph layer copied from layer `l` of window `w`.
-    fn graph_layer_plan(
+    pub(super) fn graph_layer_plan(
         &self,
         w: usize,
         l: usize,
+        at: usize,
         want: &Layer,
         unit: f64,
     ) -> Result<NewGraphLayer> {
@@ -361,6 +397,8 @@ impl ProjectEdit {
             debug_assert_eq!(scale_of(scale_code(a.scale)), Some(a.scale));
             put_at(&mut header, at.scale, &[scale_code(a.scale)])?;
         }
+
+        set_link(&mut header, at, want)?;
 
         let curves = self.graph_curves(w, l, want)?;
         let first = want.plots[0].style.color;
@@ -499,6 +537,7 @@ impl ProjectEdit {
         put_at(rec, 0x26, &[show])?;
         let size = a.label_size.round().clamp(0.0, 500.0) as i16;
         put_at(rec, 0x15, &size.to_le_bytes())?;
+        crate::font::set_labels(rec, a.label_font, kind == 0);
         // Tenths of a degree; a copied record that says "automatic" already reads as level.
         let turn = (a.label_rotation.rem_euclid(360.0) * 10.0).round() as i16;
         let held = rec
@@ -899,6 +938,7 @@ impl ProjectEdit {
         let size = t.size.round().clamp(0.0, 255.0);
         put_at(&mut a.block1, 0x02, &0i16.to_le_bytes())?;
         put_at(&mut a.block1, 0x04, &[size as u8])?;
+        crate::font::set_text(&mut a.block1, t.font);
         // Attached to the layer frame and shown; the bytes that tell a legend from a text.
         a.header[0x28] &= 0xC0;
         // The marks and the box, where the record is long enough to hold them.
@@ -1019,16 +1059,34 @@ impl ProjectEdit {
             if axis.title.is_empty() && axis.title_size == 0.0 {
                 continue;
             }
-            let at = self.title_object(w, l, name).ok_or_else(|| {
-                no(format!(
-                    "the file holds no {name} axis title object to copy"
-                ))
-            })?;
+            // The title of the other side of the same axis serves as well, under this name.
+            let twin = match name {
+                "XB" => "XT",
+                "XT" => "XB",
+                "YL" => "YR",
+                _ => "YL",
+            };
+            let (at, borrowed) = match self.title_object(w, l, name) {
+                Some(at) => (at, false),
+                None => (
+                    self.title_object(w, l, twin).ok_or_else(|| {
+                        no(format!(
+                            "the file holds no {name} axis title object to copy"
+                        ))
+                    })?,
+                    true,
+                ),
+            };
             let mut a = self.ann_from(at)?;
+            if borrowed {
+                a.header[0x46..0x67].fill(0);
+                put_at(&mut a.header, 0x46, name.as_bytes())?;
+            }
             a.header[0x28] &= !0x10;
             self.set_ann_text(&mut a, &axis.title)?;
             let size = axis.title_size.round().clamp(0.0, 255.0);
             put_at(&mut a.block1, 0x04, &[size as u8])?;
+            crate::font::set_text(&mut a.block1, axis.title_font);
             put_at(&mut a.header, 0x33, &rgb(axis.title_color)?)?;
             // Beside the tick labels unless the graph says how far: a distance shorter than
             // the labels need is drawn beside them.
@@ -1098,69 +1156,61 @@ impl ProjectEdit {
             };
             out.push(self.label(w, l, t, &name, frame, unit)?);
         }
-        if out.is_empty() {
+        if out.is_empty() && want.link.is_none() {
             return Err(no("a layer without any object is not written"));
         }
         Ok(out)
     }
 
-    /// The `.opj` records of the new window.
-    fn graph_records(&self, header: Vec<u8>, layers: &[NewGraphLayer]) -> WindowRec {
+    /// The `.opj` records of one new layer.
+    pub(super) fn layer_rec(&self, p: &NewGraphLayer) -> LayerRec {
         use crate::records::Record;
-        let layers = layers
+        let src = &self.graph.windows[p.src.0].layers[p.src.1];
+        let annotations = p
+            .anns
             .iter()
-            .map(|p| {
-                let src = &self.graph.windows[p.src.0].layers[p.src.1];
-                let annotations = p
-                    .anns
-                    .iter()
-                    .map(|a| {
-                        let mut r = self.graph.windows[a.src.0].layers[a.src.1].annotations
-                            [a.src.2]
-                            .clone();
-                        r.header = Record::new(a.header.clone());
-                        r.block1 = Record::new(a.block1.clone());
-                        r.block2 = Block2::Data(Record::new(a.block2.clone()));
-                        r
-                    })
-                    .collect();
-                let curves = p
-                    .curves
-                    .iter()
-                    .map(|c| CurveRec {
-                        header: Record::new(c.header.clone()),
-                        data: self.graph.windows[c.src.0].layers[c.src.1].curves[c.src.2]
-                            .data
-                            .clone(),
-                    })
-                    .collect();
-                let mut axis_params = src.axis_params.clone();
-                for (k, a) in p.axes.iter().enumerate() {
-                    axis_params[k] = a.iter().map(|b| Record::new(b.clone())).collect();
-                }
-                LayerRec {
-                    header: Record::new(p.header.clone()),
-                    annotations,
-                    curves,
-                    axis_breaks: Vec::new(),
-                    axis_params,
-                }
+            .map(|a| {
+                let mut r =
+                    self.graph.windows[a.src.0].layers[a.src.1].annotations[a.src.2].clone();
+                r.header = Record::new(a.header.clone());
+                r.block1 = Record::new(a.block1.clone());
+                r.block2 = Block2::Data(Record::new(a.block2.clone()));
+                r
             })
             .collect();
-        WindowRec {
-            header: Record::new(header),
-            layers,
+        let curves = p
+            .curves
+            .iter()
+            .map(|c| CurveRec {
+                header: Record::new(c.header.clone()),
+                data: self.graph.windows[c.src.0].layers[c.src.1].curves[c.src.2]
+                    .data
+                    .clone(),
+            })
+            .collect();
+        let mut axis_params = src.axis_params.clone();
+        for (k, a) in p.axes.iter().enumerate() {
+            axis_params[k] = a.iter().map(|b| Record::new(b.clone())).collect();
+        }
+        LayerRec {
+            header: Record::new(p.header.clone()),
+            annotations,
+            curves,
+            axis_breaks: Vec::new(),
+            axis_params,
         }
     }
 
-    /// The `.opju` bytes and records of the new window.
-    fn graph_group(
-        &self,
-        tpl: &WindowNode,
-        header: &[u8],
-        label: &[u8],
-        layers: &[NewGraphLayer],
-    ) -> Result<Group> {
+    /// The `.opj` records of the new window.
+    fn graph_records(&self, header: Vec<u8>, layers: &[NewGraphLayer]) -> WindowRec {
+        WindowRec {
+            header: crate::records::Record::new(header),
+            layers: layers.iter().map(|p| self.layer_rec(p)).collect(),
+        }
+    }
+
+    /// The `.opju` bytes and records of one new layer.
+    pub(super) fn layer_group(&self, p: &NewGraphLayer) -> Result<Group> {
         let Backend::Opju(o, _) = &self.backend else {
             return Err(no("not an .opju file"));
         };
@@ -1191,6 +1241,66 @@ impl ProjectEdit {
             g.recs.push((kind, payload.to_vec()));
             Ok(())
         };
+        let l = &t.windows[p.src.0].layers[p.src.1];
+        g.bytes.extend(encode::token_record(&p.header));
+        // The layer's name, as the copied layer stores it.
+        g.bytes
+            .extend_from_slice(&src[l.header.end..l.storage.offset]);
+        g.recs.push(("layer record", p.header.clone()));
+        keep(&mut g, "layer record", &l.storage);
+        keep(&mut g, "layer record", &l.extra);
+        g.recs.push(("sheet name", l.name.clone()));
+        for a in &p.anns {
+            let n: &AnnotationNode = &t.windows[a.src.0].layers[a.src.1].annotations[a.src.2];
+            let kind = "annotation record";
+            set(&mut g, kind, &n.header, &a.header)?;
+            keep(&mut g, kind, &n.storage);
+            set(&mut g, kind, &n.block1, &a.block1)?;
+            set(&mut g, kind, &n.block2, &a.block2)?;
+            keep(&mut g, kind, &n.block3);
+            for x in &n.extras {
+                keep(&mut g, kind, x);
+            }
+        }
+        g.bytes.extend_from_slice(&LIST_END);
+        for c in &p.curves {
+            let n = &t.windows[c.src.0].layers[c.src.1].curves[c.src.2];
+            set(&mut g, "column header", &n.header, &c.header)?;
+            keep(&mut g, "column storage", &n.storage);
+            keep(&mut g, "column label", &n.data);
+            keep(&mut g, "column extra", &n.extra);
+        }
+        g.bytes.extend_from_slice(&LIST_END);
+        // No breaks; the x and y lists as set; the z list as copied.
+        g.bytes.extend_from_slice(&LIST_END);
+        for (k, list) in p.axes.iter().enumerate() {
+            for (r, payload) in l.axis[1 + k].iter().zip(list) {
+                set(&mut g, "axis record", r, payload)?;
+            }
+            g.bytes.extend_from_slice(&LIST_END);
+        }
+        for r in &l.axis[3] {
+            keep(&mut g, "axis record", r);
+        }
+        g.bytes.extend_from_slice(&LIST_END);
+        keep(&mut g, "layer tail", &l.tail);
+        Ok(g)
+    }
+
+    /// The `.opju` bytes and records of the new window.
+    fn graph_group(
+        &self,
+        tpl: &WindowNode,
+        header: &[u8],
+        label: &[u8],
+        layers: &[NewGraphLayer],
+    ) -> Result<Group> {
+        let src = &self.bytes;
+        let mut g = Group::default();
+        let keep = |g: &mut Group, kind: &'static str, r: &Rec| {
+            g.bytes.extend_from_slice(&src[r.offset..r.end]);
+            g.recs.push((kind, r.payload.clone()));
+        };
         g.bytes.extend(encode::token_record(header));
         g.bytes.extend(name_bytes(label));
         g.recs.push(("window record", header.to_vec()));
@@ -1198,49 +1308,9 @@ impl ProjectEdit {
         keep(&mut g, "window record", &tpl.extra);
         g.recs.push(("window label", label.to_vec()));
         for p in layers {
-            let l = &t.windows[p.src.0].layers[p.src.1];
-            g.bytes.extend(encode::token_record(&p.header));
-            // The layer's name, as the copied layer stores it.
-            g.bytes
-                .extend_from_slice(&src[l.header.end..l.storage.offset]);
-            g.recs.push(("layer record", p.header.clone()));
-            keep(&mut g, "layer record", &l.storage);
-            keep(&mut g, "layer record", &l.extra);
-            g.recs.push(("sheet name", l.name.clone()));
-            for a in &p.anns {
-                let n: &AnnotationNode = &t.windows[a.src.0].layers[a.src.1].annotations[a.src.2];
-                let kind = "annotation record";
-                set(&mut g, kind, &n.header, &a.header)?;
-                keep(&mut g, kind, &n.storage);
-                set(&mut g, kind, &n.block1, &a.block1)?;
-                set(&mut g, kind, &n.block2, &a.block2)?;
-                keep(&mut g, kind, &n.block3);
-                for x in &n.extras {
-                    keep(&mut g, kind, x);
-                }
-            }
-            g.bytes.extend_from_slice(&LIST_END);
-            for c in &p.curves {
-                let n = &t.windows[c.src.0].layers[c.src.1].curves[c.src.2];
-                set(&mut g, "column header", &n.header, &c.header)?;
-                keep(&mut g, "column storage", &n.storage);
-                keep(&mut g, "column label", &n.data);
-                keep(&mut g, "column extra", &n.extra);
-            }
-            g.bytes.extend_from_slice(&LIST_END);
-            // No breaks; the x and y lists as set; the z list as copied.
-            g.bytes.extend_from_slice(&LIST_END);
-            for (k, list) in p.axes.iter().enumerate() {
-                for (r, payload) in l.axis[1 + k].iter().zip(list) {
-                    set(&mut g, "axis record", r, payload)?;
-                }
-                g.bytes.extend_from_slice(&LIST_END);
-            }
-            for r in &l.axis[3] {
-                keep(&mut g, "axis record", r);
-            }
-            g.bytes.extend_from_slice(&LIST_END);
-            keep(&mut g, "layer tail", &l.tail);
+            let layer = self.layer_group(p)?;
+            g.bytes.extend(layer.bytes);
+            g.recs.extend(layer.recs);
         }
         g.bytes.extend_from_slice(&LIST_END);
         // No thumbnail: the copy's would show another graph. The corpus stores windows
@@ -1276,7 +1346,7 @@ impl ProjectEdit {
             .layers
             .iter()
             .enumerate()
-            .map(|(li, l)| self.graph_layer_plan(w, li, l, unit))
+            .map(|(li, l)| self.graph_layer_plan(w, 0, li, l, unit))
             .collect::<Result<Vec<_>>>()?;
         self.name_window(&mut h, &graph.name)?;
         let label = self.window_label(&mut h, &graph.label)?;
@@ -1425,13 +1495,7 @@ pub(super) fn apply(bytes: &[u8], graph: &Graph, folder: &[String]) -> Result<(V
             Err(e) => why = why.or(Some(e)),
         }
     }
-    Err(why.unwrap_or_else(|| {
-        no(if graph.layers.len() > 1 {
-            "the file holds no 2D graph with as many layers to copy"
-        } else {
-            "the file holds no 2D graph to copy"
-        })
-    }))
+    Err(why.unwrap_or_else(|| no("the file holds no 2D graph to copy")))
 }
 
 /// The first field in which the graph read back differs from the wanted one, or `None`.

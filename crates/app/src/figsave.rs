@@ -3,7 +3,7 @@
 //! as for every other edit; places the file keeps in whole page units compare within that.
 
 use crate::save::Step;
-use exodus_model::{Anchor, Graph, Layer, Rect, Rgba, Shape, ShapeKind, TextFrame};
+use exodus_model::{Anchor, Font, Graph, Layer, Rect, Rgba, Shape, ShapeKind, TextFrame};
 use exodus_opj::ProjectEdit;
 
 /// One change of a graph the file holds. `None` as a text's place in its layer is the legend.
@@ -13,6 +13,7 @@ pub enum FigureOp {
     Frame(Rect),
     TextColor(Option<usize>, Rgba),
     TextBox(Option<usize>, TextFrame),
+    TextFont(Option<usize>, Option<Font>),
     TextTurn(Option<usize>, f64, f64, f64),
     ShapeSet(usize, Shape),
     ShapeAdd(Shape),
@@ -27,6 +28,7 @@ impl FigureOp {
             FigureOp::Frame(_) => ("Layer", "frame moved or resized"),
             FigureOp::TextColor(..) => ("Text", "text colour"),
             FigureOp::TextBox(..) => ("Text", "text box"),
+            FigureOp::TextFont(..) => ("Text", "text font"),
             FigureOp::TextTurn(..) => ("Text", "text angle"),
             FigureOp::ShapeSet(..) => ("Drawn object", "drawn object changed"),
             FigureOp::ShapeAdd(_) => ("Drawn object", "drawn object added"),
@@ -45,6 +47,7 @@ impl FigureOp {
             FigureOp::Frame(f) => pe.set_layer_frame(g, l, *f),
             FigureOp::TextColor(i, c) => pe.set_text_color(g, l, *i, *c),
             FigureOp::TextBox(i, f) => pe.set_text_box(g, l, *i, *f),
+            FigureOp::TextFont(i, f) => pe.set_text_font(g, l, *i, *f),
             FigureOp::TextTurn(i, x, y, r) => pe.set_text_place(g, l, *i, *x, *y, *r),
             FigureOp::ShapeSet(i, s) => pe.set_shape(g, l, *i, s),
             FigureOp::ShapeAdd(s) => pe.add_shape(g, l, s).map(|_| ()),
