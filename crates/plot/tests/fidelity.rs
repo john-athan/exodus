@@ -188,9 +188,11 @@ fn legend_text_names_plots_by_number_and_layer() {
     );
     let out = lay(&graph(vec![l1, l2]), &books);
     let t: Vec<String> = texts(&out.scene).into_iter().map(|(s, _)| s).collect();
-    for want in ["Header", "B", "C", "%(9)"] {
+    for want in ["Header", "B", "C"] {
         assert!(t.iter().any(|s| s == want), "{want} not in {t:?}");
     }
+    // A code that names no plot is not drawn, only warned.
+    assert!(!t.iter().any(|s| s.contains("%(")), "{t:?}");
     assert!(
         out.warnings.iter().any(|w| w.message.contains("%(9)")),
         "{:?}",
