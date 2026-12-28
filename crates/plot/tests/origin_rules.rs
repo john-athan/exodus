@@ -303,7 +303,8 @@ fn spline_connections_draw_curves() {
     }
 }
 
-/// Values 1..9: quartiles 2.5 and 7.5 by rank p (n + 1), median 5; the box spans 2.5..7.5.
+/// Values 1..9: empirical distribution with averaging (Origin's default) gives quartiles 3 and
+/// 7, median 5; the box spans 3..7.
 #[test]
 fn box_chart_spans_the_quartiles() {
     let books = book(vec![col(
@@ -325,8 +326,8 @@ fn box_chart_spans_the_quartiles() {
     let rects = filled_rects(&l.scene, (10, 20, 30));
     assert_eq!(rects.len(), 1, "{rects:?}");
     let to_y = |v: f64| fy + fh - v / 10.0 * fh;
-    assert!((rects[0].0 - to_y(7.5)).abs() < 1e-6, "{rects:?}");
-    assert!((rects[0].1 - to_y(2.5)).abs() < 1e-6, "{rects:?}");
+    assert!((rects[0].0 - to_y(7.0)).abs() < 1e-6, "{rects:?}");
+    assert!((rects[0].1 - to_y(3.0)).abs() < 1e-6, "{rects:?}");
 }
 
 #[test]
