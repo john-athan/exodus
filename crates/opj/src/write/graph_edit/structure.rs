@@ -104,7 +104,7 @@ impl GraphEdits {
     /// Whether the record is one of an object added by an edit.
     pub(super) fn is_new(&self, loc: GRec) -> bool {
         match loc {
-            GRec::Curve(w, l, c) => c >= self.curve_orig(w, l),
+            GRec::Curve(w, l, c) | GRec::CurveData(w, l, c) => c >= self.curve_orig(w, l),
             GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                 k >= self.ann_orig(w, l)
             }
@@ -122,6 +122,14 @@ impl GraphEdits {
                     .get(&(w, l))?
                     .get(j)
                     .map(|n| n.header.as_slice())
+            }
+            GRec::CurveData(w, l, c) => {
+                let j = c.checked_sub(self.curve_orig(w, l))?;
+                self.st
+                    .cur_new
+                    .get(&(w, l))?
+                    .get(j)
+                    .map(|n| n.data.as_slice())
             }
             GRec::AnnHeader(w, l, k) | GRec::AnnText(w, l, k) | GRec::AnnBlock1(w, l, k) => {
                 let j = k.checked_sub(self.ann_orig(w, l))?;

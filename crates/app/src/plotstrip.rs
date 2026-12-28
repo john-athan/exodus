@@ -18,7 +18,7 @@ use crate::rows::{self, Kind, Row};
 use crate::selection::Selection;
 use crate::split::{Edge, Workspace};
 use crate::view::{Drag, Hover, Viewer};
-use exodus_model::{Folder, Graph, PlotKind, Window};
+use exodus_model::{Designation, Folder, Graph, Heat, PlotKind, Window, Xyz};
 use exodus_plot::{ProjectData, layout_with_warnings};
 use exodus_scene::{Color, HAlign, PathCommand, Point, Rect, Scene, TextMetrics};
 use std::collections::HashMap;
@@ -28,6 +28,18 @@ const KEY_P: u16 = 35;
 /// Tree rows that an undo took away, as history still names them: `PARK + k` is the row at
 /// `NewGraphs::parked[k]`, until a redo brings it back.
 const PARK: usize = usize::MAX / 2;
+
+/// The entry after `now` in `all`, round to the first.
+fn next<T: Copy + PartialEq>(all: &[T], now: T) -> T {
+    let i = all.iter().position(|&v| v == now);
+    all[i.map_or(0, |i| (i + 1) % all.len())]
+}
+
+/// Whether a graph draws a heatmap, which Save keeps beside the file.
+fn is_mapped(g: &Graph) -> bool {
+    let plots = g.layers.iter().flat_map(|l| &l.plots);
+    plots.into_iter().any(|p| p.kind == PlotKind::ColorMap)
+}
 
 /// The plot strip while it is open.
 pub struct Strip {
@@ -45,6 +57,25 @@ pub struct Strip {
     pub scene: Result<Scene, String>,
     /// What is plotted, in words: `B ± C, D against A`.
     pub summary: String,
+    /// The selected columns.
+    cols: std::ops::Range<usize>,
+    /// The strip is over a matrix sheet, not over worksheet columns.
+    matrix: bool,
+    /// The choices of the heatmap type.
+    pub heat: Heat,
+    /// What the heatmap says about its grid.
+    heat_notes: Vec<String>,
+    /// What a heatmap of the selection plots, in words.
+    heat_summary: Option<String>,
+}
+
+impl Strip {
+    fn shown_summary(&self) -> &str {
+        match &self.heat_summary {
+            Some(h) if self.kind == PlotKind::ColorMap => h,
+            _ => &self.summary,
+        }
+    }
 }
 
 /// Graphs made in exodus: the strip, which graphs the Origin file does not hold, and the
@@ -74,6 +105,8 @@ pub struct NewGraphs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StripTarget {
     Kind(usize),
+    /// A choice of the heatmap type: draw (0), colours (1), grid (2).
+    Choice(usize),
     Cancel,
     Create,
 }
@@ -88,6 +121,12 @@ impl StripRects {
                 .iter()
                 .position(|b| layout::contains(*b, p))
                 .map(StripTarget::Kind)
+                .or_else(|| {
+                    self.choices
+                        .iter()
+                        .position(|b| layout::contains(*b, p))
+                        .map(StripTarget::Choice)
+                })
         } else {
             None
         }
@@ -102,6 +141,8 @@ pub(crate) struct StripRects {
     storage: Vec<String>,
     pub(crate) panel: Rect,
     pub(crate) chips: Vec<Rect>,
+    /// Draw, colours and grid of the heatmap type; empty for the other types.
+    pub(crate) choices: Vec<Rect>,
     pub(crate) preview: Rect,
     pub(crate) create: Rect,
     pub(crate) cancel: Rect,
@@ -229,7 +270,55 @@ impl Viewer {
 
     /// Whether Plot has columns to work on: cells, columns or rows of a worksheet selected.
     pub fn can_plot(&self) -> bool {
-        matches!(self.sel, Selection::Cells { .. })
+        matches!(self.sel, Selection::Cells { .. }) || self.matrix_in_focus().is_some()
+    }
+
+    /// The tree row of the matrix window in focus.
+    fn matrix_in_focus(&self) -> Option<usize> {
+        let row = self.ws.focused().current()?;
+        matches!(self.window(row), Some(Window::Matrix(_))).then_some(row)
+    }
+
+    /// Opens the strip over the matrix sheet on show.
+    fn begin_matrix_plot(&mut self, row: usize) {
+        let Some(Window::Matrix(m)) = self.window(row) else {
+            return;
+        };
+        let sheet = self.sheet_for(row).min(m.sheets.len().saturating_sub(1));
+        let Some(sheet_name) = m.sheets.get(sheet).map(|s| s.name.clone()) else {
+            self.sheet_warning = Some("Plot: the matrix has no sheet".into());
+            return;
+        };
+        let (book, book_id) = (m.name.clone(), m.id);
+        self.open_strip(Strip {
+            focus: None,
+            hover: None,
+            read: Default::default(),
+            book_row: row,
+            book,
+            book_id,
+            sheet_name,
+            plan: Plan {
+                curves: Vec::new(),
+                notes: Vec::new(),
+            },
+            kind: PlotKind::ColorMap,
+            graph: Graph::default(),
+            scene: Err(String::new()),
+            summary: "matrix values".into(),
+            cols: 0..0,
+            matrix: true,
+            heat: Heat::default(),
+            heat_notes: Vec::new(),
+            heat_summary: None,
+        });
+    }
+
+    fn open_strip(&mut self, strip: Strip) {
+        self.strip_cache.clear();
+        self.strip_shown = None;
+        self.newgraph.strip = Some(strip);
+        self.strip_relayout();
     }
 
     /// Opens the plot strip over the selected columns, or says in the status bar why not.
@@ -237,6 +326,9 @@ impl Viewer {
         self.context_menu = None;
         if self.cell_edit.is_some() {
             self.commit_or_drop();
+        }
+        if let Some(row) = self.matrix_in_focus() {
+            return self.begin_matrix_plot(row);
         }
         let Some((book_row, sheet, sel)) = self.cells_sel() else {
             self.sheet_warning =
@@ -248,8 +340,18 @@ impl Viewer {
         let Some(ws) = self.worksheet(book_row, sheet) else {
             return;
         };
-        let mut plan = match newgraph::plan(&ws.columns, cols) {
+        let xyz = crate::heatgraph::xyz_columns(&ws.columns, cols.clone());
+        let marked_z = cols.clone().any(|c| {
+            ws.columns
+                .get(c)
+                .is_some_and(|c| c.designation == Designation::Z)
+        });
+        let mut plan = match newgraph::plan(&ws.columns, cols.clone()) {
             Ok(p) => p,
+            Err(_) if xyz.is_ok() => Plan {
+                curves: Vec::new(),
+                notes: Vec::new(),
+            },
             Err(e) => {
                 self.sheet_warning = Some(format!("Plot: {e}"));
                 return;
@@ -268,12 +370,18 @@ impl Viewer {
             }
         }
         let summary = summary(&ws.columns, &plan);
+        let heat_summary = xyz.as_ref().ok().map(|&[x, y, z]| {
+            let name = |c: usize| ws.columns[c].name.clone();
+            format!("{} over {} and {}", name(z), name(x), name(y))
+        });
         let sheet_name = ws.name.clone();
         let (book, book_id) = (self.book_name(book_row), self.window_id(book_row));
-        self.strip_cache.clear();
-        self.strip_shown = None;
-        let kind = self.newgraph.last_kind.unwrap_or(PlotKind::Line);
-        self.newgraph.strip = Some(Strip {
+        let kind = match self.newgraph.last_kind {
+            _ if xyz.is_ok() && (marked_z || plan.curves.is_empty()) => PlotKind::ColorMap,
+            Some(PlotKind::ColorMap) | None => PlotKind::Line,
+            Some(k) => k,
+        };
+        self.open_strip(Strip {
             focus: None,
             hover: None,
             read: Default::default(),
@@ -286,8 +394,12 @@ impl Viewer {
             graph: Graph::default(),
             scene: Err(String::new()),
             summary,
+            cols,
+            matrix: false,
+            heat: Heat::default(),
+            heat_notes: Vec::new(),
+            heat_summary,
         });
-        self.strip_relayout();
     }
 
     /// Plot from the selected columns as type `kind` in one go: the strip's steps (open, pick
@@ -330,6 +442,9 @@ impl Viewer {
         let Some(s) = self.newgraph.strip.as_ref() else {
             return;
         };
+        if s.kind == PlotKind::ColorMap || s.matrix || s.plan.curves.is_empty() {
+            return self.strip_layout_other();
+        }
         let Some(ws) = self.worksheet(
             s.book_row,
             match self.window(s.book_row) {
@@ -357,6 +472,96 @@ impl Viewer {
             s.graph = graph;
             s.scene = scene;
         }
+    }
+
+    /// Lays out what `newgraph::build` does not: a heatmap, or the reason a type cannot be
+    /// made from what is selected.
+    fn strip_layout_other(&mut self) {
+        let Some(s) = self.newgraph.strip.as_ref() else {
+            return;
+        };
+        let name = newgraph::unique_name(&self.project);
+        let made = if s.kind != PlotKind::ColorMap {
+            Err(if s.matrix {
+                "A matrix plots as a heatmap or a contour graph.".to_string()
+            } else {
+                "No Y column among the selected for this type.".to_string()
+            })
+        } else {
+            self.strip_heatmap(s, &name)
+        };
+        let (graph, scene, notes) = match made {
+            Ok((mut graph, notes)) => {
+                graph.id = self.project.next_window_id();
+                let data = ProjectData::from_project(&self.project);
+                let scene = layout_with_warnings(&graph, &data, &self.metrics)
+                    .map(|l| l.scene)
+                    .map_err(|e| e.to_string());
+                (graph, scene, notes)
+            }
+            Err(e) => (Graph::default(), Err(e), Vec::new()),
+        };
+        if let Some(s) = self.newgraph.strip.as_mut() {
+            s.graph = graph;
+            s.scene = scene;
+            s.heat_notes = notes;
+        }
+    }
+
+    fn strip_heatmap(&self, s: &Strip, name: &str) -> Result<(Graph, Vec<String>), String> {
+        use crate::heatgraph::{From, build, xyz_columns};
+        let data = ProjectData::from_project(&self.project);
+        if s.matrix {
+            let title = match self.window(s.book_row) {
+                Some(Window::Matrix(m)) if !m.label.trim().is_empty() => m.label.clone(),
+                _ => s.book.clone(),
+            };
+            let from = From::Matrix {
+                book: &s.book,
+                book_id: s.book_id,
+                sheet: &s.sheet_name,
+                title,
+            };
+            return build(&data, &from, &s.heat, name);
+        }
+        let sheet = self
+            .window(s.book_row)
+            .map_or(0, |w| crate::table::sheet_index(w, &s.sheet_name));
+        let ws = self
+            .worksheet(s.book_row, sheet)
+            .ok_or("the worksheet is gone")?;
+        let cols = xyz_columns(&ws.columns, s.cols.clone())?;
+        let src = newgraph::Source {
+            book: &s.book,
+            book_id: s.book_id,
+            sheet: &s.sheet_name,
+            columns: &ws.columns,
+        };
+        build(&data, &From::Columns(src, cols), &s.heat, name)
+    }
+
+    /// The next choice of draw (0), colours (1) or grid (2), and the preview again.
+    fn strip_choose(&mut self, which: usize) {
+        let Some(s) = self.newgraph.strip.as_mut() else {
+            return;
+        };
+        match which {
+            0 => s.heat.draw = next(&crate::heatview::DRAWS, s.heat.draw),
+            1 => s.heat.scheme = next(&crate::heatview::SCHEMES, s.heat.scheme),
+            _ if !s.matrix => {
+                let size = s.heat.xyz.as_ref().and_then(|z| z.size);
+                let size = next(&crate::heatview::GRIDS, size);
+                s.heat.xyz = Some(Xyz {
+                    size,
+                    ..Xyz::default()
+                });
+            }
+            _ => return,
+        }
+        s.graph = Graph::default();
+        self.strip_cache.retain(|c| c.0 != PlotKind::ColorMap);
+        self.strip_shown = None;
+        self.strip_relayout();
     }
 
     fn pick_kind(&mut self, k: PlotKind) {
@@ -394,7 +599,7 @@ impl Viewer {
             crate::textedit::KEY_TAB => {
                 let next = match (mods.shift, s.focus) {
                     (false, None) | (true, Some(Cancel)) | (false, Some(Create)) => kind,
-                    (true, Some(Create)) | (false, Some(Kind(_))) => Cancel,
+                    (true, Some(Create)) | (false, Some(Kind(_) | Choice(_))) => Cancel,
                     _ => Create,
                 };
                 if matches!(next, Kind(_)) {
@@ -406,6 +611,8 @@ impl Viewer {
             crate::textedit::KEY_RETURN | crate::textedit::KEY_ENTER | 49 => {
                 if s.focus == Some(Cancel) {
                     self.cancel_strip()
+                } else if let Some(Choice(i)) = s.focus {
+                    self.strip_choose(i)
                 } else {
                     self.create_graph()
                 }
@@ -418,6 +625,10 @@ impl Viewer {
                 } else {
                     1
                 })
+            }
+            _ if !mods.cmd && s.kind == PlotKind::ColorMap && matches!(text, "d" | "c" | "g") => {
+                let which = ["d", "c", "g"].iter().position(|&k| k == text);
+                self.strip_choose(which.unwrap_or(0));
             }
             _ if !mods.cmd => {
                 if let Some(k) = text
@@ -449,7 +660,7 @@ impl Viewer {
         let left = panel.x + pad;
         let width = w - 2. * pad;
         let clip = r(panel.x + 4., panel.y + 64., w - 8., h - 129.);
-        let per = if narrow { 3 } else { 6 };
+        let per = if narrow { 4 } else { 7 };
         let cw = (width - 6. * (per - 1) as f64) / per as f64;
         let ch = if h < 460. { 38. } else { 56. };
         let columns = KINDS.len().div_ceil(per);
@@ -465,6 +676,15 @@ impl Viewer {
             })
             .collect();
         y += columns as f64 * (ch + 6.) + 7.;
+        let mut choices = Vec::new();
+        if s.kind == PlotKind::ColorMap {
+            let n = if s.matrix { 2 } else { 3 };
+            let cw = (width - 6. * (n - 1) as f64) / n as f64;
+            choices = (0..n)
+                .map(|i| r(left + i as f64 * (cw + 6.), y, cw, 28.))
+                .collect();
+            y += 36.;
+        }
         let notes = self.strip_notes(s);
         let mut lines = Vec::new();
         for n in notes.iter().take(24) {
@@ -479,7 +699,10 @@ impl Viewer {
         if !lines.is_empty() {
             y += lines.len() as f64 * 17. + 8.;
         }
-        let info = if self.save.example && !crate::platform::WEB {
+        let info = if s.kind == PlotKind::ColorMap {
+            "The Origin file cannot take a new heatmap yet: Save keeps it in a file beside \
+             the project, not in the project file."
+        } else if self.save.example && !crate::platform::WEB {
             "Save a copy of the example to keep new graphs."
         } else if self.newgraph.frozen.is_some() || self.newgraph.path.is_none() {
             "The new graph stays in this session. Export it to keep a figure."
@@ -494,7 +717,7 @@ impl Viewer {
         let ph = (clip.y + clip.height - y - info_h).max(min);
         let max = (y + ph + info_h - clip.y - clip.height).max(0.);
         let offset = s.read.offset.clamp(0., max);
-        for b in &mut chips {
+        for b in chips.iter_mut().chain(&mut choices) {
             b.y -= offset;
         }
         let preview = r(left, y - offset, width, ph);
@@ -505,6 +728,7 @@ impl Viewer {
         Some(StripRects {
             panel,
             chips,
+            choices,
             preview,
             create,
             cancel,
@@ -518,6 +742,9 @@ impl Viewer {
     }
 
     fn strip_notes(&self, s: &Strip) -> Vec<String> {
+        if s.kind == PlotKind::ColorMap {
+            return s.heat_notes.clone();
+        }
         let mut v = s.plan.notes.clone();
         v.extend(newgraph::kind_notes(&s.plan, s.kind));
         v
@@ -534,7 +761,7 @@ impl Viewer {
                 "New graph. {}. {}. {}. {}. Use left and right to change the plot type.",
                 s.book,
                 s.sheet_name,
-                s.summary,
+                s.shown_summary(),
                 newgraph::kind_title(s.kind)
             ),
         }
@@ -552,6 +779,7 @@ impl Viewer {
                 let g = self.strip_rects()?;
                 match g.hit(*pos) {
                     Some(StripTarget::Kind(i)) => self.pick_kind(KINDS[i]),
+                    Some(StripTarget::Choice(i)) => self.strip_choose(i),
                     Some(StripTarget::Create) => self.create_graph(),
                     a if a == Some(StripTarget::Cancel) || !layout::contains(g.panel, *pos) => {
                         self.cancel_strip()
@@ -656,7 +884,9 @@ impl Viewer {
         self.history.run(&mut store, cmd);
         self.newgraph.last_kind = Some(s.kind);
         self.graph_changed(&change, true);
-        let kept = if self.example_graphs_need_copy() {
+        let kept = if s.kind == PlotKind::ColorMap && self.newgraph.path.is_some() {
+            "kept in a file beside the project: the Origin file cannot take it"
+        } else if self.example_graphs_need_copy() {
             "save a copy to keep this graph"
         } else if self.newgraph.path.is_some() && self.newgraph.frozen.is_none() {
             "kept beside the project until Save writes it into the file"
@@ -1141,7 +1371,11 @@ impl Viewer {
             _ => "kept for this session only".to_string(),
         };
         let lines = [
-            "Made in Exodus: Save writes it into the file".to_string(),
+            if matches!(self.window(row), Some(Window::Graph(g)) if is_mapped(g)) {
+                "Made in Exodus: the Origin file cannot take a heatmap".to_string()
+            } else {
+                "Made in Exodus: Save writes it into the file".to_string()
+            },
             where_,
         ];
         let w = lines
@@ -1196,7 +1430,7 @@ impl Viewer {
         short(
             p,
             rect(tx + label, rs.panel.y + 4., width - label, 60.),
-            &format!("{book}  ›  {}  ·  {}", s.sheet_name, s.summary),
+            &format!("{book}  ›  {}  ·  {}", s.sheet_name, s.shown_summary()),
             13.,
             false,
             th.muted,
@@ -1256,6 +1490,28 @@ impl Viewer {
                 fg,
                 HAlign::Center,
             );
+        }
+        for (i, b) in rs.choices.iter().enumerate() {
+            let target = Some(StripTarget::Choice(i));
+            if s.focus == target {
+                ring(p, *b, 8.);
+            }
+            let fill = if s.hover == target {
+                th.inset
+            } else {
+                th.field
+            };
+            p.round(*b, 8., Some(fill), Some(th.line));
+            let size = s.heat.xyz.as_ref().and_then(|z| z.size);
+            let label = match i {
+                0 => format!("Draw: {}", crate::heatview::draw_name(s.heat.draw)),
+                1 => format!("Colours: {}", crate::heatview::scheme_name(s.heat.scheme)),
+                _ => match size {
+                    Some((x, y)) => format!("Grid: {x} x {y}"),
+                    None => "Grid: from the data".into(),
+                },
+            };
+            short(p, *b, &label, 12., false, th.text, HAlign::Center);
         }
         for (i, line) in rs.lines.iter().enumerate() {
             p.text(
@@ -1384,6 +1640,16 @@ fn kind_glyph(p: &mut Painter<'_>, k: PlotKind, g: Rect, c: Color) {
     match k {
         PlotKind::Line => line(p),
         PlotKind::Scatter => dots(p),
+        PlotKind::ColorMap => {
+            for (i, t) in [0.1, 0.45, 0.7, 0.45, 0.75, 0.95].into_iter().enumerate() {
+                let color = exodus_plot::scheme_color(Default::default(), t);
+                let (col, row) = ((i % 3) as f64, (i / 3) as f64);
+                p.fill(
+                    r(g.x + 2.0 + col * 8.0, g.y + row * 8.0, 8.0, 8.0),
+                    crate::plotstyleview::col(color),
+                );
+            }
+        }
         PlotKind::LineSymbol => {
             line(p);
             dots(p);
@@ -1419,6 +1685,5 @@ fn kind_glyph(p: &mut Painter<'_>, k: PlotKind, g: Rect, c: Color) {
                 p.fill(b, c);
             }
         }
-        PlotKind::ColorMap => {}
     }
 }

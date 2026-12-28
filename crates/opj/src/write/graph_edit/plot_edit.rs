@@ -1005,6 +1005,7 @@ impl ProjectEdit {
             .cloned()
             .ok_or_else(|| refuse("the y dataset has no name"))?;
         let plot = Plot {
+            heat: None,
             name,
             kind,
             x: x.map(|x| self.with_id(x)).transpose()?,

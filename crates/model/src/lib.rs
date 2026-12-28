@@ -198,6 +198,9 @@ impl Graph {
                 if let Some(c) = &mut p.cells {
                     c.columns.iter_mut().chain(&mut c.down).for_each(&mut *f);
                 }
+                if let Some(z) = p.heat.as_mut().and_then(|h| h.xyz.as_mut()) {
+                    f(&mut z.y);
+                }
             }
             for s in l.space.iter_mut().flat_map(|s| &mut s.surfaces) {
                 [&mut s.x, &mut s.y, &mut s.z].into_iter().for_each(&mut *f);
@@ -1083,6 +1086,9 @@ pub struct Plot {
     /// The worksheet cells a [`PlotKind::ColorMap`] plot draws; `None` when [`Plot::y`] names a
     /// matrix sheet.
     pub cells: Option<CellGrid>,
+    /// How a heatmap made in Exodus was made, so its choices can be changed again; `None` for
+    /// every plot read from a file.
+    pub heat: Option<Box<Heat>>,
 }
 
 impl Plot {
@@ -1093,6 +1099,7 @@ impl Plot {
             .chain(&self.x)
             .chain(&self.y_error)
             .chain(&self.x_error)
+            .chain(self.heat.iter().flat_map(|h| h.xyz.iter().map(|z| &z.y)))
             .chain(cells.flat_map(|c| c.columns.iter().chain(&c.down)))
     }
 }
@@ -1127,6 +1134,79 @@ pub enum Across {
     /// At the numbers in their long names or comments.
     LongName,
     Comments,
+}
+
+/// The choices behind a heatmap or contour plot made in Exodus. The plot's
+/// [`PlotStyle::color_map`] holds the levels and colours that follow from them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Heat {
+    /// Set for a plot of three worksheet columns: [`Plot::x`] holds x, [`Plot::y`] the values.
+    /// `None` when [`Plot::y`] names a matrix sheet.
+    pub xyz: Option<Xyz>,
+    pub draw: HeatDraw,
+    /// Values written on the contour lines.
+    pub labels: bool,
+    pub levels: Levels,
+    pub scheme: Scheme,
+    /// The colour map runs the other way.
+    pub reverse: bool,
+    /// Levels spaced by ratio; values of zero and below are left empty.
+    pub log: bool,
+    /// Percent of the values cut at the low and at the high end before the range is taken.
+    pub clip: (f64, f64),
+    /// The value in the middle of the diverging map.
+    pub centre: f64,
+}
+
+/// The y column of a heatmap of X, Y, Z columns, and the grid.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Xyz {
+    pub y: ColumnRef,
+    /// Columns and rows of an interpolated grid; `None` takes the points as they are when they
+    /// form a grid, and interpolates on 100 x 100 when they do not.
+    pub size: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeatDraw {
+    /// One coloured cell per value.
+    #[default]
+    Cells,
+    /// Filled contour bands.
+    Filled,
+    /// Contour lines in the level colours.
+    Lines,
+    /// Filled bands with black lines between them.
+    FilledLines,
+}
+
+/// Where the level boundaries lie.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Levels {
+    /// 64 bands for cells, about ten round steps for contours.
+    #[default]
+    Auto,
+    /// This many equal bands over the range of the data.
+    Count(usize),
+    Between {
+        from: f64,
+        to: f64,
+        count: usize,
+    },
+    /// Boundaries at the multiples of this step.
+    Step(f64),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scheme {
+    #[default]
+    Viridis,
+    Cividis,
+    Magma,
+    Inferno,
+    Grey,
+    /// Diverging: blue below the centre, white at it, red above.
+    BlueRed,
 }
 
 /// A function plot's formula and the points computed from it when the file was read.

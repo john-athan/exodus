@@ -325,6 +325,7 @@ mod tests {
             height: 1.0,
             layers: vec![Layer {
                 plots: vec![Plot {
+                    heat: None,
                     name: "B".into(),
                     kind: PlotKind::Line,
                     x: None,

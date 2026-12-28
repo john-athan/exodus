@@ -23,13 +23,14 @@ use exodus_model::{
 use std::ops::Range;
 
 /// The plot types the strip offers, in its order.
-pub const KINDS: [PlotKind; 6] = [
+pub const KINDS: [PlotKind; 7] = [
     PlotKind::Line,
     PlotKind::Scatter,
     PlotKind::LineSymbol,
     PlotKind::Column,
     PlotKind::Bar,
     PlotKind::Box,
+    PlotKind::ColorMap,
 ];
 
 pub fn kind_title(k: PlotKind) -> &'static str {
@@ -42,7 +43,7 @@ pub fn kind_title(k: PlotKind) -> &'static str {
         PlotKind::Area => "Area",
         PlotKind::Box => "Box",
         PlotKind::StackedColumn => "Stacked Column",
-        PlotKind::ColorMap => "Colour Map",
+        PlotKind::ColorMap => "Heatmap",
         PlotKind::StackedArea => "Stacked Area",
     }
 }
@@ -507,6 +508,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
             }
         }
         plots.push(Plot {
+            heat: None,
             name: format!("{}_{}", src.book, src.columns[c.y].name),
             kind,
             x: match c.x {

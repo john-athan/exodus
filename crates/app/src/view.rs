@@ -1374,6 +1374,15 @@ impl Viewer {
             self.commit_value();
         }
         self.style_sync();
+        if let Some((f, _)) = self.style.heat {
+            let on_field = self
+                .heat_ctl_box(crate::heatview::HeatCtl::Field(f))
+                .is_some_and(|r| layout::contains(r, pos));
+            if on_field {
+                return;
+            }
+            self.commit_heat_edit();
+        }
         if self.style.edit.is_some() {
             if self
                 .style_field_box()
@@ -1646,6 +1655,7 @@ impl Viewer {
         let Some((hit, pl)) = self.figure_hit(v.id, tab, v.parts.body, pos) else {
             return;
         };
+        let hit = self.heat_hit(tab, pl.to_page(pos), hit);
         // A title selects its axis; a double click types into it where it is.
         if !matches!(hit, Hit::Point(_))
             && let Some(id) = self.title_at(tab, pl.to_page(pos))
@@ -2922,6 +2932,7 @@ impl Viewer {
             let ins = self.detail_contents(ins);
             return self
                 .finish_tooltip(pos)
+                .or_else(|| self.heat_tooltip(ins, pos))
                 .or_else(|| self.style_tooltip(ins, pos))
                 .or_else(|| self.fmt_tooltip(ins, pos))
                 .or_else(|| self.formula_tip(pos));

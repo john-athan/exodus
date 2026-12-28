@@ -922,6 +922,12 @@ impl Run {
                     .find(|(c, _)| *c == ctl)
                     .map(|(_, b)| mid(b))
             }
+            "heat" => {
+                self.v.studio.traces.advanced = true;
+                let ctl = crate::heatview::HeatCtl::named(arg)?;
+                self.v.paint();
+                self.v.heat_ctl_box(ctl).map(mid)
+            }
             "axfmt" => {
                 let ctl = crate::axisformat::Ctl::named(arg)?;
                 let ins = self.v.detail_inspector()?;

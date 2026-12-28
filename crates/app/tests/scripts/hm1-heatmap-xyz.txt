@@ -1,0 +1,102 @@
+# file: corpus:22643708__AlGaAs_data.opju
+# HM1: a heatmap of three columns, first of points that form a grid (one missing, one doubled),
+# then of scattered points gridded by Delaunay interpolation. The preview, contour lines and
+# filled levels, colours, levels, log, clip and centre from the inspector, one undo step each.
+# Save says that the graph stays beside the file, and it comes back from there.
+motion off
+size 1440 900
+mkfile $DIR/grid.csv utf8 "X;Y;Z\r\n0;0;-25.6\r\n1;0;-15.5\r\n2;0;-2.3\r\n3;0;10.7\r\n4;0;18.5\r\n5;0;18.7\r\n6;0;13.7\r\n7;0;8.5\r\n8;0;6.4\r\n0;1;-21.8\r\n1;1;-6.3\r\n2;1;14.8\r\n3;1;35.5\r\n4;1;46.7\r\n5;1;43.5\r\n6;1;30.8\r\n7;1;17.7\r\n8;1;10.2\r\n0;2;-18.1\r\n1;2;2.7\r\n2;2;31.5\r\n3;2;59.9\r\n4;2;74.2\r\n5;2;67.9\r\n6;2;47.5\r\n7;2;26.7\r\n8;2;13.9\r\n0;3;-16.5\r\n1;3;6.5\r\n2;3;38.7\r\n3;3;70.2\r\n4;3;86.0\r\n5;3;78.2\r\n6;3;54.7\r\n7;3;30.5\r\n8;3;15.5\r\n0;4;-18.1\r\n1;4;2.7\r\n2;4;31.5\r\n3;4;59.9\r\n4;4;74.2\r\n5;4;67.9\r\n6;4;47.5\r\n7;4;26.7\r\n8;4;13.9\r\n0;5;-21.8\r\n1;5;-6.3\r\n2;5;14.8\r\n3;5;35.5\r\n4;5;46.7\r\n5;5;43.5\r\n6;5;30.8\r\n8;5;10.2\r\n0;6;-25.6\r\n1;6;-15.5\r\n2;6;-2.3\r\n3;6;10.7\r\n4;6;18.5\r\n5;6;18.7\r\n6;6;13.7\r\n7;6;8.5\r\n8;6;6.4\r\n0;0;999\r\n"
+mkfile $DIR/scatter.csv utf8 "X;Y;Z\r\n0;0;-25.6\r\n8;0;6.4\r\n8;6;6.4\r\n0;6;-25.6\r\n1.9;3.27;34.7\r\n2.96;3.62;65.1\r\n5.01;0.39;27.6\r\n0.11;5.02;-20.5\r\n2.07;1.41;24.0\r\n7.97;2.82;15.8\r\n6.69;2.86;37.1\r\n5.11;0.9;39.8\r\n5.08;5.21;37.3\r\n4.19;4.45;63.3\r\n5.37;0.38;25.0\r\n6.07;3.55;50.6\r\n2.41;0.19;6.8\r\n6.92;2.84;32.0\r\n5.75;5.27;28.8\r\n5.71;5.53;24.0\r\n3.16;4.81;43.4\r\n3.56;5.61;25.9\r\n7.03;0.58;13.4\r\n1.09;1.3;-1.5\r\n7.72;2.62;18.3\r\n5.01;1.81;63.8\r\n4.06;2.32;80.6\r\n2.81;3.51;62.3\r\n4.67;5.43;33.9\r\n5.46;5.57;25.4\r\n5.37;0.98;39.0\r\n7.24;3.41;25.3\r\n5.71;1.27;40.6\r\n6.65;3.44;37.2\r\n2.28;0.38;8.4\r\n0.71;4.8;-9.9\r\n3.28;0.9;37.1\r\n"
+open corpus:22643708__AlGaAs_data.opju
+view grid
+tree
+import $DIR/grid.csv
+importgo
+click tree:Book1
+settle
+click head:0
+click head:2 shift
+menu Plot
+key 7
+settle
+shot hm1-strip-grid
+theme dark
+shot hm1-strip-grid-dark
+theme light
+key return
+state
+settle
+shot hm1-grid
+import $DIR/scatter.csv
+importgo
+click tree:Book2
+settle
+click head:0
+click head:2 shift
+menu Plot
+key 7
+key d
+key g
+key g
+key g
+settle
+shot hm1-strip-scatter
+key return
+settle
+shot hm1-scatter
+expect kept in a file beside the project
+# A click into the frame of a heatmap takes its plot.
+click 1029 505
+settle
+state
+expect sel: Plot
+shot hm1-inspector
+click heat:draw:3
+click heat:labels
+click heat:scheme:5
+click heat:centre
+type 20\r
+settle
+shot hm1-both
+theme dark
+shot hm1-both-dark
+theme light
+click heat:scheme:0
+click heat:step
+type 10\r
+click heat:reverse
+click heat:cut-low
+type 5\r
+click heat:columns
+type 60\r
+click heat:title
+type Height\r
+settle
+shot hm1-levels
+click heat:log
+expect flash: Logarithmic colour scale
+shot hm1-log
+key z cmd
+key z cmd
+key z cmd shift
+click heat:draw:2
+settle
+shot hm1-lines
+click tool:Save
+expect stay in the companion file
+shot hm1-save
+key esc
+filesave
+expect edited false asks false
+reopen
+click tree:Graph2
+settle
+shot hm1-reopened
+click 1112 37
+settle
+shot hm1-focus
+click 600 476
+settle
+state
+expect sel: Plot
+shot hm1-click

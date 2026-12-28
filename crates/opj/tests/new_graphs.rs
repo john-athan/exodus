@@ -118,6 +118,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
             x: axis(10.0, "Time (s)"),
             y: ya,
             plots: vec![Plot {
+                heat: None,
                 name: format!("{}_{}", y.book, y.column),
                 kind,
                 x: Some(x.clone()),
