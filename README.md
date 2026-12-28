@@ -12,8 +12,8 @@
 
 </div>
 
-Exodus reads and writes OriginLab's `.opj` and `.opju` project files, and files with a single graph or
-workbook (`.ogg`, `.oggu`, `.ogw`, `.ogwu`). It is a native app for
+Exodus reads and writes OriginLab's `.opj` and `.opju` project files, and files with a single graph,
+workbook or matrix (`.ogg`, `.oggu`, `.ogw`, `.ogwu`, `.ogm`, `.ogmu`). It is a native app for
 macOS and Windows, and the same app compiled to WebAssembly at
 [exodus.kaleve.dev](https://exodus.kaleve.dev), written in Rust with no dependencies beyond the
 standard library and the system's own frameworks.
@@ -39,10 +39,12 @@ button puts them side by side.
   them (Cmd-F, Ctrl+F on Windows). Graphs that cannot be drawn can show a saved Origin preview
   when the file contains one.
 - **Worksheets**: cells, rows, columns, labels, formulas and cell links, dates, masked points.
-  Sort, find and replace, fill, reduce, transpose, import CSV, TSV and Excel files.
-- **Figures**: plot styles and types, axes, ticks, grids and breaks, texts, legends, lines and
-  shapes, significance brackets, one style for several figures. New graphs from columns. Export
-  to PDF, SVG, PNG and TIFF by journal column width.
+  Change column widths and short names, show hidden columns. Sort, find and replace, fill, reduce, transpose, import CSV, TSV and Excel files.
+- **Figures**: plot styles and types, axes, ticks, grids and breaks, texts and their fonts,
+  legends, lines and shapes, significance brackets, one style for several figures. New graphs from
+  columns, heatmaps and contour plots from matrices or XYZ columns, a second Y axis, insets,
+  several panels in one figure, graphs combined into one. Export to PDF, SVG, PNG and TIFF by
+  journal column width.
 - **Analysis** with a live preview: curve fits with built-in and typed models (checked against the
   NIST StRD reference suite), peaks and baselines, smoothing, derivatives, integrals and spectra,
   statistical tests with their assumptions beside the result, control charts and process
@@ -52,8 +54,11 @@ button puts them side by side.
   says which. Unsaved edits survive a crash.
 - Unchanged projects are written back byte for byte.
 
-The web version exports PNG and SVG only, does not import files, and does not keep graphs or
-unsaved edits outside the project file ([web limits](docs/web.md#what-does-not-work)).
+<img src="assets/interface/analysis.png" alt="The Peaks tab of Exodus with a Gauss fit over the 120 K spectrum, its residuals and the fitted position, area and width" width="720">
+
+The web version exports PNG and SVG only and does not import files. It writes no file beside the
+project and no crash journal, so a graph the project file cannot hold (a new heatmap) lasts until
+the page closes ([web limits](docs/web.md#what-does-not-work)).
 
 Every feature against Origin, with what is missing: [`docs/features.md`](docs/features.md).
 How far Exodus is and where it deliberately differs: [`docs/parity.md`](docs/parity.md).
@@ -69,6 +74,7 @@ tools/build-windows.sh native # build and check both x64 executables on Windows
 tools/build-windows.sh gui   # Windows app for Explorer, cross-built with mingw-w64
 tools/build-windows.sh       # Windows console build for scripts
 tools/build-web.sh           # the hosted web version in web/dist
+tools/screenshots.sh         # retake the pictures in assets/
 bun tools/web-single.mjs    # optional, package web/dist into target/Exodus.html
 ```
 

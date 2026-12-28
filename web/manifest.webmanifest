@@ -1,7 +1,7 @@
 {
   "name": "Exodus",
   "short_name": "Exodus",
-  "description": "Open Origin .opj and .opju projects. Installed, it works offline and the file never leaves your computer.",
+  "description": "Open, edit and analyze Origin .opj and .opju projects. Installed, it works offline and the file never leaves your computer.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

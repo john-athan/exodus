@@ -119,9 +119,9 @@ backgrounds are local assets.
   Copy Graph puts the PNG on the clipboard.
 - **Import (CSV, XLSX)**: it reads from paths; dropping a data file on an open project is not wired.
 - **Open Recent, Show in Finder, window management**: no meaning on a page. File type registration is the installed app's, Chromium only (above).
-- **Layout and graph companion files** (`.exodus-layout`, graphs made in Exodus): there is no
-  folder beside the file, so the arrangement is not remembered, and a graph made with the Plot
-  strip lasts until the page closes.
+- **Layout and graph companion files** (`.exodus-layout`, `.exodus-graphs`): there is no
+  folder beside the file, so the arrangement is not remembered, and a graph the project file
+  cannot take lasts until the page closes.
 - **In-place save** needs Chromium (File System Access API). Elsewhere Save downloads a copy.
 - The command-line modes (`--png`, `--script` ...) are not in the web build.
 - Browser automation uses touch emulation. Physical phones and tablets still need hands-on testing.
