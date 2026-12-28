@@ -185,7 +185,9 @@ pub fn draw(p: &mut Painter<'_>, controls: &[(LabelCtl, Rect)], style: &PlotStyl
         let between = match (c, l) {
             (LabelCtl::Smaller, Some(l)) => Some((format!("{} pt", l.size), 54.0)),
             (LabelCtl::FewerPlaces, Some(l)) => Some((
-                l.decimals.map_or("auto".into(), |d| format!("{d} places")),
+                l.decimals.map_or("auto".into(), |d| {
+                    format!("{d} place{}", if d == 1 { "" } else { "s" })
+                }),
                 54.0,
             )),
             (LabelCtl::ColumnPrev, Some(l)) => match &l.from {
