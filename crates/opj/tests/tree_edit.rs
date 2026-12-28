@@ -2,6 +2,9 @@
 //! Run with `--release`; `EXODUS_CORPUS` names the folder.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use exodus_model::{Project, Window, WindowId};
 use exodus_opj::{TreeEdit, apply_tree_edit, read_project};
@@ -351,6 +354,88 @@ fn reason(e: &str) -> String {
     e.chars().take(150).collect()
 }
 
+/// What one file gave.
+#[derive(Default)]
+struct Tally {
+    /// (operation, format) -> (written, refused, wrong)
+    count: BTreeMap<(&'static str, &'static str), (usize, usize, usize)>,
+    reasons: BTreeMap<(&'static str, String), usize>,
+    wrong: Vec<String>,
+    example: Vec<String>,
+}
+
+/// Every change on one file. A file above 6 MB waits for the other large ones, for memory.
+fn one_file(path: &Path, only: Option<&str>, large: &Mutex<()>) -> Tally {
+    let mut t = Tally::default();
+    let file = path.file_name().unwrap().to_string_lossy().into_owned();
+    if only.is_some_and(|o| !file.contains(o)) {
+        return t;
+    }
+    let size = std::fs::metadata(path).map_or(0, |m| m.len());
+    let _alone = (size > 6 << 20).then(|| large.lock().unwrap_or_else(|e| e.into_inner()));
+    let bytes = std::fs::read(path).expect("read");
+    if bytes.len() > 80 << 20 {
+        return t;
+    }
+    let Ok(read) = read_project(&bytes) else {
+        return t;
+    };
+    let format = if bytes.starts_with(b"CPYUA") {
+        "opju"
+    } else {
+        "opj"
+    };
+    for (name, chain) in ops(&read.project) {
+        let c = t.count.entry((name, format)).or_default();
+        // Delete book and delete sheet try each candidate until one is written.
+        let tries: Vec<Vec<TreeEdit>> = if name.starts_with("delete ") {
+            chain.iter().take(8).map(|o| vec![o.clone()]).collect()
+        } else {
+            vec![chain]
+        };
+        let mut refusal = None;
+        let mut done = false;
+        for chain in tries {
+            let mut now = bytes.clone();
+            let mut ok = true;
+            for op in &chain {
+                let before = read_project(&now).expect("read").project;
+                match apply_tree_edit(now.clone(), op) {
+                    Ok(a) => {
+                        let after = read_project(&a.bytes).map_err(|e| e.to_string());
+                        let res = after.and_then(|r| check(&before, &r.project, op));
+                        if let Err(e) = res {
+                            c.2 += 1;
+                            t.wrong.push(format!("{file}: {name}: {e}"));
+                        }
+                        now = a.bytes;
+                    }
+                    Err(e) => {
+                        let e = e.to_string();
+                        refusal = Some(e);
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                done = true;
+                break;
+            }
+        }
+        if done {
+            if name == "delete book with graphs" {
+                t.example.push(file.clone());
+            }
+            c.0 += 1;
+        } else if let Some(e) = refusal {
+            c.1 += 1;
+            *t.reasons.entry((name, reason(&e))).or_default() += 1;
+        }
+    }
+    t
+}
+
 #[test]
 fn structural_changes_over_the_corpus() {
     let Some(dir) = std::env::var_os("EXODUS_CORPUS") else {
@@ -373,73 +458,39 @@ fn structural_changes_over_the_corpus() {
     let mut reasons: BTreeMap<(&str, String), (usize, String)> = BTreeMap::new();
     let mut wrong = Vec::new();
     let mut example = Vec::new();
-    for path in &files {
-        let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        if only.as_ref().is_some_and(|o| !file.contains(o.as_str())) {
-            continue;
-        }
-        let bytes = std::fs::read(path).expect("read");
-        if bytes.len() > 80 << 20 {
-            continue;
-        }
-        let Ok(read) = read_project(&bytes) else {
-            continue;
-        };
-        let format = if bytes.starts_with(b"CPYUA") {
-            "opju"
-        } else {
-            "opj"
-        };
-        for (name, chain) in ops(&read.project) {
-            let c = count.entry((name, format)).or_default();
-            // Delete book and delete sheet try each candidate until one is written.
-            let tries: Vec<Vec<TreeEdit>> = if name.starts_with("delete ") {
-                chain.iter().take(8).map(|o| vec![o.clone()]).collect()
-            } else {
-                vec![chain]
-            };
-            let mut refusal = None;
-            let mut done = false;
-            for chain in tries {
-                let mut now = bytes.clone();
-                let mut ok = true;
-                for op in &chain {
-                    let before = read_project(&now).expect("read").project;
-                    match apply_tree_edit(now.clone(), op) {
-                        Ok(a) => {
-                            let after = read_project(&a.bytes).map_err(|e| e.to_string());
-                            let res = after.and_then(|r| check(&before, &r.project, op));
-                            if let Err(e) = res {
-                                c.2 += 1;
-                                wrong.push(format!("{file}: {name}: {e}"));
-                            }
-                            now = a.bytes;
-                        }
-                        Err(e) => {
-                            let e = e.to_string();
-                            refusal = Some(e);
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if ok {
-                    done = true;
-                    break;
-                }
+    // Four workers take the files in turn; the results are added up in the order of the files.
+    let (next, large) = (AtomicUsize::new(0), Mutex::new(()));
+    let mut done: Vec<(usize, Tally)> = std::thread::scope(|s| {
+        let work = || {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = files.get(i) else {
+                    return mine;
+                };
+                mine.push((i, one_file(path, only.as_deref(), &large)));
             }
-            if done {
-                if name == "delete book with graphs" {
-                    example.push(file.clone());
-                }
-                c.0 += 1;
-            } else if let Some(e) = refusal {
-                c.1 += 1;
-                let r = reasons.entry((name, reason(&e))).or_default();
-                r.0 += 1;
-                r.1 = file.clone();
-            }
+        };
+        let workers: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("a worker"))
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    assert_eq!(done.len(), files.len(), "every file was taken once");
+    for (i, t) in done {
+        let file = files[i].file_name().unwrap().to_string_lossy();
+        for (k, v) in t.count {
+            let c = count.entry(k).or_default();
+            *c = (c.0 + v.0, c.1 + v.1, c.2 + v.2);
         }
+        for (k, n) in t.reasons {
+            let r = reasons.entry(k).or_default();
+            *r = (r.0 + n, file.to_string());
+        }
+        wrong.extend(t.wrong);
+        example.extend(t.example);
     }
     println!("operation                format  written refused wrong");
     for ((op, f), (w, r, x)) in &count {
