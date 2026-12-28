@@ -67,6 +67,8 @@ mod graphstore;
 mod gridscroll;
 mod gridsel;
 mod heatgraph;
+#[cfg(all(test, target_os = "macos"))]
+mod heatseams_tests;
 mod heatview;
 #[cfg(not(target_arch = "wasm32"))]
 mod icon;

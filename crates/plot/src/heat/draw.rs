@@ -1,5 +1,6 @@
 //! A heatmap made in Exodus, and any map too fine for one path per cell, drawn on the page.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use exodus_model::{self as m, is_missing};
@@ -160,61 +161,141 @@ fn filled(
         });
         return;
     }
-    // One path per band, each holding everything at or above its lower level and painted over
-    // the bands below, so no ground shows between two bands.
+    // One path per band: the outline of everything at or above its lower level, painted over
+    // the bands below, so no ground shows between two bands and no seam runs inside one.
     let n = map.fills.len();
-    let mut paths: Vec<Vec<PathCommand>> = vec![Vec::new(); n + 2];
-    let put = |path: &mut Vec<PathCommand>, points: &[(f64, f64)]| {
-        let placed: Vec<Point> = points.iter().filter_map(|&(x, y)| place(x, y)).collect();
-        if placed.len() == points.len() && placed.len() > 2 {
-            path.push(PathCommand::MoveTo(placed[0]));
-            path.extend(placed[1..].iter().map(|&p| PathCommand::LineTo(p)));
-            path.push(PathCommand::Close);
-        }
-    };
-    let level = |b: usize| map.levels[b - 1];
-    for r in 0..ny - 1 {
-        // Runs of whole cells per band, so a flat stretch is one rectangle.
-        let mut run: Vec<Option<usize>> = vec![None; n + 2];
-        for c in 0..nx {
-            let cell = (c + 1 < nx).then(|| contour::corners(f, c, r)).flatten();
-            let (lo, hi) = cell.map_or((0, 0), |v| {
-                let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
-                let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                (band(map, lo).unwrap_or(0), band(map, hi).unwrap_or(0))
-            });
-            for b in 0..n + 2 {
-                let whole = cell.is_some() && (b == 0 || b <= lo);
-                match (whole, run[b]) {
-                    (true, None) => run[b] = Some(c),
-                    (false, Some(from)) => {
-                        let (x0, x1, y0, y1) = (f.x[from], f.x[c], f.y[r], f.y[r + 1]);
-                        put(&mut paths[b], &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
-                        run[b] = None;
+    let (cx, cy) = (nx - 1, ny - 1);
+    // Each cell's values and the highest band it lies in wholly.
+    let cells: Vec<Option<([f64; 4], usize, usize)>> = (0..cx * cy)
+        .map(|i| {
+            let v = contour::corners(f, i % cx, i / cx)?;
+            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            Some((v, band(map, lo)?, band(map, hi)?))
+        })
+        .collect();
+    for b in 0..n + 2 {
+        let Some(colour) = band_fill(map, b) else {
+            continue;
+        };
+        let mut edges = Edges::default();
+        let whole = |c: usize, r: usize| cells[r * cx + c].is_some_and(|(_, lo, _)| b <= lo);
+        for r in 0..cy {
+            for c in 0..cx {
+                let Some((v, lo, hi)) = cells[r * cx + c] else {
+                    continue;
+                };
+                if b <= lo {
+                    // Only the sides no other whole cell shares; those would cancel anyway.
+                    let (x0, x1, y0, y1) = (f.x[c], f.x[c + 1], f.y[r], f.y[r + 1]);
+                    if r == 0 || !whole(c, r - 1) {
+                        edges.add((x0, y0), (x1, y0));
                     }
-                    _ => {}
+                    if c + 1 == cx || !whole(c + 1, r) {
+                        edges.add((x1, y0), (x1, y1));
+                    }
+                    if r + 1 == cy || !whole(c, r + 1) {
+                        edges.add((x1, y1), (x0, y1));
+                    }
+                    if c == 0 || !whole(c - 1, r) {
+                        edges.add((x0, y1), (x0, y0));
+                    }
+                } else if b <= hi && b > 0 {
+                    for polygon in contour::above(f, c, r, v, map.levels[b - 1]) {
+                        for (k, &from) in polygon.iter().enumerate() {
+                            edges.add(from, polygon[(k + 1) % polygon.len()]);
+                        }
+                    }
                 }
             }
-            if let Some(v) = cell {
-                let first = (lo + 1).max(1);
-                for (b, path) in paths.iter_mut().enumerate().take(hi + 1).skip(first) {
-                    for polygon in contour::above(f, c, r, v, level(b)) {
-                        put(path, &polygon);
-                    }
-                }
-            }
         }
-    }
-    // Where nothing fills below the first level the bottom path stays unpainted.
-    for (b, commands) in paths.into_iter().enumerate() {
-        if let (false, Some(c)) = (commands.is_empty(), band_fill(map, b)) {
+        let commands = edges.path(place);
+        if !commands.is_empty() {
             items.push(Item::Path {
                 commands,
-                // A hair of the same colour closes the seams between the rows.
-                stroke: (c.3 == 255).then(|| crate::layout::stroke(crate::layout::color(c), 0.3)),
-                fill: Some(crate::layout::color(c)),
+                stroke: None,
+                fill: Some(crate::layout::color(colour)),
             });
         }
+    }
+}
+
+type Spot = (u64, u64);
+type Edge = ((f64, f64), (f64, f64));
+
+/// Directed edges of polygons that all turn the same way. An edge met in both directions lies
+/// inside their union and drops out; what stays runs round it, its holes the other way.
+#[derive(Default)]
+pub(crate) struct Edges {
+    list: Vec<Option<Edge>>,
+    at: HashMap<(Spot, Spot), Vec<usize>>,
+}
+
+impl Edges {
+    pub(crate) fn add(&mut self, from: (f64, f64), to: (f64, f64)) {
+        let spot = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
+        let (a, b) = (spot(from), spot(to));
+        if a == b {
+            return;
+        }
+        if let Some(i) = self.at.get_mut(&(b, a)).and_then(Vec::pop) {
+            self.list[i] = None;
+            return;
+        }
+        self.at.entry((a, b)).or_default().push(self.list.len());
+        self.list.push(Some((from, to)));
+    }
+
+    /// The loops as a path, its points where `place` puts them.
+    pub(crate) fn path(self, place: impl Fn(f64, f64) -> Option<Point>) -> Vec<PathCommand> {
+        let mut commands = Vec::new();
+        for ring in self.rings() {
+            let placed: Vec<Point> = ring.iter().filter_map(|&(x, y)| place(x, y)).collect();
+            if placed.len() == ring.len() && placed.len() > 2 {
+                commands.push(PathCommand::MoveTo(placed[0]));
+                commands.extend(placed[1..].iter().map(|&p| PathCommand::LineTo(p)));
+                commands.push(PathCommand::Close);
+            }
+        }
+        commands
+    }
+
+    /// The closed loops of the edges left, without the points a straight run passes.
+    fn rings(self) -> Vec<Vec<(f64, f64)>> {
+        let spot = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
+        let edges: Vec<Edge> = self.list.into_iter().flatten().collect();
+        let mut from: HashMap<Spot, Vec<usize>> = HashMap::new();
+        for (i, e) in edges.iter().enumerate().rev() {
+            from.entry(spot(e.0)).or_default().push(i);
+        }
+        let mut used = vec![false; edges.len()];
+        let mut out = Vec::new();
+        for first in 0..edges.len() {
+            let mut ring = Vec::new();
+            let mut next = Some(first);
+            while let Some(i) = next.filter(|&i| !used[i]) {
+                used[i] = true;
+                ring.push(edges[i].0);
+                next = from.get_mut(&spot(edges[i].1)).and_then(|v| {
+                    while v.last().is_some_and(|&j| used[j]) {
+                        v.pop();
+                    }
+                    v.pop()
+                });
+            }
+            let n = ring.len();
+            let kept: Vec<(f64, f64)> = (0..n)
+                .filter(|&k| {
+                    let (a, p, b) = (ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]);
+                    !((a.0 == p.0 && p.0 == b.0) || (a.1 == p.1 && p.1 == b.1))
+                })
+                .map(|k| ring[k])
+                .collect();
+            if kept.len() > 2 {
+                out.push(kept);
+            }
+        }
+        out
     }
 }
 
@@ -297,10 +378,10 @@ pub(crate) fn contours(
     (longest, note)
 }
 
-/// The point half way along a line.
-pub(crate) fn middle(points: &[Point]) -> Point {
+/// The point the share `at` of the way along a line.
+fn along_line(points: &[Point], at: f64) -> Point {
     let step = |w: &[Point]| (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
-    let mut left: f64 = points.windows(2).map(step).sum::<f64>() / 2.0;
+    let mut left: f64 = points.windows(2).map(step).sum::<f64>() * at;
     for w in points.windows(2) {
         let d = step(w);
         if d >= left && d > 0.0 {
@@ -313,4 +394,82 @@ pub(crate) fn middle(points: &[Point]) -> Point {
         left -= d;
     }
     points[0]
+}
+
+/// The room a label keeps from the frame and from its neighbours, in points.
+const FROM_FRAME: f64 = 3.0;
+const BETWEEN: f64 = 1.0;
+
+/// Where the label of each line stands, `sizes` wide and high: at the first of several places
+/// along its line that lies inside `frame` (x, y, width, height) and clear of the labels placed
+/// before it, longest line first; `None` where there is no such place.
+pub(crate) fn place_labels(
+    lines: &[LevelLine],
+    sizes: &[(f64, f64)],
+    (x, y, w, h): (f64, f64, f64, f64),
+) -> Vec<Option<Point>> {
+    let length = |l: &LevelLine| -> f64 {
+        let step = |s: &[Point]| (s[1].x - s[0].x).hypot(s[1].y - s[0].y);
+        l.points.windows(2).map(step).sum()
+    };
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by(|&a, &b| length(&lines[b]).total_cmp(&length(&lines[a])));
+    let mut out = vec![None; lines.len()];
+    let mut taken: Vec<(Point, f64, f64)> = Vec::new();
+    for i in order {
+        let (lw, lh) = sizes[i];
+        let free = |p: &Point| {
+            p.x - lw / 2.0 >= x + FROM_FRAME
+                && p.x + lw / 2.0 <= x + w - FROM_FRAME
+                && p.y - lh / 2.0 >= y + FROM_FRAME
+                && p.y + lh / 2.0 <= y + h - FROM_FRAME
+                && taken.iter().all(|&(q, qw, qh)| {
+                    (p.x - q.x).abs() >= (lw + qw) / 2.0 + BETWEEN
+                        || (p.y - q.y).abs() >= (lh + qh) / 2.0 + BETWEEN
+                })
+        };
+        out[i] = [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9, 0.42, 0.58, 0.28, 0.72]
+            .into_iter()
+            .map(|at| along_line(&lines[i].points, at))
+            .find(free);
+        if let Some(p) = out[i] {
+            taken.push((p, lw, lh));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_stay_inside_the_frame_and_off_each_other() {
+        // Forty lines 2 points apart along the top edge, and one outside every free place.
+        let line = |y: f64| LevelLine {
+            points: vec![Point { x: 0.0, y }, Point { x: 300.0, y }],
+            level: y,
+        };
+        let lines: Vec<LevelLine> = (0..40).map(|k| line(f64::from(k) * 2.0)).collect();
+        let sizes = vec![(34.0, 14.0); lines.len()];
+        let spots = place_labels(&lines, &sizes, (0.0, 0.0, 300.0, 200.0));
+        let placed: Vec<Point> = spots.iter().flatten().copied().collect();
+        assert!(
+            placed.len() > 10 && placed.len() < lines.len(),
+            "{}",
+            placed.len()
+        );
+        for (i, p) in placed.iter().enumerate() {
+            assert!(
+                p.x >= 17.0 && p.x <= 283.0 && p.y >= 7.0 && p.y <= 193.0,
+                "{p:?}"
+            );
+            for q in &placed[..i] {
+                assert!(
+                    (p.x - q.x).abs() >= 34.0 || (p.y - q.y).abs() >= 14.0,
+                    "{p:?} {q:?}"
+                );
+            }
+        }
+    }
 }

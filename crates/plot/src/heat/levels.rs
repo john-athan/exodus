@@ -89,7 +89,7 @@ fn multiples(lo: f64, hi: f64, step: f64) -> Result<(i64, Vec<f64>), String> {
 
 fn number_text(v: f64, step: f64) -> String {
     if v != 0.0 && !(1e-4..1e7).contains(&v.abs()) {
-        return format!("{v:.2E}");
+        return minus(format!("{v:.2E}"));
     }
     let decimals = (0..=8)
         .find(|&d| {
@@ -100,8 +100,13 @@ fn number_text(v: f64, step: f64) -> String {
     let text = format!("{v:.decimals$}");
     match text.strip_prefix('-') {
         Some(rest) if rest.bytes().all(|b| b == b'0' || b == b'.') => rest.to_string(),
-        _ => text,
+        _ => minus(text),
     }
+}
+
+/// With the minus sign the axes use.
+fn minus(text: String) -> String {
+    text.replace('-', "\u{2212}")
 }
 
 /// A level as text: four significant digits without trailing zeros. `largest` is the
@@ -111,15 +116,99 @@ pub fn level_text(v: f64, largest: f64) -> String {
         return "0".to_string();
     }
     if !(1e-4..1e7).contains(&v.abs()) {
-        return format!("{v:.2E}");
+        return minus(format!("{v:.2E}"));
     }
     let digits = (3 - v.abs().log10().floor() as i32).clamp(0, 9) as usize;
     let text = format!("{v:.digits$}");
     if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.').to_string()
+        minus(text.trim_end_matches('0').trim_end_matches('.').to_string())
     } else {
-        text
+        minus(text)
     }
+}
+
+/// Round levels for a logarithmic scale from `lo` to `hi`: 1, 2 and 5 of each decade (1, 1.5,
+/// 2, 3, 5 and 7 under a decade and a half), rounded outward, or ending at `lo` or `hi` where
+/// percentiles cut there (`open`). A range too narrow for three of them takes even round
+/// steps. The flags say which levels take a label.
+fn log_levels(lo: f64, hi: f64, open: (bool, bool)) -> Result<(Vec<f64>, Vec<bool>), String> {
+    let decades = (hi / lo).log10();
+    let parts: &[f64] = if decades < 1.5 {
+        &[1.0, 1.5, 2.0, 3.0, 5.0, 7.0]
+    } else if decades <= 8.0 {
+        &[1.0, 2.0, 5.0]
+    } else {
+        &[1.0]
+    };
+    let stride = (decades / 24.0).ceil().max(1.0) as i32;
+    let (below, above) = (lo * (1.0 + 1e-9), hi * (1.0 - 1e-9));
+    let mut round = Vec::new();
+    let (first, last) = (
+        lo.log10().floor() as i32 - stride,
+        hi.log10().ceil() as i32 + stride,
+    );
+    for e in first..=last {
+        if e.rem_euclid(stride) == 0 {
+            // Through text, so that 2e-3 is the number nearest to it.
+            round.extend(
+                parts
+                    .iter()
+                    .filter_map(|m| format!("{m}e{e}").parse::<f64>().ok()),
+            );
+        }
+    }
+    let from = if open.0 {
+        lo
+    } else {
+        round
+            .iter()
+            .rev()
+            .find(|&&v| v <= below)
+            .copied()
+            .unwrap_or(lo)
+    };
+    let to = if open.1 {
+        hi
+    } else {
+        round.iter().find(|&&v| v >= above).copied().unwrap_or(hi)
+    };
+    let mut levels = vec![from];
+    levels.extend(
+        round
+            .into_iter()
+            .filter(|&v| v > from * (1.0 + 1e-9) && v < to * (1.0 - 1e-9)),
+    );
+    levels.push(to);
+    if levels.len() < 4 {
+        let step = round_step((hi - lo) / 8.0);
+        levels = multiples(lo, hi, step)?.1;
+        levels.retain(|&v| v > 0.0);
+        if open.0 || levels.first().is_none_or(|&v| v > below) {
+            levels.retain(|&v| v > lo * (1.0 + 1e-9));
+            levels.insert(0, lo);
+        }
+        if open.1 {
+            levels.retain(|&v| v < hi * (1.0 - 1e-9));
+            levels.push(hi);
+        }
+    }
+    if levels.len() > MAX_BANDS + 1 {
+        return Err("the values span too many decades for one scale".into());
+    }
+    // An open end keeps its label; a neighbour too near to it gives up its own.
+    let span = (levels[levels.len() - 1] / levels[0]).ln();
+    let n = levels.len();
+    let power = |v: f64| (v.log10() - v.log10().round()).abs() < 1e-9;
+    let labelled = (0..n)
+        .map(|i| {
+            let near = |j: usize| (levels[j] / levels[i]).ln().abs() < 0.05 * span;
+            let end = i == 0 || i + 1 == n;
+            let crowded = (i == 1 && near(0)) || (i + 2 == n && near(n - 1));
+            // Too many to read: only the powers of ten stay.
+            !crowded && (n <= 14 || end || power(levels[i]))
+        })
+        .collect();
+    Ok((levels, labelled))
 }
 
 /// The colour map that `heat` makes of `values`, and the labels of its colour scale (empty for
@@ -185,7 +274,27 @@ pub fn color_map(heat: &Heat, values: &[f64]) -> Result<(ColorMap, Vec<(usize, S
     let cells = heat.draw == HeatDraw::Cells;
     let mut labels = Vec::new();
     let levels = match heat.levels {
-        Levels::Auto if heat.log => even(lo, hi, if cells { 64 } else { 10 })?,
+        Levels::Auto if heat.log => {
+            let (round, labelled) = log_levels(lo, hi, (cut_lo > 0.0, cut_hi > 0.0))?;
+            // Cells take four bands to each round level, so they read as continuous.
+            let split = if cells && round.len() * 4 <= MAX_BANDS {
+                4
+            } else {
+                1
+            };
+            let mut levels = vec![round[0]];
+            for w in round.windows(2) {
+                levels
+                    .extend((1..split).map(|k| w[0] * (w[1] / w[0]).powf(k as f64 / split as f64)));
+                levels.push(w[1]);
+            }
+            let largest = round[round.len() - 1];
+            labels = (0..round.len())
+                .filter(|&i| labelled[i])
+                .map(|i| (i * split, level_text(round[i], largest)))
+                .collect();
+            levels
+        }
         Levels::Auto => {
             // Cells take four bands to each labelled step, so they read as continuous.
             let parts: i64 = if cells { 4 } else { 1 };
@@ -304,5 +413,35 @@ mod tests {
         );
         heat.levels = Levels::Step(1.0);
         assert!(color_map(&heat, &values).is_err());
+    }
+
+    #[test]
+    fn logarithmic_levels_are_round_with_a_real_minus() {
+        let heat = |levels, clip| Heat {
+            draw: HeatDraw::Filled,
+            log: true,
+            levels,
+            clip,
+            ..Heat::default()
+        };
+        let of = |v: &[f64], clip| color_map(&heat(Levels::Auto, clip), v).unwrap().0.levels;
+        // Three decades: 1, 2, 5, the ends rounded outward; no place for zero or below.
+        assert_eq!(
+            of(&[-3.0, 0.0, 1.3, 40.0, 800.0], (0.0, 0.0)),
+            [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0]
+        );
+        // Under a decade and a half.
+        assert_eq!(
+            of(&[5.775, 30.0, 86.0], (0.0, 0.0)),
+            [5.0, 7.0, 10.0, 15.0, 20.0, 30.0, 50.0, 70.0, 100.0]
+        );
+        // A percentile cut is an open end.
+        let v: Vec<f64> = (1..=101).map(f64::from).collect();
+        let cut = of(&v, (10.0, 10.0));
+        assert_eq!((cut[0], cut[cut.len() - 1]), (11.0, 91.0));
+        // Too narrow for round logarithmic levels: even round steps.
+        assert_eq!(of(&[100.0, 104.0], (0.0, 0.0)).first(), Some(&100.0));
+        assert_eq!(level_text(-2.5, 10.0), "\u{2212}2.5");
+        assert_eq!(number_text(-4.0, 2.0), "\u{2212}4");
     }
 }

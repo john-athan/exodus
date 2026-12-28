@@ -1004,78 +1004,54 @@ fn draw_color_map(items: &mut Vec<Item>, cell: &Cell, grid: &Grid, map: &m::Colo
     let n = map.fills.len();
     let band = |v: f64| crate::heat::draw::band(map, v);
     let fill_of = |b: usize| crate::heat::draw::band_fill(map, b);
-    // Two cells that meet inside a pixel each cover part of it and let the ground shine
-    // through. So a cell runs on to the middle of each neighbour that is painted after it, and
-    // of the one above it with the same fill, for a renderer may fill large paths in parts.
+    // One path per band, the outline of its cells: rectangles side by side would each cover part
+    // of the pixel between them and let the ground shine through. Where all colours are opaque
+    // a band also runs under the bands painted after it, so none shows between two of them.
     let opaque = (0..n + 2).all(|b| fill_of(b).is_none_or(|c| c.3 == 255));
-    let covers = |other: Option<usize>, b: usize| {
-        opaque && other.is_some_and(|o| o > b && fill_of(o).is_some())
-    };
-    let at = |r: usize, c: usize| band(grid.values[r * cols + c]);
-    let middle = |(a, b): (f64, f64)| (a + b) / 2.0;
-    let mut paths: Vec<Vec<PathCommand>> = vec![Vec::new(); n + 2];
-    let put = |path: &mut Vec<PathCommand>, x0: f64, y0: f64, x1: f64, y1: f64| {
-        if let (Some(p0), Some(p1)) = (cell.place(false, x0, y0), cell.place(false, x1, y1)) {
-            path.extend(rect_commands(
-                p0.x.min(p1.x),
-                p0.y.min(p1.y),
-                (p1.x - p0.x).abs(),
-                (p1.y - p0.y).abs(),
-            ));
-        }
-    };
-    for r in 0..rows {
-        let (y0, y1) = grid.rows[r];
-        let mut c = 0;
-        while c < cols {
-            let b = band(grid.values[r * cols + c]);
-            let mut e = c + 1;
-            while e < cols && band(grid.values[r * cols + e]) == b {
-                e += 1;
+    let bands: Vec<Option<usize>> = grid
+        .values
+        .iter()
+        .map(|&v| band(v).filter(|&b| fill_of(b).is_some()))
+        .collect();
+    // The ends of the spans, with neighbours that meet made to meet to the last bit.
+    let joined = |spans: &[(f64, f64)]| {
+        let mut out: Vec<(f64, f64)> = spans.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+        for i in 1..out.len() {
+            let near = 1e-9 * (out[i].1 - out[i].0);
+            if (out[i].0 - out[i - 1].1).abs() <= near {
+                out[i].0 = out[i - 1].1;
+            } else if (out[i].1 - out[i - 1].0).abs() <= near {
+                out[i].1 = out[i - 1].0;
             }
-            if let Some(b) = b.filter(|&b| fill_of(b).is_some()) {
-                let (mut x0, mut x1) = (grid.columns[c].0, grid.columns[e - 1].1);
-                if c > 0 && covers(at(r, c - 1), b) {
-                    x0 = middle(grid.columns[c - 1]);
-                }
-                if e < cols && covers(at(r, e), b) {
-                    x1 = middle(grid.columns[e]);
-                }
-                put(&mut paths[b], x0, y0, x1, y1);
-                let mut strips = |other: usize, same: bool, from: f64, to: f64| {
-                    let runs_on = |i: usize| {
-                        covers(at(other, i), b) || (same && opaque && at(other, i) == Some(b))
-                    };
-                    let mut i = c;
-                    while i < e {
-                        let start = i;
-                        while i < e && runs_on(i) {
-                            i += 1;
-                        }
-                        if i > start {
-                            let (x0, x1) = (grid.columns[start].0, grid.columns[i - 1].1);
-                            put(&mut paths[b], x0, from, x1, to);
-                        } else {
-                            i += 1;
-                        }
-                    }
-                };
-                if r > 0 {
-                    strips(r - 1, false, middle(grid.rows[r - 1]), middle(grid.rows[r]));
-                }
-                if r + 1 < rows {
-                    strips(r + 1, true, middle(grid.rows[r]), middle(grid.rows[r + 1]));
+        }
+        out
+    };
+    let (xs, ys) = (joined(&grid.columns), joined(&grid.rows));
+    for b in 0..n + 2 {
+        let Some(colour) = fill_of(b) else {
+            continue;
+        };
+        if !bands.contains(&Some(b)) {
+            continue;
+        }
+        let mut edges = crate::heat::draw::Edges::default();
+        for r in 0..rows {
+            for c in 0..cols {
+                if bands[r * cols + c].is_some_and(|o| o == b || opaque && o > b) {
+                    let ((x0, x1), (y0, y1)) = (xs[c], ys[r]);
+                    edges.add((x0, y0), (x1, y0));
+                    edges.add((x1, y0), (x1, y1));
+                    edges.add((x1, y1), (x0, y1));
+                    edges.add((x0, y1), (x0, y0));
                 }
             }
-            c = e;
         }
-    }
-    for (b, commands) in paths.into_iter().enumerate() {
-        if let (false, Some(f)) = (commands.is_empty(), fill_of(b)) {
+        let commands = edges.path(|x, y| cell.place(false, x, y));
+        if !commands.is_empty() {
             items.push(Item::Path {
                 commands,
                 stroke: None,
-                fill: Some(color(f)),
+                fill: Some(color(colour)),
             });
         }
     }
@@ -2936,18 +2912,27 @@ impl<'a> Ctx<'a> {
         let (Some(heat), Some(map)) = (&plot.heat, &plot.style.color_map) else {
             return;
         };
-        let field = match crate::heat_field(self.data, plot) {
+        let mut field = match crate::heat_field(self.data, plot) {
             Ok(f) => f,
             Err(why) => return self.warn(&context, format!("{why}; not drawn")),
         };
         for note in &field.notes {
             self.warn(&context, note.clone());
         }
-        if heat.log && field.values.iter().any(|&v| v <= 0.0 && !m::is_missing(v)) {
+        let unplaced = |v: f64| v <= 0.0 && !m::is_missing(v);
+        let skipped = field.values.iter().filter(|&&v| unplaced(v)).count();
+        if heat.log && skipped > 0 {
             self.warn(
                 &context,
-                "values of zero and below have no place on a logarithmic scale".into(),
+                format!("{skipped} value(s) left empty: not positive on a logarithmic scale"),
             );
+            let mut emptied = (*field).clone();
+            for v in &mut emptied.values {
+                if unplaced(*v) {
+                    *v = m::MISSING;
+                }
+            }
+            field = std::rc::Rc::new(emptied);
         }
         if heat.draw == m::HeatDraw::Cells {
             let columns = spans(field.x.iter().map(|&v| Some(v)).collect());
@@ -2975,12 +2960,23 @@ impl<'a> Ctx<'a> {
         }
         let style = Style::new(12.0, FontFamily::Sans, Color::BLACK);
         let largest = map.levels.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
-        for line in lines {
-            let text = crate::heat::level_text(line.level, largest);
-            let at = crate::heat::draw::middle(&line.points);
-            let runs = richtext::plain(&text, &style);
-            let w = runs_width(self.metrics, &runs) + 4.0;
-            let h = runs_height(self.metrics, &runs);
+        let labels: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let runs = richtext::plain(&crate::heat::level_text(line.level, largest), &style);
+                let w = runs_width(self.metrics, &runs) + 4.0;
+                let h = runs_height(self.metrics, &runs);
+                (runs, (w, h))
+            })
+            .collect();
+        let f = cell.frame;
+        let spots = crate::heat::draw::place_labels(
+            &lines,
+            &labels.iter().map(|l| l.1).collect::<Vec<_>>(),
+            (f.x, f.y, f.w, f.h),
+        );
+        for ((runs, (w, h)), at) in labels.into_iter().zip(spots) {
+            let Some(at) = at else { continue };
             self.items.push(Item::Path {
                 commands: rect_commands(at.x - w / 2.0, at.y - h / 2.0, w, h),
                 stroke: None,
