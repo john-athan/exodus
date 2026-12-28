@@ -177,7 +177,9 @@ Return renames; a refused name stays in the field with the reason
 A column the file marks hidden is not shown; the caption says how many there are. Show Hidden
 Columns in a header's menu shows them until it is chosen again. Clear, Paste and Delete Column
 do nothing where they would reach into a hidden column that is not shown. Copy, Sort and the
-row commands work on the whole sheet, hidden columns included.
+row commands work on the whole sheet, hidden columns included. Copy and Cut name the hidden
+columns they take. A hidden column that is shown is fainter, and its header's tooltip says
+that it is hidden in Origin.
 
 ## Selection
 
