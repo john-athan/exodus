@@ -379,7 +379,7 @@ impl Viewer {
             || mods.cmd
             || mods.alt
             || self.context_menu.is_some()
-            || self.newgraph.strip.is_some()
+            || (self.newgraph.strip.is_some() || self.newgraph.figure.is_some())
             || self.show_warnings
         {
             return false;

@@ -1155,9 +1155,29 @@ impl Run {
                 let k = ((pts.len() as f64 * f) as usize).min(pts.len() - 1);
                 Some(pl.to_screen(pts[k].at))
             }
+            "figure" => {
+                use crate::panelview::Pick;
+                let want = match arg.split_once(':') {
+                    Some(("columns", n)) => Pick::Columns(n.parse().ok()?),
+                    Some(("gap", n)) => Pick::Gap(n.parse().ok()?),
+                    Some(("width", n)) => Pick::Width(n.parse().ok()?),
+                    _ => match arg {
+                        "shared" => Pick::Shared,
+                        "letters" => Pick::Letters,
+                        "keep-text" => Pick::KeepText,
+                        "create" => Pick::Create,
+                        "cancel" => Pick::Cancel,
+                        _ => return None,
+                    },
+                };
+                let rs = self.v.figure_rects()?;
+                rs.picks.iter().find(|p| p.0 == want).map(|p| mid(p.1))
+            }
             "strip" => {
                 let rs = self.v.strip_rects()?;
                 match arg {
+                    "second" => rs.second_y.map(mid),
+                    "panels" => rs.panels.map(mid),
                     "create" => Some(mid(rs.create)),
                     "cancel" => Some(mid(rs.cancel)),
                     "preview" => Some(mid(rs.preview)),
@@ -2846,7 +2866,9 @@ impl Run {
                     // A corpus file is copied into the output folder and the copy opened: the
                     // corpus is only read.
                     ("open", Some(p)) if p.starts_with("corpus:") => {
-                        let name = &p["corpus:".len()..];
+                        // Corpus names may hold spaces.
+                        let spaced = rest.join(" ");
+                        let name = &spaced["corpus:".len()..];
                         let src = corpus_dir().ok_or("no corpus")?.join(name);
                         let base = Path::new(name).file_name().ok_or("corpus:NAME")?;
                         let dst = self.dir.join(base);

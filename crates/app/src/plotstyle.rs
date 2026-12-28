@@ -587,6 +587,11 @@ pub enum PlotEdit {
         before: (f64, f64),
         after: (f64, f64),
     },
+    /// The page and all layers, for a step that adds, removes or moves layers (`panels.rs`).
+    Whole {
+        before: Box<Figure>,
+        after: Box<Figure>,
+    },
     /// Edits of several layers as one step (`objects.rs`).
     Layers(Vec<(usize, PlotEdit)>),
     /// The layer's texts, legend, drawn objects and frame (`objects.rs`).
@@ -594,6 +599,22 @@ pub enum PlotEdit {
         before: Box<crate::objects::Objects>,
         after: Box<crate::objects::Objects>,
     },
+}
+
+/// A graph's page size and layers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Figure {
+    pub size: (f64, f64),
+    pub layers: Vec<Layer>,
+}
+
+impl Figure {
+    pub fn of(g: &Graph) -> Self {
+        Figure {
+            size: (g.width, g.height),
+            layers: g.layers.clone(),
+        }
+    }
 }
 
 /// Plot styles of one layer changed in one undoable step. Hides come last, from the highest
@@ -608,6 +629,12 @@ pub struct StyleChange {
 
 /// Carries out `change` on the graph, or takes it back.
 pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
+    if let [PlotEdit::Whole { before, after }] = change.edits.as_slice() {
+        let f = if forward { after } else { before };
+        (g.width, g.height) = f.size;
+        g.layers = f.layers.clone();
+        return;
+    }
     // A step over the page and several layers.
     if let [PlotEdit::Layers(all)] = change.edits.as_slice() {
         for (layer, e) in all {
@@ -694,7 +721,7 @@ pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
                 }
             }
             // Handled above: they are not one layer's.
-            PlotEdit::Page { .. } | PlotEdit::Layers(_) => {}
+            PlotEdit::Page { .. } | PlotEdit::Layers(_) | PlotEdit::Whole { .. } => {}
             PlotEdit::Hide { plot, was } => {
                 if forward {
                     if *plot < layer.plots.len() {

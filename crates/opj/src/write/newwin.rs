@@ -123,6 +123,12 @@ pub(super) struct NewLayer {
 pub(super) struct News {
     pub wins: Vec<NewWin>,
     pub layers: Vec<NewLayer>,
+    /// Whole graph layers added to a window: its place and the records (`.opj`) or the
+    /// bytes (`.opju`).
+    pub layer_recs: Vec<(usize, LayerRec)>,
+    pub layer_groups: Vec<(usize, Group)>,
+    /// Graph layers removed: window and layer, the window's last.
+    pub dropped: Vec<(usize, usize)>,
     /// The highest id taken by a new window or layer.
     pub last_id: u32,
 }
@@ -1412,6 +1418,9 @@ impl ProjectEdit {
                 },
             });
         }
+        for (w, layer) in &self.news.layer_recs {
+            rf.windows[*w].layers.push(layer.clone());
+        }
         let mut layers = self.news.layers.clone();
         layers.sort_by_key(|l| (l.win, l.layer));
         let Backend::Opj(src) = &self.backend else {
@@ -1619,6 +1628,17 @@ impl ProjectEdit {
                 .ok_or_else(|| refuse("the window has no sheet to follow"))?;
             let g = self.opju_layer_group(o, l)?;
             ch.insert(last.tail.end, vec![Item::Group(g)]);
+        }
+        for (w, g) in &self.news.layer_groups {
+            let last = t.windows[*w]
+                .layers
+                .last()
+                .ok_or_else(|| refuse("the graph has no layer to follow"))?;
+            ch.insert(last.tail.end, vec![Item::Group(g.clone())]);
+        }
+        for &(w, l) in &self.news.dropped {
+            let layer = &t.windows[w].layers[l];
+            ch.cut(layer.header.offset, layer.tail.end);
         }
         // New windows go after the last window.
         let last = t

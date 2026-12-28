@@ -261,7 +261,10 @@ impl Viewer {
             (Overlay::Export, self.export_open()),
             (Overlay::Import, self.import_open()),
             (Overlay::Save, self.save.sheet.is_some()),
-            (Overlay::Strip, self.newgraph.strip.is_some()),
+            (
+                Overlay::Strip,
+                (self.newgraph.strip.is_some() || self.newgraph.figure.is_some()),
+            ),
             (Overlay::Menu, self.context_menu.is_some()),
             (Overlay::Warnings, self.show_warnings),
             (Overlay::Results, self.chrome().results.is_some()),

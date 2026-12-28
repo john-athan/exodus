@@ -45,6 +45,7 @@ mod colformula;
 mod colorder;
 mod graph_edit;
 pub use graph_edit::{AxisSupport, GraphAxis, has_fill_field};
+mod layers;
 mod newgraph;
 mod newmatrix;
 mod newwin;
@@ -507,6 +508,11 @@ pub struct ProjectEdit {
     matrices_data: Vec<newmatrix::NewData>,
     /// Column formulas set or dropped (`colformula.rs`).
     formulas: colformula::Formulas,
+    /// Layers added to and removed from graphs of the file, written after every other edit of
+    /// theirs (`layers.rs`).
+    layer_ops: Vec<layers::LayerOp>,
+    /// Set while a new layer's legend is written ([`layers`]).
+    legend_over_hidden: bool,
 }
 
 fn find_column<'a>(f: &'a Folder, c: &ColumnRef) -> Option<&'a Column> {
@@ -765,6 +771,8 @@ impl ProjectEdit {
             matrices_new: Vec::new(),
             matrices_data: Vec::new(),
             formulas: colformula::Formulas::new(),
+            layer_ops: Vec::new(),
+            legend_over_hidden: false,
             reorder: Vec::new(),
         })
     }
@@ -1927,6 +1935,9 @@ impl ProjectEdit {
             .map_err(|e| refuse(format!("verification failed: {e}")))?;
         // Each new graph is added to the verified bytes and verified in turn.
         let mut out = out;
+        for op in &self.layer_ops {
+            out = op.apply(&out)?;
+        }
         for (graph, folder) in &self.graphs_new {
             out = newgraph::apply(&out, graph, folder)?.0;
         }
@@ -2071,6 +2082,9 @@ impl ProjectEdit {
         for (w, l, from) in &self.reorder {
             let curves = &mut rf.windows[*w].layers[*l].curves;
             *curves = from.iter().map(|&k| curves[k].clone()).collect();
+        }
+        for &(w, l) in &self.news.dropped {
+            rf.windows[w].layers.truncate(l);
         }
         Ok(rf)
     }
@@ -2951,7 +2965,13 @@ fn flatten<'a>(
                 };
                 push_rec(&mut out, "layer record", s, e, p);
             }
-            out.push(("sheet name", Cow::Borrowed(l.name.as_slice())));
+            // A removed layer ([`layers`]) takes its name with it.
+            if ch
+                .and_then(|c| c.of(l.header.offset))
+                .is_none_or(|i| i.is_some())
+            {
+                out.push(("sheet name", Cow::Borrowed(l.name.as_slice())));
+            }
             if l.annotations.is_empty()
                 && let Some(items) = ch.and_then(|c| c.insert.get(&l.extra.end))
             {

@@ -95,6 +95,10 @@ pub trait AxisRead {
     fn axis(&self, id: AxisId) -> Option<&Axis>;
     /// Number of layers of the graph at tree row `graph` (0 when it is not a graph).
     fn layers(&self, graph: usize) -> usize;
+    /// The other layers of the graph that share the X axis of layer `id` (linked layers).
+    fn x_family(&self, _id: AxisId) -> Vec<usize> {
+        Vec::new()
+    }
 }
 
 /// Where axes are changed.
@@ -613,6 +617,30 @@ pub fn command(
                         after: a,
                     });
                 }
+            }
+        }
+    }
+    // Layers that share the X axis follow it: the right axis of a double Y graph, panels.
+    if id.kind == AxisKind::X {
+        for layer in store.x_family(id) {
+            let other = AxisId { layer, ..id };
+            if changes.iter().any(|c| c.axis == other) {
+                continue;
+            }
+            let Some(b) = store.axis(other) else { continue };
+            let a = Axis {
+                from: after.from,
+                to: after.to,
+                scale: after.scale,
+                major_step: after.major_step,
+                ..b.clone()
+            };
+            if a != *b {
+                changes.push(Change {
+                    axis: other,
+                    before: b.clone(),
+                    after: a,
+                });
             }
         }
     }

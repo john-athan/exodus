@@ -281,7 +281,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
 | **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
 | Plot into an existing graph / layer | missing | every plot strip makes a new graph |
-| Plot each Y in its own layer / stacked panels | missing | |
+| Plot each Y in its own layer / stacked panels | partial | plot strip "Panels...": one panel per column in rows and columns, gap, shared X, letters (a), (b), journal widths, live preview; text shrinks with the panels unless Keep text size is on, room between panels follows their texts (`figfit.rs`) (`panels.rs`, `panelview.rs`; script `l4-panels`). Not Origin's templates |
 | Plot templates: save and apply "like this graph" | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
 | Plot setup dialog (pick X, Y, error columns by hand) | missing | the strip takes the selection's designations |
 | Line | done | read, drawn, made |
@@ -319,7 +319,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 
 | Feature | Status | Note |
 |---|---|---|
-| Multi-layer graphs | read-only | layers read and drawn; layer inspector lists them |
+| Multi-layer graphs | partial | second Y axis (plot menu, or "Second Y axis" in the plot strip), panels, inset; layers are linked and Save writes them (`add_layer`, `delete_layer`; scripts `l1-double-y`, `l2-double-y-new`, `l3-inset`) |
 | Select a plot | done | Curve, legend or inspector list with miniature traces, layer and column identity. `trace.rs` links points by actual sample placement. |
 | **Plot style: colour** | done | inspector Style tab: Origin's 12 default colours, the colours the graph uses, a hex field; line and symbol colour apart for line + symbol plots; one undo step, saved through `set_plot_color` (`plotstyleview.rs`, `plotstyle.rs`; script `x1-plot-style`) |
 | Line connection types: straight, spline, B-spline, Bezier, steps, segments | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
@@ -338,15 +338,15 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | **Add a plot by dragging a worksheet column onto a graph** | partial | drag a column header onto a graph pane: a plot of the layer's prevailing type in the next unused palette colour, x = the sheet's X column; one undo step; saved through `add_plot`. several added plots in one layer save (`plot_edit.rs`, three per layer), with a vertical offset |
 | Change a plot's data columns | missing | |
 | Move and resize a layer | done | Alt-click or Graph > Layer and Page selects it; drag, corner handles or typed millimetres; its objects follow; saved (`layerframe.rs`, `graph_figure` 84 written, 0 wrong; `y3-finish-figure`). Refused for a layer with grouped objects |
-| Add / remove a layer | missing | the counts and references a new layer record needs are not known |
+| Add / remove a layer | partial | adding by second Y axis or inset; Delete Layer in the layer inspector and graph menu (of a graph in the file only the last layer); no empty layer by hand |
 | Layer frame size and position | done | see above |
 | Page size, journal widths 85, 114, 174 mm | partial | layers scale with the page, texts keep their point size, so a large cut can crowd or clip titles. Saved; a graph with page-attached objects may be refused at Save (not covered by a test) |
 | Draw lines, arrows, rectangles, ellipses (L, A, R, O) | partial | drawn by a drag, Shift constrains; saved only where the file holds an object of that kind to copy, else the tool says so when picked (`shapes.rs`, `y4-draw-shapes`) |
 | Select, move, resize, delete and restyle drawn objects | done | colour (Origin's palette), width, dash, fill, arrow heads; Shift-click edits several; saved (`finish.rs`, `figsave.rs`; `graph_figure`) |
 | Snap dragged objects and frames to edges and centres | done | with a guide line; dragged texts snap too where their box is known (`shapes.rs`) |
-| Insets (small layers) | read-only | drawn as their layers |
-| Merge graphs, extract layers | missing | |
-| Linked layers (Origin's layer linking) | missing | only Exodus's own Link X across graphs |
+| Insets (small layers) | done | "Add Inset" (graph menu or layer inspector): a linked layer in the corner with the most room, X range from a box dragged over points or where the curves change most, moved and resized by its frame; saved into the file |
+| Merge graphs, extract layers | partial | right-click graphs in the sidebar, "Choose for Combining", then "Combine into One Figure": a new graph, the originals stay. No extract |
+| Linked layers (Origin's layer linking) | partial | read and written: parent layer and 1:1 X link; an X range typed on one layer follows on the others. Other link kinds are read as unlinked |
 | **Link X ranges across graphs** | done | `layoutfile.rs` `link-x`; undo as one step |
 | Selected plot highlight | done | `draw.rs` wash along the line |
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |

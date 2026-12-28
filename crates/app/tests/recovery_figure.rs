@@ -78,6 +78,23 @@ click style:col+:1
 click style:back
 ";
 
+/// A plot on a second Y axis and an inset with one step undone and redone. (A new graph would
+/// carry the time it was saved, so its bytes differ between two sessions.)
+const LAYERS: &str = "click tree:Graph1
+rclick pt:0.5
+choose \"Plot on a Second Y Axis\"
+click tree:Graph2
+rclick page:0.45,0.45
+choose \"Add Inset\"
+menu Undo
+menu Redo
+";
+
+#[test]
+fn killed_layer_edits_are_restored_byte_for_byte() {
+    restored("layers", "22871430__6.opju", LAYERS);
+}
+
 #[test]
 fn killed_column_edits_are_restored_byte_for_byte() {
     restored("columns", "22871430__6.opju", COLUMNS);

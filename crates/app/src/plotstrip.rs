@@ -52,6 +52,8 @@ pub struct Strip {
     pub sheet_name: String,
     pub plan: Plan,
     pub kind: PlotKind,
+    /// The curves of another size than the first go on a second Y axis.
+    pub second_y: bool,
     /// The graph as it would be made, laid out for the preview.
     pub graph: Graph,
     pub scene: Result<Scene, String>,
@@ -83,6 +85,10 @@ impl Strip {
 #[derive(Default)]
 pub struct NewGraphs {
     pub strip: Option<Strip>,
+    /// The sheet that makes a figure of panels (`panelview.rs`).
+    pub figure: Option<crate::panelview::FigureStrip>,
+    /// Graphs chosen in the sidebar for combining into one figure.
+    pub marked: Vec<exodus_model::WindowId>,
     /// Names of the graphs made in Exodus, in the order they were made.
     pub created: Vec<String>,
     /// Names of those a save has written into the file since.
@@ -107,12 +113,20 @@ enum StripTarget {
     Kind(usize),
     /// A choice of the heatmap type: draw (0), colours (1), grid (2).
     Choice(usize),
+    /// Curves of very different size go on a second Y axis.
+    SecondY,
+    /// The curves become panels: the figure sheet takes over.
+    Panels,
     Cancel,
     Create,
 }
 impl StripRects {
     fn hit(&self, p: Point) -> Option<StripTarget> {
-        if layout::contains(self.create, p) {
+        if self.second_y.is_some_and(|b| layout::contains(b, p)) {
+            Some(StripTarget::SecondY)
+        } else if self.panels.is_some_and(|b| layout::contains(b, p)) {
+            Some(StripTarget::Panels)
+        } else if layout::contains(self.create, p) {
             Some(StripTarget::Create)
         } else if layout::contains(self.cancel, p) {
             Some(StripTarget::Cancel)
@@ -146,6 +160,9 @@ pub(crate) struct StripRects {
     pub(crate) preview: Rect,
     pub(crate) create: Rect,
     pub(crate) cancel: Rect,
+    /// Both offered for two or more curves.
+    pub(crate) second_y: Option<Rect>,
+    pub(crate) panels: Option<Rect>,
 }
 
 /// Whether the first `rows` cells hold a number (stops at the first one).
@@ -308,6 +325,7 @@ impl Viewer {
             summary: "matrix values".into(),
             cols: 0..0,
             matrix: true,
+            second_y: false,
             heat: Heat::default(),
             heat_notes: Vec::new(),
             heat_summary: None,
@@ -391,6 +409,7 @@ impl Viewer {
             sheet_name,
             plan,
             kind,
+            second_y: false,
             graph: Graph::default(),
             scene: Err(String::new()),
             summary,
@@ -463,6 +482,13 @@ impl Viewer {
         };
         let name = newgraph::unique_name(&self.project);
         let mut graph = newgraph::build(&src, &s.plan, s.kind, &name);
+        if s.second_y {
+            graph = crate::panels::split_y(&self.project, graph, &self.metrics);
+        }
+        // A legend that would be cut at the page's edge moves or is set smaller first.
+        for li in 0..graph.layers.len() {
+            crate::figfit::place_legend(&self.project, &mut graph, li, &self.metrics, true);
+        }
         graph.id = self.project.next_window_id();
         let data = ProjectData::from_project(&self.project);
         let scene = layout_with_warnings(&graph, &data, &self.metrics)
@@ -571,6 +597,33 @@ impl Viewer {
             s.kind = k;
             self.strip_relayout();
         }
+    }
+
+    fn toggle_second_y(&mut self) {
+        if let Some(s) = self.newgraph.strip.as_mut() {
+            s.second_y = !s.second_y;
+            self.strip_cache.clear();
+            self.strip_shown = None;
+            self.strip_relayout();
+        }
+    }
+
+    /// One panel per column: the strip's curves, each in its own panel.
+    fn panels_from_strip(&mut self) {
+        let Some(s) = self.newgraph.strip.as_ref() else {
+            return;
+        };
+        let layer = match s.graph.layers.as_slice() {
+            [one] => one.clone(),
+            many => {
+                let mut one = many[0].clone();
+                one.plots = many.iter().flat_map(|l| l.plots.clone()).collect();
+                one
+            }
+        };
+        let cells = crate::panels::panels_of(&self.project, &layer);
+        let from = format!("{}, {}", s.sheet_name, s.summary);
+        self.begin_figure(cells, crate::panels::Arrange::default(), from);
     }
 
     fn step_kind(&mut self, d: isize) {
@@ -725,7 +778,16 @@ impl Viewer {
         let bw = (width - 89.).min(156.);
         let create = r(left + width - bw, by, bw, 36.);
         let cancel = r(create.x - 88., by, 78., 36.);
+        let curves = s.plan.curves.len() > 1;
+        let second_y = curves
+            .then(|| r(left, by, 150., 36.))
+            .filter(|b| b.x + b.width < cancel.x - 6.);
+        let panels = second_y
+            .map(|b| r(b.x + b.width + 8., by, 150., 36.))
+            .filter(|b| b.x + b.width < cancel.x - 6.);
         Some(StripRects {
+            second_y,
+            panels,
             panel,
             chips,
             choices,
@@ -746,6 +808,17 @@ impl Viewer {
             return s.heat_notes.clone();
         }
         let mut v = s.plan.notes.clone();
+        if !s.second_y
+            && s.graph
+                .layers
+                .first()
+                .is_some_and(|l| crate::panels::ranges_differ(&self.project, &l.plots))
+        {
+            v.push(
+                "The columns have very different ranges. \"Second Y axis\" gives the odd ones their own."
+                    .into(),
+            );
+        }
         v.extend(newgraph::kind_notes(&s.plan, s.kind));
         v
     }
@@ -769,6 +842,9 @@ impl Viewer {
 
     /// Keep a preview over the same, unmodified selection until it closes.
     pub fn strip_event(&mut self, event: &Event) -> Option<Redraw> {
+        if self.newgraph.figure.is_some() {
+            return self.figure_event(event);
+        }
         self.newgraph.strip.as_ref()?;
         match event {
             Event::MouseDown {
@@ -781,6 +857,8 @@ impl Viewer {
                     Some(StripTarget::Kind(i)) => self.pick_kind(KINDS[i]),
                     Some(StripTarget::Choice(i)) => self.strip_choose(i),
                     Some(StripTarget::Create) => self.create_graph(),
+                    Some(StripTarget::SecondY) => self.toggle_second_y(),
+                    Some(StripTarget::Panels) => self.panels_from_strip(),
                     a if a == Some(StripTarget::Cancel) || !layout::contains(g.panel, *pos) => {
                         self.cancel_strip()
                     }
@@ -844,6 +922,18 @@ impl Viewer {
             self.newgraph.strip = Some(s);
             return;
         }
+        let plots: usize = s.graph.layers.iter().map(|l| l.plots.len()).sum();
+        let what = format!(
+            "{} from {}",
+            crate::draw::plural(plots, "plot", "plots"),
+            crate::view::shown_name(&self.project, s.book_id, &s.book)
+        );
+        self.newgraph.last_kind = Some(s.kind);
+        self.add_new_graph(s.graph, &what);
+    }
+
+    /// Adds `graph`, made of `what`, to the folder on show as one undoable step.
+    pub(crate) fn add_new_graph(&mut self, graph: Graph, what: &str) {
         let mut folder = self.folder.clone();
         if let Some(i) = self.fits.folder
             && folder.first() == Some(&i)
@@ -857,13 +947,16 @@ impl Viewer {
                 None => return,
             }
         }
-        let name = s.graph.name.clone();
-        let plots = s.graph.layers.first().map_or(0, |l| l.plots.len());
+        let name = graph.name.clone();
+        let heat = graph
+            .layers
+            .iter()
+            .any(|l| l.plots.iter().any(|p| p.heat.is_some()));
         let change = GraphChange {
             folder,
             index: f.windows.len(),
             books: Vec::new(),
-            graphs: vec![s.graph],
+            graphs: vec![graph],
             matrices: Vec::new(),
             rescale: None,
         };
@@ -882,9 +975,8 @@ impl Viewer {
             fits: &mut self.fits,
         };
         self.history.run(&mut store, cmd);
-        self.newgraph.last_kind = Some(s.kind);
         self.graph_changed(&change, true);
-        let kept = if s.kind == PlotKind::ColorMap && self.newgraph.path.is_some() {
+        let kept = if heat && self.newgraph.path.is_some() {
             "kept in a file beside the project: the Origin file cannot take it"
         } else if self.example_graphs_need_copy() {
             "save a copy to keep this graph"
@@ -893,11 +985,7 @@ impl Viewer {
         } else {
             "not saved: kept for this session"
         };
-        self.flash = Some(format!(
-            "{name}: {} from {} ({kept})",
-            crate::draw::plural(plots, "plot", "plots"),
-            crate::view::shown_name(&self.project, s.book_id, &s.book)
-        ));
+        self.flash = Some(format!("{name}: {what} ({kept})"));
     }
 
     /// The tree after a graph was added (`forward`) or taken away: rows again, and everything
@@ -1406,6 +1494,10 @@ impl Viewer {
 
     /// Plotting is a preview until Create. Only the graph scene goes onto paper.
     pub fn draw_plot_strip(&self, p: &mut Painter<'_>) {
+        if self.newgraph.figure.is_some() {
+            self.draw_figure_strip(p);
+            return;
+        }
         use crate::inspector::{scroll_thumb, short};
         use crate::studio::{mid, rect};
         let (Some(s), Some(rs)) = (self.newgraph.strip.as_ref(), self.strip_rects()) else {
@@ -1565,7 +1657,7 @@ impl Viewer {
         }
         p.unclip();
         scroll_thumb(p, rs.clip, rs.offset, rs.max);
-        if width > 515. {
+        if width > 515. && rs.second_y.is_none() {
             short(
                 p,
                 rect(tx, rs.create.y, rs.cancel.x - tx - 8., 36.),
@@ -1574,6 +1666,34 @@ impl Viewer {
                 false,
                 th.muted,
                 HAlign::Left,
+            );
+        }
+        for (b, label, on, target) in [
+            (
+                rs.second_y,
+                "Second Y axis",
+                s.second_y,
+                StripTarget::SecondY,
+            ),
+            (rs.panels, "Panels...", false, StripTarget::Panels),
+        ] {
+            let Some(b) = b else { continue };
+            let fill = if on {
+                th.selected
+            } else if s.hover == Some(target) {
+                th.inset
+            } else {
+                th.field
+            };
+            p.round(b, 18., Some(fill), Some(if on { th.link } else { th.line }));
+            short(
+                p,
+                b,
+                label,
+                13.,
+                on,
+                if on { th.link } else { th.text },
+                HAlign::Center,
             );
         }
         for target in [StripTarget::Cancel, StripTarget::Create] {

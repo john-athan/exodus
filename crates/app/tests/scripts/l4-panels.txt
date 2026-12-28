@@ -1,0 +1,53 @@
+# file: corpus:22871430__6.opju
+# One panel per column from the plot strip, with shared X and letters; then two graphs from
+# the sidebar combined into one figure. Save writes both into the file.
+motion off
+size 1440 900
+open corpus:22871430__6.opju
+click tree:Book1
+click head:1
+click head:3 shift
+menu Plot
+click strip:panels
+shot l4-sheet
+tooltip figure:keep-text
+click figure:columns:1
+click figure:width:1
+click figure:width:0
+key return
+expect made here: ["Graph
+objects
+expect layer 2 plots: 1
+shot l4-panels
+# A width typed for one panel is taken by the other panels of the column.
+menu LayerAndPage
+click obj:field:w
+type 150
+key return
+objects
+shot l4-aligned
+filesave
+expect flash: Saved 22871430__6.opju
+verify
+expect 0 differences
+rclick tree:Graph1
+choose "Choose for Combining"
+rclick tree:Graph2
+choose "Choose for Combining"
+rclick tree:Graph2
+choose "Combine into One Figure"
+shot l4-combine
+key return
+expect made here: ["Graph
+shot l4-combined
+filesave
+expect flash: Saved 22871430__6.opju
+verify
+expect 0 differences
+reopen
+tree
+expect Graph4
+click tree:Graph3
+shot l4-reopened
+theme dark
+shot l4-dark

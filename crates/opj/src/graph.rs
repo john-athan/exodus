@@ -40,6 +40,12 @@ fn plot_kind(code: u8) -> Option<PlotKind> {
     })
 }
 
+/// Graph layer header: the linked (parent) layer's number from 1.
+pub(crate) const LINK_PARENT: usize = 0xAB;
+/// Graph layer header: flags of the axis links; [`LINK_X`] is the one to one X link.
+pub(crate) const LINK_AXES: usize = 0x2E;
+pub(crate) const LINK_X: u8 = 0x08;
+
 /// Curve types that change what the layer's axes mean (3D, ternary, polar, Smith chart, pie,
 /// contour and surface families).
 fn is_special_graph_type(code: u8) -> bool {
@@ -2160,6 +2166,20 @@ impl Decoder<'_> {
                 l.texts.retain(|t| !t.text.trim().is_empty());
             }
         }
+        // The layer link (docs/format/new-graphs.md, "Linked layers"): byte 0xAB of the layer
+        // header is the linked layer's number from 1 (0 for none, always an earlier layer in
+        // the corpus), bit 0x08 of byte 0x2E the one to one link of the X axis.
+        for (li, (l, rec)) in layers.iter_mut().zip(&w.layers).enumerate() {
+            let h = &rec.header.payload;
+            l.link = h
+                .get(LINK_PARENT)
+                .map(|&p| usize::from(p))
+                .filter(|&p| p >= 1 && p <= li)
+                .map(|p| exodus_model::Link {
+                    layer: p - 1,
+                    x: h.get(LINK_AXES).is_some_and(|b| b & LINK_X != 0),
+                });
+        }
         let label = self.window_label_pub(w);
         // `%(page.longname$)` is the window's long name: `22828403__Solubility Data.opju`
         // titles 110 graphs so, Graph2AHN "PBI-G Calibration" as its thumbnail shows.
@@ -3018,6 +3038,7 @@ impl Decoder<'_> {
                 tables: Vec::new(),
                 polar,
                 space: space.map(Box::new),
+                link: None,
             },
             model_index,
         )))
