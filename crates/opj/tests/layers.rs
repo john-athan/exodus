@@ -5,8 +5,8 @@
 //! Run in release under `tools/re/memcap.sh 8000`. Skips when the corpus is absent.
 
 use exodus_model::{
-    Axis, AxisLine, AxisSide, ColumnData, ColumnRef, Folder, Graph, Layer, Link, Plot, PlotKind,
-    PlotStyle, Rect, Rgba, Symbol, TextLabel, TickDir, Window, WindowId, is_missing,
+    Axis, AxisLine, AxisSide, Cell, ColumnData, ColumnRef, Folder, Graph, Layer, Link, Plot,
+    PlotKind, PlotStyle, Rect, Rgba, Symbol, TextLabel, TickDir, Window, WindowId, is_missing,
 };
 use exodus_opj::{ProjectEdit, graph_differs, read_project};
 use std::collections::BTreeMap;
@@ -55,9 +55,17 @@ fn columns(f: &Folder, loose: &str) -> Option<(ColumnRef, ColumnRef, Option<Colu
                 .columns
                 .iter()
                 .filter(|c| {
-                    matches!(&c.data, ColumnData::Numeric(v)
-                        if v.iter().filter(|x| !is_missing(**x) && x.is_finite()).count() > 2)
-                        && s.columns.iter().filter(|d| d.name == c.name).count() == 1
+                    // .opj columns are read as text and numbers, cell by cell.
+                    let n = |x: f64| !is_missing(x) && x.is_finite();
+                    let count = match &c.data {
+                        ColumnData::Numeric(v) => v.iter().filter(|x| n(**x)).count(),
+                        ColumnData::Mixed(v) => v
+                            .iter()
+                            .filter(|c| matches!(c, Cell::Number(x) if n(*x)))
+                            .count(),
+                        ColumnData::Text(_) => 0,
+                    };
+                    count > 2 && s.columns.iter().filter(|d| d.name == c.name).count() == 1
                 })
                 .collect();
             if numbers.len() >= 2 && b.sheets.iter().filter(|t| t.name == s.name).count() == 1 {
