@@ -393,7 +393,18 @@ pub(crate) fn attach(
     } else {
         Default::default()
     };
-    for t in pending {
+    for mut t in pending {
+        // Appending a project renames its windows with a letter and leaves a graph's table
+        // names as they were: `Table118` of `Graph95A` is the workbook `Table118A`.
+        if workbook(project, &t.name).is_none()
+            && let Some(Window::Graph(g)) = project.root.window(t.graph)
+            && let Some(letter) = g.name.chars().last().filter(char::is_ascii_uppercase)
+        {
+            let renamed = format!("{}{letter}", t.name);
+            if workbook(project, &renamed).is_some() {
+                t.name = renamed;
+            }
+        }
         let mut warn = |name: &str, why: String| {
             let subject = match project.root.window(t.graph) {
                 Some(Window::Graph(g)) => g.name.clone(),

@@ -445,6 +445,8 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
         symbol_fill: None,
         symbol_edge: None,
         error_bar: None,
+        box_form: Default::default(),
+        box_quartiles: Default::default(),
         points: Vec::new(),
         color_map: None,
         hatch: None,

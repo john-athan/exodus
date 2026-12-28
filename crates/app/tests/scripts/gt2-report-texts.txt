@@ -1,0 +1,11 @@
+# file: corpus:19114867__PL.opju
+# A peak analysis graph shows its report values and result table where the texts name them
+# (`%([Book6]FitPeaks10,@WL,RegStats.C1.N)`), in light and dark.
+view grid
+size 1400 900
+open "corpus:19114867__PL.opju"
+click tree:Graph96A
+theme light
+shot gt2-light
+theme dark
+shot gt2-dark

@@ -583,6 +583,7 @@ pub(crate) fn project_with(
     } else {
         Default::default()
     };
+    crate::graph_codes::attach(&mut project, &mut d.warnings, || o.to_bytes());
     crate::graph_table::attach(
         &mut project,
         std::mem::take(&mut d.tables),

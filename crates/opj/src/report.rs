@@ -150,10 +150,30 @@ impl Reports {
         self.sheets.is_empty()
     }
 
+    /// The tree of a sheet. Origin adds a letter to a book's name when its project is appended
+    /// to one that has the name, and leaves the links as they were: `[Book6]FitPeaks12` is
+    /// sheet FitPeaks12 of `Book6A` in `19114867__PL`. Taken only when no report is in a book
+    /// of the written name and one such book has the sheet.
+    fn sheet(&self, book: &str, sheet: &str) -> Option<&Node> {
+        if let Some(t) = self.sheets.get(&(book.to_string(), sheet.to_string())) {
+            return Some(t);
+        }
+        if self.sheets.keys().any(|k| k.0 == book) {
+            return None;
+        }
+        let mut found = self.sheets.iter().filter(|((b, s), _)| {
+            s == sheet
+                && b.strip_prefix(book)
+                    .is_some_and(|x| x.len() == 1 && x.as_bytes()[0].is_ascii_lowercase())
+        });
+        let one = found.next()?.1;
+        found.next().is_none().then_some(one)
+    }
+
     /// The value a link shows, or `None` when the file has no tree for its sheet or the tree
     /// has no such node.
     pub fn resolve(&self, link: &LinkRef) -> Option<Resolved> {
-        let tree = self.sheets.get(&(link.book.clone(), link.sheet.clone()))?;
+        let tree = self.sheet(&link.book, &link.sheet)?;
         let mut path = link.path.as_slice();
         let last = path.last()?.as_str();
         let special = matches!(
@@ -239,6 +259,7 @@ pub fn read_reports(bytes: &[u8]) -> Reports {
             owners[k].push(&l.2);
         }
     });
+    packed_labels(bytes, &keys, &layers, &mut owners);
     let mut out = Reports::default();
     for ((_, tree), owners) in calcs.into_iter().zip(owners) {
         if let [owner] = owners.as_slice() {
@@ -246,6 +267,78 @@ pub fn read_reports(bytes: &[u8]) -> Reports {
         }
     }
     out
+}
+
+/// Labels of an `.opju` sheet stand in LZ4 blocks (`81`, expanded size, stored size, block),
+/// where a repeated run of a label is stored as a copy: the FitPeaks12 sheet of `Book6A` in
+/// `19114867__PL` holds "13:13:10" as "13:" and a copy. A label found nowhere as written is
+/// searched in the blocks that hold its first bytes.
+fn packed_labels<'a>(
+    bytes: &[u8],
+    keys: &[&[u8]],
+    layers: &'a [(usize, usize, (String, String))],
+    owners: &mut [Vec<&'a (String, String)>],
+) {
+    /// Bytes of a label that must stand as written, and how far before them a block starts.
+    const HEAD: usize = 16;
+    const BACK: usize = 16 << 10;
+    let lost: Vec<usize> = (0..keys.len())
+        .filter(|&k| owners[k].is_empty() && keys[k].len() > HEAD)
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    let heads: Vec<&[u8]> = lost.iter().map(|&k| &keys[k][..HEAD]).collect();
+    let mut places = Vec::new();
+    each_occurrence(bytes, &heads, |h, p| places.push((lost[h], p)));
+    // Reports share their first bytes: a block is expanded once for all of them.
+    let mut blocks = std::collections::HashMap::new();
+    for (k, p) in places {
+        let i = layers.partition_point(|l| l.0 <= p);
+        let Some(l) = i.checked_sub(1).map(|i| &layers[i]) else {
+            continue;
+        };
+        if p >= l.1 || owners[k].contains(&&l.2) {
+            continue;
+        }
+        let block = blocks
+            .entry(p)
+            .or_insert_with(|| block_around(bytes, l.0.max(p.saturating_sub(BACK)), p));
+        if block
+            .as_ref()
+            .is_some_and(|b| find(b, keys[k], 0).is_some())
+        {
+            owners[k].push(&l.2);
+        }
+    }
+}
+
+/// The nearest LZ4 block that starts at or after `from` and holds the byte at `p`, expanded.
+fn block_around(bytes: &[u8], from: usize, p: usize) -> Option<Vec<u8>> {
+    let varint = |at: &mut usize| -> Option<usize> {
+        let mut v = 0usize;
+        for shift in (0..28).step_by(7) {
+            let b = *bytes.get(*at)?;
+            *at += 1;
+            v |= usize::from(b & 0x7F) << shift;
+            if b < 0x80 {
+                return Some(v);
+            }
+        }
+        None
+    };
+    (from..p)
+        .rev()
+        .filter(|&at| bytes[at] == 0x81)
+        .find_map(|at| {
+            let mut q = at + 1;
+            let (want, stored) = (varint(&mut q)?, varint(&mut q)?);
+            let end = q.checked_add(stored)?;
+            if q > p || end <= p || stored >= want {
+                return None;
+            }
+            crate::opju_tree::lz4(bytes.get(q..end)?, want, q).ok()
+        })
 }
 
 /// Calls `found` with each key and place where it stands in `bytes`, in one pass: a file
@@ -566,6 +659,23 @@ fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_book_is_found_only_when_one_fits() {
+        let node = |name: &str| Node {
+            name: name.into(),
+            ..Node::default()
+        };
+        let mut r = Reports::default();
+        let key = |b: &str, s: &str| (b.to_string(), s.to_string());
+        r.sheets.insert(key("book6a", "fit1"), node("a"));
+        assert_eq!(r.sheet("book6", "fit1").map(|n| n.name.as_str()), Some("a"));
+        assert!(r.sheet("book6", "fit2").is_none());
+        r.sheets.insert(key("book6b", "fit1"), node("b"));
+        assert!(r.sheet("book6", "fit1").is_none());
+        r.sheets.insert(key("book6", "other"), node("c"));
+        assert!(r.sheet("book6", "fit1").is_none());
+    }
 
     const XML: &str = r#"<OriginStorage><Calculation AnalysisName="FitLinear" Label="Linear Fit (1)"><Notes Label="Notes"><Equation Label="Equation">y = Intercept + Slope*x</Equation></Notes><Parameters><Intercept Label="?$OP:A=1" SubHeader0="Intercept"><Value Label="Value">8.5</Value><Error>0.25</Error></Intercept></Parameters><RegStats><C1><RSqCOD Label="R-Square (COD)">0.9</RSqCOD></C1></RegStats></Calculation></OriginStorage>"#;
 

@@ -12,7 +12,7 @@ three. There are no dialogs: the panel follows the selection. The code is
 `analysisview.rs` and `qualityview.rs` (the panel) and `statgraph.rs` (the graphs, which the
 panel previews with the same layout that draws them after Add).
 
-- **Describe**: n, missing, mean, SD, SE, 95% interval of the mean, median, quartiles, minimum
+- **Describe** (quartiles by `Quantile::Origin`; a box chart uses the same unless its file stores another rule, see [format/plots.md](format/plots.md)): n, missing, mean, SD, SE, 95% interval of the mean, median, quartiles, minimum
   and maximum per column, or per group when a column of names is selected; the other
   quantities behind "More statistics". "Distribution" adds the normality tests, the outlier
   tests, a histogram (Sturges, Scott or Freedman-Diaconis) and a Q-Q plot. "Density curve"
@@ -108,6 +108,7 @@ differences). A check that could not be computed has no statistic.
 | SD, SE | n - 1 divisor; SE = SD / sqrt(n) |
 | CI of the mean | mean plus and minus t(n-1) SE |
 | Quantiles, `Quantile::Origin` | Origin's default, empirical distribution with averaging (R type 2): [Origin help](https://docs.originlab.com/origin-help/descstats-dialog/) |
+| Quantiles, `Quantile::R6` | R type 6, linear interpolation at position `(n + 1) p`; Origin's "weighted average right", only for box charts that store it |
 | Quantiles, `Quantile::R7` | R type 7, Excel `QUARTILE.INC` |
 | MAD | median of the distances from the median, unscaled, as Origin |
 | Skewness, kurtosis | adjusted Fisher-Pearson G1 and excess G2, as Origin (DF divisor) and Excel |

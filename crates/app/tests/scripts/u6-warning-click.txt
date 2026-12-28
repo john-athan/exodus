@@ -9,7 +9,7 @@ click tool:Root
 expect pane 0 (focus) at 247,76 865x824: []
 key w
 warnings
-expect warning 0: Figure3a (18 windows of this name) -> row 9 | plot colour not resolved (automatic colour); black used | offset -
+expect warning 0: Figure3a (27 windows of this name) -> row 9 | box chart: lines joining the means are left out | offset -
 shot u6-warnings
 click warning:0
 expect pane 0 (focus) at 247,76 865x824: [Figure3a]

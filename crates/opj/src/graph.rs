@@ -12,10 +12,11 @@ use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use crate::scale_labels::{self, ScaleStyle};
 use crate::virtual_matrix::{Cells, Matrix};
 use exodus_model::{
-    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
-    CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve, Graph, GridLine,
-    Hatch, Layer, MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind, PlotStyle,
-    PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame, TextLabel, TickDir,
+    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
+    Categories, CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve,
+    Graph, GridLine, Hatch, Layer, MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind,
+    PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
+    TextLabel, TickDir,
 };
 use std::collections::HashMap;
 
@@ -1692,12 +1693,21 @@ impl Decoder<'_> {
             let (text, unresolved) = substitute_values(&t.text, &out.vlines);
             t.text = text;
             for u in unresolved {
+                // `$(%(1)*1000)` is computed when the graph is drawn, from the plot's name.
+                let computed = u
+                    .strip_prefix("$(%(")
+                    .and_then(|r| r.split_once(')'))
+                    .is_some_and(|(n, rest)| {
+                        n.parse::<u32>().is_ok()
+                            && rest.chars().all(|c| "0123456789.+-*/() ".contains(c))
+                    });
+                if computed {
+                    continue;
+                }
                 self.warn(
                     layer.header.offset,
                     gname,
-                    format!(
-                        "label variable {u} not resolved from the stored objects; kept as text"
-                    ),
+                    format!("label variable {u} not resolved from the stored objects; left out"),
                 );
             }
         }
@@ -2666,7 +2676,50 @@ impl Decoder<'_> {
                 }
             };
             let style = match self.plot_style(&ch, kind, gname) {
-                Ok(s) => s,
+                Ok(mut s) => {
+                    if kind == PlotKind::Box {
+                        s.box_form = box_form(&c.data.payload);
+                        // The byte at 380 of the data record is the percentile rule: 1 in the
+                        // two graphs of `20328786__DATASET SOLMAT` whose previews follow
+                        // "weighted average right", 0 where they follow the default.
+                        match c.data.payload.get(380) {
+                            Some(1) => s.box_quartiles = exodus_model::BoxQuartiles::WeightedRight,
+                            Some(0) | None => {}
+                            Some(_) if matches!(s.box_form, BoxForm::Box | BoxForm::BoxSd) => self
+                                .warn(
+                                c.header.offset,
+                                gname,
+                                "box chart: its percentile rule is not known; taken as the default"
+                                    .to_string(),
+                            ),
+                            Some(_) => {}
+                        }
+                        // A column type with no fill shows no column: only the values are seen
+                        // (`22937353__AchE_docking` Graph34, fill `fc ff ff ff`).
+                        if s.box_form == BoxForm::Column && s.fill.is_none() {
+                            s.box_form = BoxForm::Data;
+                        }
+                        let missing = match s.box_form {
+                            BoxForm::Box | BoxForm::BoxSd => Some(
+                                "box chart: data points and the mean mark of a box are not read",
+                            ),
+                            BoxForm::Plain => Some(
+                                "box chart: its settings are in an older form; shown as a plain box",
+                            ),
+                            // Header 0x11 bit 0x01 is set where Origin's preview joins the means.
+                            BoxForm::Mean | BoxForm::MeanSd
+                                if c.header.payload.get(0x11).is_some_and(|b| b & 1 != 0) =>
+                            {
+                                Some("box chart: lines joining the means are left out")
+                            }
+                            _ => None,
+                        };
+                        if let Some(m) = missing {
+                            self.warn(c.header.offset, gname, m.to_string());
+                        }
+                    }
+                    s
+                }
                 Err(_) if hidden => continue,
                 Err(e) => return Err(e),
             };
@@ -3178,6 +3231,44 @@ impl Decoder<'_> {
     }
 }
 
+/// The box chart type from the curve's data record: after the tag `75 11 11 11` stand a u16
+/// count, a u16 one, a u32 size and that many bytes of percentile symbols, then `01 00 00 00`,
+/// `00`, a u32 item count and a first item of length 2: the range code and the type code
+/// (`docs/format/plots.md`, "Box charts"). See [`BoxForm::Plain`] for records without the item.
+fn box_form(data: &[u8]) -> BoxForm {
+    let tag = data.windows(4).position(|w| w == [0x75, 0x11, 0x11, 0x11]);
+    let symbols = |at: usize| {
+        data.get(at + 8..at + 12)
+            .map(|b| b == 0x2c_u32.to_le_bytes())
+    };
+    let item = || {
+        let at = tag? + 4;
+        let size = u32::from_le_bytes(data.get(at + 4..at + 8)?.try_into().ok()?);
+        let rest = data.get(at + 8..)?.get(usize::try_from(size).ok()?..)?;
+        let head = rest.get(..15)?;
+        (head[..5] == [1, 0, 0, 0, 0]
+            && (2..=4).contains(&head[5])
+            && head[6..9] == [0; 3]
+            && head[9..13] == [2, 0, 0, 0])
+        .then(|| (head[13], head[14]))
+    };
+    match item() {
+        Some((_, 3)) => BoxForm::Column,
+        Some((0, 0)) => BoxForm::Data,
+        Some((0x14, 0 | 8)) => BoxForm::MeanSd,
+        // Range 1 with type 0 shows boxes with a mean mark (`17864264__carrier_Zenodo`
+        // Graph65).
+        Some((1, 0 | 8)) => BoxForm::Box,
+        Some((_, 0 | 8)) => BoxForm::Mean,
+        Some((5, 1)) => BoxForm::BoxSd,
+        // No item and the shortest symbol list (0x2c bytes) is the older form. A record
+        // without the tag belongs to a plot that was not made as a box chart, and longer lists
+        // without an item are outlined as a box is (`20412964__FIGURE 1` Graph1A).
+        None if tag.and_then(symbols) == Some(true) => BoxForm::Plain,
+        _ => BoxForm::Box,
+    }
+}
+
 /// The style of a plot from its curve header, as the reader makes it (before the layer's element
 /// factor); what the reader would warn about goes to `warn`. The writer derives the style of a
 /// plot it changed with this, so what it writes and what is read back cannot drift apart.
@@ -3367,6 +3458,8 @@ pub(crate) fn derive_plot_style(
         symbol_fill,
         symbol_edge,
         error_bar: None,
+        box_form: BoxForm::default(),
+        box_quartiles: Default::default(),
         points: Vec::new(),
         color_map: None,
         hatch,

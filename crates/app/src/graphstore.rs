@@ -13,12 +13,12 @@
 //! beyond [`write_atomic`].
 
 use exodus_model::{
-    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, Categories,
-    CellGrid, ColorMap, ColorScale, ColumnRef, Connect, Font, FunctionCurve, Graph, GridLine,
-    Hatch, Heat, HeatDraw, Layer, Levels, Link, Notation, NumberFormat, OppositeLabels, Picture,
-    Placed, Plot, PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Scheme, Shape,
-    ShapeKind, Space, SpaceAxis, Surface, Symbol, Table, TableAlign, TableCell, TableText,
-    TextFrame, TextLabel, TickDir, View3d, WindowId, Xyz,
+    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
+    BoxQuartiles, Categories, CellGrid, ColorMap, ColorScale, ColumnRef, Connect, Font,
+    FunctionCurve, Graph, GridLine, Hatch, Heat, HeatDraw, Layer, Levels, Link, Notation,
+    NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind, PlotStyle, PointStyle, Polar,
+    Rect, Rgba, Scale, Scheme, Shape, ShapeKind, Space, SpaceAxis, Surface, Symbol, Table,
+    TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir, View3d, WindowId, Xyz,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -203,6 +203,21 @@ names!(Anchor, anchor_name, parse_anchor {
     Frame => "frame",
     Data => "data",
     Page => "page",
+});
+
+names!(BoxQuartiles, box_quartiles_name, parse_box_quartiles {
+    Averaging => "averaging",
+    WeightedRight => "weighted-right",
+});
+
+names!(BoxForm, box_form_name, parse_box_form {
+    Box => "box",
+    Plain => "plain",
+    BoxSd => "box-sd",
+    Data => "data",
+    Column => "column",
+    Mean => "mean",
+    MeanSd => "mean-sd",
 });
 
 names!(Connect, connect_name, parse_connect {
@@ -1048,6 +1063,8 @@ fn write_plot(w: &mut W, p: &Plot) {
         symbol_fill,
         symbol_edge,
         error_bar,
+        box_form,
+        box_quartiles,
         points,
         color_map,
         hatch,
@@ -1073,6 +1090,15 @@ fn write_plot(w: &mut W, p: &Plot) {
     }
     if let Some(e) = symbol_edge {
         w.line(&format!("symbol-edge {}", num(*e)));
+    }
+    if *box_form != BoxForm::Box {
+        w.line(&format!("box-form {}", box_form_name(*box_form)));
+    }
+    if *box_quartiles != BoxQuartiles::Averaging {
+        w.line(&format!(
+            "box-quartiles {}",
+            box_quartiles_name(*box_quartiles)
+        ));
     }
     if let Some(e) = error_bar {
         w.line(&format!(
@@ -2267,6 +2293,17 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    // Written only for a box chart that is not a plain box.
+    let box_form = if p.peek() == Some("box-form") {
+        one_named(p, "box-form", parse_box_form)?
+    } else {
+        BoxForm::Box
+    };
+    let box_quartiles = if p.peek() == Some("box-quartiles") {
+        one_named(p, "box-quartiles", parse_box_quartiles)?
+    } else {
+        BoxQuartiles::Averaging
+    };
     // Written only for a plot with error bars of a known style.
     let error_bar = if p.peek() == Some("error-bar") {
         let mut a = p.take("error-bar")?;
@@ -2397,6 +2434,8 @@ fn read_plot(p: &mut P) -> R<Plot> {
             symbol_fill,
             symbol_edge,
             error_bar,
+            box_form,
+            box_quartiles,
             points,
             color_map,
             hatch,
@@ -2614,6 +2653,8 @@ mod tests {
                             dash: vec![4.0, 2.0],
                             connect: Connect::StepVerticalCenter,
                             fill: Some(Rgba(9, 8, 7, 6)),
+                            box_form: BoxForm::MeanSd,
+                            box_quartiles: BoxQuartiles::WeightedRight,
                             points: vec![
                                 PointStyle {
                                     row: 4,

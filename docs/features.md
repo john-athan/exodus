@@ -289,7 +289,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Stacked column | read-only | curve type 213 (`crates/opj/src/graph.rs` `plot_kind`); positive values stack up and negative ones down, each from zero (`layout.rs` `stack_and_place`, test `stacked_columns_stack_positive_up_and_negative_down`) |
 | Area / stacked area | read-only | curve types 204, 214 |
 | Floating column, grouped bar, 100 % stacked | missing | |
-| Box chart | partial | read and made; outliers beyond the whiskers are drawn as symbols, the full data points over the box are not; whisker rule fixed at 1.5 IQR ([format/opju.md](format/opju.md)) |
+| Box chart | partial | box, box with mean and SD whiskers, values only, mean symbols and mean columns as the file says, percentiles by the stored rule (default or weighted average right) ([format/plots.md](format/plots.md) "Box charts"). Missing: data points over a box, the mean mark, lines joining means, percentile whiskers, file whisker rules other than 1.5 IQR and SD |
 | Histogram, distribution, probability plot | partial | histogram (bins as columns, optionally a kernel density curve) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no other fitted distribution curve; scripts `st3-analysis-graphs`, `qc2-brackets` ([statistics.md](statistics.md) "In the app") |
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |
@@ -301,7 +301,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | 3D surface | partial | colour-mapped surfaces from XYZ columns are read and drawn as vectors in Origin's view ([format/graph3d.md](format/graph3d.md)); 10 corpus graphs; drag turns the view (not saved), double click goes back (script `g1-3d-surface`); no contour or mesh lines, lighting or wall settings; no matrix surface in the corpus |
 | 3D scatter, 3D bars | missing | warned; Origin's preview is shown (6 corpus graphs) |
 | 3D waterfall | partial | drawn flat with a warning (3 corpus graphs) |
-| Polar | read-only | `Polar` in the model; radius axis drawn along a spoke, not as Origin's side axis |
+| Polar | read-only | `Polar` in the model; rings and spokes as the axes' grid lines are stored (major and minor, colour, width, dash), the radius axis left of a full circle where its offset puts it, else labels along a spoke. Missing: the small hole at the centre of `19114867__PL` PL_polAC; script `pl1-polar-grid` |
 | Ternary | missing | warned "ternary graph; not decoded" |
 | Smith chart | missing | |
 | Waterfall, offset Y | partial | `Plot::y_offset` read; no waterfall plot type |
@@ -409,6 +409,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Brackets, polygons, polylines | partial | Polygons and polylines drawn ([format/graph-objects.md](format/graph-objects.md) "Polygons and polylines"); read only, a change to a polyline's piece is refused. A polygon stored white on white stays warned. Brackets warned, not drawn |
 | Embedded PNG pictures | read-only | [format/opju.md](format/opju.md) "Embedded PNG pictures" |
 | Embedded EMF, BMP, DIB pictures | missing | warned, not drawn |
+| Report values in graph texts (`%([Book]Sheet,@WL,node)`, `$(..., %9.5E)`) | done | [format/graph-objects.md](format/graph-objects.md) "Report values in texts"; script `gt2-report-texts`. A report whose label is in no sheet and the date `$(@D,D0)` are left out with a warning |
 | Embedded worksheet tables on a graph | read-only | Grid sizes and merged cells from the object, cells from its hidden workbook, report links as their values ([format/graph-objects.md](format/graph-objects.md) "Tables"; test `graph_table`). Cell styles are not read; a title or unit row marks the graph approximate; a table without its workbook is not drawn. A cell edit in that workbook shows in the table; a report value is as read |
 | Insert an image into a graph | missing | |
 | Panel letters, date/time stamp, page title | partial | letters (a), (b) on figures made as panels, as texts you can edit (`panels.rs`); no date stamp or page title |

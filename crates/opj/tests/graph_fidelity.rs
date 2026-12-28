@@ -1132,25 +1132,26 @@ fn text_frames() {
     );
 }
 
-/// Embedded pictures and tables are named in a warning, not dropped silently.
+/// Embedded pictures are named in a warning, not dropped silently. The tables of
+/// `19114867__PL` under a renamed workbook are found (Graph76C names `Table96`, the file holds
+/// `Table96C`).
 #[test]
 fn undecoded_objects_are_named() {
-    for (file, subject, what) in [
-        ("15110945__XRD.opju", "Graph4", "embedded picture \"EMF\""),
-        // A table whose worksheet the file no longer holds.
-        ("19114867__PL.opju", "Graph76C", "table \"Table96\""),
-    ] {
-        let Some(d) = corpus_file(file) else {
-            return;
-        };
-        assert!(
-            d.warnings
-                .iter()
-                .any(|w| w.subject.contains(subject) && w.message.starts_with(what)),
-            "{file}: {:?}",
-            d.warnings
-        );
+    if let Some(d) = corpus_file("19114867__PL.opju") {
+        let g = find(&d.project.root, "Graph76C").expect("Graph76C");
+        assert!(g.layers.iter().any(|l| !l.tables.is_empty()));
     }
+    let Some(d) = corpus_file("15110945__XRD.opju") else {
+        return;
+    };
+    assert!(
+        d.warnings
+            .iter()
+            .any(|w| w.subject.contains("Graph4")
+                && w.message.starts_with("embedded picture \"EMF\"")),
+        "{:?}",
+        d.warnings
+    );
 }
 
 /// The integration tool's area is a light grey polygon in axis values under the curve.
@@ -1405,4 +1406,124 @@ fn cyrillic_font_text_reads_windows_1251() {
         "{:?}",
         g.layers[0].texts
     );
+}
+
+/// Box chart types: a column type shows means with standard deviation whiskers, the data type
+/// shows values, and a box can have whiskers by standard deviation.
+#[test]
+fn box_chart_types() {
+    use exodus_model::BoxForm;
+    let Some(dir) = std::env::var_os("EXODUS_CORPUS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    for (file, graph, form) in [
+        (
+            "15300633__Carbon_Trends_Paper_Data.opju",
+            "Figure5a",
+            BoxForm::Column,
+        ),
+        ("22937353__AchE_docking.opju", "Graph27", BoxForm::Data),
+        ("22937353__AchE_docking.opju", "Graph34", BoxForm::Data),
+        (
+            "23946069__Electrical_parameters.opju",
+            "Graph1",
+            BoxForm::BoxSd,
+        ),
+        ("17948755__ALD_Growth_rate.opju", "Graph1", BoxForm::Mean),
+        (
+            "17948755__Data_and_Graphs.opju",
+            "Figure7e",
+            BoxForm::MeanSd,
+        ),
+        ("20412964__FIGURE 1.opju", "Graph1A", BoxForm::Box),
+        (
+            "17853876__Figure_4_IOP_origin_flie.opju",
+            "IOPgraph",
+            BoxForm::Plain,
+        ),
+    ] {
+        let Ok(bytes) = std::fs::read(dir.join(file)) else {
+            continue;
+        };
+        let d = exodus_opj::read_project(&bytes).expect("reads");
+        let g = d
+            .project
+            .root
+            .all_windows()
+            .into_iter()
+            .find_map(|w| match w {
+                exodus_model::Window::Graph(g) if g.name == graph => Some(g.clone()),
+                _ => None,
+            })
+            .expect(graph);
+        let got: Vec<BoxForm> = g
+            .layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .filter(|p| p.kind == exodus_model::PlotKind::Box)
+            .map(|p| p.style.box_form)
+            .collect();
+        assert!(
+            !got.is_empty() && got.iter().all(|f| *f == form),
+            "{file} {graph} {got:?}"
+        );
+    }
+}
+
+/// The FitPeaks12 report of `19114867__PL` is tied to its sheet through a label stored with a
+/// copy inside an LZ4 block: Graph95A shows its values.
+#[test]
+fn a_report_label_stored_with_a_copy_is_found() {
+    let Some(dir) = std::env::var_os("EXODUS_CORPUS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(dir.join("19114867__PL.opju")) else {
+        return;
+    };
+    let d = exodus_opj::read_project(&bytes).expect("reads");
+    let text = d
+        .project
+        .root
+        .all_windows()
+        .into_iter()
+        .find_map(|w| match w {
+            exodus_model::Window::Graph(g) if g.name == "Graph95A" => Some(
+                g.layers
+                    .iter()
+                    .flat_map(|l| &l.texts)
+                    .map(|t| t.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .expect("Graph95A");
+    assert!(text.contains("# of Data Points=1262"), "{text}");
+    assert!(!text.contains("%([Book6]"), "{text}");
+}
+
+/// The percentile rule a box chart stores: Origin's default in `20412964` Graph1A, "weighted
+/// average right" in `20328786` Figr, as their previews show.
+#[test]
+fn box_percentile_rules() {
+    use exodus_model::BoxQuartiles::{Averaging, WeightedRight};
+    for (file, name, rule) in [
+        ("20412964__FIGURE 1.opju", "Graph1A", Averaging),
+        ("20328786__DATASET SOLMAT.opju", "Figr", WeightedRight),
+    ] {
+        let Some(d) = corpus_file(file) else {
+            continue;
+        };
+        let g = graph(&d, name);
+        let got: Vec<_> = g
+            .layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .map(|p| p.style.box_quartiles)
+            .collect();
+        assert!(
+            !got.is_empty() && got.iter().all(|r| *r == rule),
+            "{name}: {got:?}"
+        );
+    }
 }

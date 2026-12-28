@@ -232,6 +232,15 @@ pub(super) fn not_written_layer(l: &Layer) -> Option<&'static str> {
                 "a function plot needs a function dataset of its own, which is not written",
             );
         }
+        if !matches!(
+            p.style.box_form,
+            exodus_model::BoxForm::Box | exodus_model::BoxForm::Plain
+        ) || p.style.box_quartiles != Default::default()
+        {
+            return Some(
+                "a box chart drawn as points, means or columns is not written in a new graph",
+            );
+        }
         if !p.style.points.is_empty() {
             return Some("single points with colours of their own are not written yet");
         }

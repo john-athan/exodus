@@ -10,6 +10,7 @@ use exodus_scene::{
     Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene, Shift,
     Stroke, TextMetrics, TextRun, VAlign,
 };
+use exodus_stats::{Quantile, quantile_sorted};
 use std::borrow::Cow;
 
 /// The width of an axis line whose width is automatic (0), in points.
@@ -121,6 +122,8 @@ fn layout_observed<'a>(
         first_plot: None,
         grids: Vec::new(),
         page: (graph.width, graph.height),
+        y_labels_at: None,
+        y_clamped: false,
         extent: (graph.width, graph.height),
     };
     if let Some(placed) = &graph.layout {
@@ -165,7 +168,11 @@ pub(crate) struct Ctx<'a> {
     first_plot: Option<(Option<m::ColumnRef>, m::ColumnRef)>,
     /// Page width and height: a legend stored off the page is not drawn.
     page: (f64, f64),
-    /// The page grown to the legends that hang over its right or bottom edge.
+    /// Set when the layer's y axis was stored far off and is drawn on the frame: where its
+    /// tick labels start, for a turned text standing beside them.
+    y_labels_at: Option<f64>,
+    y_clamped: bool,
+    /// The page grown to the legends and broken tick labels that hang over its right or bottom edge.
     extent: (f64, f64),
     /// Grid lines of the layer's axes, drawn under the data once both axes are laid out.
     grids: Vec<(m::GridLine, Vec<PathCommand>)>,
@@ -263,6 +270,55 @@ fn scale_labels(cs: &m::ColorScale, map: &m::ColorMap) -> Vec<(usize, String)> {
         }
     };
     picked.into_iter().map(|(i, v)| (i, text(v))).collect()
+}
+
+/// The minor values between `majors`, `count` in each step, within `lo` to `hi`.
+fn between(majors: &[f64], count: u32, lo: f64, hi: f64) -> Vec<f64> {
+    let [first, second, ..] = majors else {
+        return Vec::new();
+    };
+    let step = (second - first) / f64::from(count.min(20) + 1);
+    std::iter::once(first - (second - first))
+        .chain(majors.iter().copied())
+        .flat_map(|m| (1..=count.min(20)).map(move |k| m + f64::from(k) * step))
+        .filter(|v| (lo..=hi).contains(v))
+        .collect()
+}
+
+/// The value of `$(...)` when it holds numbers and operators only, to ten digits.
+fn arithmetic(code: &str) -> Option<String> {
+    let body = code.strip_prefix("$(")?.strip_suffix(')')?;
+    if !body.chars().all(|c| "0123456789.+-*/() ".contains(c)) {
+        return None;
+    }
+    let v: f64 = format!("{:.9e}", m::formula::eval(body, 0.0)?)
+        .parse()
+        .ok()?;
+    Some(v.to_string())
+}
+
+/// The first label code of Origin's in `text` that nothing resolved: `$(...)` or
+/// `%([...)`, with their nested parentheses.
+fn unresolved_code(text: &str) -> Option<(usize, usize)> {
+    let at = [text.find("$("), text.find("%([")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let mut depth = 0usize;
+    for (i, c) in text[at..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((at, at + i + 1));
+                }
+            }
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn rect_commands(x: f64, y: f64, w: f64, h: f64) -> Vec<PathCommand> {
@@ -1124,20 +1180,100 @@ fn stack_and_place(layer: &m::Layer, prepared: &mut [PlotData]) {
     }
 }
 
-/// Quartiles by Origin's default (Tukey's hinges are not used): the value at rank
-/// `p * (n + 1)` counted from 1, interpolated between neighbours and held at the ends.
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    let n = sorted.len();
-    let r = (p * (n as f64 + 1.0)).clamp(1.0, n as f64);
-    let (lo, f) = (r.floor() as usize, r.fract());
-    let a = sorted[lo - 1];
-    let b = sorted[lo.min(n) - 1 + usize::from(lo < n)];
-    a + (b - a) * f
+/// The box chart types that draw no box: the values themselves, their mean, or a column up to
+/// the mean. Values are spread sideways by their row so that equal ones stay visible; Origin's
+/// own spread is not decoded.
+fn draw_box_values(
+    items: &mut Vec<Item>,
+    cell: &Cell,
+    plot: &m::Plot,
+    pd: &PlotData,
+    pos: f64,
+    mean: f64,
+    sd: f64,
+) {
+    let at = |x: f64, y: f64| cell.place(pd.swap, x, y);
+    let form = plot.style.box_form;
+    // White lines are not seen on the page: a white column has a black outline and whisker.
+    let ink = if plot.style.color == m::Rgba(255, 255, 255, 255) {
+        color(m::Rgba(0, 0, 0, 255))
+    } else {
+        color(plot.style.color)
+    };
+    let width = plot.style.line_width.max(0.5);
+    let radius = if plot.style.symbol_size > 0.0 {
+        plot.style.symbol_size / 2.0
+    } else {
+        3.0
+    };
+    let dot = |items: &mut Vec<Item>, p: Point| {
+        items.push(Item::Path {
+            commands: ellipse_commands(p.x, p.y, radius, radius),
+            stroke: Some(stroke(ink, 0.75)),
+            fill: (!plot.style.symbol_hollow).then_some(ink),
+        });
+    };
+    if form == m::BoxForm::Data {
+        let values = pd.pts.iter().filter(|p| p.y.is_finite());
+        for (i, p) in values.enumerate() {
+            let shift = ((i as f64 * 0.618_034).fract() - 0.5) * 0.3;
+            if let Some(q) = at(pos + shift, p.y) {
+                dot(items, q);
+            }
+        }
+        return;
+    }
+    let column = form == m::BoxForm::Column;
+    if column && let (Some(a), Some(b)) = (at(pos - 0.35, mean), at(pos + 0.35, mean)) {
+        let (mut x0, mut x1, mut y0, mut y1) =
+            (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
+        if pd.swap {
+            (x0, x1) = (x0.min(cell.base_x()), x1.max(cell.base_x()));
+        } else {
+            (y0, y1) = (y0.min(cell.base_y()), y1.max(cell.base_y()));
+        }
+        items.push(Item::Path {
+            commands: rect_commands(x0, y0, x1 - x0, y1 - y0),
+            // A white column is a hatched one in Origin (`15300633` Figure5a, hatching not
+            // read): without an outline it would not be seen.
+            stroke: plot
+                .style
+                .fill
+                .is_none_or(|f| f == m::Rgba(255, 255, 255, 255))
+                .then(|| stroke(ink, width)),
+            fill: plot.style.fill.map(color),
+        });
+    }
+    if form != m::BoxForm::Mean {
+        let lo = if column { mean } else { mean - sd };
+        let ends = (
+            at(pos, lo),
+            at(pos, mean + sd),
+            at(pos - 0.1, mean + sd),
+            at(pos + 0.1, mean + sd),
+        );
+        if let (Some(a), Some(b), Some(c), Some(d)) = ends {
+            let mut cmds = line(a, b).to_vec();
+            cmds.extend(line(c, d));
+            if !column && let (Some(e), Some(f)) = (at(pos - 0.1, lo), at(pos + 0.1, lo)) {
+                cmds.extend(line(e, f));
+            }
+            items.push(Item::Path {
+                commands: cmds,
+                stroke: Some(stroke(ink, width)),
+                fill: None,
+            });
+        }
+    }
+    if !column && let Some(p) = at(pos, mean) {
+        dot(items, p);
+    }
 }
 
 /// One box chart: a box from the 25th to the 75th percentile with a line at the median,
 /// whiskers to the furthest values within 1.5 interquartile ranges of the box (Origin's default
-/// "1.5 IQR"; the rule a file stores is not decoded), and the values beyond as outlier symbols.
+/// "1.5 IQR"; a stored whisker range is not decoded), and the values beyond as outlier symbols.
+/// The percentiles follow the rule the plot stores ([`m::BoxQuartiles`]).
 /// The box is half a category wide, at the position the layer gave the plot.
 fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
     let mut v: Vec<f64> = pd
@@ -1153,19 +1289,37 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
         return;
     }
     v.sort_by(f64::total_cmp);
-    let (q1, med, q3) = (
-        percentile(&v, 0.25),
-        percentile(&v, 0.5),
-        percentile(&v, 0.75),
-    );
+    let mean = v.iter().sum::<f64>() / v.len() as f64;
+    // Divided by the count: the column whiskers of `15300633__Carbon_Trends_Paper_Data` Figure5a
+    // (four values) end there, not at the sample standard deviation.
+    let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    if !matches!(
+        plot.style.box_form,
+        m::BoxForm::Box | m::BoxForm::BoxSd | m::BoxForm::Plain
+    ) {
+        return draw_box_values(items, cell, plot, pd, pos, mean, sd);
+    }
+    let rule = match plot.style.box_quartiles {
+        m::BoxQuartiles::Averaging => Quantile::Origin,
+        m::BoxQuartiles::WeightedRight => Quantile::R6,
+    };
+    let [q1, med, q3] = [0.25, 0.5, 0.75].map(|p| quantile_sorted(&v, p, rule));
     let reach = 1.5 * (q3 - q1);
-    let lo = v.iter().copied().find(|x| *x >= q1 - reach).unwrap_or(q1);
-    let hi = v
-        .iter()
-        .rev()
-        .copied()
-        .find(|x| *x <= q3 + reach)
-        .unwrap_or(q3);
+    let by_sd = plot.style.box_form == m::BoxForm::BoxSd;
+    let lo = if by_sd {
+        mean - sd
+    } else {
+        v.iter().copied().find(|x| *x >= q1 - reach).unwrap_or(q1)
+    };
+    let hi = if by_sd {
+        mean + sd
+    } else {
+        v.iter()
+            .rev()
+            .copied()
+            .find(|x| *x <= q3 + reach)
+            .unwrap_or(q3)
+    };
     let at = |x: f64, y: f64| cell.place(pd.swap, x, y);
     let (Some(a), Some(b), Some(m), Some(wl), Some(wh)) = (
         at(pos - 0.25, q1),
@@ -1188,7 +1342,22 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
     let (Some(bl), Some(bh)) = (at(pos, q1), at(pos, q3)) else {
         return;
     };
-    let col = color(plot.style.color);
+    // A filled box whose outline is left automatic is outlined in black
+    // (`20412964__FIGURE 1` Graph1A). The older form keeps a coloured outline
+    // (`23487298__FA_AA_FIRST_SECOND`), a white or gray box needs the black one to be seen
+    // (`17853876__Figure_4_IOP_origin_flie`).
+    let c = plot.style.color;
+    let grey = c.0 == c.1 && c.1 == c.2;
+    let outline = match plot.style.fill {
+        Some(f)
+            if (f.0, f.1, f.2) == (c.0, c.1, c.2)
+                && (grey || plot.style.box_form != m::BoxForm::Plain) =>
+        {
+            m::Rgba(0, 0, 0, 255)
+        }
+        _ => plot.style.color,
+    };
+    let col = color(outline);
     let rect = || {
         rect_commands(
             a.x.min(b.x),
@@ -1215,9 +1384,10 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
         stroke: Some(stroke(col, effective_line_width(&plot.style))),
         fill: None,
     });
+    // A whisker by standard deviation shows no outliers (`23946069__Electrical_parameters`).
     let outliers: Vec<Point> = v
         .iter()
-        .filter(|x| **x < lo || **x > hi)
+        .filter(|x| !by_sd && (**x < lo || **x > hi))
         .filter_map(|y| at(pos, *y))
         .collect();
     if !outliers.is_empty() {
@@ -1537,6 +1707,17 @@ impl<'a> Ctx<'a> {
                     format!("{tag} cannot be resolved from the layer's first plot, kept as text"),
                 ),
             }
+        }
+        // A code left here has no value: the raw code would be read as part of the text.
+        while let Some((at, end)) = unresolved_code(&out) {
+            // Plain arithmetic is computed: a legend's `$(%(1)*1000)` is "270" in Origin's
+            // preview once `%(1)` is the column's name (`19550276__Figures_v19` Graph_Rxx).
+            if let Some(v) = arithmetic(&out[at..end]) {
+                out.replace_range(at..end, &v);
+                continue;
+            }
+            self.warn(context, format!("{} has no value; left out", &out[at..end]));
+            out.replace_range(at..end, "");
         }
         out
     }
@@ -2052,8 +2233,8 @@ impl<'a> Ctx<'a> {
 
     /// A polar layer: x is the angle in degrees, counter-clockwise from the right, y the radius
     /// from the centre (Origin's polar graphs, `19567069__Original_Project` REV_E_Z: rings at
-    /// the radial ticks, spokes at the angle ticks, angle labels outside the circle, radius labels
-    /// along the upward spoke). An angle range of 0 to 90 degrees draws a quarter circle
+    /// the radial ticks, spokes at the angle ticks, angle labels outside the circle, the radius
+    /// axis left of the circle or radius labels along the upward spoke). An angle range of 0 to 90 degrees draws a quarter circle
     /// (`19151575__Fig4` Graph7). Lines and symbols are drawn; other plot kinds are warned and
     /// left out.
     fn polar_layer(
@@ -2112,12 +2293,6 @@ impl<'a> Ctx<'a> {
             }
             c
         };
-        let grid = Color {
-            r: 200,
-            g: 200,
-            b: 200,
-            a: 255,
-        };
         let ticks_of = |axis: &m::Axis, lo: f64, hi: f64| -> Vec<f64> {
             let step = axis
                 .major_step
@@ -2135,21 +2310,39 @@ impl<'a> Ctx<'a> {
         if a1 - a0 >= 360.0 - 1e-9 {
             angles.retain(|a| *a < a1 - 1e-9);
         }
-        // Grid: rings and spokes.
-        let mut g = Vec::new();
-        for r in rings.iter().filter(|r| **r > r0) {
-            g.extend(arc(*r));
-        }
-        for a in &angles {
-            if let (Some(p), Some(q)) = (to_page(*a, r0), to_page(*a, r1)) {
-                g.extend(line(p, q));
+        // Grid: rings and spokes, each as its axis stores its grid lines.
+        let (ring_minors, angle_minors) = (
+            between(&rings, layer.y.minor_count, r0, r1),
+            between(&angles, layer.x.minor_count, a0, a1),
+        );
+        for (grid, values, ring) in [
+            (layer.y.grid_minor, &ring_minors, true),
+            (layer.x.grid_minor, &angle_minors, false),
+            (layer.y.grid_major, &rings, true),
+            (layer.x.grid_major, &angles, false),
+        ] {
+            if !grid.shown {
+                continue;
             }
+            let mut g = Vec::new();
+            for v in values {
+                if ring {
+                    if *v > r0 {
+                        g.extend(arc(*v));
+                    }
+                } else if let (Some(p), Some(q)) = (to_page(*v, r0), to_page(*v, r1)) {
+                    g.extend(line(p, q));
+                }
+            }
+            self.items.push(Item::Path {
+                commands: g,
+                stroke: Some(Stroke {
+                    dash: grid_dash(grid.style, grid.width),
+                    ..stroke(color(grid.color), grid.width)
+                }),
+                fill: None,
+            });
         }
-        self.items.push(Item::Path {
-            commands: g,
-            stroke: Some(stroke(grid, 0.5)),
-            fill: None,
-        });
         // The outer circle, and the radii closing a sector.
         let mut outline = arc(r1);
         if a1 - a0 < 360.0 - 1e-9 {
@@ -2195,7 +2388,68 @@ impl<'a> Ctx<'a> {
         let ysize = label_size(&layer.y);
         let yc = color(layer.y.label_color);
         let labels = ticks::auto_labels(&rings);
+        // An axis moved off the frame stands left of the full circle instead, from the centre
+        // up and down (`19567069__Original_Project` REV_E_Z, `19114867__PL` PL_polAC).
+        let side_axis = match layer.y.position {
+            m::AxisPosition::Offset(f)
+                if f.is_finite() && layer.y.line.shown && a1 - a0 >= 360.0 - 1e-9 =>
+            {
+                Some(cx - rad - f * frame.w)
+            }
+            _ => None,
+        };
+        let mut reach = 2.0 * size;
+        if let Some(x) = side_axis {
+            let (major, minor) = tick_lengths(&layer.y);
+            let out = |len: f64, dir: m::TickDir| match dir {
+                m::TickDir::Out => (len, 0.0),
+                m::TickDir::In => (0.0, len),
+                m::TickDir::Both => (len, len),
+                m::TickDir::None => (0.0, 0.0),
+            };
+            let both = layer.y.opposite.shown;
+            let mut c = line(pt(x, cy - rad), pt(x, if both { cy + rad } else { cy })).to_vec();
+            let halves: &[f64] = if both { &[-1.0, 1.0] } else { &[-1.0] };
+            for (values, (left, right)) in [
+                (&rings, out(major, layer.y.line.major)),
+                (&ring_minors, out(minor, layer.y.line.minor)),
+            ] {
+                for v in values {
+                    let d = (v - r0) / (r1 - r0) * rad;
+                    for h in halves {
+                        c.extend(line(pt(x - left, cy + h * d), pt(x + right, cy + h * d)));
+                    }
+                }
+            }
+            self.items.push(Item::Path {
+                commands: c,
+                stroke: Some(stroke(color(layer.y.color), axis_width(&layer.y))),
+                fill: None,
+            });
+            let out_len = out(major, layer.y.line.major).0;
+            for (r, l) in rings.iter().zip(&labels) {
+                let d = (r - r0) / (r1 - r0) * rad;
+                for h in halves {
+                    // The centre is labelled once.
+                    if d == 0.0 && *h > 0.0 {
+                        continue;
+                    }
+                    let runs = l.to_runs(ysize, yc);
+                    reach = reach.max(out_len + LABEL_GAP + runs_width(self.metrics, &runs));
+                    self.items.push(Item::Text {
+                        at: pt(x - out_len - LABEL_GAP, cy + h * d),
+                        runs,
+                        h: HAlign::Right,
+                        v: VAlign::Middle,
+                        rotation: 0.0,
+                    });
+                }
+            }
+        }
         for (r, l) in rings.iter().zip(labels) {
+            if side_axis.is_some() {
+                break;
+            }
             let Some(p) = to_page(spoke, *r) else {
                 continue;
             };
@@ -2223,7 +2477,12 @@ impl<'a> Ctx<'a> {
                 &context,
             );
             self.items.push(Item::Text {
-                at: pt(cx - rad - TITLE_GAP - 2.0 * size, cy),
+                // Kept on the page where the labels leave no room.
+                at: pt(
+                    (side_axis.unwrap_or(cx - rad) - TITLE_GAP - reach)
+                        .max(runs_height(self.metrics, &runs)),
+                    cy,
+                ),
                 runs,
                 h: HAlign::Center,
                 v: VAlign::Bottom,
@@ -2508,6 +2767,18 @@ impl<'a> Ctx<'a> {
                 fill: f.fill.map(color),
             });
         }
+        // A turned text left of a y axis that was brought back to the frame must not lie on
+        // its tick labels (`22089154` P_gsdbr1, whose y title is such a text): the fonts here
+        // are wider than Origin's, so it moves out by what it overlaps.
+        let mut at = at;
+        if rotation == 90.0
+            && let Some(edge) = self.y_labels_at
+        {
+            let thick = row_h * lines.len() as f64;
+            if at.x < edge && at.x + thick > edge - LABEL_GAP {
+                at.x = edge - LABEL_GAP - thick;
+            }
+        }
         let (s, c) = rotation.to_radians().sin_cos();
         for (i, cells) in lines.into_iter().enumerate() {
             let down = row_h * i as f64 + pad;
@@ -2565,6 +2836,8 @@ impl<'a> Ctx<'a> {
             "@V\"Box_W\"" => "Range within 1.5IQR".to_string(),
             "@V\"Box_MDL\"" => "Median Line".to_string(),
             "@V\"Box_M\"" => "Mean".to_string(),
+            // `20405232__original data` Graph14: its thumbnail names the line "median".
+            "@V\"Box_MD\"" => "Median".to_string(),
             "@V\"Box_O\"" => "Outliers".to_string(),
             _ => return None,
         })
@@ -2638,8 +2911,7 @@ impl<'a> Ctx<'a> {
             match plot.and_then(|p| self.plot_label(p, option)) {
                 Some(label) => out.push_str(&label),
                 None => {
-                    self.warn(context, format!("{whole} not resolved, kept as text"));
-                    out.push_str(&whole);
+                    self.warn(context, format!("{whole} not resolved; left out"));
                 }
             }
         }
@@ -2712,7 +2984,13 @@ impl<'a> Ctx<'a> {
         } else {
             for raw in l.text.split('\n').filter(|l| !spacing_only(l)) {
                 let row = self.legend_row(li, raw.trim_end_matches('\r'), &style, &context);
-                entries.push(row);
+                // A line that was only a code with no name is left out, sample and all.
+                let blank = row
+                    .iter()
+                    .all(|(_, runs)| runs.iter().all(|r| r.text.trim().is_empty()));
+                if !(blank && raw.contains("%(")) {
+                    entries.push(row);
+                }
             }
         }
         if entries.is_empty() {
@@ -3184,6 +3462,7 @@ impl<'a> Ctx<'a> {
             stroke: None,
             fill: None,
         });
+        (self.y_labels_at, self.y_clamped) = (None, false);
         let x_side = Side {
             shift: self.axis_shift(li, "x", layer.x.position, &x_side, frame.h, ym),
             ..x_side
@@ -3247,6 +3526,17 @@ impl<'a> Ctx<'a> {
             m::AxisPosition::Frame => 0.0,
             m::AxisPosition::Offset(f) if f.is_finite() => f * across,
             m::AxisPosition::At(v) => match other.extrapolate(v) {
+                // A line more than a frame away from the frame would be off the page, yet Origin
+                // shows such an axis. `20412964__FIGURE 1` Graph1A stores -7.5 on a range of
+                // -0.1 to 1.3 and its thumbnail has the x axis at 0. A y axis stays on the
+                // frame: `22089154` P_gsdbr1 has 0 inside and its thumbnail does not use it.
+                Some(a) if a < -across || a > 2.0 * across => match other.extrapolate(0.0) {
+                    Some(z) if side.horizontal && !side.far && z > 0.0 && z < across => -z,
+                    _ => {
+                        self.y_clamped |= !side.horizontal && !side.far;
+                        0.0
+                    }
+                },
                 // `a` is measured from the left or bottom edge, inward for the near sides.
                 Some(a) if side.far => a - across,
                 Some(a) => -a,
@@ -3408,17 +3698,60 @@ impl<'a> Ctx<'a> {
                     runs_width(self.metrics, &runs),
                     runs_height(self.metrics, &runs),
                 );
-                let (bw, bh) = turned_box(w, ht, axis.label_rotation);
+                let out = out_len + LABEL_GAP;
+                let (mut bw, mut bh) = turned_box(w, ht, axis.label_rotation);
+                let one = tick_label(side, a, out, runs.clone(), (bw, bh), axis.label_rotation);
+                // Origin breaks a long turned label into two lines. When it does so is not
+                // read, so only a label that would leave the page is broken.
+                let halves = match (&one, runs.as_slice()) {
+                    (Item::Text { at, .. }, _)
+                        if axis.label_rotation % 90.0 != 0.0
+                            && !(bw / 2.0..=self.page.0 - bw / 2.0).contains(&at.x)
+                                | !(bh / 2.0..=self.page.1 - bh / 2.0).contains(&at.y) =>
+                    {
+                        two_lines(&runs)
+                    }
+                    _ => None,
+                };
+                let broken = halves.is_some();
+                if let Some(halves) = halves {
+                    let w = halves
+                        .iter()
+                        .map(|r| runs_width(self.metrics, r))
+                        .fold(0.0, f64::max);
+                    (bw, bh) = turned_box(w, 2.0 * ht, axis.label_rotation);
+                    let (sin, cos) = axis.label_rotation.to_radians().sin_cos();
+                    for (line, below) in halves.into_iter().zip([-0.5, 0.5]) {
+                        let mut item =
+                            tick_label(side, a, out, line, (bw, bh), axis.label_rotation);
+                        if let Item::Text { at, .. } = &mut item {
+                            at.x += below * ht * sin;
+                            at.y += below * ht * cos;
+                        }
+                        labels.push(item);
+                    }
+                } else {
+                    labels.push(one);
+                }
                 max_w = max_w.max(bw);
                 max_h = max_h.max(bh);
-                labels.push(tick_label(
-                    side,
-                    a,
-                    out_len + LABEL_GAP,
-                    runs,
-                    (bw, bh),
-                    axis.label_rotation,
-                ));
+                // A broken label that still hangs over the bottom or right edge grows the
+                // page, as a legend does. A single word is cut there, as Origin's previews
+                // cut it (`22937353__AchE_docking` Graph33, "Donepezil").
+                if broken
+                    && let Item::Text { at, .. } =
+                        tick_label(side, a, out, Vec::new(), (bw, bh), axis.label_rotation)
+                {
+                    let grown = |have: f64, end: f64, page: f64| {
+                        have.max((end + 2.0).ceil().min(2.0 * page))
+                    };
+                    if at.y + bh / 2.0 > self.page.1 {
+                        self.extent.1 = grown(self.extent.1, at.y + bh / 2.0, self.page.1);
+                    }
+                    if at.x + bw / 2.0 > self.page.0 {
+                        self.extent.0 = grown(self.extent.0, at.x + bw / 2.0, self.page.0);
+                    }
+                }
             }
         }
         self.items.push(Item::Path {
@@ -3427,6 +3760,9 @@ impl<'a> Ctx<'a> {
             fill: None,
         });
         self.items.extend(labels);
+        if self.y_clamped && !side.horizontal && !side.far {
+            self.y_labels_at = Some(side.at(0.0, out_len + LABEL_GAP + max_w).x);
+        }
         if !axis.title.is_empty() {
             let context = format!("layer {li} {name} axis title");
             let runs = self.rich(
@@ -3881,6 +4217,31 @@ fn tick(cmds: &mut Vec<PathCommand>, side: &Side, a: f64, dir: m::TickDir, len: 
 }
 
 /// The width and height of a `w` by `h` text turned by `degrees`.
+/// The runs broken at the space nearest the middle of their text, `None` for a single word.
+fn two_lines(runs: &[TextRun]) -> Option<[Vec<TextRun>; 2]> {
+    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    let at = text
+        .match_indices(' ')
+        .map(|(i, _)| i)
+        .min_by_key(|i| i.abs_diff(text.len() / 2))?;
+    let mut halves = [Vec::new(), Vec::new()];
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.text.len();
+        let parts = [(start, at.min(end)), ((at + 1).max(start), end)];
+        for (half, (from, to)) in halves.iter_mut().zip(parts) {
+            if from < to {
+                half.push(TextRun {
+                    text: run.text[from - start..to - start].to_string(),
+                    ..run.clone()
+                });
+            }
+        }
+        start = end;
+    }
+    Some(halves)
+}
+
 fn turned_box(w: f64, h: f64, degrees: f64) -> (f64, f64) {
     let (s, c) = degrees.to_radians().sin_cos();
     (w * c.abs() + h * s.abs(), w * s.abs() + h * c.abs())
@@ -4380,5 +4741,33 @@ mod line_tests {
         assert!(super::spacing_only("\\sep:70"));
         assert!(!super::spacing_only("\\sep:"));
         assert!(!super::spacing_only("\\l(1) a \\sep:-20"));
+    }
+
+    #[test]
+    fn minor_values_lie_between_the_major_ones() {
+        let got = super::between(&[0.0, 10.0, 20.0], 1, 0.0, 20.0);
+        assert_eq!(got, [5.0, 15.0]);
+        assert!(super::between(&[5.0], 1, 0.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn long_labels_break_at_the_middle_space() {
+        use super::{FontFamily, Style, TextRun, color, m, richtext, two_lines};
+        let style = Style::new(12.0, FontFamily::Sans, color(m::Rgba(0, 0, 0, 255)));
+        let text = |runs: &[TextRun]| -> String { runs.iter().map(|r| r.text.as_str()).collect() };
+        let [a, b] = two_lines(&richtext::plain("Classical Gaddum (2-compound)", &style))
+            .expect("has spaces");
+        assert_eq!(
+            (text(&a).as_str(), text(&b).as_str()),
+            ("Classical Gaddum", "(2-compound)")
+        );
+        assert!(two_lines(&richtext::plain("Donepezil", &style)).is_none());
+    }
+
+    #[test]
+    fn label_arithmetic() {
+        assert_eq!(super::arithmetic("$(0.055*1000)").as_deref(), Some("55"));
+        assert_eq!(super::arithmetic("$(@D,D0)"), None);
+        assert_eq!(super::arithmetic("$(x*2)"), None);
     }
 }
