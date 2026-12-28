@@ -1,5 +1,5 @@
-//! Colour maps even in lightness. The control points of the first four are every eighth entry
-//! of matplotlib's tables (`THIRD_PARTY.md`); `BLUE_RED` is ColorBrewer's 11 class RdBu,
+//! Colour maps even in lightness. The first four are 33 evenly spaced entries of matplotlib's
+//! tables (`THIRD_PARTY.md`); `BLUE_RED` is ColorBrewer's 11 class RdBu,
 //! reversed. Grey is ours.
 
 pub(super) const VIRIDIS: [u32; 33] = [

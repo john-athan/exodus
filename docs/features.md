@@ -293,10 +293,10 @@ The 15 missing or partial items worth most, in order.
 | Histogram, distribution, probability plot | partial | histogram (bins as columns, optionally a kernel density curve) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no other fitted distribution curve; scripts `st3-analysis-graphs`, `qc2-brackets` ([statistics.md](statistics.md) "In the app") |
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |
-| Heatmap / image plot of a matrix | read-only | curve types 220 and 226 as `ColorMap` |
+| Heatmap / image plot of a matrix | partial | curve types 220 and 226 as `ColorMap`; New graph > Heatmap makes one of a matrix, kept in the companion file; of a heatmap of the file the colours change and are saved, its levels and way of drawing do not; script `hm2-heatmap-matrix-and-file` |
 | Heatmap of worksheet cells | read-only | curve type 105 over a virtual matrix (`CellGrid`), follows edits of the cells; values printed in the cells are warned, not drawn |
-| Contour of a matrix | partial | drawn as colour bands; contour lines and labels not drawn |
-| Contour from XYZ columns | missing | curve type 243 warned |
+| Contour of a matrix | partial | a graph made here draws cells, filled levels, contour lines or both, with values on the lines; a contour graph of the file is drawn as colour bands, without its lines and labels |
+| Contour from XYZ columns | partial | New graph > Heatmap from three columns: a grid as it stands, else linear interpolation in a Delaunay triangulation (named in the graph); kept in the companion file, not written into the Origin file; curve type 243 of a file is warned; script `hm1-heatmap-xyz`; [heatmaps.md](heatmaps.md) |
 | Colour scale | read-only | `ColorScale` read and drawn: side, direction, title, labelled levels, number format; the bar's thickness is not read |
 | 3D surface | partial | colour-mapped surfaces from XYZ columns are read and drawn as vectors in Origin's view ([format/graph3d.md](format/graph3d.md)); 10 corpus graphs; drag turns the view (not saved), double click goes back (script `g1-3d-surface`); no contour or mesh lines, lighting or wall settings; no matrix surface in the corpus |
 | 3D scatter, 3D bars | missing | warned; Origin's preview is shown (6 corpus graphs) |

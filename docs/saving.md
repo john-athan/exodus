@@ -296,6 +296,10 @@ edited record is framed the way Origin frames it.
 
 ### Plot edits
 
+The colours of a colour-mapped plot are written into the colour fields of the level block in
+its curve data record; the levels and the number of bands stay
+([heatmaps.md](heatmaps.md), test `color_map_write`).
+
 `plot_edit.rs`, layouts in [format/plots.md](format/plots.md). All patch curve header bytes (a
 new curve is a copy of the layer's last plot of the prevailing type), and the edited project holds
 the style the reader derives from the patched bytes.
