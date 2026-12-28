@@ -1,0 +1,38 @@
+# file: corpus:14016517__rhodamine_diffusion1.opju
+# RC5: a structural step undone until nothing is unsaved and done again is journalled; so is
+# one taken back after it was saved. `reopen` drops the window as a crash does (a script with
+# `crash` would end the test run; tests/recovery_kill.rs does the real kill).
+size 1400 900
+open corpus:14016517__rhodamine_diffusion1.opju
+recovery $DIR/journals
+menu NewFolder
+type Archive
+key return
+menu Undo
+menu Redo
+tree
+expect "Folder Archive"
+reopen
+recovery $DIR/journals
+expect "Exodus closed before"
+button Restore
+expect "Restored"
+tree
+expect "Folder Archive"
+filesave
+expect "Saved"
+menu Undo
+menu Undo
+tree
+expectnot "Folder Archive"
+reopen
+recovery $DIR/journals
+expect "Exodus closed before"
+button Restore
+expect "Restored"
+tree
+expectnot "Folder Archive"
+filesave
+expect "Saved"
+verify
+expect "0 differences"

@@ -782,3 +782,436 @@ fn an_undone_fit_survives_a_crash() {
     assert!(have == 0 || saved > 0, "no file took the fits");
     eprintln!("fits, undo after save: {saved} of {have} files compared");
 }
+
+type Do = fn(&mut Viewer, &Path) -> bool;
+
+fn structural(v: &mut Viewer, op: TreeEdit) -> bool {
+    let ok = v.restructure(op, "Step");
+    v.recovery_flush();
+    ok
+}
+
+fn find(v: &Viewer, want: fn(&Window) -> bool) -> Option<WindowId> {
+    let all = v.project.root.all_windows();
+    all.into_iter().find(|w| want(w)).map(Window::id)
+}
+
+fn book_id(v: &Viewer) -> Option<WindowId> {
+    find(v, |w| matches!(w, Window::Workbook(_)))
+}
+
+fn graph_id(v: &Viewer) -> Option<WindowId> {
+    find(v, |w| matches!(w, Window::Graph(_)))
+}
+
+fn several_sheets(v: &Viewer) -> Option<WindowId> {
+    find(
+        v,
+        |w| matches!(w, Window::Workbook(b) if b.sheets.len() > 1),
+    )
+}
+
+/// Makes a folder and gives its path.
+fn folder(v: &mut Viewer, name: &str) -> Option<Vec<usize>> {
+    let parent = Vec::new();
+    structural(
+        v,
+        TreeEdit::NewFolder {
+            parent,
+            name: name.into(),
+        },
+    )
+    .then(|| {
+        let at = v.project.root.folders.iter().position(|f| f.name == name);
+        vec![at.expect("made")]
+    })
+}
+
+fn note(v: &mut Viewer) -> Option<WindowId> {
+    let op = TreeEdit::NewNote {
+        folder: Vec::new(),
+        name: "Zznote".into(),
+        text: "a".into(),
+    };
+    let ok = structural(v, op);
+    ok.then(|| {
+        find(
+            v,
+            |w| matches!(w, Window::Note(n) if n.name.starts_with("Zz")),
+        )
+    })
+    .flatten()
+}
+
+fn imported(v: &mut Viewer, dir: &Path, append: bool) -> bool {
+    let csv = dir.join("zz.csv");
+    std::fs::write(&csv, "u,v\n1,2\n3,4\n").unwrap();
+    let Some((row, _)) = books(v).first().copied() else {
+        return false;
+    };
+    v.open_from_project(row, false);
+    let before = shot(v);
+    v.open_import(vec![csv]);
+    if append {
+        v.import.dest = Some(crate::importview::Dest::Append);
+    }
+    v.run_import();
+    v.recovery_flush();
+    shot(v) != before
+}
+
+fn delete_with_graphs(v: &mut Viewer, book: WindowId) -> bool {
+    let graphs: Vec<WindowId> = v
+        .project
+        .root
+        .all_windows()
+        .into_iter()
+        .filter(|w| {
+            let Window::Graph(g) = w else { return false };
+            let mut hit = false;
+            (*g).clone().refs_mut(&mut |r| hit |= r.book_id == book);
+            hit
+        })
+        .map(Window::id)
+        .collect();
+    !graphs.is_empty()
+        && structural(
+            v,
+            TreeEdit::DeleteWithGraphs {
+                graphs,
+                target: Box::new(TreeEdit::DeleteWindow { id: book }),
+            },
+        )
+}
+
+/// Every structural step, by name.
+const STEPS: &[(&str, Do)] = &[
+    ("new book", |v, _| {
+        structural(v, TreeEdit::NewBook { folder: Vec::new() })
+    }),
+    ("new folder", |v, _| folder(v, "Zzfolder").is_some()),
+    ("new note", |v, _| note(v).is_some()),
+    ("note text", |v, _| {
+        note(v).is_some_and(|id| {
+            structural(
+                v,
+                TreeEdit::NoteText {
+                    id,
+                    text: "b".into(),
+                },
+            )
+        })
+    }),
+    ("delete window", |v, _| {
+        graph_id(v).is_some_and(|id| structural(v, TreeEdit::DeleteWindow { id }))
+    }),
+    ("delete with graphs", |v, _| {
+        let ids: Vec<WindowId> = v
+            .project
+            .root
+            .all_windows()
+            .iter()
+            .map(|w| w.id())
+            .collect();
+        ids.into_iter().any(|book| delete_with_graphs(v, book))
+    }),
+    ("delete sheet", |v, _| {
+        several_sheets(v)
+            .is_some_and(|book| structural(v, TreeEdit::DeleteSheet { book, sheet: 1 }))
+    }),
+    ("delete folder", |v, _| {
+        folder(v, "Zzfolder").is_some_and(|path| structural(v, TreeEdit::DeleteFolder { path }))
+    }),
+    ("duplicate book", |v, _| {
+        book_id(v).is_some_and(|id| structural(v, TreeEdit::DuplicateBook { id }))
+    }),
+    ("duplicate sheet", |v, _| {
+        book_id(v).is_some_and(|book| structural(v, TreeEdit::DuplicateSheet { book, sheet: 0 }))
+    }),
+    ("duplicate graph", |v, _| {
+        graph_id(v).is_some_and(|id| structural(v, TreeEdit::DuplicateGraph { id }))
+    }),
+    ("insert sheet", |v, _| {
+        let Some(row) = books(v).first().map(|b| b.0) else {
+            return false;
+        };
+        let before = v.history.revision();
+        v.tree_command(crate::treeedit::TreeCmd::InsertSheet(row));
+        v.tree_wait();
+        v.recovery_flush();
+        v.history.revision() != before
+    }),
+    ("long name", |v, _| {
+        book_id(v).is_some_and(|id| {
+            structural(
+                v,
+                TreeEdit::LongName {
+                    id,
+                    long: "Zz long".into(),
+                },
+            )
+        })
+    }),
+    ("short name", |v, _| {
+        let ids: Vec<WindowId> = v
+            .project
+            .root
+            .all_windows()
+            .iter()
+            .map(|w| w.id())
+            .collect();
+        ids.into_iter().any(|id| {
+            let name = "Zzshort".into();
+            structural(v, TreeEdit::ShortName { id, name })
+        })
+    }),
+    ("sheet name", |v, _| {
+        let ids: Vec<WindowId> = v
+            .project
+            .root
+            .all_windows()
+            .iter()
+            .map(|w| w.id())
+            .collect();
+        ids.into_iter().any(|book| {
+            let name = "Zzsheet".into();
+            structural(
+                v,
+                TreeEdit::SheetName {
+                    book,
+                    sheet: 0,
+                    name,
+                },
+            )
+        })
+    }),
+    ("folder name", |v, _| {
+        folder(v, "Zzfolder").is_some_and(|path| {
+            let name = "Zzother".into();
+            structural(v, TreeEdit::FolderName { path, name })
+        })
+    }),
+    ("column name", |v, _| {
+        let columns: Vec<(WindowId, String)> = v
+            .project
+            .root
+            .all_windows()
+            .into_iter()
+            .filter_map(|w| match w {
+                Window::Workbook(b) => Some(b),
+                _ => None,
+            })
+            .flat_map(|b| b.sheets[0].columns.iter().map(|c| (b.id, c.name.clone())))
+            .collect();
+        columns.into_iter().any(|(book, column)| {
+            let op = TreeEdit::ColumnName {
+                book,
+                sheet: 0,
+                column,
+                name: "Zzcol".into(),
+            };
+            structural(v, op)
+        })
+    }),
+    ("move window", |v, _| {
+        let Some(id) = book_id(v) else { return false };
+        folder(v, "Zzfolder").is_some_and(|to| structural(v, TreeEdit::MoveWindow { id, to }))
+    }),
+    ("move folder", |v, _| {
+        let (Some(_), Some(to)) = (folder(v, "Zzfolder"), folder(v, "Zzinto")) else {
+            return false;
+        };
+        let at = v
+            .project
+            .root
+            .folders
+            .iter()
+            .position(|f| f.name == "Zzfolder");
+        let path = vec![at.expect("made")];
+        structural(v, TreeEdit::MoveFolder { path, to })
+    }),
+    ("column width", |v, _| {
+        let Some((row, sheet)) = books(v).first().copied() else {
+            return false;
+        };
+        let before = v.history.revision();
+        v.fit_column(row, sheet, 0);
+        v.recovery_flush();
+        v.history.revision() != before
+    }),
+    ("new matrix", |v, _| {
+        let Some(row) = books(v).first().map(|b| b.0) else {
+            return false;
+        };
+        v.open_from_project(row, false);
+        let image = exodus_image::Image {
+            width: 2,
+            height: 2,
+            data: vec![1.0, 2.0, 3.0, 4.0],
+            x: (1.0, 2.0),
+            y: (1.0, 2.0),
+        };
+        let added = v.add_matrix(vec![("MSheet1".into(), image)], "Zz");
+        v.recovery_flush();
+        added.is_some()
+    }),
+    ("import a book", |v, d| imported(v, d, false)),
+    ("import columns", |v, d| imported(v, d, true)),
+];
+
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    UndoRedo,
+    UndoRedoUndo,
+    SaveUndoRedo,
+    SaveUndo,
+    TwoUndoneOneRedone,
+    SaveUndoType,
+}
+
+/// The step, then what is done to it; every action journalled as the window does.
+fn act(v: &mut Viewer, step: Do, dir: &Path, then: Then) -> bool {
+    if !step(v, dir) {
+        return false;
+    }
+    let n = v.history.done().count();
+    let history = |v: &mut Viewer, redo: bool, times: usize| {
+        for _ in 0..times {
+            v.undo(redo);
+            v.tree_wait();
+            v.recovery_flush();
+        }
+    };
+    let keep = |v: &mut Viewer| {
+        v.recovery_flush();
+        let ok = !v.edited() || save(v);
+        v.recovery_flush();
+        ok
+    };
+    match then {
+        Then::UndoRedo => {
+            history(v, false, n);
+            history(v, true, n);
+        }
+        Then::UndoRedoUndo => {
+            history(v, false, n);
+            history(v, true, n);
+            history(v, false, n);
+        }
+        Then::SaveUndoRedo => {
+            if !keep(v) {
+                return false;
+            }
+            history(v, false, n);
+            history(v, true, n);
+        }
+        Then::SaveUndo => {
+            if !keep(v) {
+                return false;
+            }
+            history(v, false, n);
+        }
+        Then::TwoUndoneOneRedone => {
+            type_cell(v, 4.5);
+            v.recovery_flush();
+            let all = v.history.done().count();
+            history(v, false, all);
+            history(v, true, 1);
+        }
+        Then::SaveUndoType => {
+            if !keep(v) {
+                return false;
+            }
+            history(v, false, n);
+            type_cell(v, 8.5);
+            v.recovery_flush();
+        }
+    }
+    true
+}
+
+fn saved_bytes(v: &mut Viewer, path: &Path) -> Vec<u8> {
+    if v.edited() {
+        assert!(save(v), "{:?} {:?}", v.flash, v.save.sheet);
+    }
+    std::fs::read(path).unwrap()
+}
+
+/// Every structural step, undone and redone in every order: killed, opened again, restored
+/// and saved, the file is the one of the session that was not interrupted.
+#[test]
+fn structural_steps_undone_and_redone_survive_a_crash() {
+    exodus_model::host::set_wall_clock(|| 1_800_000_000.0);
+    let files: Vec<PathBuf> = FILES
+        .iter()
+        .chain(&[
+            "11043571__Figure_3.opju",
+            "18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju",
+        ])
+        .filter_map(|n| corpus_file(n))
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let thens = [
+        Then::UndoRedo,
+        Then::UndoRedoUndo,
+        Then::SaveUndoRedo,
+        Then::SaveUndo,
+        Then::TwoUndoneOneRedone,
+        Then::SaveUndoType,
+    ];
+    let (mut untested, mut wrong, mut compared) = (Vec::new(), Vec::new(), 0);
+    for &(name, step) in STEPS {
+        let tag = name.replace(' ', "-");
+        let mut ran = 0;
+        for file in &files {
+            for then in thens {
+                let (path, journals) = scratch(&format!("{tag}-w"), file);
+                let dir = path.parent().unwrap().to_path_buf();
+                let mut v = open(&path, &journals);
+                if !act(&mut v, step, &dir, then) {
+                    break;
+                }
+                // A step the writer cannot save is refused with or without a crash.
+                if v.edited() && !save(&mut v) {
+                    break;
+                }
+                let whole = std::fs::read(&path).unwrap();
+                drop(v);
+
+                let (path, journals) = scratch(&format!("{tag}-k"), file);
+                let dir = path.parent().unwrap().to_path_buf();
+                let mut v = open(&path, &journals);
+                assert!(act(&mut v, step, &dir, then), "{name} {then:?}");
+                drop(v);
+                let mut v = open(&path, &journals);
+                if v.save.sheet.is_some() {
+                    v.press_button(Button::Restore);
+                    v.tree_wait();
+                }
+                let report = v.save.sheet.take();
+                let again = saved_bytes(&mut v, &path);
+                ran += 1;
+                compared += 1;
+                if report.is_some() || whole != again {
+                    let same = if whole == again { "same" } else { "differs" };
+                    wrong.push(format!(
+                        "{name} {then:?} {}: {same} {report:?}",
+                        file.file_name().unwrap().to_string_lossy()
+                    ));
+                }
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+            if ran > 0 {
+                break;
+            }
+        }
+        if ran < thens.len() {
+            untested.push(format!("{name}: {ran} of {}", thens.len()));
+        }
+    }
+    eprintln!("compared {compared}; not all run: {untested:#?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(untested.is_empty(), "{untested:#?}");
+}
