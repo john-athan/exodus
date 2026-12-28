@@ -139,7 +139,7 @@ impl Ctl {
             Ctl::FileFont(Some(Font::Arial)) => "Set the text in Arial".into(),
             Ctl::FileFont(Some(Font::TimesNewRoman)) => "Set the text in Times New Roman".into(),
             Ctl::Inset => {
-                "A small layer in the corner with the most room, showing the same plots over a part of the X range".into()
+                "A small layer in the freest corner, over the X range of the points you dragged a box around, else where the curves change most. Change it later with From and To of its X axis".into()
             }
             Ctl::DeleteLayer => {
                 "Delete this layer and its plots. A graph keeps one layer; of a graph in the file only the last layer can go".into()
@@ -895,7 +895,7 @@ impl Viewer {
                         );
                         y += 24.0;
                     }
-                    p.text(x, y + 16.0, name, 12.0, false, th.muted, HAlign::Left);
+                    p.text(x, y + 12.0, name, 12.0, false, th.muted, HAlign::Left);
                     let r = Area {
                         x: x + w * 0.45,
                         y,
@@ -911,7 +911,7 @@ impl Viewer {
                     p.round(r, 5.0, Some(th.field), Some(edge));
                     p.text(
                         r.x + 8.0,
-                        r.y + 16.0,
+                        r.y + 12.0,
                         &shown,
                         12.0,
                         false,

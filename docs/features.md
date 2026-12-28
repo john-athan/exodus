@@ -279,7 +279,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
 | **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
 | Plot into an existing graph / layer | missing | every plot strip makes a new graph |
-| Plot each Y in its own layer / stacked panels | partial | plot strip "Panels...": one panel per column in rows and columns, gap, shared X, letters (a), (b), journal widths, live preview (`panels.rs`, `panelview.rs`; script `l4-panels`). Not Origin's templates |
+| Plot each Y in its own layer / stacked panels | partial | plot strip "Panels...": one panel per column in rows and columns, gap, shared X, letters (a), (b), journal widths, live preview; text shrinks with the panels unless Keep text size is on, room between panels follows their texts (`figfit.rs`) (`panels.rs`, `panelview.rs`; script `l4-panels`). Not Origin's templates |
 | Plot templates: save and apply "like this graph" | missing | [companion-graphs.md](companion-graphs.md) "Not yet" |
 | Plot setup dialog (pick X, Y, error columns by hand) | missing | the strip takes the selection's designations |
 | Line | done | read, drawn, made |
@@ -342,7 +342,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Draw lines, arrows, rectangles, ellipses (L, A, R, O) | partial | drawn by a drag, Shift constrains; saved only where the file holds an object of that kind to copy, else the tool says so when picked (`shapes.rs`, `y4-draw-shapes`) |
 | Select, move, resize, delete and restyle drawn objects | done | colour (Origin's palette), width, dash, fill, arrow heads; Shift-click edits several; saved (`finish.rs`, `figsave.rs`; `graph_figure`) |
 | Snap dragged objects and frames to edges and centres | done | with a guide line; dragged texts snap too where their box is known (`shapes.rs`) |
-| Insets (small layers) | done | "Add Inset" (graph menu or layer inspector): a linked layer in the corner with the most room, own range, moved and resized by its frame; saved into the file |
+| Insets (small layers) | done | "Add Inset" (graph menu or layer inspector): a linked layer in the corner with the most room, X range from a box dragged over points or where the curves change most, moved and resized by its frame; saved into the file |
 | Merge graphs, extract layers | partial | right-click graphs in the sidebar, "Choose for Combining", then "Combine into One Figure": a new graph, the originals stay. No extract |
 | Linked layers (Origin's layer linking) | partial | read and written: parent layer and 1:1 X link; an X range typed on one layer follows on the others. Other link kinds are read as unlinked |
 | **Link X ranges across graphs** | done | `layoutfile.rs` `link-x`; undo as one step |

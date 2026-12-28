@@ -483,7 +483,11 @@ impl Viewer {
         let name = newgraph::unique_name(&self.project);
         let mut graph = newgraph::build(&src, &s.plan, s.kind, &name);
         if s.second_y {
-            graph = crate::panels::split_y(&self.project, graph);
+            graph = crate::panels::split_y(&self.project, graph, &self.metrics);
+        }
+        // A legend that would be cut at the page's edge moves or is set smaller first.
+        for li in 0..graph.layers.len() {
+            crate::figfit::place_legend(&self.project, &mut graph, li, &self.metrics, true);
         }
         graph.id = self.project.next_window_id();
         let data = ProjectData::from_project(&self.project);
@@ -1682,9 +1686,9 @@ impl Viewer {
                 th.field
             };
             p.round(b, 18., Some(fill), Some(if on { th.link } else { th.line }));
-            p.text(
-                b.x + b.width / 2.,
-                b.y + 23.,
+            short(
+                p,
+                b,
                 label,
                 13.,
                 on,

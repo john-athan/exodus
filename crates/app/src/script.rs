@@ -1140,6 +1140,7 @@ impl Run {
                     _ => match arg {
                         "shared" => Pick::Shared,
                         "letters" => Pick::Letters,
+                        "keep-text" => Pick::KeepText,
                         "create" => Pick::Create,
                         "cancel" => Pick::Cancel,
                         _ => return None,
@@ -2828,7 +2829,9 @@ impl Run {
                     // A corpus file is copied into the output folder and the copy opened: the
                     // corpus is only read.
                     ("open", Some(p)) if p.starts_with("corpus:") => {
-                        let name = &p["corpus:".len()..];
+                        // Corpus names may hold spaces.
+                        let spaced = rest.join(" ");
+                        let name = &spaced["corpus:".len()..];
                         let src = corpus_dir().ok_or("no corpus")?.join(name);
                         let base = Path::new(name).file_name().ok_or("corpus:NAME")?;
                         let dst = self.dir.join(base);

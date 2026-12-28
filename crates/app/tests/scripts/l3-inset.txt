@@ -19,6 +19,13 @@ objects
 drag page:0.25,0.25 page:0.65,0.65
 objects
 shot l3-moved
+# Resized by a corner handle.
+drag page:0.885,0.787 page:0.95,0.87
+objects
+tooltip obj:inset
+tooltip obj:delete-layer
+tooltip obj:next-layer
+shot l3-resized
 filesave
 expect flash: Saved 22871430__6.opju
 verify

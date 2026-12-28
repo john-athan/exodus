@@ -2910,6 +2910,9 @@ impl Viewer {
         ) {
             return self.save_sheet_tip(pos);
         }
+        if self.newgraph.figure.is_some() && self.context_menu.is_none() {
+            return self.figure_tip(pos);
+        }
         if self.context_menu.is_some()
             || self.drag != Drag::None
             || self.studio.guide

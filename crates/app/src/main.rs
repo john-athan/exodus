@@ -52,6 +52,7 @@ mod edit;
 mod export;
 mod exportview;
 mod figexport;
+mod figfit;
 mod figsave;
 mod figure;
 mod finish;
