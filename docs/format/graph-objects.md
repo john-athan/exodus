@@ -101,15 +101,39 @@ measurable text have box widths that fit Times better than Arial with id `0`. Th
 the author's own default in Origin; where it is stored, if in the file at all, is **not
 established**. Exodus draws `0` in the sans family.
 
-**Other ids** (`0x3002`, `0x1C01`, `0x0641`, `0x2C02`, `0x51C2`, `0x3312` and a few more,
-14 files or fewer each) name fonts that are **not established**. Exodus draws them in the
-default font and warns. The ids are not a CRC, FNV or multiply-and-add hash of the name in
-8 or 16 bit text (tried).
+**Other ids** name fonts that are **not established**. Exodus draws them in the default font
+and warns. The ids are not a CRC, FNV or multiply-and-add hash of the name in 8 or 16 bit text
+(tried). The ids the corpus holds, counted over its graphs:
 
-A font set on a colour scale, a table or a 3D axis was not looked for.
+| Id | Texts | Tick label records | Files |
+|---|---|---|---|
+| `0` (default) | 27 047 | 34 684 | 535 |
+| `0x45B3` (Times New Roman) | 2 474 | 1 394 | 130 |
+| `0x2220` (Arial) | 542 | 1 340 | 108 |
+| `0x3002` | 35 | 13 | 8 |
+| `0x51C2` | 0 | 24 | 7 |
+| `0x1C01` | 110 | 96 | 4 |
+| `0x3312` | 8 | 2 | 3 |
+| `0x0641` | 33 | 4 | 3 |
+| `0x2C02` | 33 | 24 | 3 |
+| `0x3233` | 12 | 6 | 3 |
+| `0x3020` | 3 | 0 | 2 |
+| `0x197F` | 0 | 1 | 1 |
+| `0x1C13` | 0 | 11 | 1 |
+| `0x16D9` | 2 | 0 | 1 |
+| `0x2C0F` | 3 | 2 | 1 |
+| `0x3620` | 0 | 1 | 1 |
+| `0x3516` | 1 | 0 | 1 |
 
-A text or a graph that Exodus writes gets the id of its font. Changing the font of an existing
-object is not offered. No pair saved by Origin before and after a change of font was seen.
+The fonts of colour scales, worksheet tables on graphs and 3D axes are not read; they are drawn
+in the default font.
+
+**Writing.** A text or a graph that Exodus writes gets the id of its font, and the inspector
+changes the font of a text, the legend, an axis title and the tick labels of an axis to the
+default, Arial or Times New Roman. Over the corpus 19 231 such changes were written and read
+back with nothing else of the graph changed, 1 218 refused, none wrong
+(`corpus_fonts_read_back_as_set`). No pair saved by Origin before and after a change of font was
+seen, so that Origin opens a changed file with the new font is **not verified**.
 
 ## Drawn objects
 

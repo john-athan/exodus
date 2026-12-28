@@ -25,7 +25,7 @@ Rows in **bold** matter most for the person this is built for: figures for paper
 
 The 15 missing or partial items worth most, in order.
 
-1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Colour, box, background, font and quarter turns are edited and saved (`finish.rs`, `y3-finish-figure`). Open: other angles, a file with no text to copy.
+1. **Insert, edit, move and delete text labels on a graph**: done (T then click, double-click to type, bold and italic with Cmd-B and Cmd-I, drag, Backspace, plus and minus or the inspector for size; saved in files that hold a text to copy; `objects.rs`, script `y1-text-and-legend`). Colour, box, background, font (default, Arial, Times New Roman, or Courier New inside the text) and quarter turns are edited and saved (`finish.rs`, `y3-finish-figure`, `fn2-font-inspector`). Open: other angles, a file with no text to copy.
 2. **Plot style editing (colour, line width, symbol, size, dash, fill)**: the first thing a reviewer asks to change; done for colour, width, dash, no line, symbol shape and size, hollow or filled (inspector Style tab, saved); symbol edge width, the fill of columns, bars and boxes and the error bars' colour, width and cap too (`y8-plot-marks`); open: area fill.
 3. **Save new and deleted graph objects (a text label, a plot, a title where there is none)**: texts, legends, added and deleted plots are written ([saving.md](saving.md) "Structural edits"); open: layers, a title where there is none.
 4. **Change the plot type of an existing plot**: done (inspector Style tab).
@@ -367,7 +367,7 @@ The 15 missing or partial items worth most, in order.
 | Scale: logit, offset reciprocal, custom formula | missing | |
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
-| **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font read and drawn (Times New Roman, Arial), not changed in the app |
+| **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font: default, Arial or Times New Roman, read, drawn, chosen in the inspector and saved (`fn1-fonts`, `fn2-font-inspector`). Open: other fonts are drawn in the default one |
 | **Axis title size, colour, offset** | partial | size done: stepper, saved where the file has the title object; colour and offset read-only |
 | **Number format: decimals, scientific, engineering, comma** | done | notation segment (decimal, scientific, engineering, 1,000, E), decimals and divide-by steppers, saved; refused with a tooltip where the labels are dates or text or the file has no factor object. Prefix and suffix are not stored |
 | Tick direction (in, out, both, none) and length | done | major and minor segments and a length stepper, drawn and saved (script `x2-axis-format`, [format/axis.md](format/axis.md)) |
@@ -394,7 +394,7 @@ The 15 missing or partial items worth most, in order.
 | **Edit a text label's text** | done | double-click types in place, Cmd-B and Cmd-I wrap bold and italic escapes |
 | **Move a text label** | done | drag; not written for rotated texts |
 | **Delete a text label** | done | Backspace or the inspector |
-| Text font, size, colour, rotation, frame | read-only | |
+| Text font, size, colour, rotation, frame | partial | inspector, saved (`finish.rs`, `y3-finish-figure`, `fn2-font-inspector`). Font: default, Arial, Times New Roman; turns in quarters |
 | Rich text: sub-, superscript, Greek, bold, italic | read-only | `exodus_plot::parse_rich_text`; typed escapes work in axis titles |
 | Rich text toolbar (buttons for sub/super/Greek) | missing | |
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
@@ -550,7 +550,7 @@ The 15 missing or partial items worth most, in order.
 | Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D bars and scatter, pie, ternary, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
 | Compare with Origin’s saved preview | done | Side-by-side or adjustable divider. `compare.rs` distinguishes the exported drawing from the saved preview, lists omissions and links to the report. Export repeats the warning. See `ui2-figure-style`, `o1-origin-preview` and browser touch checks. |
 | Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
-| Per-text font families | partial | `\f:Name(...)`, and the object's own font field for Times New Roman and Arial, read and drawn; other fonts warn; the inspector does not change it ([format/graph-objects.md](format/graph-objects.md#fonts)) |
+| Per-text font families | partial | `\f:Name(...)`, and the object's own font field for Times New Roman and Arial, read, drawn, chosen in the inspector and saved; other fonts warn and are drawn in the default one; fonts of colour scales, tables and 3D axes are not read ([format/graph-objects.md](format/graph-objects.md#fonts)) |
 | Origin's dark-mode thumbnails | missing | stored colours used |
 | Imported `.dat` books not saved with the project | missing | warned, not drawn |
 | Sheets of old `.opj` with two sheets of one name: edit | missing | refused ([saving.md](saving.md)) |
