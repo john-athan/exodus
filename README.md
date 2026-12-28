@@ -41,10 +41,11 @@ button puts them side by side.
 - **Worksheets**: cells, rows, columns, labels, formulas and cell links, dates, masked points.
   Change column widths and short names, show hidden columns. Sort, find and replace, fill, reduce, transpose, import CSV, TSV and Excel files.
 - **Figures**: plot styles and types, axes, ticks, grids and breaks, texts and their fonts,
-  legends, lines and shapes, significance brackets, one style for several figures. New graphs from
-  columns, heatmaps and contour plots from matrices or XYZ columns, a second Y axis, insets,
-  several panels in one figure, graphs combined into one. Export to PDF, SVG, PNG and TIFF by
-  journal column width.
+  legends, lines and shapes, reference lines, significance brackets, one style for several figures.
+  New graphs from columns with point labels and transparency, heatmaps and contour plots from
+  matrices or XYZ columns, a second Y axis, insets, several panels in one figure, graphs combined
+  into one. Export to PDF, SVG, PNG and TIFF by journal column width, with a transparent
+  background if you like.
 - **Analysis** with a live preview: curve fits with built-in and typed models (checked against the
   NIST StRD reference suite), peaks and baselines, smoothing, derivatives, integrals and spectra,
   statistical tests with their assumptions beside the result, control charts and process

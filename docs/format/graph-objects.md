@@ -161,8 +161,19 @@ box with a script there is not copied.
 | 0x0A | four f64: x, y, dx, dy as fractions of the frame (attach 0) or page (attach 1) |
 | 0x42 | fill colour |
 
-Header 0x6F is the transparency in percent; a new object is written with 0, a changed one keeps
-its own. Header 0x6B repeats the colour of a line (1 466 of 1 582 plain lines); 0x13 and 0x1B repeat the x and y of a box's place.
+Header 0x6F is the transparency in percent (0 to 100). It sees through a line or arrow as a
+whole, through a box's fill but not its outline, and through the fill of a text's or legend's box
+but not its outline or letters (`20412964__FIGURE 1.opju` Graph6, two texts with 80 over a fill,
+pale in the stored preview; `17948755__Material_characterization.opju` Figure3a, a pale region
+with 80; `19343327__Figure 5 - Statistics for stepped leader.opju` Graph1, texts with 80 and no
+fill, whose letters are not faded). Exodus writes it from the alpha of that colour; the colours
+themselves stay opaque.
+
+**Where a plot keeps its transparency is not known.** No curve record of the corpus showed a
+field that goes with see-through fills or symbols in the stored previews: no header byte of the
+curve records holds percent values in a way that fits, and no preview with an evenly see-through
+plot was found to compare against. Exodus therefore writes none: a plot's transparency is kept
+only for graphs made in Exodus, beside the file. Header 0x6B repeats the colour of a line (1 466 of 1 582 plain lines); 0x13 and 0x1B repeat the x and y of a box's place.
 Box header 0x23 is 0x88 (0x68 in the old boxes), a line's 0x90. Kinds 0x31 and 0x32 are a
 second family (quick fits, integration tools) and are not written.
 

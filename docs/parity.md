@@ -29,15 +29,15 @@ Weights and shares are judgements, checked against the rows below.
 | Enter and edit worksheet data | 12 | 88 % | 10.5 | typing, structure, formulas, sort, find, fill, masks, column widths and names; no number formats |
 | Get data in from files | 8 | 75 % | 6 | CSV, text, Excel and images with a preview, re-import; no instrument or HDF5 formats |
 | Make a 2D graph | 12 | 65 % | 8 | basic types, histogram, comparison and control charts, double Y, panels, insets; no grouped columns or templates |
-| Edit a graph's look | 18 | 82 % | 14.5 | styles, axes, texts and their font, legend, objects, page, insets; no transparency or point labels |
-| Get the figure out | 10 | 85 % | 8.5 | PNG, SVG, PDF, TIFF and Copy at journal widths; no transparent background or print |
+| Edit a graph's look | 18 | 86 % | 15.5 | styles, axes, texts and their font, legend, objects, page, insets, reference lines; transparency and point labels of plots only in graphs made in Exodus |
+| Get the figure out | 10 | 88 % | 9 | PNG, SVG, PDF, TIFF and Copy at journal widths, transparent background; no print |
 | Fit curves | 10 | 85 % | 8.5 | NIST checked, bounds, bands, global and batch; no X errors |
 | Process data | 7 | 80 % | 5.5 | smoothing, calculus, baselines, peaks, spectrum; several methods are engine only |
 | Statistics beyond the descriptive | 4 | 70 % | 3 | the common tests, ANOVA, nonparametric, survival, ROC; no regression models |
 | Save the work back into the project | 4 | 75 % | 3 | read back and compared; layers only through double Y and insets, and never opened in Origin |
-| **Total** | **100** | | **79.5, taken as 75** | rounded down because no saved file was opened in Origin |
+| **Total** | **100** | | **81, taken as 75** | rounded down because no saved file was opened in Origin |
 
-By rows of this file: 199 have, 161 need, 81 rethink, 57 file-only, 112 skip (610 rows).
+By rows of this file: 200 have, 160 need, 81 rethink, 57 file-only, 112 skip (610 rows).
 
 Where Exodus is ahead of Origin: saves that are read back before they replace a file; several
 projects open at once; honest fits (convergence badges, NIST checked); live statistics; a
@@ -50,8 +50,8 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 
 1. No file saved by Exodus was ever opened in Origin.
 2. Fonts other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
-3. Making point labels.
-4. Transparency of lines, symbols and fills; transparent export.
+3. Point labels written into the file; they can be made in graphs made in Exodus only.
+4. Transparency of a plot written into the file; Origin's field is not decoded.
 5. Grouped and stacked columns, data points over box charts (box details in progress).
 6. Data filters in files are not applied, so plots and fits can show rows Origin hides.
 7. Number display formats in worksheets.
@@ -60,7 +60,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 10. New empty project: Exodus writes a project by copying records of an existing one. Revert to saved.
 11. Layout pages: moving placed graphs, new pages.
 12. Multi-panel figures, what is left: templates, panels by group, extracting and rearranging panels, linked layers beyond a second Y axis and shared X.
-13. Colour and size from a column, error bands, reference lines.
+13. Colour and size from a column, error bands.
 14. "Like this graph" and batch plotting.
 15. The Windows app is tested by scripts on GitHub only, never by a person at a screen.
 
@@ -268,7 +268,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Bubble + colour mapped | missing | file-only | follows from the two rows above |
 | Shape, size and colour mapping by a label row or column | missing | need | "Set Plot Attributes"; grouped plots by colour are everyday |
 | Lollipop | missing | skip | a drop-line scatter; covered once drop lines exist |
-| Scatter with labels from a column (point labels) | read-only | need | drawn from the file and follow the cells; making them is being worked on |
+| Scatter with labels from a column (point labels) | partial | need | drawn from the file and follow the cells; made (Y, X, row or a column) in graphs made in Exodus, kept in the companion file |
 | Density dots / colour dots for large data, hexbin, binned scatter (2027) | missing | need | 2D density of a million points; one hexbin type covers the family |
 | Column scatter, beeswarm, jitter | partial | need | only as the graph of compared groups: a swarm of points and a mean bar |
 | Rug plot | missing | skip | marginal decoration |
@@ -418,7 +418,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Plot colour | done | have | Style tab, saved |
 | Line width, dash style | done | have | saved |
 | Symbol shape, size, colour, fill, edge | done | have | also the edge width of open symbols; saved |
-| Transparency of lines, symbols, fills | missing | need | the writer refuses alpha today because Origin's plot colours have none; Origin stores transparency as a separate percentage |
+| Transparency of lines, symbols, fills | partial | need | drawn boxes, lines and texts: set and saved; plots: in graphs made in Exodus only, because where Origin stores a plot's percentage is not decoded |
 | Area fill, hatch patterns | partial | need | fill of columns, bars and boxes is set and saved; area fill and hatching are read only |
 | Single point styles (Edit Point) | read-only | file-only | drawn; editing single points is rare |
 | Plot group increments (colour list, symbol list, dash list) | missing | need | changing one plot of a group re-colours the rest in Origin; Exodus must keep that rule when it edits |
@@ -436,7 +436,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Error bar style (caps, width, direction, colour) | partial | need | colour, width and cap set and saved; direction read-only |
 | Box chart options (percentiles, whisker rule, mean, notch, data overlay) | partial | need | rule stored in the file not decoded |
 | Histogram bin options | missing | need | with the histogram |
-| Label data points from a column (Data Labels) | read-only | need |  |
+| Label data points from a column (Data Labels) | partial | need | in graphs made in Exodus |
 | Plot Details dialog | missing | rethink | the inspector shows the selected thing's properties in place, live, undoable; no modal tree of tabs |
 | Object Manager panel (list of layers and plots, show / hide) | done | have | the inspector lists layers, plots and hidden plots |
 | Set Plot Attributes by label rows (colour by a column's comment, 2024) | missing | need | low priority; part of mapping |
@@ -466,7 +466,7 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 | Date / time axis | done | have | calendar steps |
 | Special ticks (a labelled tick at a chosen value) | missing | need | low priority; marking a transition temperature |
 | Grid lines major / minor, line at zero | partial | need | major and minor with style and colour, saved; line at zero missing |
-| Reference lines at values or statistics with fill between (2020+) | missing | need | a line at y = 0 or at a known value is common; one object |
+| Reference lines at values or statistics with fill between (2020+) | partial | need | at a typed value, or a plot's mean, median, mean plus or minus SD; saved like any line; no fill between |
 | Axis title: edit text | done | have | inspector or double-click |
 | Axis title size, colour, offset | partial | need | size and colour are saved; offset is read only |
 | Axis title from column long name and units (`%(?Y)`) | done | have | new graphs; file titles keep their substitution |
@@ -760,7 +760,7 @@ quality control and image processing have been in scope since 2026-12-27.
 | Export as EPS | missing | skip | PDF replaced it; EPS cannot hold transparency |
 | Export as EMF / WMF | missing | skip | Windows Office formats; reconsider with the Windows build |
 | Export as JPG, BMP, GIF, TGA, PCX, PSD, CGM, AI, DXF | missing | skip | lossy or obsolete for figures |
-| Transparent background (PNG, TIFF; 2024b) | missing | need | the page is always white |
+| Transparent background (PNG, TIFF; 2024b) | done | have | a switch in Export, also for SVG and PDF |
 | Size, DPI and margins of an export (Export Graph Advanced) | done | have | journal widths or custom, with pixel size and smallest text in pt |
 | CMYK colour space | missing | skip | journals convert themselves today |
 | SVG text as outlines, interactive SVG with tooltips (2024b) | missing | skip | outlines break editing in Illustrator; tooltips are web, not paper |
@@ -906,7 +906,7 @@ with one and produces the figure people actually submit.
 
 **Export for the journal, not by DPI (done in part).** Export takes a journal width and shows
 the smallest text in points. Still open: a warning when a label gets too small or two colours are
-hard to tell apart, and a transparent background.
+hard to tell apart.
 
 **A peak workspace instead of the Peak Analyzer wizard (done).** Baseline, peaks, fit and
 residuals are on the graph at once. Still open: saving its choices with the project.

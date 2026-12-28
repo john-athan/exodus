@@ -42,8 +42,32 @@ const RECT_LEN: usize = 0x5E;
 const ANN_COLOUR_2: usize = 0x6B;
 const HEADER_BOX: usize = 0x13;
 const NO_COLOUR: [u8; 4] = [0xFC, 0xFF, 0xFF, 0xFF];
-/// Header of a drawn object: how see-through it is, in percent.
+/// Header of a drawn object or text: how see-through it is, in percent.
 const ANN_TRANSPARENCY: usize = 0x6F;
+
+/// The transparency of an object with header `h` whose see-through colour becomes `c`: the
+/// colour's, or what the header holds when there is no colour to take it from.
+fn through_of(h: &[u8], c: Option<Rgba>) -> u8 {
+    c.map(Rgba::transparency).unwrap_or_else(|| {
+        h.get(ANN_TRANSPARENCY)
+            .copied()
+            .filter(|&t| t <= 100)
+            .unwrap_or(0)
+    })
+}
+
+fn put_through(h: &mut [u8], percent: u8) -> Result<()> {
+    match h.get_mut(ANN_TRANSPARENCY) {
+        Some(t) => *t = percent,
+        None if percent == 0 => {}
+        None => {
+            return Err(refuse(
+                "the object's record is too short to hold a transparency",
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn colour_field(c: Option<Rgba>) -> Result<[u8; 4]> {
     c.map_or(Ok(NO_COLOUR), rgb_field)
@@ -247,7 +271,8 @@ impl ProjectEdit {
         } else {
             0
         };
-        put(&mut b1, B1_FILL, &colour_field(frame.fill)?, "box fill")?;
+        let fill = colour_field(frame.fill.map(Rgba::opaque))?;
+        put(&mut b1, B1_FILL, &fill, "box fill")?;
         put(&mut b1, B1_OUTLINE_WIDTH, &width.to_le_bytes(), "outline")?;
         put(
             &mut b1,
@@ -255,7 +280,19 @@ impl ProjectEdit {
             &colour_field(frame.border)?,
             "outline colour",
         )?;
-        t.frame = text_frame(&b1);
+        // The fill's transparency is in the object's header; the outline is always opaque.
+        if frame.border.is_some_and(|c| c.3 != 255) {
+            return Err(refuse("Origin draws the outline of a text box opaque"));
+        }
+        let hloc = GRec::AnnHeader(wi, layer, k);
+        let mut h = self.ann_payload(hloc, "header")?;
+        let through = through_of(&h, frame.fill);
+        put_through(&mut h, through)?;
+        t.frame = text_frame(&b1).map(|mut f| {
+            f.fill = f.fill.map(|c| c.seen_through(through));
+            f
+        });
+        self.patch(graph, hloc, h);
         self.patch(graph, loc, b1);
         self.set_label_model(graph, layer, index, t);
         Ok(())
@@ -421,28 +458,24 @@ impl ProjectEdit {
             )
         };
         let mut out = new.clone();
-        // The object's transparency is its own field and stays: a colour is written opaque
-        // and reads back as see-through as the object is (a box's outline stays opaque).
-        let through = h
-            .get(ANN_TRANSPARENCY)
-            .copied()
-            .filter(|&t| t <= 100)
-            .unwrap_or(0);
-        let opaque = |c: Option<Rgba>| c.map(|c| Rgba(c.0, c.1, c.2, 255));
-        let seen = |c: Option<Rgba>| {
-            c.map(|c| Rgba(c.0, c.1, c.2, (u16::from(100 - through) * 255 / 100) as u8))
-        };
+        // Header 0x6F is the transparency of a line as a whole and of a box's fill; a box's
+        // outline stays opaque. Colours are written opaque and the field from their alpha.
+        if !line && new.color.is_some_and(|c| c.3 != 255) {
+            return Err(refuse("Origin draws the outline of a box opaque"));
+        }
+        let through = through_of(h, if line { new.color } else { new.fill });
+        if through != through_of(h, None) {
+            put_through(h, through)?;
+        }
+        let seen = |c: Option<Rgba>| c.map(|c| c.seen_through(through));
+        let opaque = |c: Option<Rgba>| c.map(Rgba::opaque);
         if old.color != new.color {
             let twin = h.get(ANN_COLOUR..ANN_COLOUR + 4) == h.get(ANN_COLOUR_2..ANN_COLOUR_2 + 4);
             put(h, ANN_COLOUR, &colour_field(opaque(new.color))?, "colour")?;
             if twin {
                 put(h, ANN_COLOUR_2, &colour_field(opaque(new.color))?, "colour")?;
             }
-            out.color = if line {
-                seen(new.color)
-            } else {
-                opaque(new.color)
-            };
+            out.color = if line { seen(new.color) } else { new.color };
         }
         let (width_at, style_at) = if line {
             (LINE_WIDTH, LINE_STYLE)
@@ -803,7 +836,12 @@ impl ProjectEdit {
             points: Vec::new(),
         };
         let mut want = shape.clone();
-        put(&mut h, ANN_COLOUR, &colour_field(want.color)?, "colour")?;
+        put(
+            &mut h,
+            ANN_COLOUR,
+            &colour_field(want.color.map(Rgba::opaque))?,
+            "colour",
+        )?;
         if line {
             want.fill = None;
         }

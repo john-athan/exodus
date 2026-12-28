@@ -95,6 +95,12 @@ pub enum Drag {
     ColumnEdge(crate::colwidth::Edge),
     /// A line or box being dragged on the picture of a matrix.
     Picture,
+    /// A transparency slider (`transparency.rs`).
+    Alpha {
+        target: crate::transparency::Target,
+        rail: Rect,
+        value: u8,
+    },
     LineWidth {
         row: usize,
         key: crate::trace::Key,
@@ -1502,6 +1508,7 @@ impl Viewer {
             }
             let ins = self.detail_contents(ins);
             if !self.press_origin_toggle(pos)
+                && !self.press_alpha(ins, pos)
                 && !self.press_plot_style(ins, pos)
                 && !self.press_object_panel(pos)
                 && !self.press_fit_card(ins, pos)
@@ -1783,6 +1790,7 @@ impl Viewer {
         match self.drag.clone() {
             Drag::Wipe { .. } => self.adjust_divider(pos),
             Drag::LineWidth { .. } => self.preview_width(pos),
+            Drag::Alpha { .. } => self.drag_alpha(pos),
             Drag::Curves(held) => self.drag_curves(held, pos),
             Drag::ColumnEdge(_) => self.drag_column_edge(pos),
             Drag::Picture => self.drag_picture(pos),
@@ -1860,6 +1868,7 @@ impl Viewer {
         if matches!(self.drag, Drag::ColumnEdge(_)) {
             self.drag_column_edge(pos)
         }
+        self.drag_alpha(pos);
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         if matches!(drag, Drag::Picture) {
             self.drag_picture(pos);
@@ -1869,6 +1878,7 @@ impl Viewer {
             Drag::LineWidth {
                 row, key, value, ..
             } => self.finish_width(row, key, value),
+            Drag::Alpha { target, value, .. } => self.finish_alpha(target, value),
             Drag::Handle { .. } => self.finish_handle(),
             Drag::ColumnEdge(e) => self.finish_column_edge(e),
             Drag::Columns {
@@ -2270,7 +2280,10 @@ impl Viewer {
             self.cancel_drag();
             return Redraw::Yes;
         }
-        if matches!(self.drag, Drag::LineWidth { .. } | Drag::Wipe { .. }) {
+        if matches!(
+            self.drag,
+            Drag::LineWidth { .. } | Drag::Alpha { .. } | Drag::Wipe { .. }
+        ) {
             return Redraw::Yes;
         }
         if self.context_menu.is_some() && self.menu_key(key, mods) {
@@ -2280,6 +2293,8 @@ impl Viewer {
             || self.find_key(text, key, mods)
             || self.search_key(text, key, mods)
             || (!mods.cmd && !mods.ctrl && self.report_key(text, key, mods.shift))
+            // A form of the selected axis comes before the tree, whose Return renames.
+            || (self.axis_form_open() && self.fmt_key(text, key, mods))
             || self.tree_key(text, key, mods)
             || self.strip_key(text, key, mods)
             || self.analysis_key(text, key, mods)

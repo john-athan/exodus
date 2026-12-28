@@ -294,12 +294,16 @@ pub enum Prop {
     ErrorBars,
     Data,
     Order,
+    Transparency,
+    Labels,
 }
 
 impl Prop {
     pub fn name(self) -> &'static str {
         match self {
             Prop::Color => "colour",
+            Prop::Transparency => "transparency",
+            Prop::Labels => "point labels",
             Prop::SymbolColor => "symbol colour",
             Prop::Fill => "fill colour",
             Prop::Edge => "symbol edge width",
@@ -373,6 +377,8 @@ pub fn refusal(prop: Prop, at: &Where<'_>, plot: &Plot) -> Option<String> {
             .is_none()
             .then(|| "This plot has no error bars.".into()),
         Prop::Color => None,
+        Prop::Transparency => crate::transparency::refusal(at),
+        Prop::Labels => crate::labels::refusal(at, plot.kind),
         Prop::SymbolColor => {
             if kind != PlotKind::LineSymbol {
                 Some("Only a line + symbol plot has a symbol colour of its own; a scatter plot's is its colour.".into())
@@ -507,7 +513,9 @@ pub fn same(prop: Prop, a: &PlotStyle, b: &PlotStyle) -> bool {
         Prop::Fill => a.fill == b.fill,
         Prop::Edge => a.symbol_edge == b.symbol_edge,
         Prop::ErrorBars => a.error_bar == b.error_bar,
-        Prop::Data | Prop::Order => true,
+        // Each colour carries its own.
+        Prop::Data | Prop::Order | Prop::Transparency => true,
+        Prop::Labels => a.labels == b.labels,
         Prop::Hide | Prop::Kind => true,
     }
 }
@@ -539,7 +547,8 @@ pub fn copy(prop: Prop, kind: PlotKind, from: &PlotStyle, to: &mut PlotStyle) {
         Prop::Fill => to.fill = from.fill,
         Prop::Edge => to.symbol_edge = from.symbol_edge,
         Prop::ErrorBars => to.error_bar = from.error_bar,
-        Prop::Data | Prop::Order => {}
+        Prop::Data | Prop::Order | Prop::Transparency => {}
+        Prop::Labels => to.labels = from.labels.clone(),
         Prop::Hide | Prop::Kind => {}
     }
 }
@@ -739,6 +748,7 @@ pub fn used_colors(g: &Graph) -> Vec<Rgba> {
         .into_iter()
         .flatten()
         {
+            let c = c.opaque();
             if !out.contains(&c) {
                 out.push(c);
             }

@@ -527,7 +527,7 @@ impl Viewer {
 
     /// Why the file cannot take a new object of `tool`'s kind on a layer. A graph made here is
     /// kept beside the file and takes any.
-    fn shape_refusal(
+    pub(crate) fn shape_refusal(
         &mut self,
         graph: exodus_model::WindowId,
         layer: usize,

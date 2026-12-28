@@ -1,0 +1,45 @@
+# file: corpus:22871430__6.opju
+# Transparency of a plot: a graph made here has a slider for each part the plot draws, one drag
+# is one undo step, and Save keeps the graph beside the file, because where Origin stores a
+# plot's transparency is not known. A plot of the file refuses with that reason.
+view grid
+size 1440 900
+motion off
+open corpus:22871430__6.opju
+tree
+click tree:Book1
+click head:1
+menu Plot
+key 3
+key return
+expect made here: ["Graph
+click 1012 38
+click 1199 226
+describe
+expect "Graph3"
+drag alpha:line:0 alpha:line:60
+drag alpha:symbols:0 alpha:symbols:30
+plotstyle
+expect "transparency line 60 transparency symbols 30"
+menu Undo
+plotstyle
+expectnot "transparency symbols 30"
+menu Redo
+plotstyle
+expect "transparency symbols 30"
+shot tr2-light
+theme dark
+shot tr2-dark
+theme light
+filesaveas
+panel $DIR/tr2.opju
+expect "Saved"
+expect made here: ["Graph
+verify
+expect "0 differences"
+reopen
+tree
+click tree:Graph3
+plotstyle
+expect "transparency line 60 transparency symbols 30"
+shot tr2-reopened

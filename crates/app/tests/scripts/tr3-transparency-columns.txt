@@ -1,0 +1,26 @@
+# file: corpus:22932706__fig.6.opju
+# A plot of the file refuses transparency and says why. Columns of a graph made here take it on
+# their fill.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+click tree:h
+click 1199 226
+drag alpha:line:0 alpha:line:50
+plotstyle
+expectnot "transparency line"
+expect "has not been found"
+shot tr3-refused
+tree
+click tree:Book2
+click head:1
+menu Plot
+key 4
+key return
+click 1112 38
+click 1199 226
+drag alpha:fill:0 alpha:fill:65
+plotstyle
+expect "transparency fill 65"
+shot tr3-columns

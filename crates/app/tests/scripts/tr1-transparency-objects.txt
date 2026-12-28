@@ -1,0 +1,53 @@
+# file: corpus:22932706__fig.6.opju
+# Transparency of drawn objects: a box's fill, a line as a whole and a text's background each
+# have one slider, a drag is one undo step, and Save writes header 0x6F of the object.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+click tree:h
+key r
+drag page:0.20,0.20 page:0.40,0.40
+key l
+drag page:0.20,0.60 page:0.50,0.62 shift
+click page:0.20,0.30
+click obj:fill:1
+drag alpha:obj:0 alpha:obj:60
+objects
+expect "transparency 60"
+menu Undo
+objects
+expectnot "transparency 60"
+menu Redo
+click page:0.35,0.61
+drag alpha:obj:10 alpha:obj:40
+objects
+expect "transparency 40"
+key t
+click page:0.55,0.30
+type see through
+key return
+click obj:backing:6
+drag alpha:obj:0 alpha:obj:70
+objects
+expect "see through"
+objects
+expect "transparency 70"
+shot tr1-light
+theme dark
+shot tr1-dark
+theme light
+filesaveas
+panel $DIR/tr1.opju
+expect "Saved"
+verify
+expect "0 differences"
+reopen
+click tree:h
+objects
+expect "transparency 60"
+objects
+expect "transparency 40"
+objects
+expect "transparency 70"
+shot tr1-reopened

@@ -1,0 +1,28 @@
+# file: corpus:22932706__fig.6.opju
+# A box drawn and made see-through comes back after a crash, is saved and verifies.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+recovery $DIR/journals
+click tree:h
+key r
+drag page:0.20,0.20 page:0.40,0.40
+click page:0.20,0.30
+click obj:fill:1
+drag alpha:obj:0 alpha:obj:45
+objects
+expect "transparency 45"
+reopen
+recovery $DIR/journals
+button Restore
+click tree:h
+objects
+expect "transparency 45"
+filesave
+verify
+expect "0 differences"
+reopen
+click tree:h
+objects
+expect "transparency 45"

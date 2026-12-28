@@ -127,6 +127,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                 x_error: None,
                 y_offset: 0.0,
                 style: PlotStyle {
+                    labels: None,
                     color: Rgba(0x51, 0x51, 0x51, 255),
                     line_width: 0.5,
                     symbol: if symbols {
@@ -195,11 +196,13 @@ fn with_shapes(mut g: Graph) -> Graph {
         width: 8.0,
         length: 10.0,
     };
+    let mut ellipse = shape(ShapeKind::Ellipse, (0.5, 0.5), (0.75, 0.75));
+    ellipse.fill = Some(Rgba(0, 90, 200, 255).seen_through(60));
     g.layers[0].shapes = vec![
         shape(ShapeKind::Line, (0.1, 0.1), (0.5, 0.3)),
         arrow,
         shape(ShapeKind::Rectangle, (0.25, 0.25), (0.5, 0.5)),
-        shape(ShapeKind::Ellipse, (0.5, 0.5), (0.75, 0.75)),
+        ellipse,
     ];
     g
 }

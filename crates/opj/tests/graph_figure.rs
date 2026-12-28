@@ -205,10 +205,37 @@ fn cases() -> Vec<(&'static str, Edit)> {
             s.fill = Some(Rgba(1, 2, 250, 255));
             s.width = 2.0;
             Some(set_shape(pe, g, l, i, s, |a, b| {
-                // The object keeps its transparency, so only the fill's colour is asked for.
+                // Only the colour is asked for here; transparency has its own cases.
                 let rgb = |c: Option<Rgba>| c.map(|c| (c.0, c.1, c.2));
                 a.color == b.color && rgb(a.fill) == rgb(b.fill) && close(a.width, b.width)
             }))
+        }),
+        ("line see-through", |pe, g, l| {
+            let (i, mut s) = first_shape(g, l, true)?;
+            s.color = Some(s.color.unwrap_or(RED).seen_through(40));
+            Some(set_shape(pe, g, l, i, s, |a, b| a.color == b.color))
+        }),
+        ("box see-through", |pe, g, l| {
+            let (i, mut s) = first_shape(g, l, false)?;
+            s.fill = Some(s.fill.unwrap_or(RED).seen_through(65));
+            Some(set_shape(pe, g, l, i, s, |a, b| a.fill == b.fill))
+        }),
+        ("see-through box added", |pe, g, l| {
+            let mut s = line((0.2, 0.2), (0.5, 0.5));
+            s.kind = ShapeKind::Rectangle;
+            s.fill = Some(Rgba(240, 240, 0, 255).seen_through(30));
+            Some(add(pe, g, l, s))
+        }),
+        ("see-through text box", |pe, g, l| {
+            (!g.layers[l].texts.is_empty()).then(|| {
+                let f = TextFrame {
+                    border: Some(RED),
+                    width: 1.0,
+                    fill: Some(Rgba(255, 255, 0, 255).seen_through(80)),
+                };
+                pe.set_text_box(g.id, l, Some(0), f)?;
+                Ok(Box::new(move |g: &Graph| g.layers[l].texts[0].frame == Some(f)) as Check)
+            })
         }),
         ("box moved", |pe, g, l| {
             let (i, mut s) = first_shape(g, l, false)?;

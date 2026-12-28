@@ -271,7 +271,8 @@ lines, holding the new range and title (`7393125__Fig8.opj` Graph7: x 0 to 2000 
 | Symbol edits on a plot that draws none (line, column); a symbol colour of a scatter plot (it is the plot colour) | the reader ignores the stored symbol there |
 | A symbol shape on a plot whose points have their own styles | a point's open or filled state follows the plot's shape |
 | Style edits of colour-mapped plots and box chart line styles | their style is stored elsewhere |
-| Colours with transparency | Origin's plot colours have none |
+| Point labels made in Exodus | where Origin stores a plot's data labels is not known; offered for graphs made in Exodus, which stay beside the file ([format/opju.md](format/opju.md) "Point labels") |
+| Transparency of a plot's line, symbols or fill | where Origin stores it is not known; offered for graphs made in Exodus, which stay beside the file while they use it. Drawn lines, box fills and text backgrounds are written ([format/graph-objects.md](format/graph-objects.md)) |
 | Hiding the layer's only plot, a function, in a layer with styled points or a colour map; showing a plot with error bars | the plot numbers of single points, the colour scale's place, and the error bars that would come back |
 | A record framed otherwise than Origin frames it there (an LZ4 text block) | none in the corpus; the writer writes only the frames Origin uses |
 

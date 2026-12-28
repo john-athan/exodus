@@ -1,0 +1,63 @@
+# file: corpus:22932706__fig.6.opju
+# Point labels: a plot of the file refuses them and says why. Columns of a graph made here take
+# Y values, row numbers or a column's cells, with position, size, places and colour; the graph
+# stays beside the file and a crash keeps them.
+view grid
+size 1440 900
+motion off
+open corpus:22932706__fig.6.opju
+recovery $DIR/journals
+click tree:h
+click 1199 226
+click style:labels:y
+plotstyle
+expectnot labels
+expect "data labels has not been found"
+shot pl1-refused
+tree
+click tree:Book2
+click head:1
+menu Plot
+key 4
+key return
+click 1112 38
+click 1199 226
+click style:labels:y
+plotstyle
+expect "labels Y Above 10"
+shot pl1-values
+click style:labels:d+
+click style:labels:d+
+click style:labels:s+
+click style:labels:center
+click style:colorof:labels
+click style:swatch:1
+plotstyle
+expect "labels Y Center 11 places 1 colour #F14040"
+menu Undo
+plotstyle
+expect "labels Y Center 11 places 1"
+menu Redo
+click style:labels:column
+plotstyle
+expect "labels C Center"
+click style:labels:row
+click style:labels:above
+click style:labels:avoid
+plotstyle
+expect "labels Row Above 11 places 1 colour #F14040 apart"
+shot pl1-rows
+theme dark
+shot pl1-dark
+theme light
+filesaveas
+panel $DIR/pl1.opju
+expect "Saved"
+verify
+expect "0 differences"
+reopen
+tree
+click tree:Graph3
+plotstyle
+expect "labels Row Above 11 places 1 colour #F14040 apart"
+shot pl1-reopened

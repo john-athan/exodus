@@ -116,7 +116,7 @@ fn set_link(h: &mut [u8], at: usize, want: &Layer) -> Result<()> {
 fn rgb(c: Rgba) -> Result<[u8; 4]> {
     if c.3 != 255 {
         return Err(no(
-            "Origin's colours have no transparency; only opaque colours are written",
+            "where Origin stores a plot's transparency is not known; only opaque colours are written",
         ));
     }
     Ok([c.0, c.1, c.2, 1])
@@ -240,6 +240,9 @@ pub(super) fn not_written_layer(l: &Layer) -> Option<&'static str> {
             return Some(
                 "a box chart drawn as points, means or columns is not written in a new graph",
             );
+        }
+        if p.style.labels.is_some() {
+            return Some("where Origin stores a plot's data labels is not known");
         }
         if !p.style.points.is_empty() {
             return Some("single points with colours of their own are not written yet");
@@ -956,11 +959,15 @@ impl ProjectEdit {
                 a.block1[0x28..0x2A].copy_from_slice(&[0, 0]);
             }
         }
+        // Header 0x6F sees through the box's fill; the template's own value is not ours.
+        let through = t.frame.and_then(|f| f.fill).map_or(0, Rgba::transparency);
+        put_at(&mut a.header, 0x6F, &[through])?;
         if let Some(f) = t.frame {
             let width = (f.width * 500.0).round().clamp(0.0, 65535.0) as u16;
             put_at(&mut a.block1, 0x28, &width.to_le_bytes())?;
             put_at(&mut a.block1, 0x2A, &f.border.map_or(Ok(NONE_COLOUR), rgb)?)?;
-            put_at(&mut a.block1, 0x1A, &f.fill.map_or(Ok(NONE_COLOUR), rgb)?)?;
+            let fill = f.fill.map_or(Ok(NONE_COLOUR), |c| rgb(c.opaque()))?;
+            put_at(&mut a.block1, 0x1A, &fill)?;
         }
         a.header[0x46..0x67].fill(0);
         put_at(&mut a.header, 0x46, name.as_bytes())?;

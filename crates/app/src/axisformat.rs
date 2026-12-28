@@ -67,6 +67,10 @@ pub enum Ctl {
     BreakFrom,
     BreakTo,
     BreakApply,
+    /// A reference line at a typed value (`refline.rs`).
+    AddLine,
+    LineValue,
+    LineApply,
 }
 
 /// What a colour swatch of an axis colours.
@@ -136,6 +140,9 @@ impl Ctl {
             "breakfrom" => Ctl::BreakFrom,
             "breakto" => Ctl::BreakTo,
             "breakapply" => Ctl::BreakApply,
+            "addline" => Ctl::AddLine,
+            "linevalue" => Ctl::LineValue,
+            "lineapply" => Ctl::LineApply,
             _ => {
                 if let Some(i) = s.strip_prefix("rmbreak") {
                     return Some(Ctl::RemoveBreak(i.parse().ok()?));
@@ -173,6 +180,8 @@ pub struct AddBreakForm {
 #[derive(Debug, Default)]
 pub struct FmtUi {
     pub add: Option<AddBreakForm>,
+    /// The value of a reference line being typed.
+    pub line: Option<(AxisId, TextEdit)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -387,6 +396,35 @@ impl Viewer {
             top
         };
 
+        let t = row(&mut lay, &mut y, "Line at");
+        match self.fmt.line.as_ref().filter(|f| f.0 == id) {
+            Some(_) => {
+                add(
+                    &mut lay,
+                    Ctl::LineValue,
+                    rect(x0, t, cw - 48.0, BOX_H),
+                    "",
+                    false,
+                    Kind::Field,
+                );
+                add(
+                    &mut lay,
+                    Ctl::LineApply,
+                    rect(x0 + cw - 42.0, t, 42.0, BOX_H),
+                    "Add",
+                    false,
+                    Kind::Button,
+                );
+            }
+            None => add(
+                &mut lay,
+                Ctl::AddLine,
+                rect(x0, t, cw, BOX_H),
+                "Add line at value",
+                false,
+                Kind::Button,
+            ),
+        }
         let t = row(&mut lay, &mut y, "Labels");
         seg(
             &mut lay,
@@ -700,7 +738,7 @@ impl Viewer {
             | Ctl::GridColor { major: false } => s.grid_minor.clone(),
             Ctl::AddBreak | Ctl::BreakFrom | Ctl::BreakTo | Ctl::BreakApply => s.break_add.clone(),
             Ctl::RemoveBreak(_) => s.break_remove.clone(),
-            Ctl::Reverse | Ctl::Rescale => None,
+            Ctl::Reverse | Ctl::Rescale | Ctl::AddLine | Ctl::LineValue | Ctl::LineApply => None,
         }
     }
 
@@ -750,6 +788,9 @@ impl Viewer {
             Ctl::BreakFrom | Ctl::BreakTo => "Value at the edge of the break: type, Return adds.".into(),
             Ctl::BreakApply => "Add the break.".into(),
             Ctl::RemoveBreak(_) => "Remove this break.".into(),
+            Ctl::AddLine => "Draw a line across the graph at a value of this axis. Origin shows it too. For the mean or median of a plot, select the plot.".into(),
+            Ctl::LineValue => "The value on this axis: type, Return draws the line.".into(),
+            Ctl::LineApply => "Draw the line.".into(),
         }
     }
 
@@ -803,7 +844,11 @@ impl Viewer {
             let cy = b.y + b.height / 2.0;
             match c.kind {
                 Kind::Field => {
-                    if let Some(f) = &form {
+                    if c.ctl == Ctl::LineValue {
+                        if let Some((_, e)) = &self.fmt.line {
+                            self.edit_box(p, b, e, false);
+                        }
+                    } else if let Some(f) = &form {
                         let (e, mine) = if c.ctl == Ctl::BreakFrom {
                             (&f.from, f.focus == 0)
                         } else {
@@ -1116,7 +1161,20 @@ impl Viewer {
                 }
                 "rescale"
             }
+            Ctl::AddLine => {
+                let middle = crate::table::number((axis.from + axis.to) / 2.0);
+                self.fmt.line = Some((id, TextEdit::new(&middle)));
+                self.fmt.add = None;
+                self.refusal = None;
+                return;
+            }
+            Ctl::LineValue => return,
+            Ctl::LineApply => {
+                self.fmt_commit_line();
+                return;
+            }
             Ctl::AddBreak => {
+                self.fmt.line = None;
                 if self.fmt.add.as_ref().is_some_and(|f| f.id == id) {
                     self.fmt.add = None;
                 } else {
@@ -1269,8 +1327,52 @@ impl Viewer {
         }
     }
 
-    /// Keys for the break form; `true` when it took the key.
+    /// The typed value of a reference line is applied.
+    fn fmt_commit_line(&mut self) {
+        let Some((id, field)) = self.fmt.line.clone() else {
+            return;
+        };
+        let done = crate::edit::parse_number(&field.text)
+            .and_then(|v| self.add_reference_line(id, v, "value"));
+        match done {
+            Ok(()) => self.fmt.line = None,
+            Err(text) => {
+                // The note under the controls can be below the fold.
+                self.flash = Some(text.clone());
+                self.refusal = Some(crate::interact::Refusal {
+                    axis: id,
+                    slot: Slot::Format,
+                    text,
+                });
+            }
+        }
+    }
+
+    /// Is a break or a line being typed for the selected axis?
+    pub(crate) fn axis_form_open(&self) -> bool {
+        let id = self.selected_axis();
+        self.tree.rename.is_none()
+            && (self.fmt.add.as_ref().is_some_and(|f| Some(f.id) == id)
+                || self.fmt.line.as_ref().is_some_and(|f| Some(f.0) == id))
+    }
+
+    /// Keys for the break and line forms; `true` when one took the key.
     pub fn fmt_key(&mut self, text: &str, key: u16, mods: Modifiers) -> bool {
+        let selected = self.selected_axis();
+        if let Some((_, e)) = self.fmt.line.as_mut().filter(|f| Some(f.0) == selected) {
+            return match e.key(text, key, mods.shift, mods.cmd) {
+                KeyOutcome::Edited | KeyOutcome::Next { .. } => true,
+                KeyOutcome::Ignored => false,
+                KeyOutcome::Commit => {
+                    self.fmt_commit_line();
+                    true
+                }
+                KeyOutcome::Cancel => {
+                    self.fmt.line = None;
+                    true
+                }
+            };
+        }
         let Some(f) = self.fmt.add.as_mut() else {
             return false;
         };

@@ -64,6 +64,8 @@ pub enum Ctl {
     FileFont(Option<Font>),
     Type(Field),
     Page(u16),
+    /// The transparency slider (`transparency.rs`).
+    Alpha,
     Inset,
     DeleteLayer,
     /// The frame of the next layer is selected.
@@ -103,6 +105,7 @@ impl Ctl {
             },
             "field" => Ctl::Type(FIELDS.iter().find(|f| f.1 == arg)?.0),
             "page" => Ctl::Page(arg.parse().ok()?),
+            "alpha" => Ctl::Alpha,
             "inset" => Ctl::Inset,
             "delete-layer" => Ctl::DeleteLayer,
             "next-layer" => Ctl::NextLayer,
@@ -146,6 +149,7 @@ impl Ctl {
             }
             Ctl::NextLayer => "Select the frame of the next layer".into(),
             Ctl::Type(_) => "Type a value in millimetres, then press Return".into(),
+            Ctl::Alpha => "How much shows through: 0 % is opaque. Drag. A box's outline and a text's letters stay opaque, as Origin draws them.".into(),
             Ctl::Page(w) => format!(
                 "Page {w} mm wide, a journal's column width. Layers scale with it; texts keep their size in points"
             ),
@@ -248,7 +252,7 @@ impl Viewer {
     }
 
     /// Changes every selected object as `f` says, as one step named `label`.
-    fn change_selected(&mut self, label: &str, f: impl Fn(&mut Objects, Which)) {
+    pub(crate) fn change_selected(&mut self, label: &str, f: impl Fn(&mut Objects, Which)) {
         let Selection::Object {
             graph,
             layer,
@@ -297,7 +301,7 @@ impl Viewer {
             Ctl::Color(k) => self.change_selected("Colour", |o, w| {
                 if let Which::Shape(i) = w {
                     if let Some(s) = o.shapes.get_mut(i) {
-                        s.color = Some(colour(k));
+                        s.color = Some(crate::transparency::keeping(colour(k), s.color));
                     }
                 } else if let Some(t) = o.label_mut(w) {
                     t.color = colour(k);
@@ -329,7 +333,7 @@ impl Viewer {
                     && let Some(s) = o.shapes.get_mut(i)
                     && s.kind != ShapeKind::Line
                 {
-                    s.fill = k.map(colour);
+                    s.fill = k.map(|k| crate::transparency::keeping(colour(k), s.fill));
                 }
             }),
             Ctl::Head(end, k) => self.change_selected("Arrow head", |o, w| {
@@ -371,10 +375,11 @@ impl Viewer {
             Ctl::Backing(k) => self.change_selected("Text background", |o, w| {
                 if let Some(t) = o.label_mut(w) {
                     let mut f = frame_of(t);
-                    f.fill = match k {
+                    let new = match k {
                         Some(255) => Some(Rgba(255, 255, 255, 255)),
                         k => k.map(colour),
                     };
+                    f.fill = new.map(|c| crate::transparency::keeping(c, f.fill));
                     t.frame = Some(f);
                 }
             }),
@@ -397,6 +402,7 @@ impl Viewer {
                 self.objs.field = Some((f, TextEdit::new(&format!("{now:.1}"))));
                 self.objs.replace = true;
             }
+            Ctl::Alpha => {}
             Ctl::Page(mm) => {
                 let Some(Window::Graph(g)) = self.window(graph) else {
                     return;
@@ -406,6 +412,35 @@ impl Viewer {
                 self.set_page(graph, w, h);
             }
         }
+    }
+
+    /// The transparency slider of the selected object, at `y`.
+    fn object_alpha(&self, p: &mut crate::paint::Painter<'_>, x: f64, y: &mut f64, w: f64) {
+        let Some((label, value)) = self.object_slider() else {
+            return;
+        };
+        p.text(
+            x,
+            *y + 8.0,
+            "Transparency",
+            11.0,
+            false,
+            p.th.muted,
+            HAlign::Left,
+        );
+        *y += 18.0;
+        let row = Area {
+            x,
+            y: *y,
+            width: w,
+            height: crate::transparency::ROW,
+        };
+        crate::transparency::draw(p, row, label, value.unwrap_or(0), value.is_err());
+        self.objs
+            .buttons
+            .borrow_mut()
+            .push((row, Btn::Set(Ctl::Alpha)));
+        *y += crate::transparency::ROW + 6.0;
     }
 
     fn turn_text(&mut self, row: usize, layer: usize, which: Which) {
@@ -769,6 +804,7 @@ impl Viewer {
                 swatches(p, &mut y, Some(f.fill), Some(Ctl::Backing(None)), &|k| {
                     Ctl::Backing(Some(k))
                 });
+                self.object_alpha(p, x, &mut y, w);
                 caption(p, &mut y, "Font");
                 // A font around the whole text wins over the file's field.
                 let wrapped = without_font(&t.text) != t.text;
@@ -828,6 +864,7 @@ impl Viewer {
                             .collect();
                         buttons(p, &mut y, &items);
                     }
+                    self.object_alpha(p, x, &mut y, w);
                 } else {
                     let e = s.kind == ShapeKind::Ellipse;
                     buttons(
@@ -842,6 +879,7 @@ impl Viewer {
                     swatches(p, &mut y, Some(s.fill), Some(Ctl::Fill(None)), &|k| {
                         Ctl::Fill(Some(k))
                     });
+                    self.object_alpha(p, x, &mut y, w);
                 }
                 buttons(p, &mut y, &[("Delete", Btn::Delete, false)]);
             }

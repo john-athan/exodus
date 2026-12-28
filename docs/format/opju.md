@@ -610,6 +610,12 @@ labels 22 peaks over two layers, curve 0 hidden (row 25 of curve 1 is 215, "215"
 Label variables not decoded and warned: `$(@D,D0)` (a date), `$(%([Book]FitPeaks1,@WL,...))`
 (fit report cells), `%(n,@V"...")`.
 
+**Not written.** The data labels of a whole plot (Origin's plot "Label" tab) are not decoded.
+A new point label of the linked kind would need two things that are not established: the id
+Origin gives a new text (header u32 0x67, which a new object is written without), and a
+`Connectors` node in a window that has none (three files of the corpus have one). Labels made in
+Exodus are therefore kept beside the file.
+
 Negative result: `19055200__All_Other_Data_All_Other_Figures_` Graph4 panel B plots
 `DMPCMDSData` A against B to E. Origin's thumbnail shows them over 150 to 450 s and 0 to 1;
 the stored values are 0 to 12.06 (row 1 is 0.012687372216666883, 0.76124233300001298 / 60:

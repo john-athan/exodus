@@ -27,8 +27,8 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 
 1. **Open a saved file in Origin**: no file Exodus wrote was ever opened there.
 2. **Fonts** other than Arial and Times New Roman, and those of tables, colour scales and 3D graphs.
-3. **Point labels**: drawn, but they cannot be made.
-4. **Transparency** of lines, symbols and fills, and a transparent export.
+3. **Point labels written into the file**: they can be made in graphs made in Exodus only.
+4. **Transparency of a plot written into the file**: the field is not decoded.
 5. Grouped and stacked columns, data points over box charts (box details in progress).
 6. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
 7. Number display formats in worksheets.
@@ -37,7 +37,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 10. New empty project, revert to saved.
 11. Layout pages: move placed graphs, make new pages.
 12. **Multi-panel figures**, what is left: templates, panels by group, extracting and rearranging panels, linked layers beyond a second Y axis and shared X.
-13. Colour and size from a column, error bands, reference lines.
+13. Colour and size from a column, error bands.
 14. "Like this graph" and batch plotting.
 15. Run the Windows build on Windows.
 
@@ -98,7 +98,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | **Export a graph as PNG from the window** | done | Toolbar Export or Cmd-E shows the page preview, print size, pixel dimensions, smallest text and drawing warnings. PNG defaults to 114 mm at 600 dpi. See `e1-export-graph`, `ui2-figure-style` and the light and dark browser exports. |
 | **Export a graph as SVG from the window** | done | same sheet; width and height in mm, text stays text (`crates/plot/src/svg.rs`) |
 | **Export a graph as PDF / EPS** | partial | PDF and TIFF through CoreGraphics and ImageIO, fonts embedded; no EPS (skip) |
-| Export at a chosen size, DPI, transparent background | partial | journal widths 85, 114, 174 mm or custom, with pixel size and smallest text in pt; the page is always white, no transparent background; TIFF is uncompressed |
+| Export at a chosen size, DPI, transparent background | partial | journal widths 85, 114, 174 mm or custom, with pixel size and smallest text in pt; a transparent background for PDF, SVG, PNG and TIFF (switch in the sheet, off by default; script `tr5-export-transparent`); TIFF is uncompressed |
 | Copy Graph to the pasteboard | done | Edit > Copy Graph (Cmd-Shift-C): PDF and PNG |
 | Batch export of every graph | partial | `--svg` / `--png` export every graph of a project from the shell, no UI |
 | **Copy a graph as an image (Copy Page)** | done | Copy Graph (menu bar, graph page menu, tree row menu) |
@@ -275,6 +275,8 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Error bars from yEr / xEr | done | `newgraph.rs`, plot crate |
 | A plot's columns: X, Y, y error | done | inspector Style tab, "Columns": the column before or after in the sheet; saved through `set_plot_data` (`y9-plot-columns`); refused with x error bars and fits; error bars cannot be added or removed |
 | Draw order of plots | partial | "Backward", "Forward"; saved through `move_plot`, refused where the two curves keep different records of their own, grouped plots, styled points, colour scales |
+| Transparency of drawn lines, box fills and text backgrounds | done | one slider in the object inspector, one undo step per drag, header 0x6F written and read back ([format/graph-objects.md](format/graph-objects.md); script `tr1-transparency-objects`) |
+| Transparency of a plot's line, symbols and fill | partial | a slider per part in the plot's Style panel, drawn on screen and in exports; only for graphs made in Exodus, which then stay beside the file, because Origin's field is not decoded; refused for plots of the file (scripts `tr2-transparency-plots`, `tr3-transparency-columns`) |
 | Error bar style: colour, width, cap | done | drawn as the error curve stores them; inspector Style tab; saved through `set_plot_error_bars` (x and y bars together) |
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
 | **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
@@ -350,7 +352,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
 | Read a plotted measurement | done | Hover a sampled point to see its trace, row and source values. Click it for Source. See `probe.rs` and the placement tests in `figure.rs`. |
 | **Source beside a figure** | done | `sourcedock.rs` keeps the X and Y roles visible with their source row. The inspector separates stored values and display offsets. Move through rows, open the workbook to edit and return. Ambiguous references have a reason. See `ui1-linked-source` and `trace.rs`. |
-| Point labels | read-only | [format/opju.md](format/opju.md) "Point labels"; script `q15-point-labels-follow-cells` |
+| Point labels | partial | the file's own labels linked to points are drawn. Made in Exodus: Y, X, row number or a column's cells, position, size, colour, decimal places, avoid overlap, single points from the point menu; only for graphs made in Exodus, which then stay beside the file (scripts `pl1-point-labels`, `pl2-point-label-menu`; [format/opju.md](format/opju.md) "Point labels") |
 | Mask points from a graph | partial | a data point menu masks the point or the selected points (y cells); no "hide masked points" setting found in the files |
 | Remove bad points from a graph | missing | |
 
@@ -366,6 +368,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Scale: Log2, Probability, Reciprocal | partial | read and drawn; offered only when already set |
 | Scale: logit, offset reciprocal, custom formula | missing | |
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
+| Reference line at a value | done | "Add line at value" in the axis menu and the axis format section (typed value); Mean, Median, +SD, -SD of the selected plot in its Style panel. An ordinary line object placed by axis values, written like any line; it does not follow later edits of the data; refused outside the axis range (scripts `rl1` to `rl3`) |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
 | **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font: default, Arial or Times New Roman, read, drawn, chosen in the inspector and saved (`fn1-fonts`, `fn2-font-inspector`). Open: other fonts are drawn in the default one |
 | **Axis title size, colour, offset** | partial | size and colour: inspector, saved where the file has the title object; offset read-only |

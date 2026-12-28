@@ -198,6 +198,13 @@ impl Graph {
                 if let Some(c) = &mut p.cells {
                     c.columns.iter_mut().chain(&mut c.down).for_each(&mut *f);
                 }
+                if let Some(PointLabels {
+                    from: LabelFrom::Column(c),
+                    ..
+                }) = &mut p.style.labels
+                {
+                    f(c);
+                }
                 if let Some(z) = p.heat.as_mut().and_then(|h| h.xyz.as_mut()) {
                     f(&mut z.y);
                 }
@@ -1123,6 +1130,10 @@ impl Plot {
             .chain(&self.x_error)
             .chain(self.heat.iter().flat_map(|h| h.xyz.iter().map(|z| &z.y)))
             .chain(cells.flat_map(|c| c.columns.iter().chain(&c.down)))
+            .chain(self.style.labels.iter().filter_map(|l| match &l.from {
+                LabelFrom::Column(c) => Some(c),
+                _ => None,
+            }))
     }
 }
 
@@ -1244,6 +1255,23 @@ pub struct FunctionCurve {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba(pub u8, pub u8, pub u8, pub u8);
 
+impl Rgba {
+    /// This colour, opaque, seen through by `percent` (Origin's "Transparency", 0 to 100).
+    pub fn seen_through(self, percent: u8) -> Rgba {
+        let alpha = u16::from(100 - percent.min(100)) * 255 / 100;
+        Rgba(self.0, self.1, self.2, alpha as u8)
+    }
+
+    /// The transparency in percent of this colour's alpha: what [`Rgba::seen_through`] took.
+    pub fn transparency(self) -> u8 {
+        100 - (u16::from(self.3) * 100).div_ceil(255) as u8
+    }
+
+    pub fn opaque(self) -> Rgba {
+        Rgba(self.0, self.1, self.2, 255)
+    }
+}
+
 /// Origin's 24 indexed colours, in index order (names as liborigin's `RegularColor`): plots,
 /// objects name colours by these indices (the `\c<n>(...)` text escape by index + 1). `None` past 23.
 pub fn indexed_color(index: u8) -> Option<Rgba> {
@@ -1346,6 +1374,60 @@ pub struct PlotStyle {
     pub color_map: Option<ColorMap>,
     /// Lines drawn over the fill of columns and bars; `None` for a plain fill.
     pub hatch: Option<Hatch>,
+    /// Values written beside the points; `None` for none. Made in Exodus only: where Origin
+    /// stores a plot's data labels is not known.
+    pub labels: Option<PointLabels>,
+}
+
+/// What a point label says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LabelFrom {
+    Y,
+    X,
+    /// The row number, from 1.
+    Row,
+    /// The cell of this column in the point's row, text or number.
+    Column(ColumnRef),
+}
+
+/// Where a point label stands, seen from its point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelAt {
+    Above,
+    Below,
+    Left,
+    Right,
+    Center,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointLabels {
+    pub from: LabelFrom,
+    pub at: LabelAt,
+    /// In points.
+    pub size: f64,
+    /// `None`: black.
+    pub color: Option<Rgba>,
+    /// Decimal places of a number; `None` writes it as short as it is, up to five.
+    pub decimals: Option<u8>,
+    /// Leave out a label that would cover one drawn before it.
+    pub avoid_overlap: bool,
+    /// The rows labelled, from 0 and ascending; empty labels every point.
+    pub rows: Vec<usize>,
+}
+
+impl PointLabels {
+    pub fn new(from: LabelFrom) -> PointLabels {
+        PointLabels {
+            from,
+            at: LabelAt::Above,
+            size: 10.0,
+            color: None,
+            decimals: None,
+            avoid_overlap: false,
+            rows: Vec::new(),
+        }
+    }
 }
 
 /// What a [`PlotKind::Box`] plot draws of its column (Origin's box chart "type").

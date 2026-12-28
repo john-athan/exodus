@@ -56,7 +56,8 @@ impl Viewer {
         let Some(ws) = self.worksheet(book, sheet) else {
             return String::new();
         };
-        let cols = sel.block(usize::MAX, ws.columns.len()).cols;
+        // The columns do not depend on how many rows there are.
+        let cols = sel.block(0, ws.columns.len()).cols;
         let names: Vec<&str> = ws
             .columns
             .get(cols)

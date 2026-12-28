@@ -852,6 +852,7 @@ impl Run {
                 use crate::exportview::Chip;
                 let want = match arg {
                     "custom" => Chip::Custom,
+                    "transparent" => Chip::Transparent,
                     a if a.starts_with('w') => {
                         let mm: f64 = a[1..].parse().ok()?;
                         Chip::Preset(
@@ -922,6 +923,29 @@ impl Run {
             "chip" => {
                 let k: usize = arg.parse().ok()?;
                 self.card().and_then(|c| c.chips.get(k).copied()).map(mid)
+            }
+            // `alpha:PART:PERCENT` (`alpha:obj:PERCENT`): that place on a transparency slider.
+            "alpha" => {
+                let (part, percent) = arg.split_once(':')?;
+                let percent: f64 = percent.parse().ok()?;
+                let row = if part == "obj" {
+                    self.v.paint();
+                    let b = crate::objects::Btn::named("alpha")?;
+                    let buttons = self.v.objs.buttons.borrow();
+                    buttons.iter().find(|(_, k)| *k == b)?.0
+                } else {
+                    self.v.studio.traces.advanced = true;
+                    let ctl = crate::plotstyleview::Ctl::named(&format!("alpha:{part}"))?;
+                    let ins = self.v.detail_inspector()?;
+                    let pn = self.v.style_panel(ins)?;
+                    let controls = self.v.style_controls(&pn);
+                    controls.into_iter().find(|(c, _)| *c == ctl)?.1
+                };
+                let rail = crate::transparency::rail(row);
+                Some(Point {
+                    x: rail.x + rail.width * percent / 100.0,
+                    y: rail.y + rail.height / 2.0,
+                })
             }
             "style" => {
                 self.v.studio.traces.advanced = true;
@@ -1946,12 +1970,13 @@ impl Run {
                     for (i, x) in l.texts.iter().enumerate() {
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}{}",
+                            "  layer {li} text {i}: {:?} at {:.3},{:.3} size {:.0}{}{}",
                             x.text,
                             x.x,
                             x.y,
                             x.size,
-                            font_note(x.font)
+                            font_note(x.font),
+                            through_note(x.frame.and_then(|f| f.fill))
                         );
                     }
                     for (i, x) in l.shapes.iter().enumerate() {
@@ -1960,7 +1985,7 @@ impl Run {
                         };
                         let _ = writeln!(
                             self.log,
-                            "  layer {li} shape {i}: {:?} {:?} {:.3},{:.3} to {:.3},{:.3} width {:.1} colour {} fill {}",
+                            "  layer {li} shape {i}: {:?} {:?} {:.3},{:.3} to {:.3},{:.3} width {:.1} colour {} fill {}{}",
                             x.kind,
                             x.anchor,
                             x.from.0,
@@ -1969,7 +1994,12 @@ impl Run {
                             x.to.1,
                             x.width,
                             rgb(x.color),
-                            rgb(x.fill)
+                            rgb(x.fill),
+                            through_note(if x.kind == exodus_model::ShapeKind::Line {
+                                x.color
+                            } else {
+                                x.fill
+                            })
                         );
                     }
                     let f = l.frame;
@@ -2129,7 +2159,7 @@ impl Run {
                             .map_or("other".to_string(), |k| k.name().to_lowercase());
                         let _ = writeln!(
                             self.log,
-                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {} connect {:?} fill {}{}{}",
+                            "  plotstyle L{li} P{pi} {} {:?}: colour {} width {} line {line} symbol {:?} size {} symbol colour {} hollow {} connect {:?} fill {}{}{}{}{}",
                             pl.y.column,
                             pl.kind,
                             crate::plotstyle::hex(s.color),
@@ -2151,6 +2181,13 @@ impl Run {
                                 crate::plotstyleview::shown_points(e.cap),
                                 e.color.map_or("follows".to_string(), crate::plotstyle::hex)
                             )),
+                            crate::transparency::parts(pl.kind, s)
+                                .into_iter()
+                                .map(|p| (p, crate::transparency::of(pl.kind, s, p)))
+                                .filter(|&(_, t)| t > 0)
+                                .map(|(p, t)| format!(" transparency {} {t}", p.name()))
+                                .collect::<String>(),
+                            s.labels.as_ref().map_or_else(String::new, labels_note),
                         );
                     }
                 }
@@ -2881,8 +2918,14 @@ impl Run {
                 self.requests();
             }
             "export" => {
-                // export pdf|svg|png|tiff MM [DPI] PATH
-                let usage = "export pdf|svg|png|tiff MM [DPI] PATH";
+                // export pdf|svg|png|tiff MM [DPI] [transparent] PATH
+                let usage = "export pdf|svg|png|tiff MM [DPI] [transparent] PATH";
+                let transparent = rest.iter().any(|a| a == "transparent");
+                let rest: Vec<String> = rest
+                    .iter()
+                    .filter(|a| *a != "transparent")
+                    .cloned()
+                    .collect();
                 let format = rest
                     .first()
                     .and_then(|f| crate::figexport::FigFormat::parse(f))
@@ -2898,6 +2941,7 @@ impl Run {
                     format,
                     width_mm,
                     dpi,
+                    transparent,
                 };
                 let t0 = Instant::now();
                 let note = self.v.export_focused(&spec, &target)?;
@@ -3487,6 +3531,38 @@ pub fn run(file: &str, script: &str, dir: &str) -> i32 {
             1
         }
     }
+}
+
+/// ` labels FROM AT SIZE ...` for a plot with point labels.
+fn labels_note(l: &exodus_model::PointLabels) -> String {
+    use exodus_model::LabelFrom;
+    let from = match &l.from {
+        LabelFrom::Y => "Y",
+        LabelFrom::X => "X",
+        LabelFrom::Row => "Row",
+        LabelFrom::Column(c) => &c.column,
+    };
+    let mut s = format!(" labels {from} {:?} {}", l.at, l.size);
+    if let Some(d) = l.decimals {
+        s += &format!(" places {d}");
+    }
+    if let Some(c) = l.color {
+        s += &format!(" colour {}", crate::plotstyle::hex(c));
+    }
+    if l.avoid_overlap {
+        s += " apart";
+    }
+    if !l.rows.is_empty() {
+        s += &format!(" rows {:?}", l.rows);
+    }
+    s
+}
+
+/// ` transparency N` for a see-through colour.
+fn through_note(c: Option<exodus_model::Rgba>) -> String {
+    c.map(exodus_model::Rgba::transparency)
+        .filter(|&t| t > 0)
+        .map_or(String::new(), |t| format!(" transparency {t}"))
 }
 
 /// ` font <name>` for a text the file sets in a font by name; nothing for the default font.

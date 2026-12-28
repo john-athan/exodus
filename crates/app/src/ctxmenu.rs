@@ -60,6 +60,8 @@ pub enum MenuCmd {
     /// The graphs marked in the sidebar as one figure.
     Combine,
     Connection(exodus_model::Connect),
+    /// Point labels of the selected plot: all (`None`) or the point of a row (`labels.rs`).
+    Labels(Option<usize>),
     /// A function of the fit card's "More" list.
     FitFunction(crate::fitlib::Func),
     Filter(crate::studio::Filter),
@@ -790,6 +792,9 @@ impl Viewer {
                 let shown = self.plot_menu(tab, layer, plot, pos);
                 if let (true, Some(a)) = (shown, points) {
                     let mut it = Items::default();
+                    if let Some(title) = self.label_item(tab, layer, plot, row) {
+                        it.add(MenuItem::new(title, MenuCmd::Labels(Some(row))));
+                    }
                     self.point_mask_items(&mut it, a);
                     if let Some(m) = self.context_menu.as_mut() {
                         m.items.push(None);
@@ -908,6 +913,8 @@ impl Viewer {
         it.add(MenuItem::new("Style", MenuCmd::Style(StyleCtl::TabStyle)));
         it.add(MenuItem::submenu("Change Type", types).when(now.is_some()));
         it.add(MenuItem::new("Hide Plot", MenuCmd::Style(StyleCtl::Hide)));
+        let labelled = p.style.labels.as_ref().is_some_and(|l| l.rows.is_empty());
+        it.add(MenuItem::new("Point Labels", MenuCmd::Labels(None)).checked(labelled));
         let back = crate::panels::is_second_y(g, layer);
         let title = if back {
             "Move to First Y Axis"
@@ -944,6 +951,10 @@ impl Viewer {
             MenuItem::new("Reverse", MenuCmd::Axis(crate::axisformat::Ctl::Reverse))
                 .checked(reversed),
         );
+        it.add(MenuItem::new(
+            "Add Line at Value...",
+            MenuCmd::Axis(crate::axisformat::Ctl::AddLine),
+        ));
         it.add(MenuItem::new(
             "Add Break...",
             MenuCmd::Axis(crate::axisformat::Ctl::AddBreak),
@@ -1257,6 +1268,12 @@ impl Viewer {
                 self.show_axis_refusal();
             }
             MenuCmd::OriginCompare(row, on) => self.set_origin_compare(row, on),
+            MenuCmd::Labels(row) => {
+                self.toggle_labels(row);
+                if let Some(n) = self.style.note.clone() {
+                    self.flash = Some(n);
+                }
+            }
             MenuCmd::SecondY(g, l, p) => self.second_y_toggle(g, l, p),
             MenuCmd::Inset(g, l) => self.add_inset(g, l),
             MenuCmd::DeleteLayer(g, l) => self.delete_layer(g, l),
@@ -1281,7 +1298,8 @@ impl Viewer {
             MenuCmd::Axis(ctl) => {
                 if let Some(id) = self.selected_axis() {
                     self.fmt_do(id, ctl);
-                    if ctl == crate::axisformat::Ctl::AddBreak {
+                    use crate::axisformat::Ctl as Axis;
+                    if matches!(ctl, Axis::AddBreak | Axis::AddLine) {
                         self.inspector = true;
                     }
                     self.show_axis_refusal();
