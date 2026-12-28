@@ -36,6 +36,8 @@ mod brand;
 mod colcalc;
 mod coldrop;
 mod colformview;
+mod colname;
+mod colwidth;
 mod compare;
 mod ctxmenu;
 #[cfg(test)]
@@ -70,6 +72,7 @@ mod heatgraph;
 #[cfg(all(test, target_os = "macos"))]
 mod heatseams_tests;
 mod heatview;
+mod hidden;
 #[cfg(not(target_arch = "wasm32"))]
 mod icon;
 mod imageimport;

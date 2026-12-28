@@ -91,6 +91,8 @@ pub enum Drag {
     },
     /// An anchor, peak or the threshold slider of the peak workspace.
     Curves(crate::peaksview::Held),
+    /// The right edge of a worksheet column's header (`colwidth.rs`).
+    ColumnEdge(crate::colwidth::Edge),
     /// A line or box being dragged on the picture of a matrix.
     Picture,
     LineWidth {
@@ -260,6 +262,8 @@ pub struct Viewer {
     pub graphs: HashMap<usize, GraphView>,
     pub hover: Hover,
     pub drag: Drag,
+    /// The display scaling of the project's column widths, found once (`colwidth.rs`).
+    pub(crate) width_scale: std::cell::OnceCell<f64>,
     /// Bring the first selected row into view in every grid at the next frame.
     pub reveal: bool,
     /// Document fonts: figures are laid out with these.
@@ -383,6 +387,8 @@ pub struct Viewer {
     /// The worksheet columns that hold dates (book, sheet, column): shown and typed as dates
     /// (`dates.rs`).
     pub date_cols: std::collections::HashSet<(exodus_model::WindowId, String, String)>,
+    /// The sheets whose hidden columns are shown on request.
+    pub(crate) hidden_shown: std::collections::HashSet<(exodus_model::WindowId, String)>,
     /// The worksheet commands' state (`sheettools.rs`).
     pub tools: crate::sheettools::Tools,
     /// Per date column (book, sheet, column): whether all its dates fall in one year, as of
@@ -552,6 +558,7 @@ impl Viewer {
             graphs: HashMap::new(),
             hover: Hover::None,
             drag: Drag::None,
+            width_scale: Default::default(),
             objs: crate::objects::ObjState::default(),
             reveal: false,
             metrics: CoreTextMetrics::new(),
@@ -609,6 +616,7 @@ impl Viewer {
             computed: crate::links::Computed::default(),
             reports: exodus_opj::report::Reports::default(),
             date_cols: std::collections::HashSet::new(),
+            hidden_shown: std::collections::HashSet::new(),
             tools: crate::sheettools::Tools::default(),
             one_year: std::cell::RefCell::new(HashMap::new()),
             has_time: std::cell::RefCell::new(HashMap::new()),
@@ -926,7 +934,16 @@ impl Viewer {
             })
             .fold(0.0_f64, f64::max);
         g = g.widened((head + 24.0 + 4.0).min(layout::GRID_MAX_HEAD_COL));
-        Some(g)
+        // Dates are shown whole, whatever width the column has.
+        let dates = |c: usize| {
+            if !self.is_date_col(book, sheet, c) {
+                return 0.0;
+            }
+            let s = "0".repeat(self.date_chars(book, sheet, c));
+            let ink = self.theme().text;
+            self.ui.width(&crate::paint::mono(&s, 12.0, ink)) + 28.0
+        };
+        Some(self.with_widths(book, sheet, g, dates))
     }
 
     /// Every pane where input finds it: at its target, whatever is still moving. Lays out the
@@ -1596,13 +1613,13 @@ impl Viewer {
             }
             return;
         }
-        if let Some((key, sheet, g)) = v.grid
+        if let Some((key, sheet, g)) = v.grid.clone()
             && g.sheet_bar.is_some_and(|b| layout::contains(b, pos))
         {
             self.press_sheet_bar(key.book, sheet, &g, pos);
             return;
         }
-        if let Some((key, sheet, g)) = v.grid
+        if let Some((key, sheet, g)) = v.grid.clone()
             && (layout::contains(g.body, pos) || layout::contains(g.head, pos))
         {
             self.press_grid(key, sheet, g, pos, mods, clicks);
@@ -1767,6 +1784,7 @@ impl Viewer {
             Drag::Wipe { .. } => self.adjust_divider(pos),
             Drag::LineWidth { .. } => self.preview_width(pos),
             Drag::Curves(held) => self.drag_curves(held, pos),
+            Drag::ColumnEdge(_) => self.drag_column_edge(pos),
             Drag::Picture => self.drag_picture(pos),
             Drag::Pending { src, from, .. } => {
                 if (pos.x - from.x).hypot(pos.y - from.y) > 5.0 {
@@ -1839,6 +1857,9 @@ impl Viewer {
         if matches!(self.drag, Drag::LineWidth { .. }) {
             self.preview_width(pos)
         }
+        if matches!(self.drag, Drag::ColumnEdge(_)) {
+            self.drag_column_edge(pos)
+        }
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         if matches!(drag, Drag::Picture) {
             self.drag_picture(pos);
@@ -1849,6 +1870,7 @@ impl Viewer {
                 row, key, value, ..
             } => self.finish_width(row, key, value),
             Drag::Handle { .. } => self.finish_handle(),
+            Drag::ColumnEdge(e) => self.finish_column_edge(e),
             Drag::Columns {
                 key, sheet, cols, ..
             } => self.drop_columns(key, sheet, &cols, pos),
@@ -3013,7 +3035,7 @@ impl Viewer {
                 return Some(self.window_tip(*row));
             }
         }
-        if let Some((key, sheet, g)) = v.grid
+        if let Some((key, sheet, g)) = v.grid.as_ref().map(|(k, s, g)| (*k, *s, g.clone()))
             && let Some(bar) = g.sheet_bar
             && layout::contains(bar, pos)
         {

@@ -825,10 +825,16 @@ impl Viewer {
         };
         if v.tabs.iter().any(|(_, r)| layout::contains(*r, p))
             || v.grid
+                .as_ref()
                 .is_some_and(|(_, _, g)| g.sheet_bar.is_some_and(|b| layout::contains(b, p)))
             || v.badge.is_some_and(|b| layout::contains(b, p))
         {
             return Cursor::PointingHand;
+        }
+        if let Some((key, sheet, g)) = &v.grid
+            && self.column_edge_at(*key, *sheet, g, p).is_some()
+        {
+            return Cursor::ResizeLeftRight;
         }
         if let Some(t) = v.tab
             && let Some((id, _)) = self.handle_at(v.id, t, v.parts.body, p)
@@ -857,7 +863,9 @@ impl Viewer {
                 Dir::Row => Cursor::ResizeLeftRight,
                 Dir::Column => Cursor::ResizeUpDown,
             },
-            Drag::Wipe { .. } | Drag::LineWidth { .. } => Cursor::ResizeLeftRight,
+            Drag::Wipe { .. } | Drag::LineWidth { .. } | Drag::ColumnEdge(_) => {
+                Cursor::ResizeLeftRight
+            }
             Drag::Moving { .. } | Drag::Frame { grip: None, .. } => Cursor::ClosedHand,
             Drag::Frame { grip: Some(g), .. } => crate::deskview::grip_cursor(*g),
             Drag::Handle { axis, .. } => match axis.kind {

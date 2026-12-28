@@ -68,6 +68,7 @@ const CURVE_DS: usize = 0x04;
 const CURVE_DESIGNATION: usize = 0x11;
 const CURVE_NAME: usize = 0x12;
 const CURVE_NAME_LEN: usize = 12;
+use crate::decode::{CURVE_FLAGS, CURVE_SHOWN, CURVE_WIDTH};
 /// Graph curves name their y and x datasets here (`graph.rs`).
 const PLOT_Y: usize = 0x04;
 const PLOT_X: usize = 0x23;
@@ -1190,6 +1191,22 @@ impl ProjectEdit {
         Ok(())
     }
 
+    /// The width of the column in its worksheet, in the stored unit (screen pixels of the
+    /// saving machine); `0` stores none.
+    pub fn set_column_width(&mut self, c: &ColumnRef, width: u16) -> Result<()> {
+        let c = &self.with_id(c)?;
+        let i = self.placed(c)?;
+        let col = &mut self.cols[i];
+        col.curve_header
+            .get_mut(CURVE_WIDTH..CURVE_WIDTH + 2)
+            .ok_or_else(|| refuse("column header too short to hold a width"))?
+            .copy_from_slice(&width.to_le_bytes());
+        col.curve_dirty = true;
+        self.edited_books.insert(c.book_id);
+        column_mut(&mut self.after, c)?.width = width;
+        Ok(())
+    }
+
     /// The column's long name, units and comments, each as given (`None` keeps it).
     pub fn set_label(
         &mut self,
@@ -1582,6 +1599,14 @@ impl ProjectEdit {
         *curve_header
             .get_mut(CURVE_DESIGNATION)
             .ok_or_else(|| refuse("column header too short"))? = designation_code(designation);
+        // A new column is shown, whatever the one copied from is.
+        if let Some(f) = curve_header.get_mut(CURVE_FLAGS) {
+            *f |= CURVE_SHOWN;
+        }
+        // The model column's own width: none.
+        if let Some(f) = curve_header.get_mut(CURVE_WIDTH..CURVE_WIDTH + 2) {
+            f.fill(0);
+        }
         let curve = self
             .cols
             .iter()

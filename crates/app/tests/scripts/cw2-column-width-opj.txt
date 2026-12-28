@@ -1,0 +1,28 @@
+# file: corpus:1482093__R0-2.opj
+# The same in an .opj file, with a crash in between: after Restore one Save writes the width.
+motion off
+size 1400 900
+view grid
+open corpus:1482093__R0-2.opj
+recovery $DIR/journals
+click treerow:2
+drag edge:0 700 200
+state
+expect undo: Some(Resize column A
+reopen
+recovery $DIR/journals
+expect Exodus closed before
+button Restore
+state
+expect edited true asks true
+filesave
+state
+expect edited false asks false
+verify
+expect "0 differences"
+reopen
+recovery $DIR/journals
+view grid
+click treerow:2
+state
+shot cw2-reopened

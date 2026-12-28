@@ -269,6 +269,8 @@ mod tests {
             data,
             mask: Default::default(),
             formula: None,
+            width: 0,
+            hidden: false,
         }
     }
 

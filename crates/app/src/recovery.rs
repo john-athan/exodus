@@ -254,25 +254,55 @@ fn get_mask(d: &mut Dec<'_>) -> R<Mask> {
     })
 }
 
+/// Set in the designation's byte when a column width follows it; a journal of an older
+/// Exodus has none.
+const HAS_WIDTH: u8 = 0x80;
+
+fn put_designation_width(e: &mut Enc, designation: Designation, width: u16) {
+    let at = e.0.len();
+    put_designation(e, designation);
+    if width != 0 {
+        e.0[at] |= HAS_WIDTH;
+        e.0.extend_from_slice(&width.to_le_bytes());
+    }
+}
+
+/// Set in the same byte of a column that is hidden.
+const IS_HIDDEN: u8 = 0x40;
+
+fn get_designation_width(d: &mut Dec<'_>) -> R<(Designation, u16)> {
+    let code = d.u8()?;
+    let designation = get_designation(&mut Dec(&[code & !(HAS_WIDTH | IS_HIDDEN)]))?;
+    let width = match code & HAS_WIDTH {
+        0 => 0,
+        _ => u16::from_le_bytes(d.take(2)?.try_into().expect("2")),
+    };
+    Ok((designation, width))
+}
+
 fn put_meta(e: &mut Enc, m: &Meta) {
     let Meta {
         long_name,
         units,
         comments,
         designation,
+        width,
     } = m;
     e.str(long_name);
     e.str(units);
     e.str(comments);
-    put_designation(e, *designation);
+    put_designation_width(e, *designation, *width);
 }
 
 fn get_meta(d: &mut Dec<'_>) -> R<Meta> {
+    let (long_name, units, comments) = (d.str()?, d.str()?, d.str()?);
+    let (designation, width) = get_designation_width(d)?;
     Ok(Meta {
-        long_name: d.str()?,
-        units: d.str()?,
-        comments: d.str()?,
-        designation: get_designation(d)?,
+        long_name,
+        units,
+        comments,
+        designation,
+        width,
     })
 }
 
@@ -286,24 +316,35 @@ fn put_column(e: &mut Enc, c: &Column) {
         data,
         mask,
         formula,
+        width,
+        hidden,
     } = c;
     e.str(name);
     e.str(long_name);
     e.str(units);
     e.str(comments);
-    put_designation(e, *designation);
+    let at = e.0.len();
+    put_designation_width(e, *designation, *width);
+    if *hidden {
+        e.0[at] |= IS_HIDDEN;
+    }
     put_data(e, data);
     put_mask(e, mask);
     put_formula(e, formula.as_deref());
 }
 
 fn get_column(d: &mut Dec<'_>) -> R<Column> {
+    let (name, long_name, units, comments) = (d.str()?, d.str()?, d.str()?, d.str()?);
+    let hidden = d.0.first().is_some_and(|b| b & IS_HIDDEN != 0);
+    let (designation, width) = get_designation_width(d)?;
     Ok(Column {
-        name: d.str()?,
-        long_name: d.str()?,
-        units: d.str()?,
-        comments: d.str()?,
-        designation: get_designation(d)?,
+        hidden,
+        name,
+        long_name,
+        units,
+        comments,
+        designation,
+        width,
         data: get_data(d)?,
         mask: get_mask(d)?,
         formula: get_formula(d)?,
@@ -745,6 +786,18 @@ pub(crate) fn tree_record(project: &Project, op: &TreeEdit) -> R<Vec<u8>> {
             }
             e.0.extend(tree_record(project, target)?);
         }
+        TreeEdit::ColumnName {
+            book,
+            sheet,
+            column,
+            name,
+        } => {
+            e.u8(17);
+            put_window(&mut e, project, *book)?;
+            e.size(*sheet);
+            e.str(column);
+            e.str(name);
+        }
     }
     Ok(e.0)
 }
@@ -780,6 +833,12 @@ fn get_tree(d: &mut Dec<'_>, project: &Project) -> R<TreeEdit> {
         7 => TreeEdit::MoveWindow {
             id: get_window(d, project)?,
             to: get_path(d)?,
+        },
+        17 => TreeEdit::ColumnName {
+            book: get_window(d, project)?,
+            sheet: d.size()?,
+            column: d.str()?,
+            name: d.str()?,
         },
         8 => TreeEdit::NoteText {
             id: get_window(d, project)?,

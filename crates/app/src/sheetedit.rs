@@ -298,6 +298,8 @@ pub struct Meta {
     pub units: String,
     pub comments: String,
     pub designation: Designation,
+    /// [`Column::width`].
+    pub width: u16,
 }
 
 pub fn meta(c: &Column) -> Meta {
@@ -306,6 +308,7 @@ pub fn meta(c: &Column) -> Meta {
         units: c.units.clone(),
         comments: c.comments.clone(),
         designation: c.designation,
+        width: c.width,
     }
 }
 
@@ -417,6 +420,7 @@ fn apply_op(ws: &mut Worksheet, op: &Op, forward: bool) -> Result<(), String> {
             c.units = m.units.clone();
             c.comments = m.comments.clone();
             c.designation = m.designation;
+            c.width = m.width;
         }
         Op::Formula { col, old, new } => {
             let c = ws.columns.get_mut(*col).ok_or_else(gone)?;
@@ -1368,6 +1372,7 @@ mod tests {
             units: "ns".into(),
             comments: "run 3".into(),
             designation: Designation::X,
+            width: 67,
         };
         let mut ops = set_meta(&ws, 0, m.clone());
         ops.extend(clear(&ws, 1..9, 0..3));

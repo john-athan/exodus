@@ -701,11 +701,28 @@ from the order of the datasets: in 823 of 9 846 worksheet layers of the corpus t
 its record (`.opj`: the column header and label records; `.opju`: header, storage, label and
 extra, as one run of bytes). Not opened in Origin yet.
 
-## Column width and hidden columns (not written)
+## Column width
 
-The column header holds a u16 at 0x4A that reads as the width: 0 in most columns, else values
-such as 67, 84, 101, 134, 201 and up to 1 512 (`14016517__rhodamine_diffusion1.opju`
-Digitize1Digi B). Its unit is not established. Where a hidden column is marked is not known.
+The u16 at 0x4A of the worksheet column header (`.opj` and `.opju`) is the column's width; `0`
+stores none. Its unit is a screen pixel of the machine that saved the project: the default width
+is 67 at 100 % display scaling and 84, 101 and 134 at 125, 150 and 200 %. Proof: the worksheet
+thumbnails of `.opju` files. Over the single-sheet books with at least two different widths, 261
+of 299 fit every column edge of the thumbnail within 1.5 px with one factor for the book (the
+thumbnail is drawn at half of 100 % scaling, so 67 is 34 px at factor 2 and 101 is 34 px at
+factor 3). `19151392__Fig1e，f.opju` Book1 (67, 155: 34 and 77 px) is one. No field holding
+the scaling was found, so Exodus takes it from the commonest of the four default widths in the
+project. Written and read back in 476 corpus files (`crates/opj/tests/column_width.rs`); not
+opened in Origin.
+
+## Hidden columns
+
+A worksheet column is hidden when bit 0x40 of the byte at 0x26 of its column header is clear,
+the same bit that hides a curve of a graph; `.opj` and `.opju`. In
+`19160428__ErSbTe-graphs.opju` the columns C, F, I and L of `Book1` have it clear (`21`), and
+the book's preview shows A, B, D, E, G with those left out. The first column of an analysis
+report's curve sheets has it clear too (`01`, width 0;
+`10056580__Gtf2b_Pdpr_Prpf19-2_Tm_data_truncated_and_fit.opju`, `20394635__data_QCM2.opju`).
+Exodus keeps the mark as it is, and clears it in a column it makes by copying another's header.
 
 ## Column display format (not established)
 

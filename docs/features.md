@@ -65,7 +65,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Open Recent | done | the system's list ([mac-app.md](mac-app.md)) |
 | Open by drop on the window, Finder, Dock | done | [mac-app.md](mac-app.md) "Documents" |
 | One window per file; bring an open file forward | done | [mac-app.md](mac-app.md) |
-| New empty project | missing | no File > New; the app only opens files |
+| New empty project | missing | no File > New: Exodus writes a project by copying records of an existing one and ships no start file ([format/tree-edit.md](format/tree-edit.md)) |
 | New workbook, matrix, graph, note in a project | partial | New Workbook (Cmd-N) copies a plain worksheet of the file; New Note copies a note of the file; New Folder ([format/tree-edit.md](format/tree-edit.md); scripts `t1-tree-edit`, `t2-tree-notes`). A new graph from columns is written by Save, with its drawn lines and boxes where the file has one of the kind to copy ([format/new-graphs.md](format/new-graphs.md), `y6-draw-on-new-graph`). A new matrix (made or imported) is written by Save where the file holds a matrix to copy (`opj/tests/new_matrices.rs`); refused where the file holds nothing to copy |
 | Append another project into this one | missing | Origin File > Append |
 | Revert to saved | missing | only Undo back past the save |
@@ -243,10 +243,10 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Add a sheet | missing | |
 | Rename a sheet | partial | refused where the file names the sheet inside formulas or stored analyses, which is common ([format/tree-edit.md](format/tree-edit.md); `t3-tree-sheets`) |
 | Delete / move / duplicate a sheet | missing | |
-| Rename a column (short name) | missing | |
+| Rename a column (short name) | partial | double click its header or Rename Column in its menu; 1 to 11 letters and digits, unique in the sheet; one undo step; the curves of graphs follow. Refused, with the reason, where a formula, saved fit, import link or stored text names the column, which is common ([format/tree-edit.md](format/tree-edit.md) "Column short name"; `cn1-column-rename`, corpus test `graphs_draw_the_same_after_a_column_rename_over_the_corpus`). Not opened in Origin |
 | Move a column (drag, Move Left / Right) | missing | refused at save too ([saving.md](saving.md)) |
 | Swap columns | missing | |
-| Resize column width | partial | date columns are widened to fit; no drag to resize |
+| Resize column width | done | the file's width is shown (scaled by the display scaling it was saved at); drag a header's right edge, double click it to fit the content; one undo step, saved and journalled; date columns stay wide enough for their dates (`cw1-column-width`, `cw2-column-width-opj`, `column_width` over the corpus; [format/opju.md](format/opju.md) "Column width"). Not opened in Origin |
 | Column display format (decimals, scientific, engineering) | missing | cells show seven significant digits |
 | Column data type (Text & Numeric, Numeric, Text, Date, Time) | partial | Numeric becomes Text & Numeric on intent; no explicit choice |
 | Sort column / sort worksheet | done | Data menu and header menu; 1 000 000 rows in about 0.15 s |
@@ -257,7 +257,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Move columns | done | header menu; refused where something names a column by its place (`write/colorder.rs`, script `sh14-move-columns`) |
 | Normalize, unstack, stack, split | missing | |
 | Mask cells | done | read from `.opj` and `.opju`, set and cleared in the window, saved ([format/mask.md](format/mask.md)); refused for a mask of unknown form and for new sheets |
-| Hide columns | missing | where the file marks a hidden column is not established |
+| Hide columns | partial | the file's hidden columns have no width, the sheet caption counts them, the header menu shows and hides them on request, the cursor steps over them and Clear, Paste and Delete Column refuse to reach into one that is not shown; the mark is saved as it was (`hc1-hidden-columns`, [format/opju.md](format/opju.md) "Hidden columns"). Hiding or unhiding a column in the file is not offered |
 | Freeze panes | missing | |
 | Worksheet query, filter rows | missing | |
 | Matrix: show its values | done | a picture with row and column positions and a value scale, grey or colour (`imageview.rs`), or the grid of numbers (`table.rs`, not editable). The pixels of an image matrix are drawn from the file ([format/matrix-images.md](format/matrix-images.md)); script `im1-image-panel` |
