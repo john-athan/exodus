@@ -10,6 +10,7 @@ click head:3 shift
 menu Plot
 click strip:panels
 shot l4-sheet
+tooltip figure:keep-text
 click figure:columns:1
 click figure:width:1
 click figure:width:0

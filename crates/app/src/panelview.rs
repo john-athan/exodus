@@ -29,6 +29,7 @@ pub enum Pick {
     Gap(u8),
     Shared,
     Letters,
+    KeepText,
     Width(usize),
     Create,
     Cancel,
@@ -85,7 +86,7 @@ impl Viewer {
         let made = if back {
             panels::first_y(&self.project, g, layer, plot)
         } else {
-            panels::second_y(&self.project, g, layer, plot)
+            panels::second_y(&self.project, g, layer, plot, &self.metrics)
         };
         let Some(was) = g.layers.get(layer).and_then(|l| l.plots.get(plot)).cloned() else {
             return;
@@ -120,7 +121,15 @@ impl Viewer {
         let Some(g) = self.graph_at(row) else {
             return;
         };
-        match panels::inset(&self.project, g, layer) {
+        // Points chosen by dragging over the graph set what the inset shows.
+        let range = match &self.sel {
+            Selection::Rows { book, sheet, rows } => g
+                .layers
+                .get(layer)
+                .and_then(|l| panels::range_of_rows(&self.project, l, *book, sheet, rows)),
+            _ => None,
+        };
+        match panels::inset(&self.project, g, layer, range) {
             Ok(after) => {
                 self.figure_commit(row, after, "Add inset");
             }
@@ -247,7 +256,7 @@ impl Viewer {
         let Some(s) = self.newgraph.figure.as_mut() else {
             return;
         };
-        let mut graph = panels::arrange(&s.cells, &s.how, &name);
+        let mut graph = panels::arrange(&self.project, &s.cells, &s.how, &name, &self.metrics);
         graph.id = id;
         let data = ProjectData::from_project(&self.project);
         s.scene = layout_with_warnings(&graph, &data, &self.metrics)
@@ -270,7 +279,7 @@ impl Viewer {
         let mut picks = Vec::new();
         let mut captions = Vec::new();
         let mut row = |y: f64, x: f64, name: &'static str, items: Vec<(Pick, String)>| {
-            captions.push((x, y + 17., name));
+            captions.push((x, y + 13., name));
             let mut at = x + 62.;
             for (p, label) in items {
                 let width = (label.len() as f64 * 7. + 18.).max(34.);
@@ -326,6 +335,7 @@ impl Viewer {
             vec![
                 (Pick::Shared, "Shared X".to_string()),
                 (Pick::Letters, "Letters (a), (b)".to_string()),
+                (Pick::KeepText, "Keep text size".to_string()),
             ],
         );
         let preview = Rect {
@@ -368,6 +378,7 @@ impl Viewer {
             Pick::Gap(g) => s.how.gap = g,
             Pick::Shared => s.how.shared_x = !s.how.shared_x,
             Pick::Letters => s.how.letters = !s.how.letters,
+            Pick::KeepText => s.how.keep_text = !s.how.keep_text,
             Pick::Width(i) => s.how.width = WIDTHS[i],
             Pick::Cancel => {
                 self.newgraph.figure = None;
@@ -441,6 +452,37 @@ impl Viewer {
         Some(Redraw::Yes)
     }
 
+    /// What the control of the figure sheet under `pos` does.
+    pub(crate) fn figure_tip(&self, pos: exodus_scene::Point) -> Option<String> {
+        let s = self.newgraph.figure.as_ref()?;
+        let r = self.figure_rects()?;
+        let pick = r.picks.iter().find(|p| layout::contains(p.1, pos))?.0;
+        Some(match pick {
+            Pick::Columns(n) => {
+                format!("{} side by side", crate::draw::plural(n, "panel", "panels"))
+            }
+            Pick::Gap(_) => "Room left between the panels, besides what their texts take".into(),
+            Pick::Width(0) => "The page as wide as Origin's".into(),
+            Pick::Width(_) => "A journal's column width, with text of 8 to 10 pt".into(),
+            Pick::Shared => "One X range for all panels, labelled under the lowest one".into(),
+            Pick::Letters => "A letter in the corner of each panel".into(),
+            Pick::KeepText => {
+                let small = s
+                    .scene
+                    .as_ref()
+                    .ok()
+                    .and_then(|x| crate::figfit::smallest_text(&x.items));
+                let now =
+                    small.map_or(String::new(), |v| format!(". Smallest text now: {v:.1} pt"));
+                format!(
+                    "On: text, symbols and lines keep their size. Off: they shrink with their panel{now}"
+                )
+            }
+            Pick::Create => "Make the figure as a new graph (Return)".into(),
+            Pick::Cancel => "Close without making it (Esc)".into(),
+        })
+    }
+
     pub(crate) fn draw_figure_strip(&self, p: &mut Painter<'_>) {
         let (Some(s), Some(r)) = (self.newgraph.figure.as_ref(), self.figure_rects()) else {
             return;
@@ -481,27 +523,27 @@ impl Viewer {
                 Pick::Gap(g) => s.how.gap == g,
                 Pick::Shared => s.how.shared_x,
                 Pick::Letters => s.how.letters,
+                Pick::KeepText => s.how.keep_text,
                 Pick::Width(i) => s.how.width == WIDTHS[i],
-                Pick::Create => true,
+                Pick::Create => false,
                 Pick::Cancel => false,
             };
-            let fill = if on {
-                th.selected
-            } else if s.hover == Some(*pick) {
-                th.inset
+            // Create is the button of the New Graph strip.
+            let ink = if *pick == Pick::Create && s.scene.is_ok() {
+                p.primary(*b, s.hover == Some(*pick));
+                th.on_accent
             } else {
-                th.field
+                let fill = if on {
+                    th.selected
+                } else if s.hover == Some(*pick) {
+                    th.inset
+                } else {
+                    th.field
+                };
+                p.round(*b, 7., Some(fill), Some(if on { th.link } else { th.line }));
+                if on { th.link } else { th.text }
             };
-            p.round(*b, 7., Some(fill), Some(if on { th.link } else { th.line }));
-            p.text(
-                b.x + b.width / 2.,
-                b.y + b.height / 2. + 4.,
-                label,
-                12.,
-                on,
-                if on { th.link } else { th.text },
-                HAlign::Center,
-            );
+            crate::inspector::short(p, *b, label, 12., on, ink, HAlign::Center);
         }
         p.round(r.preview, 14., Some(th.well), None);
         match &s.scene {

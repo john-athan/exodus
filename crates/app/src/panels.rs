@@ -5,11 +5,14 @@
 //! A layer [`Link`]ed to another one is what Origin calls a linked layer: the right axis of a
 //! double Y graph, a panel sharing the X axis, an inset.
 
+use crate::figfit;
 use crate::newgraph::{auto_range, step_for, title};
 use exodus_model::{
     AxisSide, ColumnData, ColumnRef, Graph, Layer, Link, Plot, Project, Rect, Rgba, Scale,
     TextLabel, is_missing,
 };
+use exodus_scene::TextMetrics;
+use std::collections::BTreeSet;
 
 const BLACK: Rgba = Rgba(0, 0, 0, 255);
 
@@ -33,7 +36,7 @@ fn values(p: &Project, c: &ColumnRef) -> Vec<Option<f64>> {
 }
 
 /// The points a plot draws, as `(x, y)`.
-fn points(p: &Project, plot: &Plot) -> Vec<(f64, f64)> {
+pub(crate) fn points(p: &Project, plot: &Plot) -> Vec<(f64, f64)> {
     let ys = values(p, &plot.y);
     let xs = match &plot.x {
         Some(c) => values(p, c),
@@ -228,7 +231,13 @@ fn column_title(p: &Project, plot: &Plot) -> String {
 
 /// `g` with plot `plot` of layer `layer` on a second Y axis: a layer on the same frame whose X
 /// axis is linked, the Y axis at the right. With one plot, the axis takes the plot's colour.
-pub fn second_y(p: &Project, g: &Graph, layer: usize, plot: usize) -> Result<Graph, String> {
+pub fn second_y(
+    p: &Project,
+    g: &Graph,
+    layer: usize,
+    plot: usize,
+    metrics: &dyn TextMetrics,
+) -> Result<Graph, String> {
     if let Some(why) = second_y_refusal(g, layer, plot) {
         return Err(why.into());
     }
@@ -302,10 +311,6 @@ pub fn second_y(p: &Project, g: &Graph, layer: usize, plot: usize) -> Result<Gra
     if under.y.title == name {
         under.y.title = first;
     }
-    // A legend at the right would lie on the new axis.
-    if let Some(t) = under.legend.as_mut().filter(|t| t.x > 0.6) {
-        t.x = 0.06;
-    }
     // The line across from the left axis would lie on the right one.
     under.y.opposite.shown = false;
     rescale(&mut under.y, left, zero);
@@ -315,12 +320,14 @@ pub fn second_y(p: &Project, g: &Graph, layer: usize, plot: usize) -> Result<Gra
     }
     let was: Vec<usize> = (0..out.layers.len()).collect();
     remap_graph(&mut out, &was, &moves);
+    // The legend goes inside the frame, clear of the curves of both axes.
+    figfit::place_legend(p, &mut out, layer, metrics, false);
     Ok(out)
 }
 
 /// A new one-layer graph with every curve of another size than the first on a second Y axis
 /// (all but the first when the sizes are alike).
-pub fn split_y(p: &Project, g: Graph) -> Graph {
+pub fn split_y(p: &Project, g: Graph, metrics: &dyn TextMetrics) -> Graph {
     let Some(first) = g.layers.first().and_then(|l| l.plots.first()) else {
         return g;
     };
@@ -339,7 +346,7 @@ pub fn split_y(p: &Project, g: Graph) -> Graph {
     let mut out = g;
     for plot in take {
         if let Some(i) = out.layers[0].plots.iter().position(|x| *x == plot)
-            && let Ok(next) = second_y(p, &out, 0, i)
+            && let Ok(next) = second_y(p, &out, 0, i, metrics)
         {
             out = next;
         }
@@ -495,6 +502,8 @@ pub struct Arrange {
     pub shared_x: bool,
     pub letters: bool,
     pub width: PageWidth,
+    /// Text, symbols and lines keep their size instead of shrinking with their panel.
+    pub keep_text: bool,
 }
 
 impl Default for Arrange {
@@ -505,6 +514,7 @@ impl Default for Arrange {
             shared_x: true,
             letters: true,
             width: PageWidth::Origin,
+            keep_text: false,
         }
     }
 }
@@ -606,7 +616,7 @@ fn resize(l: &mut Layer, s: &Sizes) {
         return;
     }
     for a in [&mut l.x, &mut l.y] {
-        a.title_size = if a.title_size > 0.0 { s.title } else { 0.0 };
+        a.title_size = if a.title.is_empty() { 0.0 } else { s.title };
         a.label_size = s.label;
         a.title_offset = None;
         a.tick_length *= k;
@@ -625,8 +635,132 @@ fn resize(l: &mut Layer, s: &Sizes) {
     }
 }
 
-/// A figure of `cells` in a grid, row by row, on one page.
-pub fn arrange(cells: &[Cell], how: &Arrange, name: &str) -> Graph {
+/// The rectangles a layer takes: its frame, and the tables, pictures and colour scale that
+/// may lie beside it.
+fn room(l: &Layer) -> impl Iterator<Item = Rect> + '_ {
+    let f = l.frame;
+    let between = move |a: (f64, f64), b: (f64, f64)| Rect {
+        x: f.x + a.0.min(b.0) * f.width,
+        y: f.y + a.1.min(b.1) * f.height,
+        width: (b.0 - a.0).abs() * f.width,
+        height: (b.1 - a.1).abs() * f.height,
+    };
+    std::iter::once(f)
+        .chain(l.tables.iter().map(move |t| between(t.from, t.to)))
+        .chain(l.pictures.iter().map(move |p| between(p.from, p.to)))
+        .chain(
+            l.color_scale
+                .iter()
+                .map(move |c| between((c.x, c.y), (c.x + c.width, c.y + c.height))),
+        )
+}
+
+/// The rectangle that holds all of `frames`.
+fn union(frames: impl Iterator<Item = Rect>) -> Rect {
+    frames
+        .reduce(|a, b| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            Rect {
+                x,
+                y,
+                width: (a.x + a.width).max(b.x + b.width) - x,
+                height: (a.y + a.height).max(b.y + b.height) - y,
+            }
+        })
+        .unwrap_or_default()
+}
+
+fn or(size: f64, default: f64) -> f64 {
+    if size > 0.0 { size } else { default }
+}
+
+/// Shrinks the texts, symbols and lines of a layer by `k`, as its frame shrinks.
+fn scale(l: &mut Layer, k: f64) {
+    if k >= 0.999 {
+        return;
+    }
+    let width = |w: f64| if w > 0.0 { (w * k).max(0.25) } else { w };
+    for a in [&mut l.x, &mut l.y] {
+        a.title_size = or(a.title_size, figfit::TITLE_SIZE) * k;
+        a.label_size = or(a.label_size, figfit::LABEL_SIZE) * k;
+        a.title_offset = None;
+        a.tick_length *= k;
+        a.line_width = width(a.line_width);
+        a.opposite_width = a.opposite_width.map(width);
+    }
+    if let Some(t) = l.legend.as_mut() {
+        t.size = or(t.size, figfit::LEGEND_SIZE) * k;
+    }
+    for t in &mut l.texts {
+        t.size = or(t.size, figfit::TEXT_SIZE) * k;
+    }
+    for p in &mut l.plots {
+        p.style.symbol_size *= k;
+        p.style.line_width = width(p.style.line_width);
+    }
+    for sh in &mut l.shapes {
+        sh.width = width(sh.width);
+    }
+}
+
+/// Keeps the axis titles and free texts of a panel no longer than the panel.
+fn keep_inside(l: &mut Layer, metrics: &dyn TextMetrics) {
+    let f = l.frame;
+    for (a, side) in [(&mut l.x, f.width), (&mut l.y, f.height)] {
+        let size = or(a.title_size, figfit::TITLE_SIZE);
+        let long = a
+            .title
+            .lines()
+            .map(|t| figfit::text_width(metrics, t, size))
+            .fold(0.0, f64::max);
+        if long > side {
+            a.title_size = size * side / long;
+        }
+    }
+    for t in &mut l.texts {
+        let mut size = or(t.size, figfit::TEXT_SIZE);
+        let long = |size: f64| {
+            t.text
+                .lines()
+                .map(|s| figfit::text_width(metrics, s, size))
+                .fold(0.0, f64::max)
+        };
+        if long(size) > f.width * 0.95 {
+            size *= f.width * 0.95 / long(size);
+            t.size = size;
+        }
+        if t.rotation == 0.0 {
+            let w = long(size) / f.width;
+            let h = size * 1.2 * t.text.lines().count().max(1) as f64 / f.height;
+            t.x = t.x.clamp(0.0, (1.0 - w).max(0.0));
+            t.y = t.y.clamp(0.0, (1.0 - h).max(0.0));
+        }
+    }
+}
+
+/// How far the texts of a figure reach out of a frame: left, right, above, below.
+fn overhang(p: &Project, g: &Graph, frame: Rect, metrics: &dyn TextMetrics) -> [f64; 4] {
+    figfit::text_boxes(p, g, metrics)
+        .iter()
+        .fold([0.0; 4], |m: [f64; 4], b| {
+            [
+                m[0].max(frame.x - b.x),
+                m[1].max(b.x + b.width - (frame.x + frame.width)),
+                m[2].max(frame.y - b.y),
+                m[3].max(b.y + b.height - (frame.y + frame.height)),
+            ]
+        })
+}
+
+/// A figure of `cells` in a grid, row by row, on one page. The room between the panels is
+/// what their texts take, so that no text of one panel reaches into another.
+pub fn arrange(
+    p: &Project,
+    cells: &[Cell],
+    how: &Arrange,
+    name: &str,
+    metrics: &dyn TextMetrics,
+) -> Graph {
     let s = sizes(how.width);
     let columns = how.columns.clamp(1, cells.len().max(1));
     let rows = cells.len().div_ceil(columns);
@@ -635,32 +769,18 @@ pub fn arrange(cells: &[Cell], how: &Arrange, name: &str) -> Graph {
         PageWidth::Mm(mm) => f64::from(mm) * MM,
     };
     let mut cells: Vec<Cell> = cells.to_vec();
-    for c in &mut cells {
-        for l in c.iter_mut() {
+    // A journal's width has sizes of its own; Origin's page shrinks what the panels shrink.
+    if !how.keep_text && how.width != PageWidth::Origin {
+        for l in cells.iter_mut().flatten() {
             resize(l, &s);
         }
     }
-    let right = cells
+    let by_frame = !how.keep_text && how.width == PageWidth::Origin;
+    let label = cells
         .iter()
-        .any(|c| c.iter().any(|l| l.y.side == AxisSide::Right));
-    // Room for the tick labels and title beside and below an axis.
-    let beside = s.label * 2.6 + s.title * 1.4;
-    let below = s.label * 1.6 + s.title * 1.6;
-    let gap = s.label * [0.0, 0.6, 1.6, 3.0][usize::from(how.gap.min(3))];
-    let margin_l = beside + s.label * 0.5;
-    let margin_r = if right { beside } else { s.label * 1.5 };
-    let margin_t = s.label * 1.2;
-    let gap_x = beside + gap + if right { beside } else { 0.0 };
-    let gap_y = if how.shared_x { gap } else { gap + below };
-    let width =
-        ((page_w - margin_l - margin_r - gap_x * (columns - 1) as f64) / columns as f64).max(20.0);
-    // Stacked panels are flat, a single row or a grid near 4:3.
-    let height = if columns == 1 && rows > 1 {
-        width * if rows == 2 { 0.45 } else { 0.32 }
-    } else {
-        width * 0.75
-    };
-    let page_h = margin_t + rows as f64 * height + gap_y * (rows - 1) as f64 + below;
+        .flatten()
+        .map(|l| or(l.y.label_size.max(l.x.label_size), figfit::LABEL_SIZE))
+        .fold(figfit::LABEL_SIZE, f64::max);
     let x_all = how
         .shared_x
         .then(|| {
@@ -672,73 +792,151 @@ pub fn arrange(cells: &[Cell], how: &Arrange, name: &str) -> Graph {
             )
         })
         .flatten();
-    let mut layers: Vec<Layer> = Vec::new();
-    for (k, cell) in cells.iter().enumerate() {
-        let (row, col) = (k / columns, k % columns);
-        let frame = Rect {
-            x: margin_l + col as f64 * (width + gap_x),
-            y: margin_t + row as f64 * (height + gap_y),
-            width,
-            height,
+    // Left, right, top, bottom; between columns, between rows.
+    let guess = if by_frame && columns > 1 { 0.6 } else { 1.0 } * label;
+    let mut margin = [guess * 4.6, guess * 1.5, guess * 1.2, guess * 3.6];
+    let mut between = [guess * 5.0, guess];
+    let mut built: Vec<Cell> = Vec::new();
+    let mut height = 0.0;
+    for turn in 0..4 {
+        let width = ((page_w - margin[0] - margin[1] - between[0] * (columns - 1) as f64)
+            / columns as f64)
+            .max(20.0);
+        // Stacked panels are flat, a single row or a grid near 4:3.
+        height = if columns == 1 && rows > 1 {
+            width * if rows == 2 { 0.45 } else { 0.32 }
+        } else {
+            width * 0.75
         };
-        let base = layers.len();
-        let root = cell[0].frame;
-        for (at, l) in cell.iter().enumerate() {
-            let mut l = l.clone();
-            // A layer of the cell keeps its place relative to the cell's root.
-            l.frame = if at == 0 || root.width <= 0.0 || root.height <= 0.0 {
-                frame
-            } else {
-                Rect {
-                    x: frame.x + (l.frame.x - root.x) / root.width * width,
-                    y: frame.y + (l.frame.y - root.y) / root.height * height,
-                    width: l.frame.width / root.width * width,
-                    height: l.frame.height / root.height * height,
-                }
+        built.clear();
+        // What reaches out of each panel, and the largest share any panel was shrunk to.
+        let mut out = Vec::new();
+        let mut share: f64 = 0.0;
+        for (k, cell) in cells.iter().enumerate() {
+            let (row, col) = (k / columns, k % columns);
+            let frame = Rect {
+                x: margin[0] + col as f64 * (width + between[0]),
+                y: margin[2] + row as f64 * (height + between[1]),
+                width,
+                height,
             };
+            // The room the layers of the cell take together: an inset or a second layer
+            // beside the first stays within the panel.
+            let root = union(cell.iter().flat_map(room));
+            let shrink = if by_frame && root.width > 0.0 && root.height > 0.0 {
+                ((width / root.width) * (height / root.height))
+                    .sqrt()
+                    .clamp(0.2, 1.0)
+            } else {
+                1.0
+            };
+            share = share.max(shrink);
+            let mut layers: Vec<Layer> = Vec::new();
+            for (at, l) in cell.iter().enumerate() {
+                let mut l = l.clone();
+                scale(&mut l, shrink);
+                // A layer keeps its place in the room of the cell.
+                l.frame = if root.width <= 0.0 || root.height <= 0.0 {
+                    frame
+                } else {
+                    Rect {
+                        x: frame.x + (l.frame.x - root.x) / root.width * width,
+                        y: frame.y + (l.frame.y - root.y) / root.height * height,
+                        width: l.frame.width / root.width * width,
+                        height: l.frame.height / root.height * height,
+                    }
+                };
+                if let Some((lo, hi)) = x_all.filter(|_| {
+                    at == 0 || l.frame == layers.first().map_or(frame, |a: &Layer| a.frame)
+                }) {
+                    (l.x.from, l.x.to) = if l.x.from > l.x.to {
+                        (hi, lo)
+                    } else {
+                        (lo, hi)
+                    };
+                    l.x.major_step = step_for(lo, hi);
+                    // Only the lowest panel of a column labels the shared axis.
+                    if k + columns < cells.len() {
+                        l.x.title = String::new();
+                        l.x.title_size = 0.0;
+                        l.x.title_offset = None;
+                        l.x.tick_labels_hidden = true;
+                    }
+                }
+                keep_inside(&mut l, metrics);
+                layers.push(l);
+            }
+            if how.letters {
+                let letter = char::from(b'a' + (k % 26) as u8);
+                layers[0].texts.push(TextLabel {
+                    text: format!("({letter})"),
+                    x: 0.02,
+                    y: 0.03,
+                    size: (s.letter * shrink).max(6.0),
+                    color: BLACK,
+                    ..TextLabel::default()
+                });
+            }
+            let mut alone = Graph {
+                width: page_w,
+                height: margin[2] + rows as f64 * (height + between[1]) + margin[3],
+                layers,
+                ..Graph::default()
+            };
+            for li in 0..alone.layers.len() {
+                figfit::place_legend(p, &mut alone, li, metrics, false);
+            }
+            out.push(overhang(p, &alone, frame, metrics));
+            built.push(alone.layers);
+        }
+        if turn == 3 {
+            break;
+        }
+        let unit = label * if by_frame { share.max(0.2) } else { 1.0 };
+        let pad = unit * 0.35;
+        let gap = unit * [0.0, 0.6, 1.6, 3.0][usize::from(how.gap.min(3))];
+        let most = |side: usize, take: &dyn Fn(usize) -> bool| {
+            out.iter()
+                .enumerate()
+                .filter(|(k, _)| take(*k))
+                .map(|(_, o)| o[side])
+                .fold(0.0, f64::max)
+        };
+        let next = [
+            most(0, &|k| k % columns == 0) + pad,
+            most(1, &|k| k % columns == columns - 1) + pad,
+            most(2, &|k| k / columns == 0) + pad,
+            most(3, &|k| k / columns == rows - 1) + pad,
+        ];
+        let apart = [
+            most(0, &|k| k % columns > 0) + most(1, &|k| k % columns + 1 < columns) + pad + gap,
+            most(2, &|k| k / columns > 0) + most(3, &|k| k / columns + 1 < rows) + pad + gap,
+        ];
+        // From the second turn on the room only grows, so the last layout fits.
+        for (m, n) in margin.iter_mut().zip(next) {
+            *m = if turn == 0 { n } else { m.max(n) };
+        }
+        for (m, n) in between.iter_mut().zip(apart) {
+            *m = if turn == 0 { n } else { m.max(n) };
+        }
+    }
+    let mut layers: Vec<Layer> = Vec::new();
+    for (k, cell) in built.into_iter().enumerate() {
+        let base = layers.len();
+        let count = cell.len();
+        for (at, mut l) in cell.into_iter().enumerate() {
             l.link = l.link.map(|k| Link {
                 layer: k.layer + base,
                 ..k
             });
-            // A legend placed for a whole page would stick out of a panel.
-            if let Some(t) = l.legend.as_mut().filter(|t| t.x > 0.5) {
-                t.x = 0.45;
-            }
             // Its legends name plots by the layer's place in the figure.
             for t in l.legend.iter_mut().chain(&mut l.texts) {
-                t.text = shift_layers(&t.text, cell.len(), base);
+                t.text = shift_layers(&t.text, count, base);
             }
-            let same_frame = l.frame == frame;
-            if let Some((lo, hi)) = x_all.filter(|_| same_frame) {
-                (l.x.from, l.x.to) = if l.x.from > l.x.to {
-                    (hi, lo)
-                } else {
-                    (lo, hi)
-                };
-                l.x.major_step = step_for(lo, hi);
-                if at == 0 && k > 0 {
-                    l.link = Some(Link { layer: 0, x: true });
-                }
-                // Only the lowest panel of a column labels the shared axis.
-                if k + columns < cells.len() {
-                    l.x.title = String::new();
-                    l.x.title_size = 0.0;
-                    l.x.title_offset = None;
-                    l.x.tick_labels_hidden = true;
-                }
+            if how.shared_x && at == 0 && k > 0 && x_all.is_some() {
+                l.link = Some(Link { layer: 0, x: true });
             }
             layers.push(l);
-        }
-        if how.letters {
-            let letter = char::from(b'a' + (k % 26) as u8);
-            layers[base].texts.push(TextLabel {
-                text: format!("({letter})"),
-                x: 0.02,
-                y: 0.03,
-                size: s.letter,
-                color: BLACK,
-                ..TextLabel::default()
-            });
         }
     }
     Graph {
@@ -746,7 +944,7 @@ pub fn arrange(cells: &[Cell], how: &Arrange, name: &str) -> Graph {
         name: name.to_string(),
         label: String::new(),
         width: page_w,
-        height: page_h,
+        height: margin[2] + rows as f64 * height + between[1] * (rows - 1) as f64 + margin[3],
         layers,
         layout: None,
     }
@@ -785,9 +983,77 @@ pub fn panels_of(p: &Project, l: &Layer) -> Vec<Cell> {
         .collect()
 }
 
-/// `g` with a small layer inside layer `parent` showing the same plots over the middle of the
-/// X range, in the corner where the fewest points and the legend are in its way.
-pub fn inset(p: &Project, g: &Graph, parent: usize) -> Result<Graph, String> {
+/// The part of the X range of a layer where its curves change the most, a tenth of it wide.
+fn busiest(p: &Project, l: &Layer) -> (f64, f64) {
+    let (lo, hi) = (l.x.from.min(l.x.to), l.x.from.max(l.x.to));
+    let wide = (hi - lo) * 0.1;
+    // Each step between two samples, at its middle, as a share of the curve's own height.
+    let mut steps: Vec<(f64, f64)> = Vec::new();
+    for plot in &l.plots {
+        let mut at = points(p, plot);
+        at.retain(|q| q.0 >= lo && q.0 <= hi);
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((low, high)) = span(at.iter().map(|q| q.1)) else {
+            continue;
+        };
+        if high > low {
+            steps.extend(at.windows(2).map(|w| {
+                (
+                    (w[0].0 + w[1].0) / 2.0,
+                    (w[1].1 - w[0].1).abs() / (high - low),
+                )
+            }));
+        }
+    }
+    steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut best, mut sum, mut first) = ((0.0, (lo + hi) / 2.0), 0.0, 0);
+    for i in 0..steps.len() {
+        sum += steps[i].1;
+        while steps[i].0 - steps[first].0 > wide {
+            sum -= steps[first].1;
+            first += 1;
+        }
+        if sum > best.0 {
+            best = (sum, (steps[first].0 + steps[i].0) / 2.0);
+        }
+    }
+    let from = (best.1 - wide / 2.0).clamp(lo, (hi - wide).max(lo));
+    (from, from + wide)
+}
+
+/// The X range of the chosen rows, where they are points of the layer's plots.
+pub fn range_of_rows(
+    p: &Project,
+    l: &Layer,
+    book: exodus_model::WindowId,
+    sheet: &str,
+    rows: &BTreeSet<usize>,
+) -> Option<(f64, f64)> {
+    let mut xs = Vec::new();
+    for plot in &l.plots {
+        if plot.y.book_id != book || plot.y.sheet != sheet {
+            continue;
+        }
+        match &plot.x {
+            Some(c) => {
+                let v = values(p, c);
+                xs.extend(rows.iter().filter_map(|&r| v.get(r).copied().flatten()));
+            }
+            None => xs.extend(rows.iter().map(|&r| (r + 1) as f64)),
+        }
+    }
+    span(xs.into_iter()).filter(|(lo, hi)| hi > lo)
+}
+
+/// `g` with a small layer inside layer `parent` showing the same plots over `range` of X (the
+/// part where they change the most when none is given), in the corner where the fewest points
+/// and the legend are in its way.
+pub fn inset(
+    p: &Project,
+    g: &Graph,
+    parent: usize,
+    range: Option<(f64, f64)>,
+) -> Result<Graph, String> {
     let Some(under) = g.layers.get(parent) else {
         return Err("there is no such layer".into());
     };
@@ -841,10 +1107,13 @@ pub fn inset(p: &Project, g: &Graph, parent: usize) -> Result<Graph, String> {
         all.iter().filter(|p| hit(p)).count() + if text { all.len() + 1 } else { 0 }
     })
     .unwrap_or((far_x, near_y));
-    let mid = (under.x.from + under.x.to) / 2.0;
-    let half = (under.x.to - under.x.from) * 0.15;
-    let (from, to) = (mid - half, mid + half);
-    let (lo, hi) = (from.min(to), from.max(to));
+    let (lo, hi) = range.unwrap_or_else(|| busiest(p, under));
+    // The inset's X axis runs the way its parent's does.
+    let (from, to) = if under.x.from > under.x.to {
+        (hi, lo)
+    } else {
+        (lo, hi)
+    };
     let seen = span(
         under
             .plots
@@ -895,6 +1164,8 @@ pub fn inset(p: &Project, g: &Graph, parent: usize) -> Result<Graph, String> {
 mod tests {
     use super::*;
     use exodus_model::{Column, Window, WindowId, Workbook, Worksheet};
+    use exodus_plot::{ProjectData, layout_with_warnings};
+    use exodus_scene::ApproxMetrics;
 
     fn project() -> Project {
         let col = |name: &str, v: &[f64]| Column {
@@ -964,7 +1235,7 @@ mod tests {
     fn a_second_y_axis_and_back() {
         let (p, g) = (project(), graph());
         assert!(ranges_differ(&p, &g.layers[0].plots));
-        let two = second_y(&p, &g, 0, 1).expect("second axis");
+        let two = second_y(&p, &g, 0, 1, &ApproxMetrics).expect("second axis");
         assert_eq!(two.layers.len(), 2);
         let r = &two.layers[1];
         assert_eq!(r.link, Some(Link { layer: 0, x: true }));
@@ -981,14 +1252,15 @@ mod tests {
             one.layers[0].legend.as_ref().expect("legend").text,
             g.layers[0].legend.as_ref().expect("legend").text
         );
-        assert!(second_y(&p, &one, 0, 0).is_ok());
+        assert!(second_y(&p, &one, 0, 0, &ApproxMetrics).is_ok());
     }
 
     #[test]
     fn panels_share_x_and_stay_aligned() {
         let (p, g) = (project(), graph());
         let how = Arrange::default();
-        let fig = arrange(&panels_of(&p, &g.layers[0]), &how, "Graph2");
+        let cells = panels_of(&p, &g.layers[0]);
+        let fig = arrange(&p, &cells, &how, "Graph2", &ApproxMetrics);
         assert_eq!(fig.layers.len(), 2);
         assert!(fig.layers[0].x.tick_labels_hidden && !fig.layers[1].x.tick_labels_hidden);
         assert_eq!(fig.layers[1].link, Some(Link { layer: 0, x: true }));
@@ -1005,11 +1277,154 @@ mod tests {
     #[test]
     fn an_inset_and_its_removal() {
         let (p, g) = (project(), graph());
-        let with = inset(&p, &g, 0).expect("inset");
+        let with = inset(&p, &g, 0, None).expect("inset");
         let i = &with.layers[1];
         assert!(inside(i.frame, with.layers[0].frame));
         assert!(i.x.from > 0.0 && i.x.to < 3.0);
         assert_eq!(delete_layer(&with, 1).expect("removed"), g);
         assert!(delete_layer(&g, 0).is_err());
+        let chosen = inset(&p, &g, 0, Some((1.0, 2.0))).expect("inset");
+        assert_eq!((chosen.layers[1].x.from, chosen.layers[1].x.to), (1.0, 2.0));
+    }
+
+    /// Figures combined from 2, 3, 4 and 6 graphs of real files: no text of one panel reaches
+    /// into another's, and every legend stays in its frame.
+    #[test]
+    fn combined_graphs_of_the_corpus_do_not_overlap() {
+        let Some(dir) = std::env::var_os("EXODUS_CORPUS") else {
+            return;
+        };
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .expect("corpus")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|f| f.metadata().is_ok_and(|m| m.len() < 4_000_000))
+            .collect();
+        files.sort();
+        let mut done = [0usize; 4];
+        let mut bad = Vec::new();
+        for file in files {
+            if done.iter().all(|&n| n >= 12) {
+                break;
+            }
+            let Ok(bytes) = std::fs::read(&file) else {
+                continue;
+            };
+            let Ok(read) = exodus_opj::read_project(&bytes) else {
+                continue;
+            };
+            let p = read.project;
+            let data = ProjectData::from_project(&p);
+            let graphs: Vec<&Graph> = p
+                .root
+                .all_windows()
+                .into_iter()
+                .filter_map(|w| match w {
+                    Window::Graph(g)
+                        if g.layout.is_none()
+                            && !g.layers.is_empty()
+                            && g.layers.iter().all(|l| l.space.is_none())
+                            && g.layers.iter().any(|l| !l.plots.is_empty())
+                            && layout_with_warnings(g, &data, &ApproxMetrics).is_ok() =>
+                    {
+                        Some(g)
+                    }
+                    _ => None,
+                })
+                .collect();
+            for (slot, n) in [2, 3, 4, 6].into_iter().enumerate() {
+                if graphs.len() < n || done[slot] >= 12 {
+                    continue;
+                }
+                let cells: Vec<Cell> = graphs[..n].iter().flat_map(|g| cells_of(g)).collect();
+                if cells.len() > 12 {
+                    continue;
+                }
+                let how = Arrange {
+                    columns: 2,
+                    shared_x: false,
+                    ..Arrange::default()
+                };
+                let fig = arrange(&p, &cells, &how, "Figure", &ApproxMetrics);
+                if layout_with_warnings(&fig, &data, &ApproxMetrics).is_err() {
+                    continue;
+                }
+                done[slot] += 1;
+                // The layers of each cell, in order.
+                let mut base = 0;
+                let boxes: Vec<Vec<Rect>> = cells
+                    .iter()
+                    .map(|cell| {
+                        let own = base..base + cell.len();
+                        base = own.end;
+                        let mut only = fig.clone();
+                        for (i, l) in only.layers.iter_mut().enumerate() {
+                            if own.contains(&i) {
+                                continue;
+                            }
+                            l.legend = None;
+                            l.texts.clear();
+                            l.tables.clear();
+                            l.color_scale = None;
+                            for a in [&mut l.x, &mut l.y] {
+                                a.title.clear();
+                                a.tick_labels_hidden = true;
+                                a.opposite_labels = None;
+                                a.factor = None;
+                                a.breaks.clear();
+                            }
+                        }
+                        figfit::text_boxes(&p, &only, &ApproxMetrics)
+                    })
+                    .collect();
+                let meet = |a: &Rect, b: &Rect| {
+                    a.x + 0.5 < b.x + b.width
+                        && b.x + 0.5 < a.x + a.width
+                        && a.y + 0.5 < b.y + b.height
+                        && b.y + 0.5 < a.y + a.height
+                };
+                let hits: usize = (0..boxes.len())
+                    .flat_map(|i| (i + 1..boxes.len()).map(move |j| (i, j)))
+                    .map(|(i, j)| {
+                        boxes[i]
+                            .iter()
+                            .map(|a| boxes[j].iter().filter(|b| meet(a, b)).count())
+                            .sum::<usize>()
+                    })
+                    .sum();
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                if fig.layers.iter().any(|l| l.frame.x > fig.width) || fig.height > 6.0 * fig.width
+                {
+                    bad.push(format!("{name}: {n} graphs, the panels left the page"));
+                }
+                if hits > 0 {
+                    bad.push(format!("{name}: {n} graphs, {hits} overlaps"));
+                }
+                for (i, l) in fig.layers.iter().enumerate() {
+                    if let Some(t) = l
+                        .legend
+                        .as_ref()
+                        .filter(|_| l.frame.width > 60.0 && l.frame.height > 45.0)
+                    {
+                        let size = if t.size > 0.0 {
+                            t.size
+                        } else {
+                            figfit::LEGEND_SIZE
+                        };
+                        let (w, h) =
+                            figfit::legend_box(&p, &fig, i, size, &ApproxMetrics).expect("legend");
+                        let out = t.x < -0.001
+                            || t.y < -0.001
+                            || t.x * l.frame.width + w > l.frame.width + 1.0
+                            || t.y * l.frame.height + h > l.frame.height + 1.0;
+                        if out {
+                            bad.push(format!("{name}: {n} graphs, legend {i} leaves its frame w{w} h{h} f{:?} x{} y{} s{size} {:?}", l.frame, t.x, t.y, t.text));
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("figures of 2, 3, 4, 6 graphs: {done:?}");
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 }
