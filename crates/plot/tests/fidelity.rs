@@ -667,3 +667,24 @@ fn legend_sample_length_and_width() {
     // 4 pt of line plus 7.5 pt of square end at each side: 19 pt in all.
     assert_eq!((len(&c), s.width, s.cap), (4.0, 15.0, LineCap::Square));
 }
+
+#[test]
+fn a_legend_entry_in_another_font_than_the_legend_has_no_space_in_front() {
+    // 19151575 Fig3 Graph23: `\l(1)\f:Arial( 2 K)` in a legend set in Times New Roman.
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (200, 0, 0), Symbol::None)],
+    );
+    l.legend = Some(TextLabel {
+        text: "\\l(1)\\f:Arial( 2 K)".into(),
+        x: 0.1,
+        y: 0.1,
+        font: Some(Font::TimesNewRoman),
+        ..TextLabel::default()
+    });
+    let out = lay(&graph(vec![l]), &books());
+    let t: Vec<String> = texts(&out.scene).into_iter().map(|(s, _)| s).collect();
+    assert!(t.iter().any(|s| s == "2 K"), "{t:?}");
+}

@@ -2696,6 +2696,8 @@ impl<'a> Ctx<'a> {
             }
         }
         for (_, r) in &mut row {
+            // A run in another font than the sample's mark leaves an empty one in front.
+            r.retain(|x| !x.text.is_empty());
             if let Some(f) = r.first_mut() {
                 f.text = f.text.trim_start().to_string();
             }
