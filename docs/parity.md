@@ -2,7 +2,7 @@
 
 Written 2026-12-07 against OriginPro 2027 (released about October 2026) and the 2023b to 2026b
 releases before it, from originlab.com's release notes, version comparison, menu and help pages.
-Every "exodus today" status holds for version 0.3.0. [features.md](features.md) tracks the
+Every "exodus today" status holds for version 0.4.0. [features.md](features.md) tracks the
 features in detail; this file judges them.
 
 | Verdict | Means |
