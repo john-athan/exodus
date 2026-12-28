@@ -33,7 +33,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 6. Grouped and stacked columns, data points over box charts (box details in progress).
 7. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
 8. Column width and rename (in progress), number display formats.
-9. Making heatmaps and contours (in progress), contour lines.
+9. Heatmaps and contours made in Exodus are not written into the project file; contour lines of the file are not drawn.
 10. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
 11. New empty project (in progress), revert to saved.
 12. Layout pages: move placed graphs, make new pages.

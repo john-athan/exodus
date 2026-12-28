@@ -3038,7 +3038,15 @@ impl<'a> Ctx<'a> {
         };
         for (i, f) in map.fills.iter().enumerate() {
             let Some(f) = f else { continue };
-            let (a, b) = (along(i), along(i + 1));
+            // An opaque step reaches under the opaque ones after it, which are painted over it,
+            // so no ground shows between two steps.
+            let opaque = |f: &Option<m::Rgba>| f.is_some_and(|c| c.3 == 255);
+            let reach = if opaque(&Some(*f)) {
+                map.fills[i + 1..].iter().take_while(|f| opaque(f)).count()
+            } else {
+                0
+            };
+            let (a, b) = (along(i), along(i + 1 + reach));
             let commands = if cs.horizontal {
                 rect_commands(a, by, b - a, bh)
             } else {

@@ -56,7 +56,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 6. Grouped and stacked columns, data points over box charts (box details in progress).
 7. Data filters in files are not applied, so plots and fits can show rows Origin hides.
 8. Column width and rename (in progress), number display formats.
-9. Making heatmaps and contours (in progress).
+9. Heatmaps and contours made in Exodus are not written into the project file.
 10. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
 11. New empty project (in progress), revert to saved.
 12. Layout pages: moving placed graphs, new pages.
@@ -229,8 +229,8 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 | Edit matrix cells, Set Matrix Values | missing | need | low priority |
 | Matrix dimensions and XY mapping | missing | need | read and drawn; only the pixel size of a matrix made here can be typed |
 | Several matrix objects per sheet, image matrices (RGB) | partial | file-only | the stored picture of an image matrix is drawn |
-| Convert worksheet to matrix: direct, regular XYZ | missing | need | being worked on, with heatmaps |
-| XYZ gridding (random XYZ to matrix: Kriging, Shepard, Renka-Cline, TPS) | missing | need | contour from scattered points; one method (triangulation plus linear) first |
+| Convert worksheet to matrix: direct, regular XYZ | missing | need | a heatmap grids XYZ columns, but no matrix is made of them |
+| XYZ gridding (random XYZ to matrix: Kriging, Shepard, Renka-Cline, TPS) | partial | need | triangulation with linear interpolation, for heatmaps only; no other method and no matrix as result |
 | Convert matrix to worksheet (XYZ, columns) | missing | need |  |
 | Virtual matrix (a worksheet range used as a matrix) | read-only | file-only | heatmaps of cells are drawn sharp and follow edits; making one is missing |
 | Matrix operations: transpose, flip, rotate 90, shrink, expand, crop, inverse | partial | have | turn, flip, crop, bin; no inverse |
@@ -341,10 +341,10 @@ show something: see Rethinks, "Origin's own thumbnail as the fallback".
 
 | Origin capability | Exodus today | Verdict | Note |
 |---|---|---|---|
-| Heatmap / image plot of a matrix | read-only | need | drawn as `ColorMap`; making one from a matrix or XYZ is missing |
-| Contour of a matrix, colour fill | partial | need | drawn as colour bands; making one is being worked on |
-| Contour lines and contour labels | missing | need | the bands are drawn, the lines and their numbers are not |
-| Contour from XYZ columns (triangulation) | missing | need | warned today; common for maps from measurements |
+| Heatmap / image plot of a matrix | partial | need | made from a matrix or XYZ, colours of file heatmaps edited and saved; a new one stays in the companion file ([heatmaps.md](heatmaps.md)) |
+| Contour of a matrix, colour fill | partial | need | made and drawn; a new one stays in the companion file |
+| Contour lines and contour labels | partial | need | drawn on heatmaps made in Exodus; those of the file are not read |
+| Contour from XYZ columns (triangulation) | partial | need | scattered points are triangulated, nothing outside their hull; a file contour of this kind is still warned |
 | Colour scale | read-only | need | editing levels, palette, log levels missing |
 | Colour palettes (viridis family, diverging, Origin's palettes) | read-only | need | the file's levels are drawn; choosing a palette is missing |
 | Heatmap with labels, split tiles, cell borders | missing | file-only |  |

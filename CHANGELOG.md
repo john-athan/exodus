@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- New graph > Heatmap draws a matrix, or three columns X, Y and Z, as cells, filled levels, contour lines or both, with a preview before it is made. Scattered points are gridded by linear interpolation, and the graph says so. Six colour maps, reversed or logarithmic, levels of your choice, percentiles to cut, and values on the contour lines. A new heatmap is kept in the companion file, not in the project file.
+- The colours of a heatmap in the file can be changed, and Save writes them into the project file.
+
+### Fixed
+
+- Filled levels, cells and the colour scale show no fine lines where two steps meet.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
