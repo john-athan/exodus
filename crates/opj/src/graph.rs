@@ -470,6 +470,39 @@ const MAX_LEVELS: usize = 4096;
 /// block of the same shape, token-coded, whose levels are not the plot's (Graph1's holds
 /// Fig4b's).
 pub(crate) fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
+    let (s, n) = level_block(o)?;
+    let fill = |k: usize| {
+        let at = level_colour(s, k);
+        match colour(&o[at..at + 4]) {
+            Colour::Rgb(c) => Some(c),
+            Colour::Unresolved(_) => None,
+        }
+    };
+    let level = |k: usize| {
+        let p = level_colour(s, k) + 8;
+        f64::from_le_bytes(o[p..p + 8].try_into().unwrap_or([0; 8]))
+    };
+    let levels: Vec<f64> = (1..=n + 1).map(level).collect();
+    if levels.iter().any(|v| !v.is_finite()) || levels.windows(2).any(|w| w[1] < w[0]) {
+        return Err("levels not finite and ascending".into());
+    }
+    Ok(ColorMap {
+        levels,
+        fills: (1..=n).map(fill).collect(),
+        below: fill(0),
+        above: fill(n + 1),
+    })
+}
+
+/// Where the 4 colour bytes of entry `k` of the level block at `s` lie: 0 is the colour below
+/// the first level, `1..=n` the bands, `n + 1` above the last.
+pub(crate) fn level_colour(s: usize, k: usize) -> usize {
+    s + 0x146 + k * 0x40 + 0x28
+}
+
+/// The level block of a colour-mapped curve's data: where it starts and its number of bands,
+/// with every entry inside `o`.
+pub(crate) fn level_block(o: &[u8]) -> std::result::Result<(usize, usize), String> {
     let u32_at = |p: usize| {
         o.get(p..p + 4)
             .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
@@ -485,28 +518,10 @@ pub(crate) fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
     if n == 0 || n > MAX_LEVELS {
         return Err(format!("{n} colours, outside 1 to {MAX_LEVELS}"));
     }
-    let entry = |k: usize| s + 0x146 + k * 0x40;
-    if o.len() < entry(n + 1) + 0x38 {
+    if o.len() < level_colour(s, n + 1) + 0x10 {
         return Err(format!("{n} colours do not fit the block"));
     }
-    let fill = |k: usize| match colour(&o[entry(k) + 0x28..entry(k) + 0x2C]) {
-        Colour::Rgb(c) => Some(c),
-        Colour::Unresolved(_) => None,
-    };
-    let level = |k: usize| {
-        let p = entry(k) + 0x30;
-        f64::from_le_bytes(o[p..p + 8].try_into().unwrap_or([0; 8]))
-    };
-    let levels: Vec<f64> = (1..=n + 1).map(level).collect();
-    if levels.iter().any(|v| !v.is_finite()) || levels.windows(2).any(|w| w[1] < w[0]) {
-        return Err("levels not finite and ascending".into());
-    }
-    Ok(ColorMap {
-        levels,
-        fills: (1..=n).map(fill).collect(),
-        below: fill(0),
-        above: fill(n + 1),
-    })
+    Ok((s, n))
 }
 
 /// Origin's tick direction code: 0 none, 1 in, 2 out, 3 both. Proof: the default template of

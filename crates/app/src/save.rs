@@ -160,6 +160,8 @@ pub enum TextOp {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlotChange {
     Color(Rgba),
+    /// Other colours for the levels of a colour-mapped plot.
+    ColorMap(Box<exodus_model::ColorMap>),
     /// Line width in points.
     Width(f64),
     /// Origin's line style code, 0 to 7.
@@ -394,6 +396,7 @@ impl Step {
                 };
                 let what = match change {
                     PlotChange::Color(_) => "colour",
+                    PlotChange::ColorMap(_) => "colour map",
                     PlotChange::Width(_) => "line width",
                     PlotChange::Line(_) => "line style",
                     PlotChange::Symbol(_) => "symbol",
@@ -641,6 +644,11 @@ fn style_changes(op: &Plot, np: &Plot) -> (Vec<PlotChange>, Vec<String>) {
     }
     if a.color != b.color {
         steps.push(PlotChange::Color(b.color));
+    }
+    if a.color_map != b.color_map
+        && let Some(map) = &b.color_map
+    {
+        steps.push(PlotChange::ColorMap(Box::new(map.clone())));
     }
     if a.symbol_color != b.symbol_color {
         steps.push(PlotChange::SymbolColor(b.symbol_color.unwrap_or(b.color)));
@@ -1757,6 +1765,7 @@ fn plot_change(
 ) -> exodus_opj::Result<()> {
     match change {
         PlotChange::Color(c) => pe.set_plot_color(g, l, p, *c),
+        PlotChange::ColorMap(m) => pe.set_plot_color_map(g, l, p, m),
         PlotChange::Width(w) => pe.set_plot_line_width(g, l, p, *w),
         PlotChange::Line(code) => pe.set_plot_line_style(g, l, p, *code),
         PlotChange::Symbol(s) => pe.set_plot_symbol(g, l, p, *s),
