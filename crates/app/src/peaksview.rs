@@ -223,12 +223,13 @@ impl Viewer {
         };
         let mut apply = false;
         if let Some(c) = &computed {
+            let count = |n: usize| format!("{n} peak{}", if n == 1 { "" } else { "s" });
             let status = match (&c.fit, fresh) {
                 (_, false) => "Computing\u{2026}".to_string(),
                 (Some(Ok(fit)), true) if fit.converged => {
-                    format!("{} peaks, fit converged", fit.peaks.len())
+                    format!("{}, fit converged", count(fit.peaks.len()))
                 }
-                _ => format!("{} peaks", c.peaks.len()),
+                _ => count(c.peaks.len()),
             };
             self.an_text(p, &mut f, &status, th.muted);
             match c.blocked() {

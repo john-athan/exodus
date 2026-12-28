@@ -1231,6 +1231,33 @@ mod tests {
         }
     }
 
+    /// The drawn words of a legend stay inside the frame, also with two samples in a line, which
+    /// have a gap between them, and with wide sample lines.
+    #[test]
+    fn a_placed_legend_is_drawn_inside_its_frame() {
+        for (text, wide) in [
+            ("\\l(1) 80 K", 0.0),
+            ("\\l(1) \\l(2) 80 K", 0.0),
+            ("\\l(1) \\l(2) \\l(1) 120 K", 0.0),
+            ("\\l(1) \\l(2) 80 K", 4.0),
+        ] {
+            let (p, mut g) = (project(), graph());
+            let legend = g.layers[0].legend.as_mut().expect("legend");
+            (legend.text, legend.size, legend.sample_width) = (text.into(), 20.0, wide);
+            figfit::place_legend(&p, &mut g, 0, &ApproxMetrics, false);
+            let f = g.layers[0].frame;
+            let inside: Vec<Rect> = figfit::text_boxes(&p, &g, &ApproxMetrics)
+                .into_iter()
+                .filter(|b| b.x > f.x && b.y > f.y && b.y + b.height < f.y + f.height)
+                .collect();
+            assert!(!inside.is_empty(), "{text}: no words drawn");
+            for b in inside {
+                let (end, frame) = (b.x + b.width, f.x + f.width);
+                assert!(end <= frame - 4.0, "{text}: ends at {end} of {frame}");
+            }
+        }
+    }
+
     #[test]
     fn a_second_y_axis_and_back() {
         let (p, g) = (project(), graph());

@@ -120,14 +120,26 @@ fn lines(p: &Project, g: &Graph, li: usize, text: &str) -> Vec<Line> {
         .collect()
 }
 
-/// The width of the samples in front of a line, and the room a line takes besides its words.
-fn sample_width(t: &TextLabel, size: f64, samples: usize) -> f64 {
+/// The width of the samples in front of a line, and the room a line takes besides its words:
+/// the same sizes the plot crate draws a legend with.
+fn sample_width(layer: &Layer, t: &TextLabel, size: f64, samples: usize) -> f64 {
     let factor = if t.sample_length > 0.0 {
         t.sample_length
     } else {
         1.0
     };
-    samples as f64 * (2.0 * size * factor + 0.5 * size)
+    // A stored line width draws the samples with square ends.
+    let ends = if t.sample_width > 0.0 {
+        let widest = layer.plots.iter().map(|p| match p.style.line_width {
+            w if w > 0.0 => w,
+            _ => 1.0,
+        });
+        widest.fold(0.0, f64::max) * t.sample_width
+    } else {
+        0.0
+    };
+    samples as f64 * (2.0 * size * factor + ends + 0.5 * size)
+        + samples.saturating_sub(1) as f64 * 0.6 * size
 }
 
 /// The size of the box of the legend of layer `li` at font size `size`.
@@ -142,7 +154,9 @@ pub fn legend_box(
     let lines = lines(p, g, li, &t.text);
     let width = lines
         .iter()
-        .map(|l| sample_width(t, size, l.samples) + text_width(metrics, &l.words, size))
+        .map(|l| {
+            sample_width(&g.layers[li], t, size, l.samples) + text_width(metrics, &l.words, size)
+        })
         .fold(0.0_f64, f64::max);
     Some((
         width + 0.5 * size,
@@ -199,7 +213,7 @@ fn cut_legend(
             let Some(line) = lines(p, g, li, raw).into_iter().next() else {
                 return raw.clone();
             };
-            let room = max - 0.5 * size - sample_width(t, size, line.samples);
+            let room = max - 0.5 * size - sample_width(&g.layers[li], t, size, line.samples);
             if line.words.is_empty() || text_width(metrics, &line.words, size) <= room {
                 return raw.clone();
             }
