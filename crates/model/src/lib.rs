@@ -1236,6 +1236,8 @@ pub struct PlotStyle {
     pub error_bar: Option<ErrorBar>,
     /// What a box chart draws; [`BoxForm::Box`] for every other kind.
     pub box_form: BoxForm,
+    /// The percentile rule of a box chart; the default for every other kind.
+    pub box_quartiles: BoxQuartiles,
     /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
     pub points: Vec<PointStyle>,
     /// The levels of a [`PlotKind::ColorMap`] plot.
@@ -1263,6 +1265,17 @@ pub enum BoxForm {
     /// A box chart whose settings are in an older form that is not read: a box whose lines
     /// keep the plot's colour.
     Plain,
+}
+
+/// How a box chart takes its percentiles between two values (Origin's "Interpolation of
+/// Quantiles"). The other rules Origin offers have not been seen in a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoxQuartiles {
+    /// Empirical distribution with averaging, Origin's default and the statistics panel's.
+    #[default]
+    Averaging,
+    /// Weighted average right: linear interpolation at position `(n + 1) p`.
+    WeightedRight,
 }
 
 /// How a plot's error bars are drawn.

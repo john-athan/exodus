@@ -15,6 +15,9 @@ pub enum Quantile {
     /// R's default and Excel's `QUARTILE.INC` (type 7): linear interpolation
     /// at position `1 + (n - 1) p`.
     R7,
+    /// Origin's "weighted average right" (R type 6): linear interpolation at position
+    /// `(n + 1) p`, held at the ends. A box chart may store it.
+    R6,
 }
 
 /// The `p` quantile (`0..=1`) of sorted, non-empty values.
@@ -33,6 +36,11 @@ pub fn quantile_sorted(s: &[f64], p: f64, kind: Quantile) -> f64 {
             } else {
                 at(np as usize)
             }
+        }
+        Quantile::R6 => {
+            let h = ((n + 1) as f64 * p).clamp(1.0, n as f64) - 1.0;
+            let j = h as usize;
+            at(j) + (h - j as f64) * (at(j + 1) - at(j))
         }
         Quantile::R7 => {
             let h = (n - 1) as f64 * p;
@@ -195,4 +203,17 @@ pub fn describe_rows(columns: &[&[f64]], quantile: Quantile, level: f64) -> Vec<
             describe(&row, quantile, level)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_percentile_rules_differ_on_four_values() {
+        let v = [462.0, 754.0, 773.0, 1079.0];
+        assert_eq!(quantile_sorted(&v, 0.25, Quantile::Origin), 608.0);
+        assert_eq!(quantile_sorted(&v, 0.25, Quantile::R6), 535.0);
+        assert_eq!(quantile_sorted(&v, 0.75, Quantile::R6), 1002.5);
+    }
 }

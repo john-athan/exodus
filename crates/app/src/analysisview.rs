@@ -546,7 +546,7 @@ impl Viewer {
             (
                 Tab::Describe,
                 "Describe",
-                "Statistics and distribution of the columns",
+                "Statistics and distribution of the columns. Q1 and Q3: Origin's empirical distribution with averaging",
             ),
             (Tab::Column, "Column", "The column's labels and statistics"),
         ];

@@ -289,7 +289,7 @@ The 15 missing or partial items worth most, in order.
 | Stacked column | read-only | curve type 213 (`crates/opj/src/graph.rs` `plot_kind`); positive values stack up and negative ones down, each from zero (`layout.rs` `stack_and_place`, test `stacked_columns_stack_positive_up_and_negative_down`) |
 | Area / stacked area | read-only | curve types 204, 214 |
 | Floating column, grouped bar, 100 % stacked | missing | |
-| Box chart | partial | box, box with mean and SD whiskers, values only, mean symbols and mean columns as the file says ([format/plots.md](format/plots.md) "Box charts"). Missing: data points over a box, the mean mark, lines joining means, percentile whiskers, file whisker rules other than 1.5 IQR and SD |
+| Box chart | partial | box, box with mean and SD whiskers, values only, mean symbols and mean columns as the file says, percentiles by the stored rule (default or weighted average right) ([format/plots.md](format/plots.md) "Box charts"). Missing: data points over a box, the mean mark, lines joining means, percentile whiskers, file whisker rules other than 1.5 IQR and SD |
 | Histogram, distribution, probability plot | partial | histogram (bins as columns, optionally a kernel density curve) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no other fitted distribution curve; scripts `st3-analysis-graphs`, `qc2-brackets` ([statistics.md](statistics.md) "In the app") |
 | Violin, half box, raincloud | missing | |
 | Pie, doughnut | missing | warned "not decoded" |

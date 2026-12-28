@@ -162,7 +162,7 @@ fn not_written(g: &Graph) -> Option<&'static str> {
         }
         if l.plots.iter().any(|p| {
             use exodus_model::BoxForm::{Box, Plain};
-            !matches!(p.style.box_form, Box | Plain)
+            !matches!(p.style.box_form, Box | Plain) || p.style.box_quartiles != Default::default()
         }) {
             return Some(
                 "a box chart drawn as points, means or columns is not written in a new graph",

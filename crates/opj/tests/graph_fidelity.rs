@@ -1501,3 +1501,29 @@ fn a_report_label_stored_with_a_copy_is_found() {
     assert!(text.contains("# of Data Points=1262"), "{text}");
     assert!(!text.contains("%([Book6]"), "{text}");
 }
+
+/// The percentile rule a box chart stores: Origin's default in `20412964` Graph1A, "weighted
+/// average right" in `20328786` Figr, as their previews show.
+#[test]
+fn box_percentile_rules() {
+    use exodus_model::BoxQuartiles::{Averaging, WeightedRight};
+    for (file, name, rule) in [
+        ("20412964__FIGURE 1.opju", "Graph1A", Averaging),
+        ("20328786__DATASET SOLMAT.opju", "Figr", WeightedRight),
+    ] {
+        let Some(d) = corpus_file(file) else {
+            continue;
+        };
+        let g = graph(&d, name);
+        let got: Vec<_> = g
+            .layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .map(|p| p.style.box_quartiles)
+            .collect();
+        assert!(
+            !got.is_empty() && got.iter().all(|r| *r == rule),
+            "{name}: {got:?}"
+        );
+    }
+}

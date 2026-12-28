@@ -2596,6 +2596,21 @@ impl Decoder<'_> {
                 Ok(mut s) => {
                     if kind == PlotKind::Box {
                         s.box_form = box_form(&c.data.payload);
+                        // The byte at 380 of the data record is the percentile rule: 1 in the
+                        // two graphs of `20328786__DATASET SOLMAT` whose previews follow
+                        // "weighted average right", 0 where they follow the default.
+                        match c.data.payload.get(380) {
+                            Some(1) => s.box_quartiles = exodus_model::BoxQuartiles::WeightedRight,
+                            Some(0) | None => {}
+                            Some(_) if matches!(s.box_form, BoxForm::Box | BoxForm::BoxSd) => self
+                                .warn(
+                                c.header.offset,
+                                gname,
+                                "box chart: its percentile rule is not known; taken as the default"
+                                    .to_string(),
+                            ),
+                            Some(_) => {}
+                        }
                         // A column type with no fill shows no column: only the values are seen
                         // (`22937353__AchE_docking` Graph34, fill `fc ff ff ff`).
                         if s.box_form == BoxForm::Column && s.fill.is_none() {
@@ -3357,6 +3372,7 @@ pub(crate) fn derive_plot_style(
         symbol_edge,
         error_bar: None,
         box_form: BoxForm::default(),
+        box_quartiles: Default::default(),
         points: Vec::new(),
         color_map: None,
         hatch,

@@ -75,6 +75,22 @@ instead; the setting that says so is not found.
 | 5, 1 | box, whiskers at mean +- SD | `23946069__Electrical_parameters` Graph1 |
 | other, 1 | box, whiskers within 1.5 IQR | `11234499__Figure_3_ALL_Parameters`, `17864264__carrier_Zenodo` Graph54 |
 
+**Percentile rule.** The byte at 380 of the data record says how a percentile between two values
+is taken. 0 is Origin's default, empirical distribution with averaging: the preview boxes of
+`20412964__FIGURE 1` Graph1A, `17853876__Figure_4_IOP` IOPgraph and `17864264__carrier_Zenodo`
+Graph66 fit it, and it is what most small boxes of the corpus fit when the candidates (empirical,
+with averaging, nearest, weighted average right and left, Tukey's hinges, linear) are compared.
+1 is "weighted average right", position `(n + 1) p`: `20328786__DATASET SOLMAT` Figr and Graph27,
+the only graphs that store it. Another value is warned on a box.
+
+**Drawing choices that are ours, read from previews.** A turned category label that would leave
+the page is broken at the space nearest its middle, as `20412964__FIGURE 1` Graph1A shows (when
+Origin breaks a label is not read), and the page grows for a broken one that still hangs over. An x axis
+stored far off the frame is drawn at y = 0 when that lies inside the frame (Graph1A stores -7.5;
+what the number means is not known: Graph2A of the same file has its axis near 0.18). A y axis
+stored far off stays on the frame (`22089154` P_gsdbr1), and a turned text beside it moves clear
+of the tick labels.
+
 Each of these is warned. Not decoded: whether values are drawn over a box (no byte of the
 curve header or data record separates the graphs that show them, such as
 `11234499__Figure_3_ALL_Parameters` Graph1 and `15110945__UPS`, from those that do not, such as

@@ -1,0 +1,19 @@
+# file: corpus:20412964__FIGURE 1.opju
+# Long turned category labels break into two lines and stay on the page; a turned y title does
+# not lie on the tick labels; a box chart legend names its median line in words.
+view grid
+size 1400 900
+open "corpus:20412964__FIGURE 1.opju"
+click tree:Graph1A
+theme light
+shot bx2-labels-light
+theme dark
+shot bx2-labels-dark
+open "corpus:22089154___.opju"
+click tree:P_gsdbr1
+shot bx2-title-dark
+theme light
+shot bx2-title-light
+open "corpus:20405232__original data.opju"
+click tree:Graph14
+shot bx2-legend-light
