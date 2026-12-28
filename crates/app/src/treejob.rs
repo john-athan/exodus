@@ -19,6 +19,8 @@ pub struct Ctx {
     pub created: Vec<String>,
     /// The window holds imports no save can take.
     pub import_unsaved: bool,
+    /// The columns an import re-reads its file into.
+    pub imported: Vec<(WindowId, String, String)>,
 }
 
 /// What a step did to the bytes, and the window read from the result.
@@ -347,6 +349,35 @@ impl Ctx {
                     return Err("a column formula of this session names the sheet".into());
                 }
             }
+            TreeEdit::ColumnName {
+                book,
+                sheet,
+                column,
+                ..
+            } => {
+                fits_window(*book)?;
+                let s = self.sheet_name_of(*book, *sheet);
+                needs(*book, Some(&s))?;
+                if session.formulas.iter().any(|(r, f)| {
+                    r.book_id == *book
+                        && r.sheet == s
+                        && f.formula
+                            .split(|c: char| !c.is_ascii_alphanumeric())
+                            .any(|t| t.eq_ignore_ascii_case(column))
+                }) || formula_names(&format!("!{column}"))
+                {
+                    return Err("a column formula of this session names it".into());
+                }
+                if self
+                    .imported
+                    .iter()
+                    .any(|(id, sheet, c)| id == book && *sheet == s && c == column)
+                {
+                    return Err(format!(
+                        "{column} is re-read from the file it was imported from, by this name"
+                    ));
+                }
+            }
             TreeEdit::MoveWindow { id, to } => {
                 fits_window(*id)?;
                 *to = path(to)?;
@@ -455,7 +486,8 @@ impl Ctx {
             | TreeEdit::DeleteWindow { id }
             | TreeEdit::DuplicateBook { id }
             | TreeEdit::DuplicateGraph { id } => *id = in_file(*id),
-            TreeEdit::SheetName { book, .. }
+            TreeEdit::ColumnName { book, .. }
+            | TreeEdit::SheetName { book, .. }
             | TreeEdit::DeleteSheet { book, .. }
             | TreeEdit::DuplicateSheet { book, .. } => *book = in_file(*book),
             TreeEdit::DeleteWithGraphs { graphs, target } => {

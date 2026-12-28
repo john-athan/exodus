@@ -1,0 +1,45 @@
+# file: corpus:11043571__Figure_3.opju
+# Double click on a column's header renames its short name; the curves of its graphs follow,
+# as one undo step, through a crash, a save and a reopen.
+motion off
+size 1400 900
+open corpus:11043571__Figure_3.opju
+recovery $DIR/journals
+view grid
+click treerow:2
+dclick head:1
+shot cn1-field
+type Signal
+key return
+state
+expect undo: Some(Rename column B
+shot cn1-renamed
+reopen
+recovery $DIR/journals
+expect Exodus closed before
+button Restore
+state
+expect edited true asks true
+filesave
+verify
+expect "0 differences"
+state
+expect edited false asks false
+menu Undo
+state
+expect edited true asks true
+menu Redo
+state
+expect edited false asks false
+reopen
+recovery $DIR/journals
+view grid
+click treerow:2
+shot cn1-reopened
+dclick head:1
+type bad name
+key return
+state
+shot cn1-refused
+theme dark
+shot cn1-refused-dark

@@ -36,6 +36,7 @@ mod brand;
 mod colcalc;
 mod coldrop;
 mod colformview;
+mod colname;
 mod colwidth;
 mod compare;
 mod ctxmenu;

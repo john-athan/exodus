@@ -14,6 +14,8 @@ use crate::records::{FolderRec, LeafRec, NoteRec};
 use exodus_model::{Folder, Note, SetFormula, Window};
 use std::collections::BTreeMap;
 
+mod colname;
+
 /// A folder by its place: subfolder indices from the root (`[]` is the root).
 pub type FolderPath = Vec<usize>;
 
@@ -33,6 +35,13 @@ pub enum TreeEdit {
     SheetName {
         book: WindowId,
         sheet: usize,
+        name: String,
+    },
+    /// The short name of column `column` of a sheet.
+    ColumnName {
+        book: WindowId,
+        sheet: usize,
+        column: String,
         name: String,
     },
     FolderName {
@@ -2021,6 +2030,12 @@ impl<'a> Job<'a> {
         match op {
             TreeEdit::LongName { id, long } => self.long_name(*id, long),
             TreeEdit::ShortName { id, name } => self.short_name(*id, name),
+            TreeEdit::ColumnName {
+                book,
+                sheet,
+                column,
+                name,
+            } => self.column_name(*book, *sheet, column, name),
             TreeEdit::SheetName { book, sheet, name } => self.sheet_name(*book, *sheet, name),
             TreeEdit::FolderName { path, name } => self.folder_name(path, name),
             TreeEdit::NewFolder { parent, name } => self.new_folder(parent, name),
@@ -2533,6 +2548,7 @@ pub fn apply_tree_edit(bytes: Vec<u8>, op: &TreeEdit) -> Result<Applied> {
         TreeEdit::LongName { .. }
             | TreeEdit::ShortName { .. }
             | TreeEdit::SheetName { .. }
+            | TreeEdit::ColumnName { .. }
             | TreeEdit::FolderName { .. }
             | TreeEdit::NoteText { .. }
     ) {

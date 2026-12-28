@@ -505,6 +505,7 @@ impl Viewer {
                 .map(|ws| crate::sheetedit::cell_name(ws, p.row, p.col))
                 .unwrap_or_default(),
             crate::sheetview::Target::Meta { field, .. } => field.label().to_string(),
+            crate::sheetview::Target::ColumnName(_) => "The column name".into(),
         };
         Some((what, e.edit.text.clone()))
     }

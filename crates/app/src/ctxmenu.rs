@@ -59,6 +59,8 @@ pub enum MenuCmd {
     InsertColumnsLeft,
     InsertColumnsRight,
     DeleteColumns,
+    /// The short name of one column, typed in its header.
+    RenameColumn,
     InsertRowsAbove,
     InsertRowsBelow,
     DeleteRows,
@@ -1106,6 +1108,7 @@ impl Viewer {
             | MenuCmd::InsertColumnsLeft
             | MenuCmd::InsertColumnsRight
             | MenuCmd::DeleteColumns
+            | MenuCmd::RenameColumn
             | MenuCmd::InsertRowsAbove
             | MenuCmd::InsertRowsBelow
             | MenuCmd::DeleteRows

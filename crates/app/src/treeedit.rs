@@ -325,6 +325,7 @@ impl Viewer {
             computed: self.computed.clone(),
             created: self.newgraph.created.clone(),
             import_unsaved: !self.import.unsaved(&self.project).is_empty(),
+            imported: self.import.columns(),
         })
     }
 

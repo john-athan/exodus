@@ -776,6 +776,18 @@ pub(crate) fn tree_record(project: &Project, op: &TreeEdit) -> R<Vec<u8>> {
             }
             e.0.extend(tree_record(project, target)?);
         }
+        TreeEdit::ColumnName {
+            book,
+            sheet,
+            column,
+            name,
+        } => {
+            e.u8(17);
+            put_window(&mut e, project, *book)?;
+            e.size(*sheet);
+            e.str(column);
+            e.str(name);
+        }
     }
     Ok(e.0)
 }
@@ -811,6 +823,12 @@ fn get_tree(d: &mut Dec<'_>, project: &Project) -> R<TreeEdit> {
         7 => TreeEdit::MoveWindow {
             id: get_window(d, project)?,
             to: get_path(d)?,
+        },
+        17 => TreeEdit::ColumnName {
+            book: get_window(d, project)?,
+            sheet: d.size()?,
+            column: d.str()?,
+            name: d.str()?,
         },
         8 => TreeEdit::NoteText {
             id: get_window(d, project)?,

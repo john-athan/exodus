@@ -34,6 +34,18 @@ must be the old project with the edit applied. What cannot be done that way is r
 New empty project: not made. Window, layer, dataset and curve headers hold many fields nobody
 has decoded, and Exodus ships no template, so there is nothing honest to start from.
 
+## Column short name
+
+A column's short name stands in two places: the column's header in the worksheet layer (at
+0x12, at most 11 characters) and the end of its dataset's name (`Book1_B`, `Book1_B@2` on the
+second sheet). Graphs and fits name a column by number, so nothing else is written
+(`11043571__Figure_3.opju`). Refused where the name is kept in text that Exodus does not
+rewrite: the dataset name in any record, `Sheet!B`, `]1!B`, `!(A,B)`, `col(B)`, a formula of
+the sheet, the note of a saved fit, an import link, and an `.opju` column's own formula. The
+search is over bytes, so it can refuse too much. Over the corpus files up to 4 MB, 728 renames
+of plotted columns were carried out and every graph of those files drew the same, 42 of them
+with the new name where the old one was shown.
+
 ## In the app
 
 A structural step is applied to the document's bytes at once (`SaveState::staged`), the view

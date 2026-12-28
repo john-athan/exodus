@@ -166,6 +166,12 @@ the column, a double click on the edge fits it to its header and cells (the firs
 Both are one undo step and are saved. No column gets narrower than 48 points, and a column of
 dates never narrower than its dates.
 
+## Column names
+
+A double click on a column's header, or Rename Column in its menu, types the short name there.
+Return renames; a refused name stays in the field with the reason
+([format/tree-edit.md](format/tree-edit.md) "Column short name").
+
 ## Selection
 
 | Gesture | Selects |

@@ -243,7 +243,7 @@ The 15 missing or partial items worth most, in order.
 | Add a sheet | missing | |
 | Rename a sheet | partial | refused where the file names the sheet inside formulas or stored analyses, which is common ([format/tree-edit.md](format/tree-edit.md); `t3-tree-sheets`) |
 | Delete / move / duplicate a sheet | missing | |
-| Rename a column (short name) | missing | |
+| Rename a column (short name) | partial | double click its header or Rename Column in its menu; 1 to 11 letters and digits, unique in the sheet; one undo step; the curves of graphs follow. Refused, with the reason, where a formula, saved fit, import link or stored text names the column, which is common ([format/tree-edit.md](format/tree-edit.md) "Column short name"; `cn1-column-rename`, corpus test `graphs_draw_the_same_after_a_column_rename_over_the_corpus`). Not opened in Origin |
 | Move a column (drag, Move Left / Right) | missing | refused at save too ([saving.md](saving.md)) |
 | Swap columns | missing | |
 | Resize column width | done | the file's width is shown (scaled by the display scaling it was saved at); drag a header's right edge, double click it to fit the content; one undo step, saved and journalled; date columns stay wide enough for their dates (`cw1-column-width`, `cw2-column-width-opj`, `column_width` over the corpus; [format/opju.md](format/opju.md) "Column width"). Not opened in Origin |
