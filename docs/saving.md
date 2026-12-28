@@ -388,7 +388,10 @@ wrong); the app script `y1-text-and-legend`. Origin itself has not opened a file
 edits; the object counter at header 0x67 is written 0 for new objects (the corpus has 0 on
 some).
 
-Not written: adding or deleting a layer. Plot changes are under "Plot edits" above.
+Layers: a layer added in the window is appended to the graph, and the last layer can be removed
+([format/new-graphs.md](format/new-graphs.md) "Linked layers"). Not written: removing another
+layer of a graph in the file, or changing what a layer is linked to. Moving a further plot onto
+a right axis the file already holds may be refused (legend text, axis colour, row range). Plot changes are under "Plot edits" above.
 What would settle the rest, on corpus pairs (one project saved by Origin
 before and after the object was deleted):
 

@@ -1361,6 +1361,17 @@ fn put_edit(e: &mut Enc, edit: &PlotEdit) {
             put_plot(e, before);
             put_plot(e, after);
         }
+        PlotEdit::Whole { before, after } => {
+            e.u8(10);
+            for f in [before, after] {
+                e.u64(f.size.0.to_bits());
+                e.u64(f.size.1.to_bits());
+                e.size(f.layers.len());
+                for l in &f.layers {
+                    put_layer(e, l);
+                }
+            }
+        }
         PlotEdit::Layers(all) => {
             e.u8(7);
             e.size(all.len());
@@ -1427,6 +1438,10 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
                 after: (v[2], v[3]),
             }
         }
+        10 => PlotEdit::Whole {
+            before: Box::new(get_figure(d, project)?),
+            after: Box::new(get_figure(d, project)?),
+        },
         8 => PlotEdit::Move {
             from: d.size()?,
             to: d.size()?,
@@ -1438,6 +1453,14 @@ fn get_edit(d: &mut Dec<'_>, project: &Project) -> R<PlotEdit> {
         },
         _ => return Err("unknown plot change".into()),
     })
+}
+
+fn get_figure(d: &mut Dec<'_>, project: &Project) -> R<crate::plotstyle::Figure> {
+    let size = (f64::from_bits(d.u64()?), f64::from_bits(d.u64()?));
+    let layers = (0..d.count(8)?)
+        .map(|_| get_layer(d, project))
+        .collect::<R<Vec<_>>>()?;
+    Ok(crate::plotstyle::Figure { size, layers })
 }
 
 enum Decoded {
@@ -1756,6 +1779,18 @@ fn check_edit(
         }
         return Ok(());
     }
+    if let PlotEdit::Whole { before, after } = e {
+        if crate::plotstyle::Figure::of(g) != **if forward { before } else { after } {
+            return Err("the graph is not as this step found it".into());
+        }
+        let one = StyleChange {
+            graph: change.graph,
+            layer,
+            edits: vec![e.clone()],
+        };
+        crate::plotstyle::apply(g, &one, forward);
+        return Ok(());
+    }
     let same_page = |a: (f64, f64)| (g.width, g.height) == a;
     let ok = if let PlotEdit::Page { before, after } = e {
         same_page(if forward { *before } else { *after })
@@ -1803,7 +1838,7 @@ fn check_edit(
                 before,
                 after,
             } => same(plot(i), if forward { before } else { after }),
-            PlotEdit::Page { .. } | PlotEdit::Layers(_) => false,
+            PlotEdit::Page { .. } | PlotEdit::Layers(_) | PlotEdit::Whole { .. } => false,
         }
     };
     if !ok {

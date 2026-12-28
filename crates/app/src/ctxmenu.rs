@@ -50,6 +50,15 @@ pub const MENU_SEP: f64 = 9.0;
 /// What an item does when it is chosen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuCmd {
+    /// Moves a plot (graph, layer, plot) to the second Y axis, or back.
+    SecondY(usize, usize, usize),
+    /// A small layer inside layer (graph, layer).
+    Inset(usize, usize),
+    DeleteLayer(usize, usize),
+    /// The graph at this tree row is chosen for combining, or let go.
+    Mark(usize),
+    /// The graphs marked in the sidebar as one figure.
+    Combine,
     Connection(exodus_model::Connect),
     /// A function of the fit card's "More" list.
     FitFunction(crate::fitlib::Func),
@@ -559,6 +568,17 @@ impl Viewer {
             );
         }
         self.tree_items(&mut it, row);
+        if self.rows[row].kind == Kind::Graph {
+            let chosen = self.newgraph.marked.contains(&self.window_id(row));
+            it.sep();
+            it.add(MenuItem::new("Choose for Combining", MenuCmd::Mark(row)).checked(chosen));
+            if !self.newgraph.marked.is_empty() {
+                it.add(
+                    MenuItem::new("Combine into One Figure", MenuCmd::Combine)
+                        .when(self.combine_refusal().is_none()),
+                );
+            }
+        }
         let mut m = ContextMenu::new(pos, it.finish());
         m.row = Some(row);
         self.context_menu = Some(m);
@@ -815,6 +835,31 @@ impl Viewer {
         if axes > 0 && !picture {
             it.add(MenuItem::new("Rescale All Axes", MenuCmd::RescaleAll(tab)));
         }
+        // Inside a frame: what acts on that layer (the smallest under the pointer).
+        if !picture
+            && let Some(q) = self
+                .placement(v.id, tab, v.parts.body)
+                .map(|pl| pl.to_page(pos))
+            && let Some(Window::Graph(g)) = self.window(tab)
+            && let Some((layer, _)) = g
+                .layers
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| {
+                    let f = l.frame;
+                    q.x >= f.x && q.x <= f.x + f.width && q.y >= f.y && q.y <= f.y + f.height
+                })
+                .min_by(|a, b| {
+                    (a.1.frame.width * a.1.frame.height)
+                        .total_cmp(&(b.1.frame.width * b.1.frame.height))
+                        .then(b.0.cmp(&a.0))
+                })
+        {
+            let deletable = self.delete_layer_refusal(tab, layer).is_none();
+            it.sep();
+            it.add(MenuItem::new("Add Inset", MenuCmd::Inset(tab, layer)));
+            it.add(MenuItem::new("Delete Layer", MenuCmd::DeleteLayer(tab, layer)).when(deletable));
+        }
         it.sep();
         let fit = MenuItem::new("Fit Page", MenuCmd::Act(Action::FitPage)).key(K_FIT);
         it.add(fit);
@@ -859,6 +904,16 @@ impl Viewer {
         it.add(MenuItem::new("Style", MenuCmd::Style(StyleCtl::TabStyle)));
         it.add(MenuItem::submenu("Change Type", types).when(now.is_some()));
         it.add(MenuItem::new("Hide Plot", MenuCmd::Style(StyleCtl::Hide)));
+        let back = crate::panels::is_second_y(g, layer);
+        let title = if back {
+            "Move to First Y Axis"
+        } else {
+            "Plot on a Second Y Axis"
+        };
+        it.add(
+            MenuItem::new(title, MenuCmd::SecondY(graph, layer, plot))
+                .when(back || crate::panels::second_y_refusal(g, layer, plot).is_none()),
+        );
         it.sep();
         it.add(MenuItem::new("Fit...", MenuCmd::Style(StyleCtl::TabFit)));
         it.add(MenuItem::new(
@@ -1196,6 +1251,11 @@ impl Viewer {
                 self.show_axis_refusal();
             }
             MenuCmd::OriginCompare(row, on) => self.set_origin_compare(row, on),
+            MenuCmd::SecondY(g, l, p) => self.second_y_toggle(g, l, p),
+            MenuCmd::Inset(g, l) => self.add_inset(g, l),
+            MenuCmd::DeleteLayer(g, l) => self.delete_layer(g, l),
+            MenuCmd::Mark(row) => self.mark_graph(row),
+            MenuCmd::Combine => self.begin_combine(),
             MenuCmd::Style(ctl) => {
                 self.style_do(ctl);
                 match ctl {

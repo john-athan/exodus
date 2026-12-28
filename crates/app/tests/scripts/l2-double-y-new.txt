@@ -1,0 +1,26 @@
+# file: corpus:22871430__6.opju
+# A new graph from two columns with the second one on a right Y axis, chosen in the plot
+# strip. Undo and save removes nothing that was not there; redo and save writes both layers.
+motion off
+size 1440 900
+open corpus:22871430__6.opju
+click tree:Book1
+click head:1
+click head:2 shift
+menu Plot
+click strip:second
+shot l2-strip
+key return
+expect made here: ["Graph
+filesave
+expect flash: Saved 22871430__6.opju
+expectnot made here
+verify
+expect 0 differences
+reopen
+tree
+expect Graph3
+click tree:Graph3
+objects
+expect layer 1 plots: 1
+shot l2-reopened

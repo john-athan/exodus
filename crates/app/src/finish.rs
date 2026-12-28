@@ -58,12 +58,17 @@ pub enum Ctl {
     Font(u8),
     Type(Field),
     Page(u16),
+    Inset,
+    DeleteLayer,
+    /// The frame of the next layer is selected.
+    NextLayer,
 }
 
 impl Ctl {
     /// A control named as scripts do: `obj:color:3`, `obj:width:+`, `obj:dash:1`,
     /// `obj:fill:none`, `obj:head-end:1`, `obj:shape:ellipse`, `obj:rotate`, `obj:outline`,
-    /// `obj:backing:7`, `obj:font:0`, `obj:field:w`, `obj:page:85`.
+    /// `obj:backing:7`, `obj:font:0`, `obj:field:w`, `obj:page:85`, `obj:inset`,
+    /// `obj:delete-layer`, `obj:next-layer`.
     pub fn named(s: &str) -> Option<Ctl> {
         let (what, arg) = s.split_once(':').unwrap_or((s, ""));
         let n = || arg.parse::<u8>().ok();
@@ -86,6 +91,9 @@ impl Ctl {
             "font" => Ctl::Font(n()?),
             "field" => Ctl::Type(FIELDS.iter().find(|f| f.1 == arg)?.0),
             "page" => Ctl::Page(arg.parse().ok()?),
+            "inset" => Ctl::Inset,
+            "delete-layer" => Ctl::DeleteLayer,
+            "next-layer" => Ctl::NextLayer,
             _ => return None,
         })
     }
@@ -115,6 +123,13 @@ impl Ctl {
             Ctl::Backing(None) => "Clear background".into(),
             Ctl::Backing(Some(_)) => "Background colour of the text's box".into(),
             Ctl::Font(k) => format!("Set the whole text in {}", FONTS[usize::from(k).min(2)]),
+            Ctl::Inset => {
+                "A small layer in the corner with the most room, showing the same plots over a part of the X range".into()
+            }
+            Ctl::DeleteLayer => {
+                "Delete this layer and its plots. A graph keeps one layer; of a graph in the file only the last layer can go".into()
+            }
+            Ctl::NextLayer => "Select the frame of the next layer".into(),
             Ctl::Type(_) => "Type a value in millimetres, then press Return".into(),
             Ctl::Page(w) => format!(
                 "Page {w} mm wide, a journal's column width. Layers scale with it; texts keep their size in points"
@@ -250,6 +265,20 @@ impl Viewer {
         };
         let colour = |k: u8| indexed_color(k).unwrap_or_default();
         match c {
+            Ctl::Inset => self.add_inset(graph, layer),
+            Ctl::DeleteLayer => self.delete_layer(graph, layer),
+            Ctl::NextLayer => {
+                let n = match self.window(graph) {
+                    Some(Window::Graph(g)) => g.layers.len().max(1),
+                    _ => 1,
+                };
+                self.objs.also = None;
+                self.sel = Selection::Object {
+                    graph,
+                    layer: (layer + 1) % n,
+                    which: Which::Frame,
+                };
+            }
             Ctl::Color(k) => self.change_selected("Colour", |o, w| {
                 if let Which::Shape(i) = w {
                     if let Some(s) = o.shapes.get_mut(i) {
@@ -448,9 +477,50 @@ impl Viewer {
                     Field::Height => r.height = v,
                     _ => {}
                 }
+                self.set_layer_box(graph, layer, r);
+            }
+        }
+    }
+
+    /// Puts layer `layer` into `r`; the layers of the same figure stay aligned with it.
+    fn set_layer_box(&mut self, row: usize, layer: usize, r: Rect) {
+        let Some(Window::Graph(g)) = self.window(row) else {
+            return;
+        };
+        if layer >= g.layers.len() {
+            return;
+        }
+        let frames = crate::panels::aligned(g, layer, r);
+        let moved: Vec<(usize, Objects, Rect)> = g
+            .layers
+            .iter()
+            .zip(frames)
+            .enumerate()
+            .filter(|(_, (l, f))| l.frame != *f)
+            .map(|(i, (l, f))| (i, Objects::of(l), f))
+            .collect();
+        match moved.len() {
+            0 => {}
+            1 if moved[0].0 == layer => {
+                let before = moved[0].1.clone();
                 let mut after = before.clone();
                 shapes::reframe(&mut after, r);
-                self.objects_commit(graph, layer, before, after, "Layer frame");
+                self.objects_commit(row, layer, before, after, "Layer frame");
+            }
+            _ => {
+                let edits = moved
+                    .into_iter()
+                    .map(|(i, before, f)| {
+                        let mut after = before.clone();
+                        shapes::reframe(&mut after, f);
+                        let edit = crate::plotstyle::PlotEdit::Objects {
+                            before: Box::new(before),
+                            after: Box::new(after),
+                        };
+                        (i, edit)
+                    })
+                    .collect();
+                self.commit_layers(row, edits, "Layer frames");
             }
         }
     }
@@ -746,6 +816,24 @@ impl Viewer {
                 buttons(p, &mut y, &[("Delete", Btn::Delete, false)]);
             }
             Which::Frame => {
+                let layers = match self.window(row) {
+                    Some(Window::Graph(g)) if g.layout.is_none() => g.layers.len(),
+                    _ => 0,
+                };
+                if layers > 1 {
+                    caption(p, &mut y, &format!("Layer {} of {layers}", layer + 1));
+                    buttons(p, &mut y, &[("Next layer", set(Ctl::NextLayer), false)]);
+                }
+                if layers > 0 {
+                    buttons(
+                        p,
+                        &mut y,
+                        &[
+                            ("Add inset", set(Ctl::Inset), false),
+                            ("Delete layer", set(Ctl::DeleteLayer), false),
+                        ],
+                    );
+                }
                 for (f, _, name) in FIELDS {
                     if f == Field::PageWidth {
                         y += 6.0;
