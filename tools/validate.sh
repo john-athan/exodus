@@ -38,7 +38,7 @@ step "clippy, all warnings denied"
 check cargo clippy --workspace $skip --all-targets --quiet -- -D warnings
 
 step "tests"
-check cargo test --workspace $skip --quiet
+check cargo test --workspace $skip --quiet --no-fail-fast
 
 if [ "$native_windows" = 1 ]; then
   step "windows: graphical launcher"
