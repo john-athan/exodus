@@ -75,6 +75,9 @@ pub struct NewColumn {
     pub width: u16,
     /// Marked hidden.
     pub hidden: bool,
+    /// The sampling interval its curves run along without an x column
+    /// (`exodus_model::Column::sampling`).
+    pub sampling: Option<(f64, f64)>,
 }
 
 /// A sheet of a new workbook, or a new sheet of a workbook.
@@ -976,6 +979,7 @@ impl ProjectEdit {
                         designation: c.designation,
                         width: c.width,
                         hidden: c.hidden,
+                        sampling: c.sampling,
                         data: ColumnData::Numeric(Vec::new()),
                         ..Column::default()
                     })
@@ -1085,6 +1089,7 @@ impl ProjectEdit {
                 .ok_or_else(|| refuse("dataset header too short"))?;
             f.fill(0);
             f[..dsname.len()].copy_from_slice(dsname.as_bytes());
+            super::put_sampling(&mut header, c.sampling)?;
             let mut curve_header = t.curve_header.clone();
             put_u16(&mut curve_header, CURVE_DS, did)?;
             let f = curve_header

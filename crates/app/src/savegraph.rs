@@ -325,6 +325,7 @@ mod tests {
             height: 1.0,
             layers: vec![Layer {
                 plots: vec![Plot {
+                    skipped: Vec::new(),
                     heat: None,
                     name: "B".into(),
                     kind: PlotKind::Line,
@@ -338,6 +339,9 @@ mod tests {
                     y_error: None,
                     x_error: None,
                     y_offset: 0.0,
+                    x_offset: 0.0,
+                    y_factor: None,
+                    x_sampling: None,
                     style: PlotStyle::default(),
                     rows: None,
                     function: None,

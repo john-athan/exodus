@@ -54,6 +54,8 @@ pub fn plot(kind: PlotKind, x: &str, y: &str, rgb: (u8, u8, u8), symbol: Symbol)
 
 pub fn layer(frame: (f64, f64, f64, f64), x: Axis, y: Axis, plots: Vec<Plot>) -> Layer {
     Layer {
+        right_y: None,
+        exchanged: false,
         space: None,
         frame: Rect {
             x: frame.0,

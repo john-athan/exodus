@@ -271,11 +271,29 @@ impl ProjectEdit {
             out.push(
                 (0..self.graph.curve_total(wi, li))
                     .filter(|&ci| !self.graph.st.cur_del.contains(&(wi, li, ci)))
-                    .map(|ci| pc.iter().position(|&c| c == ci))
+                    .map(|ci| {
+                        let own = pc.iter().position(|&c| c == ci);
+                        own.or_else(|| self.bars_of(wi, li, ci, &pc))
+                    })
                     .collect(),
             );
         }
         Ok(out)
+    }
+
+    /// The plot an error bar curve belongs to: a legend entry naming the bar's own curve takes
+    /// that plot's sample. `plots` are the curve indices of the layer's drawn plots.
+    fn bars_of(&self, wi: usize, li: usize, ci: usize, plots: &[usize]) -> Option<usize> {
+        let curve = |ci| self.graph.payload(GRec::Curve(wi, li, ci));
+        // A hidden bar (bit 0x40 of byte 0x26 clear) has no entry, as in the reader.
+        let bar = curve(ci).filter(|h| {
+            h.get(CURVE_TYPE).is_some_and(|&t| is_error_bar(t))
+                && h.get(0x26).is_some_and(|b| b & 0x40 != 0)
+        })?;
+        let of = u16_at(bar, super::plot_edit::CURVE_X)?;
+        plots
+            .iter()
+            .position(|&p| curve(p).and_then(|h| u16_at(h, CURVE_Y)) == Some(of))
     }
 
     pub(super) fn set_model_text(&mut self, graph: WindowId, layer: usize, o: Obj, text: String) {
@@ -833,6 +851,11 @@ impl ProjectEdit {
         };
         let l = &g.layers[layer];
         let p = &l.plots[plot];
+        if p.style.right_y {
+            return Err(refuse(
+                "a plot of the right Y axis is not deleted: its axis is not written yet",
+            ));
+        }
         if l.plots.len() < 2 {
             return Err(refuse(
                 "the layer's only plot; a layer without plots is not written",

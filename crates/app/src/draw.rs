@@ -1620,10 +1620,11 @@ impl Viewer {
         let Some(axis) = self.axis_of(id).cloned() else {
             return;
         };
-        let side = if id.kind == AxisKind::X {
-            "Bottom \u{b7} X"
-        } else {
-            "Left \u{b7} Y"
+        let side = match (id.kind, self.runs_across(id)) {
+            (AxisKind::X, true) => "Bottom \u{b7} X",
+            (AxisKind::X, false) => "Left \u{b7} X",
+            (AxisKind::Y, false) => "Left \u{b7} Y",
+            (AxisKind::Y, true) => "Bottom \u{b7} Y",
         };
         let title = if g.layers.len() > 1 {
             format!("{side} \u{b7} layer {}", id.layer + 1)
@@ -1923,6 +1924,10 @@ impl Viewer {
                             .hits
                             .borrow_mut()
                             .push((r(x - 6.0, top, w + 12.0, *y - top), InsHit::Axis(li, kind)));
+                    }
+                    if let Some(axis) = &l.right_y {
+                        let range = format!("{} \u{b7} not editable", range_text(axis));
+                        kv_wrap(p, x, y, w, 92.0, "Right Y", &range);
                     }
                     let data = exodus_plot::ProjectData::from_project(&self.project);
                     for (pi, pl) in l.plots.iter().enumerate().take(8) {

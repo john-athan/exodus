@@ -4,7 +4,7 @@
 //! model's table points at them; only report links are resolved here, from the report trees.
 
 use crate::decode::Warning;
-use crate::report::{Resolved, parse_link, read_reports, short_form};
+use crate::report::{Lazy, Resolved, parse_link, short_form};
 use exodus_model::Severity;
 use exodus_model::{
     Cell, ColumnData, ColumnRef, Project, Table, TableAlign, TableCell, TableText, Window,
@@ -369,13 +369,13 @@ fn build(
     Ok((table, lost, styled, empty))
 }
 
-/// Puts each table found on a graph into its layer. `bytes` gives the file, read for the
-/// report trees only when a table has links into them.
+/// Puts each table found on a graph into its layer. `reports` is asked only when a table has
+/// links into the report trees.
 pub(crate) fn attach(
     project: &mut Project,
     pending: Vec<PendingTable>,
     warnings: &mut Vec<Warning>,
-    bytes: impl FnOnce() -> Vec<u8>,
+    reports: &Lazy,
 ) {
     if pending.is_empty() {
         return;
@@ -386,13 +386,14 @@ pub(crate) fn attach(
                 .any(|r| text_at(&c.data, r).is_some_and(|t| t.starts_with("cell://")))
         })
     };
+    let none = Default::default();
     let reports = if pending
         .iter()
         .any(|t| workbook(project, &t.name).is_some_and(linked))
     {
-        read_reports(&bytes())
+        reports.get()
     } else {
-        Default::default()
+        &none
     };
     for mut t in pending {
         // Appending a project renames its windows with a letter and leaves a graph's table
@@ -419,7 +420,7 @@ pub(crate) fn attach(
             });
         };
         let built = match workbook(project, &t.name) {
-            Some(b) => build(&t, b, &reports),
+            Some(b) => build(&t, b, reports),
             None => Err("its worksheet is not in the file".into()),
         };
         let table = match built {

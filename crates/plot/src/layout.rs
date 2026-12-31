@@ -34,10 +34,55 @@ const TEXT_SIZE: f64 = 12.0;
 const LEGEND_SIZE: f64 = 10.0;
 const DEFAULT_LINE_WIDTH: f64 = 1.0;
 const DEFAULT_SYMBOL_SIZE: f64 = 6.0;
+mod area;
+mod percent;
 mod space;
 
 const ERROR_CAP: f64 = 3.0;
 const KAPPA: f64 = 0.552_284_749_8;
+/// The rows of a layer's category column that Origin gives no position: no name and no value in
+/// any plot. Only where the stored axis says so, ending at the count of the other rows instead
+/// of after the last one (`22106814` keeps such rows as gaps between its groups).
+fn blank_category_rows(data: &dyn DataSource, layer: &m::Layer) -> Vec<usize> {
+    let Some(m::Categories::Column(r) | m::Categories::Table { outer: r, .. }) =
+        &layer.x.categories
+    else {
+        return Vec::new();
+    };
+    let Some(names) = data.texts(r) else {
+        return Vec::new();
+    };
+    let ys: Vec<_> = layer
+        .plots
+        .iter()
+        .filter(|p| p.x.is_none() && p.function.is_none())
+        .filter_map(|p| data.values(&p.y))
+        .collect();
+    let has_value = |i: usize| {
+        ys.iter().any(|y| {
+            y.get(i)
+                .is_some_and(|&v| v.is_finite() && !m::is_missing(v))
+        })
+    };
+    let (mut blank, mut kept, mut last) = (Vec::new(), 0, 0);
+    for (i, name) in names.iter().enumerate() {
+        if name.is_empty() && !has_value(i) {
+            blank.push(i);
+        } else {
+            (kept, last) = (kept + 1, i + 1);
+        }
+    }
+    let end = layer.x.from.max(layer.x.to);
+    let fits = kept < last && end >= kept as f64 && end <= kept as f64 + 1.0;
+    // Single rows between groups only: a run of empty rows ends the list, and what stands
+    // further down is not on the axis (`18760052` thesis Graph20).
+    let run = blank.windows(2).any(|w| w[1] == w[0] + 1 && w[1] < last);
+    if ys.is_empty() || !fits || run {
+        return Vec::new();
+    }
+    blank
+}
+
 /// At most this many ticks on a categorical axis, whatever its range or columns hold.
 const MAX_CATEGORY_TICKS: usize = 2000;
 
@@ -120,7 +165,10 @@ fn layout_observed<'a>(
         items: Vec::new(),
         warnings: Vec::new(),
         cell_titles: None,
+        outer_names: None,
         first_plot: None,
+        blank_rows: Vec::new(),
+        exchanged: false,
         grids: Vec::new(),
         page: (graph.width, graph.height),
         y_labels_at: None,
@@ -153,8 +201,16 @@ fn layout_observed<'a>(
     })
 }
 
+mod akima;
+mod box_join;
+mod by_column;
+mod category;
+mod contour;
+mod gradient;
 mod labels;
 mod table;
+mod tick_table;
+mod vector;
 
 pub(crate) struct Ctx<'a> {
     samples: Option<&'a mut dyn FnMut(PlacedSample)>,
@@ -166,8 +222,14 @@ pub(crate) struct Ctx<'a> {
     pub(crate) warnings: Vec<Warning>,
     /// The titles the current layer's first plot gives its cells, for `%(?X)` and `%(?Y)`.
     cell_titles: Option<[String; 2]>,
+    /// Where the outer row of the layer's tick label table takes its names from.
+    outer_names: Option<m::Categories>,
     /// X and Y column of the current layer's first plot, for `%(?X)` and `%(?Y)`.
     first_plot: Option<(Option<m::ColumnRef>, m::ColumnRef)>,
+    /// Rows of the layer's category column that take no position on its axis, ascending.
+    blank_rows: Vec<usize>,
+    /// The layer being laid out has its X and Y axes exchanged.
+    exchanged: bool,
     /// Page width and height: a legend stored off the page is not drawn.
     page: (f64, f64),
     /// Set when the layer's y axis was stored far off and is drawn on the frame: where its
@@ -371,6 +433,33 @@ fn fit_runs(metrics: &dyn TextMetrics, runs: &mut Vec<TextRun>, max: f64) {
         }
         keep -= 1;
     }
+}
+
+/// How far a line of text that is wholly scaled down (`\p40(...)`) sits below the line's top:
+/// Origin keeps it on the baseline of the object's own font size. `18746519__source data.opju`
+/// Graph28 writes "215 Hz", "350 Hz" and "time" at `\p32` of 22 pt, and its preview has them at
+/// the foot of their rectangles.
+fn small_line_drop(metrics: &dyn TextMetrics, cells: &[Vec<TextRun>], size: f64) -> f64 {
+    let mut runs = cells.iter().flatten();
+    let Some(first) = runs.next() else {
+        return 0.0;
+    };
+    let largest = runs.fold(first, |a, b| if b.size > a.size { b } else { a });
+    if largest.size >= size {
+        return 0.0;
+    }
+    let full = TextRun {
+        size,
+        shift: Shift::None,
+        ..largest.clone()
+    };
+    metrics.ascent(&full) - metrics.ascent(largest)
+}
+
+/// A line of one character that is neither a letter nor a digit (a star placed as a data point).
+fn lone_symbol(cells: &[Vec<TextRun>]) -> bool {
+    let mut chars = cells.iter().flatten().flat_map(|r| r.text.chars());
+    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_alphanumeric() && !c.is_ascii())
 }
 
 /// Height of a label line including room for a superscript.
@@ -690,6 +779,7 @@ fn draw_plot(
     plot: &m::Plot,
     pd: &PlotData,
     group: (usize, usize),
+    cats: &[f64],
 ) -> (Vec<Option<Point>>, f64) {
     let style = &plot.style;
     let col = color(style.color);
@@ -714,6 +804,12 @@ fn draw_plot(
     };
     match plot.kind {
         m::PlotKind::Line | m::PlotKind::LineSymbol => items.push(Item::Path {
+            commands: line_commands(),
+            stroke: Some(line_stroke(style)),
+            fill: None,
+        }),
+        // A fill of its own has been drawn by `area`.
+        m::PlotKind::Area if style.area.is_some() => items.push(Item::Path {
             commands: line_commands(),
             stroke: Some(line_stroke(style)),
             fill: None,
@@ -789,7 +885,8 @@ fn draw_plot(
             });
         }
         m::PlotKind::Column | m::PlotKind::Bar | m::PlotKind::StackedColumn => {
-            let (width, offset) = column_slot(&placed, pd.swap, group);
+            let (width, offset) =
+                column_slot(cell, cats, &placed, pd.swap, group, style.column_width);
             let mut cmds = Vec::new();
             // Columns whose point has a fill of its own, each drawn with its colour.
             let mut own: Vec<(Vec<PathCommand>, Color)> = Vec::new();
@@ -814,6 +911,12 @@ fn draw_plot(
                 let bar = (x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
                 hatched.push(bar);
                 let r = rect_commands(bar.0, bar.1, bar.2, bar.3);
+                if let Some(lightness) = style.gradient {
+                    let top = color(fill.or(style.fill).unwrap_or(style.color));
+                    gradient::fill(items, bar, top, lightness);
+                    cmds.extend(r);
+                    continue;
+                }
                 match fill {
                     Some(f) => own.push((r.to_vec(), color(f))),
                     None => cmds.extend(r),
@@ -824,7 +927,11 @@ fn draw_plot(
             items.push(Item::Path {
                 commands: cmds,
                 stroke: outline.clone(),
-                fill: Some(style.fill.map_or(col, color)),
+                // A gradient is already painted: only the outline is drawn over it.
+                fill: style
+                    .gradient
+                    .is_none()
+                    .then(|| style.fill.map_or(col, color)),
             });
             for (commands, f) in own {
                 items.push(Item::Path {
@@ -847,7 +954,7 @@ fn draw_plot(
         plot.kind,
         m::PlotKind::Column | m::PlotKind::Bar | m::PlotKind::StackedColumn
     ) {
-        column_slot(&placed, pd.swap, group).1
+        column_slot(cell, cats, &placed, pd.swap, group, style.column_width).1
     } else {
         0.0
     };
@@ -1172,7 +1279,7 @@ fn stack_and_place(layer: &m::Layer, prepared: &mut [PlotData]) {
                 }
             }
             m::PlotKind::Box => {
-                boxes += 1;
+                boxes += plot.box_columns().count();
                 for p in &mut pd.pts {
                     p.x = boxes as f64;
                 }
@@ -1203,7 +1310,9 @@ fn draw_box_values(
         color(plot.style.color)
     };
     let width = plot.style.line_width.max(0.5);
-    let radius = if plot.style.symbol_size > 0.0 {
+    let radius = if form == m::BoxForm::MeanSe {
+        1.5
+    } else if plot.style.symbol_size > 0.0 {
         plot.style.symbol_size / 2.0
     } else {
         3.0
@@ -1234,18 +1343,36 @@ fn draw_box_values(
         } else {
             (y0, y1) = (y0.min(cell.base_y()), y1.max(cell.base_y()));
         }
+        if let (Some(lightness), Some(f)) = (plot.style.gradient, plot.style.fill) {
+            gradient::fill(items, (x0, y0, x1 - x0, y1 - y0), color(f), lightness);
+        }
         items.push(Item::Path {
             commands: rect_commands(x0, y0, x1 - x0, y1 - y0),
-            // A white column is a hatched one in Origin (`15300633` Figure5a, hatching not
-            // read): without an outline it would not be seen.
+            // A white column (`15300633` Figure5a, hatched in Origin) would not be seen
+            // without an outline.
             stroke: plot
                 .style
                 .fill
                 .is_none_or(|f| f == m::Rgba(255, 255, 255, 255))
                 .then(|| stroke(ink, width)),
-            fill: plot.style.fill.map(color),
+            fill: plot
+                .style
+                .fill
+                .filter(|_| plot.style.gradient.is_none())
+                .map(color),
         });
+        if let Some(h) = plot.style.hatch {
+            hatch_rect(items, (x0, y0, x1 - x0, y1 - y0), h);
+        }
     }
+    let n = pd.pts.iter().filter(|p| p.y.is_finite()).count();
+    // The standard error takes the sample standard deviation: the whiskers of
+    // `23487298__FA_AA_FIRST_SECOND` summer_diurnal_IFAAA end there.
+    let sd = if form == m::BoxForm::MeanSe {
+        sd / (n.saturating_sub(1).max(1) as f64).sqrt()
+    } else {
+        sd
+    };
     if form != m::BoxForm::Mean {
         let lo = if column { mean } else { mean - sd };
         let ends = (
@@ -1369,11 +1496,24 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
         )
     };
     if let Some(f) = plot.style.fill {
-        items.push(Item::Path {
-            commands: rect(),
-            stroke: None,
-            fill: Some(color(f)),
-        });
+        match plot.style.gradient {
+            Some(lightness) => gradient::fill(
+                items,
+                (
+                    a.x.min(b.x),
+                    a.y.min(b.y),
+                    (b.x - a.x).abs(),
+                    (b.y - a.y).abs(),
+                ),
+                color(f),
+                lightness,
+            ),
+            None => items.push(Item::Path {
+                commands: rect(),
+                stroke: None,
+                fill: Some(color(f)),
+            }),
+        }
     }
     let mut cmds = rect();
     cmds.extend(line(m, m2));
@@ -1386,6 +1526,16 @@ fn draw_box(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &PlotData) {
         stroke: Some(stroke(col, effective_line_width(&plot.style))),
         fill: None,
     });
+    if plot.style.box_mean
+        && let Some(p) = at(pos, mean)
+    {
+        // The mean's symbol and size are not read: Origin's small open square.
+        items.push(Item::Path {
+            commands: rect_commands(p.x - 2.0, p.y - 2.0, 4.0, 4.0),
+            stroke: Some(stroke(col, 0.75)),
+            fill: Some(color(m::Rgba(255, 255, 255, 255))),
+        });
+    }
     // A whisker by standard deviation shows no outliers (`23946069__Electrical_parameters`).
     let outliers: Vec<Point> = v
         .iter()
@@ -1468,6 +1618,7 @@ fn connect_run(cmds: &mut Vec<PathCommand>, run: &[Point], connect: m::Connect) 
                 cmds.push(PathCommand::CubicTo(c1, c2, p2));
             }
         }
+        m::Connect::Akima => akima::path(cmds, run),
         m::Connect::BSpline => {
             // A uniform cubic B-spline over the points, the first and last repeated three
             // times so the curve starts and ends on them; each piece as a cubic Bezier.
@@ -1504,10 +1655,27 @@ fn connect_run(cmds: &mut Vec<PathCommand>, run: &[Point], connect: m::Connect) 
 }
 
 /// Width of one column and its offset from the category position along the category axis,
-/// for column `group.0` of `group.1` drawn side by side.
-fn column_slot(placed: &[Option<Point>], swap: bool, group: (usize, usize)) -> (f64, f64) {
-    let cat = |p: &Point| if swap { p.y } else { p.x };
-    let mut cats: Vec<f64> = placed.iter().flatten().map(cat).collect();
+/// for column `group.0` of `group.1` drawn side by side. `cats` are the positions of all
+/// columns of the layer: on a linear axis a column alone in its plot is as wide as the other
+/// plots' columns say. On other axes each plot goes by its own (`19055200` Section2 draws
+/// wide single columns on a log axis).
+fn column_slot(
+    cell: &Cell,
+    cats: &[f64],
+    placed: &[Option<Point>],
+    swap: bool,
+    group: (usize, usize),
+    share: Option<f64>,
+) -> (f64, f64) {
+    let at = |v: &f64| if swap { cell.py(*v) } else { cell.px(*v) };
+    let scale = if swap { cell.yscale } else { cell.xscale };
+    // With `swap` the categories run along the y axis.
+    let mut cats: Vec<f64> = if scale == m::Scale::Linear {
+        cats.iter().filter_map(at).collect()
+    } else {
+        let own = |p: &Point| if swap { p.y } else { p.x };
+        placed.iter().flatten().map(own).collect()
+    };
     cats.sort_by(f64::total_cmp);
     let min_gap = cats
         .windows(2)
@@ -1515,7 +1683,7 @@ fn column_slot(placed: &[Option<Point>], swap: bool, group: (usize, usize)) -> (
         .filter(|d| *d > 1e-6)
         .fold(f64::INFINITY, f64::min);
     let slot = if min_gap.is_finite() {
-        0.8 * min_gap
+        share.unwrap_or(0.8) * min_gap
     } else {
         24.0
     };
@@ -1583,6 +1751,10 @@ fn draw_error_bars(items: &mut Vec<Item>, cell: &Cell, plot: &m::Plot, pd: &Plot
     // The bars' own style where the source stores one; a width of 0 draws nothing in Origin's
     // dialog either, but is shown thin rather than not at all.
     let own = plot.style.error_bar;
+    // A band with its lines switched off.
+    if own.is_some_and(|e| e.band.is_some() && e.width == 0.0) {
+        return;
+    }
     let bar_stroke = stroke(
         color(own.and_then(|e| e.color).unwrap_or(plot.style.color)),
         own.map_or_else(
@@ -1665,6 +1837,13 @@ impl<'a> Ctx<'a> {
 
     /// Says how the file is, where the drawing is what Origin makes of it too; once per
     /// message, so a column that several plots share is named once.
+    fn gap(&mut self, context: &str, message: String) {
+        let there = |w: &Warning| w.context == context && w.message == message;
+        if !self.warnings.iter().any(there) {
+            self.say(m::Severity::Gap, context, message);
+        }
+    }
+
     fn note(&mut self, context: &str, message: String) {
         if !self.warnings.iter().any(|w| w.message == message) {
             self.say(m::Severity::Note, context, message);
@@ -1681,7 +1860,9 @@ impl<'a> Ctx<'a> {
 
     /// Replaces `%(?X)` and `%(?Y)` with the layer's first plot's column names and units.
     fn substitute(&mut self, text: &str, context: &str) -> String {
-        let mut out = text.to_string();
+        let first = self.first_plot.as_ref();
+        let x = first.and_then(|(x, _)| x.as_ref());
+        let mut out = crate::axis_tag::resolve_options(text, x, first.map(|(_, y)| y), self.data);
         for (tag, which) in [("%(?X)", 0usize), ("%(?Y)", 1)] {
             if !out.contains(tag) {
                 continue;
@@ -1773,7 +1954,7 @@ impl<'a> Ctx<'a> {
         // Origin worksheets have columns of different lengths: row i is plotted where both x[i]
         // and y[i] exist, and an error bar is drawn where its value exists.
         let context = format!("layer {li} plot {pi}");
-        let swap = plot.kind == m::PlotKind::Bar;
+        let swap = (plot.kind == m::PlotKind::Bar) != self.exchanged;
         // A colour-mapped plot draws its matrix, not points.
         if plot.kind == m::PlotKind::ColorMap {
             let (what, found) = match &plot.cells {
@@ -1843,7 +2024,16 @@ impl<'a> Ctx<'a> {
                 }
                 None => return Err(wrap(PlotError::UnknownColumn(plot.y.clone()))),
             };
-            let rows = || (1..=y.len()).map(|i| i as f64).collect::<Vec<f64>>();
+            let blank = self.blank_rows.clone();
+            // A row that takes no category position is not drawn; those after it move up.
+            let rows = || {
+                (0..y.len())
+                    .map(|i| match blank.binary_search(&i) {
+                        Ok(_) => f64::NAN,
+                        Err(before) => plot.row_x(i - before),
+                    })
+                    .collect::<Vec<f64>>()
+            };
             let (x, n) = match &plot.x {
                 Some(_) if x_names_only => (rows(), y.len()),
                 Some(r) => match self.data.values(r) {
@@ -1919,7 +2109,7 @@ impl<'a> Ctx<'a> {
         let mut masked = Vec::new();
         let mut pts = Vec::with_capacity(hi - lo);
         for i in lo..hi {
-            let (mut px, mut py) = (clean(x[i]), clean(y[i]) + plot.y_offset);
+            let (mut px, mut py) = (clean(x[i]) + plot.x_offset, plot.drawn_y(clean(y[i])));
             if plot.function.is_none() && (ymask.contains(i) || xmask.contains(i)) {
                 if !px.is_nan() && !py.is_nan() {
                     masked.push((i, px, py));
@@ -1944,7 +2134,7 @@ impl<'a> Ctx<'a> {
                 x: px,
                 y: py,
                 xe: err(&xe, i),
-                ye: err(&ye, i),
+                ye: err(&ye, i).map(|e| e * plot.y_factor.unwrap_or(1.0).abs()),
             });
         }
         if skipped > 0 {
@@ -1969,12 +2159,8 @@ impl<'a> Ctx<'a> {
         let layer = if layer.x.categories.is_none()
             && layer.plots.iter().any(|p| p.kind == m::PlotKind::Box)
         {
-            let names = layer
-                .plots
-                .iter()
-                .filter(|p| p.kind == m::PlotKind::Box)
-                .map(|p| self.data.label(&p.y).unwrap_or_else(|| p.y.column.clone()))
-                .collect();
+            let name = |y: &m::ColumnRef| self.data.label(y).unwrap_or_else(|| y.column.clone());
+            let names = category::box_names(&name, layer, self.layers);
             let mut l = layer.clone();
             l.x.categories = Some(m::Categories::Names(names));
             named = l;
@@ -1982,6 +2168,10 @@ impl<'a> Ctx<'a> {
         } else {
             layer
         };
+        // A tick label table: the names of its outer row, position by position.
+        let (boxed, outer) = tick_table::rows(self.data, layer);
+        let layer = boxed.as_ref().unwrap_or(layer);
+        self.outer_names = outer;
         // An axis named after the cells of a colour map. Cells without texts have no labels
         // (20121878 Graph1, whose sheet has no comments).
         let from_cells;
@@ -2003,6 +2193,8 @@ impl<'a> Ctx<'a> {
         } else {
             layer
         };
+        let expanded = by_column::expand(self.data, layer);
+        let layer = expanded.as_ref().unwrap_or(layer);
         let f = layer.frame;
         if !(f.x.is_finite() && f.y.is_finite() && f.width.is_finite() && f.height.is_finite())
             || f.width <= 0.0
@@ -2010,25 +2202,39 @@ impl<'a> Ctx<'a> {
         {
             return Err(PlotError::InvalidGeometry("layer frame"));
         }
-        self.cell_titles = layer
-            .plots
-            .first()
-            .and_then(|p| p.cells.as_ref())
-            .map(|c| [c.titles.0.clone(), c.titles.1.clone()]);
+        self.cell_titles = layer.plots.first().and_then(|p| match &p.cells {
+            Some(c) => Some([c.titles.0.clone(), c.titles.1.clone()]),
+            // A matrix names no columns: Origin writes its stock axis titles
+            // (`23399263__velocity distribution.opju` previews, in Chinese).
+            None => (p.kind == m::PlotKind::ColorMap && p.heat.is_none())
+                .then(|| ["X Axis Title".into(), "Y Axis Title".into()]),
+        });
         // A plot over a categorical axis has no x column; its names are the column that was
         // its x (`17272468__all_statistics.opju` Slitarea_figure, x title `%(?X)`).
-        self.first_plot = layer.plots.first().map(|p| {
+        self.exchanged = layer.exchanged;
+        let turned;
+        let layer = if layer.exchanged {
+            turned = crate::exchange::exchanged(layer);
+            &turned
+        } else {
+            layer
+        };
+        let left = layer.plots.iter().find(|p| !p.style.right_y);
+        self.first_plot = left.or_else(|| layer.plots.first()).map(|p| {
             let axis = if p.kind == m::PlotKind::Bar {
                 &layer.y
             } else {
                 &layer.x
             };
             let x = p.x.clone().or_else(|| match &axis.categories {
-                Some(m::Categories::Column(r)) => Some(r.clone()),
+                Some(m::Categories::Column(r) | m::Categories::Table { outer: r, .. }) => {
+                    Some(r.clone())
+                }
                 _ => None,
             });
             (x, p.y.clone())
         });
+        self.blank_rows = blank_category_rows(self.data, layer);
         let frame = Frame {
             x: f.x,
             y: f.y,
@@ -2059,13 +2265,23 @@ impl<'a> Ctx<'a> {
             }
             return Ok(());
         }
+        // A right Y axis of the layer's own maps the plots marked for it.
+        let rm = match &layer.right_y {
+            Some(a) => Some(AxisMap::new(a, frame.h).map_err(axis_err("right y"))?),
+            None => None,
+        };
         let mut prepared = Vec::new();
         for (pi, plot) in layer.plots.iter().enumerate() {
-            prepared.push(self.prepare(li, pi, plot, xm.scale, ym.scale)?);
+            let ys = match &rm {
+                Some(r) if plot.style.right_y => r.scale,
+                _ => ym.scale,
+            };
+            prepared.push(self.prepare(li, pi, plot, xm.scale, ys)?);
         }
         if layer.polar.is_some() {
             return self.polar_layer(li, layer, &frame, &prepared);
         }
+        percent::scale(layer, &mut prepared);
         stack_and_place(layer, &mut prepared);
         // Filled shapes lie behind the data (the integration range of Origin's peak tools,
         // `13959907__NF_GapRadDam_Data.opju` Graph21, a light yellow box under the curve).
@@ -2110,6 +2326,19 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        let columns = [false, true].map(|swap| {
+            let of_layer = layer.plots.iter().zip(&prepared);
+            of_layer
+                .filter(|(p, d)| {
+                    d.swap == swap
+                        && matches!(
+                            p.kind,
+                            m::PlotKind::Column | m::PlotKind::Bar | m::PlotKind::StackedColumn
+                        )
+                })
+                .flat_map(|(_, d)| d.pts.iter().map(|p| p.x))
+                .collect::<Vec<f64>>()
+        });
         for xs in &xm.segs {
             for ys in &ym.segs {
                 let cell = Cell {
@@ -2119,6 +2348,17 @@ impl<'a> Ctx<'a> {
                     xscale: xm.scale,
                     yscale: ym.scale,
                 };
+                let right = rm.as_ref().and_then(|r| {
+                    Some(Cell {
+                        frame: &frame,
+                        xs,
+                        ys: r.segs.first()?,
+                        xscale: xm.scale,
+                        yscale: r.scale,
+                    })
+                });
+                let cell_of =
+                    |p: &m::Plot| right.as_ref().filter(|_| p.style.right_y).unwrap_or(&cell);
                 self.items.push(Item::PushClip(cell.rect()));
                 let (mut texts, mut taken) = (Vec::new(), Vec::new());
                 for (pi, plot) in layer.plots.iter().enumerate() {
@@ -2132,26 +2372,47 @@ impl<'a> Ctx<'a> {
                             None => self.data.matrix(&plot.y).map(Grid::of_matrix),
                         };
                         if let (Some(grid), Some(map)) = (grid, &plot.style.color_map) {
-                            draw_color_map(&mut self.items, &cell, &grid, map);
+                            match &map.lines {
+                                Some(l) => self.contour_map(li, &cell, &grid, map, l),
+                                None => draw_color_map(&mut self.items, &cell, &grid, map),
+                            }
                         }
                         continue;
                     }
-                    let (placed, shift) =
-                        draw_plot(&mut self.items, &cell, plot, &prepared[pi], groups[pi]);
+                    area::band(&mut self.items, cell_of(plot), plot, &prepared[pi]);
+                    area::draw(&mut self.items, cell_of(plot), &layer.plots, &prepared, pi);
+                    area::drop_lines(&mut self.items, cell_of(plot), &layer.plots, &prepared, pi);
+                    let (placed, shift) = draw_plot(
+                        &mut self.items,
+                        cell_of(plot),
+                        plot,
+                        &prepared[pi],
+                        groups[pi],
+                        &columns[usize::from(prepared[pi].swap)],
+                    );
                     labels::draw(
                         &mut texts,
                         &mut taken,
                         self.data,
                         self.metrics,
-                        &cell,
+                        cell_of(plot),
                         plot,
                         &prepared[pi],
                         &placed,
                     );
                     if let Some(sink) = &mut self.samples {
-                        report_samples(*sink, (li, pi), &cell, plot, &prepared[pi], &placed, shift);
+                        report_samples(
+                            *sink,
+                            (li, pi),
+                            cell_of(plot),
+                            plot,
+                            &prepared[pi],
+                            &placed,
+                            shift,
+                        );
                     }
                 }
+                box_join::draw(&mut self.items, &cell, &layer.plots, &prepared);
                 self.items.push(Item::PopClip);
                 // Point labels may stand a little outside the frame.
                 self.items.append(&mut texts);
@@ -2177,40 +2438,41 @@ impl<'a> Ctx<'a> {
                 }));
                 for (pi, plot) in layer.plots.iter().enumerate() {
                     if matches!(plot.kind, m::PlotKind::Scatter | m::PlotKind::LineSymbol) {
-                        let centers = symbol_centers(&cell, &prepared[pi]);
+                        let centers = symbol_centers(cell_of(plot), &prepared[pi]);
                         // Points with a colour of their own are drawn after the plot's.
                         let (own, plain): (Vec<_>, Vec<_>) =
                             centers.into_iter().partition(|(r, _)| {
-                                point_style(plot, *r)
-                                    .is_some_and(|s| s.color.is_some() || s.hollow.is_some())
+                                point_style(plot, *r).is_some_and(|s| {
+                                    s.color.is_some() || s.hollow.is_some() || s.size.is_some()
+                                })
                             });
                         let plain: Vec<Point> = plain.into_iter().map(|(_, c)| c).collect();
                         let own_colour = plot.style.symbol_color.unwrap_or(plot.style.color);
                         push_symbols(&mut self.items, &plot.style, color(own_colour), &plain);
-                        let red = masked_centers(&cell, &prepared[pi]);
+                        let red = masked_centers(cell_of(plot), &prepared[pi]);
                         push_symbols(&mut self.items, &plot.style, MASKED, &red);
                         for (r, c) in own {
                             let ps = point_style(plot, r);
                             let col = ps.and_then(|s| s.color).unwrap_or(own_colour);
-                            match ps.and_then(|s| s.hollow) {
-                                Some(h) => {
-                                    let style = m::PlotStyle {
-                                        symbol_hollow: h,
-                                        ..plot.style.clone()
-                                    };
-                                    push_symbols(&mut self.items, &style, color(col), &[c]);
-                                }
-                                None => {
-                                    push_symbols(&mut self.items, &plot.style, color(col), &[c])
-                                }
+                            let hollow = ps.and_then(|s| s.hollow);
+                            let size = ps.and_then(|s| s.size);
+                            if hollow.is_none() && size.is_none() {
+                                push_symbols(&mut self.items, &plot.style, color(col), &[c]);
+                                continue;
                             }
+                            let style = m::PlotStyle {
+                                symbol_hollow: hollow.unwrap_or(plot.style.symbol_hollow),
+                                symbol_size: size.unwrap_or(plot.style.symbol_size),
+                                ..plot.style.clone()
+                            };
+                            push_symbols(&mut self.items, &style, color(col), &[c]);
                         }
                     }
                 }
                 self.items.push(Item::PopClip);
             }
         }
-        self.axes(li, layer, &frame, &xm, &ym, grid_slot)?;
+        self.axes(li, layer, &frame, (&xm, &ym, rm.as_ref()), grid_slot)?;
         if let Some(cs) = &layer.color_scale {
             self.color_scale(li, layer, cs, &frame);
         }
@@ -2584,6 +2846,10 @@ impl<'a> Ctx<'a> {
     /// An embedded picture scaled into its rectangle. One whose pixel count does not match its
     /// size, or whose rectangle is not finite and positive, is skipped with a warning.
     fn picture(&mut self, pic: &m::Picture, frame: &Frame) {
+        if let Some(scene) = &pic.vector {
+            self.vector_picture(pic, scene, frame);
+            return;
+        }
         let (x0, y0) = (
             frame.x + pic.from.0 * frame.w,
             frame.y + pic.from.1 * frame.h,
@@ -2630,12 +2896,42 @@ impl<'a> Ctx<'a> {
                 let p = match sh.anchor {
                     m::Anchor::Frame => pt(frame.x + x * frame.w, frame.y + y * frame.h),
                     m::Anchor::Page => pt(x * page.0, y * page.1),
-                    m::Anchor::Data => pt(
-                        frame.x + xm.extrapolate(x)?,
-                        frame.y + frame.h - ym.extrapolate(y)?,
-                    ),
+                    m::Anchor::Data => {
+                        // An infinite value stands on the frame.
+                        let along = |v: f64, map: &AxisMap, size: f64| match v {
+                            f64::INFINITY => Some(size),
+                            f64::NEG_INFINITY => Some(0.0),
+                            v => map.extrapolate(v),
+                        };
+                        pt(
+                            frame.x + along(x, xm, frame.w)?,
+                            frame.y + frame.h - along(y, ym, frame.h)?,
+                        )
+                    }
                 };
                 (p.x.is_finite() && p.y.is_finite()).then_some(p)
+            };
+            // A reference line or shading (an end on the frame) stays inside the frame: a
+            // line beyond the axis range is not drawn, a shading is cut off.
+            let framed = [sh.from.0, sh.from.1, sh.to.0, sh.to.1]
+                .iter()
+                .any(|v| v.is_infinite());
+            let inside = |p: Point| {
+                p.x >= frame.x - 0.01
+                    && p.x <= frame.x + frame.w + 0.01
+                    && p.y >= frame.y - 0.01
+                    && p.y <= frame.y + frame.h + 0.01
+            };
+            let place = |v: (f64, f64)| {
+                let p = place(v)?;
+                match (framed, sh.kind) {
+                    (false, _) => Some(p),
+                    (true, m::ShapeKind::Line) => inside(p).then_some(p),
+                    (true, _) => Some(pt(
+                        p.x.clamp(frame.x, frame.x + frame.w),
+                        p.y.clamp(frame.y, frame.y + frame.h),
+                    )),
+                }
             };
             if sh.kind == m::ShapeKind::Polygon {
                 let corners: Option<Vec<Point>> = sh.points.iter().map(|&p| place(p)).collect();
@@ -2813,7 +3109,16 @@ impl<'a> Ctx<'a> {
         }
         let (s, c) = rotation.to_radians().sin_cos();
         for (i, cells) in lines.into_iter().enumerate() {
-            let down = row_h * i as f64 + pad;
+            let drop = small_line_drop(self.metrics, &cells, size);
+            if drop > 0.0 && lone_symbol(&cells) {
+                self.gap(
+                    &context,
+                    "a symbol written as small text stands as a mark; its glyph comes from \
+                     another font and may sit a few points off"
+                        .to_string(),
+                );
+            }
+            let down = row_h * i as f64 + pad + drop;
             for (ci, runs) in cells.into_iter().enumerate() {
                 if runs.is_empty() {
                     continue;
@@ -2848,6 +3153,8 @@ impl<'a> Ctx<'a> {
         // A function plot is named by its formula: `17568142__Fig1.2.S1.S2.opju` FIG2 lists
         // F33, F37 and F38 (`x`, `1.1*x`, `0.9*x`) as "y = x", "y = 1.1*x", "y = 0.9*x".
         let long = match &p.function {
+            // Stored points of a dataset without a worksheet: named by the dataset.
+            Some(f) if f.formula == p.y.column => None,
             Some(f) => Some(format!("y = {}", f.formula)),
             None => self.data.label(&p.y),
         };
@@ -3098,7 +3405,16 @@ impl<'a> Ctx<'a> {
             );
             return;
         }
-        if boxed {
+        // A legend longer than the page cannot be shown whole without shrinking the graph to a
+        // part of its window (21819240, a line per spectrum): the page keeps its size.
+        let endless = w > self.page.0 || h > self.page.1;
+        if boxed && endless {
+            self.note(
+                &context,
+                "the legend is longer than the page and runs off it, as in Origin".to_string(),
+            );
+        }
+        if boxed && !endless {
             // At most to twice the page, so a crafted legend cannot make a huge scene.
             self.extent.0 = self
                 .extent
@@ -3165,6 +3481,21 @@ impl<'a> Ctx<'a> {
                         stroke: None,
                         fill: Some(fill.map_or(col, color)),
                     }),
+                    m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area
+                        if let Some(a) = plot.style.area =>
+                    {
+                        let fill = a.color.unwrap_or(plot.style.color);
+                        self.items.push(Item::Path {
+                            commands: rect_commands(
+                                sx + sample_w / 2.0 - 8.0,
+                                cy - 5.0,
+                                16.0,
+                                10.0,
+                            ),
+                            stroke: Some(line_stroke(&plot.style)),
+                            fill: Some(color(fill.seen_through(a.transparency))),
+                        });
+                    }
                     m::PlotKind::Line | m::PlotKind::LineSymbol | m::PlotKind::Area => {
                         let mut stroke = line_stroke(&plot.style);
                         let half = if ends > 0.0 {
@@ -3265,14 +3596,29 @@ impl<'a> Ctx<'a> {
             return;
         }
         let place = |x, y| cell.place(false, x, y);
-        let (lines, note) =
-            crate::heat::draw::contours(&mut self.items, &place, &field, map, heat.draw);
+        let draw = match &map.lines {
+            Some(l) if l.filled => m::HeatDraw::FilledLines,
+            Some(_) => m::HeatDraw::Lines,
+            None => heat.draw,
+        };
+        let (lines, note) = crate::heat::draw::contours(&mut self.items, &place, &field, map, draw);
         if let Some(n) = note {
             self.warn(&context, n);
         }
-        if !heat.labels {
+        let labelled = |l: &m::ContourLines| l.labelled.contains(&true);
+        if !map.lines.as_ref().map_or(heat.labels, labelled) {
             return;
         }
+        self.contour_labels(cell, lines, map);
+    }
+
+    /// Writes each line's level on it, where a place is free.
+    fn contour_labels(
+        &mut self,
+        cell: &Cell,
+        lines: Vec<crate::heat::draw::LevelLine>,
+        map: &m::ColorMap,
+    ) {
         let style = Style::new(12.0, FontFamily::Sans, Color::BLACK);
         let largest = map.levels.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
         let labels: Vec<_> = lines
@@ -3307,6 +3653,34 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// A contour of a matrix with its stored lines: fill and lines from one field, so a line
+    /// lies on the border between two colours.
+    fn contour_map(
+        &mut self,
+        li: usize,
+        cell: &Cell,
+        grid: &Grid,
+        map: &m::ColorMap,
+        lines: &m::ContourLines,
+    ) {
+        let Some(field) = contour::node_field(&grid.columns, &grid.rows, &grid.values) else {
+            return;
+        };
+        let place = |x, y| cell.place(false, x, y);
+        let draw = if lines.filled {
+            m::HeatDraw::FilledLines
+        } else {
+            m::HeatDraw::Lines
+        };
+        let (found, note) = crate::heat::draw::contours(&mut self.items, &place, &field, map, draw);
+        if let Some(n) = note {
+            self.warn(&format!("layer {li} contour"), n);
+        }
+        if lines.labelled.contains(&true) {
+            self.contour_labels(cell, found, map);
+        }
+    }
+
     /// A colour scale: the plot's bands as a bar along one side of the stored box, with labels
     /// beside it, and its title. A standing bar has its lowest level at the bottom, a lying one
     /// at the left.
@@ -3314,10 +3688,12 @@ impl<'a> Ctx<'a> {
         let context = format!("layer {li} colour scale");
         let map = match &layer.space {
             Some(s) => s.surfaces.get(cs.plot).map(|s| &s.map),
-            None => layer
-                .plots
-                .get(cs.plot)
-                .and_then(|p| p.style.color_map.as_ref()),
+            None => layer.plots.get(cs.plot).and_then(|p| {
+                p.style
+                    .color_map
+                    .as_ref()
+                    .or_else(|| Some(&p.style.by_column.as_ref()?.color.as_ref()?.1))
+            }),
         };
         let Some(map) = map else {
             self.warn(
@@ -3469,8 +3845,7 @@ impl<'a> Ctx<'a> {
         li: usize,
         layer: &m::Layer,
         frame: &Frame,
-        xm: &AxisMap,
-        ym: &AxisMap,
+        (xm, ym, right): (&AxisMap, &AxisMap, Option<&AxisMap>),
         grid_slot: usize,
     ) -> Result<(), PlotError> {
         let x_side = if layer.x.side == m::AxisSide::Top {
@@ -3505,6 +3880,19 @@ impl<'a> Ctx<'a> {
         };
         let far_x = self.axis(li, "x", &layer.x, xm, &x_side, &x_opposite)?;
         let far_y = self.axis(li, "y", &layer.y, ym, &y_side, &y_opposite)?;
+        if let (Some(a), Some(map)) = (&layer.right_y, right) {
+            let side = Side::right(frame);
+            let side = Side {
+                shift: self.axis_shift(li, "right y", a.position, &side, frame.w, xm),
+                ..side
+            };
+            // Its title's `%(?Y)` names the first plot drawn against it.
+            let first = self.first_plot.clone();
+            self.first_plot =
+                (layer.plots.iter().find(|p| p.style.right_y)).map(|p| (p.x.clone(), p.y.clone()));
+            self.axis(li, "right y", a, map, &side, &side.opposite(frame))?;
+            self.first_plot = first;
+        }
         // One path for both sides where they look alike.
         let mut far: Vec<(Vec<PathCommand>, (m::Rgba, f64))> = Vec::new();
         for (commands, a) in [(far_x, &layer.x), (far_y, &layer.y)] {
@@ -3626,6 +4014,15 @@ impl<'a> Ctx<'a> {
                     axis: name,
                     source: Box::new(e),
                 })?;
+            if axis.label_formula.is_some() && off_grid(&set) && !axis.tick_labels_hidden {
+                let context = format!("layer {li} {name} axis");
+                self.gap(
+                    &context,
+                    "the labels a formula gives are not round; Origin may place these ticks \
+                     elsewhere, its anchor tick is not read"
+                        .to_string(),
+                );
+            }
             if let Some((step, count)) = dropped {
                 let context = format!("layer {li} {name} axis");
                 let message = format!(
@@ -3654,8 +4051,46 @@ impl<'a> Ctx<'a> {
             set.minors.retain(|v| !at_gap(*v));
             sets.push(set);
         }
+        // Under a tick label table the names are turned to fit their cells.
+        let outer = (side.horizontal && !side.far && !axis.tick_labels_hidden)
+            .then(|| self.outer_names.clone())
+            .flatten()
+            .filter(|_| axis.categories.is_some());
+        let outer_size = label_size(axis);
+        let turned;
+        let axis = if outer.is_some()
+            && let Some(set) = sets.first()
+        {
+            let names: Vec<Vec<TextRun>> = set
+                .majors
+                .iter()
+                .map(|t| label_runs(axis, &t.label, label_size(axis)))
+                .collect();
+            let (label_rotation, share) = self.table_fit(&names, &sets, map);
+            turned = m::Axis {
+                label_rotation,
+                label_size: label_size(axis) * share,
+                ..axis.clone()
+            };
+            &turned
+        } else {
+            axis
+        };
+        // Level names under a categorical axis that would touch are wrapped to their slot, as
+        // Origin does (`22852285__Static_mechanical_tests.opju` Graph_Stepped_SEA: nine names in
+        // up to four lines).
+        let room = (side.horizontal
+            && outer.is_none()
+            && axis.categories.is_some()
+            && axis.label_rotation == 0.0)
+            .then(|| self.wrap_room(&sets, map, axis))
+            .flatten();
         let shown = if axis.tick_labels_hidden {
             Vec::new()
+        } else if room.is_some() || outer.is_some() {
+            let all = sets.iter().enumerate();
+            all.flat_map(|(si, set)| (0..set.majors.len()).map(move |i| (si, i)))
+                .collect()
         } else {
             self.non_overlapping(&sets, map, side.horizontal, axis)
         };
@@ -3731,6 +4166,22 @@ impl<'a> Ctx<'a> {
                     runs_height(self.metrics, &runs),
                 );
                 let out = out_len + LABEL_GAP;
+                if let Some(lines) = room.and_then(|r| category::wrap(self.metrics, &runs, r)) {
+                    let n = lines.len();
+                    for (i, line) in lines.into_iter().enumerate() {
+                        // The first line is the upper one on either side of the frame.
+                        let step = if side.far { n - 1 - i } else { i };
+                        let d = out + ht * step as f64;
+                        labels.push(tick_label(side, a, d, line, (w, ht), 0.0));
+                    }
+                    max_h = max_h.max(ht * n as f64);
+                    let end = side.at(a, out + ht * n as f64).y;
+                    if end > self.page.1 {
+                        self.extent.1 =
+                            self.extent.1.max((end + 2.0).ceil().min(2.0 * self.page.1));
+                    }
+                    continue;
+                }
                 let (mut bw, mut bh) = turned_box(w, ht, axis.label_rotation);
                 let one = tick_label(side, a, out, runs.clone(), (bw, bh), axis.label_rotation);
                 // Origin breaks a long turned label into two lines. When it does so is not
@@ -3738,8 +4189,9 @@ impl<'a> Ctx<'a> {
                 let halves = match (&one, runs.as_slice()) {
                     (Item::Text { at, .. }, _)
                         if axis.label_rotation % 90.0 != 0.0
-                            && !(bw / 2.0..=self.page.0 - bw / 2.0).contains(&at.x)
-                                | !(bh / 2.0..=self.page.1 - bh / 2.0).contains(&at.y) =>
+                            && !(bw / 2.0 - ht..=self.page.0 - bw / 2.0 + ht).contains(&at.x)
+                                | !(bh / 2.0 - ht..=self.page.1 - bh / 2.0 + ht)
+                                    .contains(&at.y) =>
                     {
                         two_lines(&runs)
                     }
@@ -3767,10 +4219,11 @@ impl<'a> Ctx<'a> {
                 }
                 max_w = max_w.max(bw);
                 max_h = max_h.max(bh);
-                // A broken label that still hangs over the bottom or right edge grows the
-                // page, as a legend does. A single word is cut there, as Origin's previews
+                // A broken or turned label of several words that still hangs over the bottom or
+                // right edge grows the page, as a legend does. A single word is cut there, as Origin's previews
                 // cut it (`22937353__AchE_docking` Graph33, "Donepezil").
-                if broken
+                let turned = axis.label_rotation % 90.0 != 0.0;
+                if (broken || turned && two_lines(&runs).is_some())
                     && let Item::Text { at, .. } =
                         tick_label(side, a, out, Vec::new(), (bw, bh), axis.label_rotation)
                 {
@@ -3792,6 +4245,24 @@ impl<'a> Ctx<'a> {
             fill: None,
         });
         self.items.extend(labels);
+        if let Some(outer) = &outer
+            && let Some(set) = sets.first()
+            && let Some(s) = map.segs.first()
+        {
+            // The outer names stand where a category axis would put them.
+            let outer = &self.category_ticks(axis, outer, s);
+            let inner = out_len + LABEL_GAP + max_h;
+            let table = tick_table::Table {
+                side,
+                set,
+                map,
+                outer,
+                inner,
+                size: outer_size,
+            };
+            let reach = self.tick_table(axis, &table);
+            max_h = reach - out_len - LABEL_GAP;
+        }
         if self.y_clamped && !side.horizontal && !side.far {
             self.y_labels_at = Some(side.at(0.0, out_len + LABEL_GAP + max_w).x);
         }
@@ -3822,6 +4293,13 @@ impl<'a> Ctx<'a> {
             };
             let distance = match axis.title_offset.filter(|d| d.is_finite()) {
                 Some(d) if extent > 0.0 && d < beside_labels && on_page(beside_labels) => {
+                    beside_labels
+                }
+                // Under a tick label table there is no room between the frame and the labels:
+                // the title goes below the table and the page grows with it.
+                Some(d) if outer.is_some() && d < beside_labels => {
+                    let end = side.at(0.0, beside_labels - side.shift + thickness).y;
+                    self.extent.1 = self.extent.1.max((end + 2.0).ceil().min(2.0 * self.page.1));
                     beside_labels
                 }
                 Some(d) => d,
@@ -4096,8 +4574,16 @@ impl<'a> Ctx<'a> {
         let names: Vec<String> = match c {
             m::Categories::Names(n) => n.clone(),
             // Resolved to names when the layer was begun.
-            m::Categories::Cells => Vec::new(),
-            m::Categories::Column(r) => self.data.texts(r).unwrap_or_default(),
+            m::Categories::Cells | m::Categories::BoxTable => Vec::new(),
+            m::Categories::Column(r) | m::Categories::Table { inner: r, .. } => {
+                let mut names = self.data.texts(r).unwrap_or_default();
+                let mut row = 0;
+                names.retain(|_| {
+                    row += 1;
+                    self.blank_rows.binary_search(&(row - 1)).is_err()
+                });
+                names
+            }
             m::Categories::AtValues { at, labels } => {
                 let at = self.data.values(at).unwrap_or_default();
                 let names = self.data.texts(labels).unwrap_or_default();
@@ -4191,7 +4677,8 @@ impl<'a> Ctx<'a> {
             };
             let regular = map.scale == m::Scale::Linear && axis.categories.is_none();
             let n = if regular {
-                (1..=seg.len().max(1)).find(|&n| clear(n)).unwrap_or(1)
+                let n = (1..=seg.len().max(1)).find(|&n| clear(n)).unwrap_or(1);
+                round_stride(set, n, &clear)
             } else {
                 1
             };
@@ -4209,6 +4696,29 @@ impl<'a> Ctx<'a> {
             }
         }
         kept
+    }
+
+    /// The width a level name of a categorical axis may take when the names would touch as
+    /// they are and every one of them fits it once wrapped; `None` otherwise.
+    fn wrap_room(&self, sets: &[TickSet], map: &AxisMap, axis: &m::Axis) -> Option<f64> {
+        let size = label_size(axis);
+        let mut ticks: Vec<(f64, Vec<TextRun>)> = Vec::new();
+        for (set, s) in sets.iter().zip(&map.segs) {
+            for t in &set.majors {
+                if let Some(a) = s.along(map.scale, t.value) {
+                    ticks.push((a, label_runs(axis, &t.label, size)));
+                }
+            }
+        }
+        ticks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let pitch = ticks.windows(2).map(|w| w[1].0 - w[0].0);
+        let room = pitch.fold(f64::INFINITY, f64::min) - 2.0;
+        let touch = ticks.windows(2).any(|w| {
+            let widths = runs_width(self.metrics, &w[0].1) + runs_width(self.metrics, &w[1].1);
+            w[1].0 - w[0].0 < widths / 2.0
+        });
+        let fits = |runs: &[TextRun]| category::wrap(self.metrics, runs, room).is_some();
+        (touch && room.is_finite() && ticks.iter().all(|(_, r)| fits(r))).then_some(room)
     }
 
     fn labels_collide(
@@ -4235,6 +4745,45 @@ impl<'a> Ctx<'a> {
             .windows(2)
             .any(|w| w[1].0 - w[0].0 < (w[0].1 + w[1].1) / 2.0)
     }
+}
+
+/// Whether evenly stepped labels miss the multiples of their step (-1.123, -0.623, ...).
+fn off_grid(set: &TickSet) -> bool {
+    let value = |t: &Tick| {
+        let text = t.label.text.replace('\u{2212}', "-").replace(',', ".");
+        text.parse::<f64>().ok()
+    };
+    let mut values = set.majors.iter().map(value);
+    let (Some(Some(a)), Some(Some(b)), Some(Some(c))) =
+        (values.next(), values.next(), values.next())
+    else {
+        return false;
+    };
+    let step = b - a;
+    let even = step != 0.0 && ((c - b) - step).abs() < step.abs() * 0.05;
+    even && ((a / step) - (a / step).round()).abs() > 0.05
+}
+
+/// A step of round numbers (0.005) thinned to every `n`-th label stays round: where the
+/// labels would step by an odd amount (0.07) and a stride under twice `n` gives a round one
+/// (0.1), that one.
+fn round_stride(set: &TickSet, n: usize, clear: &dyn Fn(usize) -> bool) -> usize {
+    let round = |v: f64| {
+        let lead = v / 10f64.powf(v.log10().floor());
+        [1.0, 2.0, 2.5, 5.0, 10.0]
+            .iter()
+            .any(|r| (lead - r).abs() < 1e-6)
+    };
+    let step = match set.majors.as_slice() {
+        [a, b, ..] => (b.value - a.value).abs(),
+        _ => return n,
+    };
+    if n < 2 || !round(step) || round(step * n as f64) {
+        return n;
+    }
+    (n + 1..2 * n)
+        .find(|&k| round(step * k as f64) && clear(k))
+        .unwrap_or(n)
 }
 
 /// A tick mark of length `len` at `a` along `side`, pointing as `dir` says.
@@ -4521,8 +5070,10 @@ fn ellipse_commands(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<PathCommand> {
 /// Where a line ending at `tip` (coming from `from`) stops so that a filled head covers its
 /// end: at the base of the head, but never past `from`.
 fn trim_for_head(from: Point, tip: Point, head: m::ArrowHead) -> Point {
-    let m::ArrowHead::Filled { length, .. } = head else {
-        return tip;
+    let length = match head {
+        m::ArrowHead::Filled { length, .. } => length,
+        m::ArrowHead::Chevron { length, .. } => length * NOTCH,
+        _ => return tip,
     };
     let (dx, dy) = (tip.x - from.x, tip.y - from.y);
     let d = dx.hypot(dy);
@@ -4532,6 +5083,10 @@ fn trim_for_head(from: Point, tip: Point, head: m::ArrowHead) -> Point {
     let k = (length / d).min(1.0);
     pt(tip.x - dx * k, tip.y - dy * k)
 }
+
+/// How far from the tip a chevron head's notch lies, as a part of its length. Origin's own
+/// figure is not stored.
+const NOTCH: f64 = 0.5;
 
 /// Draws the head of a line at `tip`, the line coming from `from`.
 fn arrow_head(
@@ -4562,6 +5117,17 @@ fn arrow_head(
             commands: vec![
                 PathCommand::MoveTo(tip),
                 PathCommand::LineTo(wing(length, width / 2.0, 1.0)),
+                PathCommand::LineTo(wing(length, width / 2.0, -1.0)),
+                PathCommand::Close,
+            ],
+            stroke: None,
+            fill: Some(c),
+        }),
+        m::ArrowHead::Chevron { width, length } => items.push(Item::Path {
+            commands: vec![
+                PathCommand::MoveTo(tip),
+                PathCommand::LineTo(wing(length, width / 2.0, 1.0)),
+                PathCommand::LineTo(wing(length * NOTCH, 0.0, 1.0)),
                 PathCommand::LineTo(wing(length, width / 2.0, -1.0)),
                 PathCommand::Close,
             ],

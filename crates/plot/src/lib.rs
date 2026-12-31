@@ -17,8 +17,10 @@
 //! - A plot with no x column uses the row number 1, 2, 3, ...
 
 mod axis;
+mod axis_tag;
 mod data;
 mod error;
+mod exchange;
 mod heat;
 mod layout;
 mod placed;
@@ -27,6 +29,7 @@ mod svg;
 mod ticks;
 
 pub use axis::{AxisMap, BREAK_GAP, Seg, transform};
+pub use axis_tag::resolve_options as resolve_axis_options;
 pub use data::{DataSource, ProjectData};
 pub use error::PlotError;
 pub use heat::{

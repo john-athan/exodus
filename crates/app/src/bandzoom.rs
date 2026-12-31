@@ -43,8 +43,10 @@ pub fn layer_at(geom: &FigureGeom, q: Point) -> Option<(usize, AxisGeom, AxisGeo
                 .axes
                 .iter()
                 .find(|a| a.kind == AxisKind::Y && a.layer == x.layer)?;
-            let (x0, x1) = (x.a.x.min(x.b.x), x.a.x.max(x.b.x));
-            let (y0, y1) = (y.a.y.min(y.b.y), y.a.y.max(y.b.y));
+            // The frame from the line along it and the line up it, whichever is which.
+            let (along, up) = if x.across() { (x, y) } else { (y, x) };
+            let (x0, x1) = (along.a.x.min(along.b.x), along.a.x.max(along.b.x));
+            let (y0, y1) = (up.a.y.min(up.b.y), up.a.y.max(up.b.y));
             ((x0..=x1).contains(&q.x) && (y0..=y1).contains(&q.y))
                 .then_some(((x1 - x0) * (y1 - y0), (x.layer, *x, *y)))
         })
@@ -226,5 +228,44 @@ mod tests {
             y: f.y,
         };
         assert!(layer_at(&geom, outside).is_none());
+    }
+
+    #[test]
+    fn with_x_and_y_exchanged_the_tools_use_the_turned_axes() {
+        use crate::figure::Hit;
+        let (project, mut graph) = crate::figure::tests::sample();
+        graph.layers[0].exchanged = true;
+        let geom =
+            crate::figure::geometry(&graph, &exodus_plot::ProjectData::from_project(&project));
+        let f = graph.layers[0].frame;
+        let bottom = f.y + f.height;
+        // Row 5 of 0..10 and 0..100: X halfway up, Y halfway along.
+        let q = Point {
+            x: f.x + f.width * 0.25,
+            y: f.y + f.height * 0.25,
+        };
+        let (_, x, y) = layer_at(&geom, q).unwrap();
+        assert!(!x.across() && y.across());
+        assert!((along(&x, q) - 0.75).abs() < 1e-9);
+        assert!((along(&y, q) - 0.25).abs() < 1e-9);
+        // The labels under the frame are the Y axis, those beside it the X axis.
+        let kind = |p| match geom.hit(p, 3.0, 20.0) {
+            Hit::Axis(i) => Some(geom.axes[i].kind),
+            _ => None,
+        };
+        let under = Point {
+            x: f.x + f.width * 0.55,
+            y: bottom + 12.0,
+        };
+        let beside = Point {
+            x: f.x - 12.0,
+            y: f.y + f.height * 0.55,
+        };
+        assert_eq!(kind(under), Some(AxisKind::Y));
+        assert_eq!(kind(beside), Some(AxisKind::X));
+        // Data shapes are neither placed nor read back.
+        let l = &graph.layers[0];
+        let data = exodus_model::Anchor::Data;
+        assert!(crate::shapes::to_page(&graph, l, data, (5.0, 50.0)).is_none());
     }
 }

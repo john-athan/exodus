@@ -71,7 +71,7 @@ pub fn new_plot(
     style.color = color;
     style.symbol_color = None;
     style.points = Vec::new();
-    if matches!(kind, PlotKind::Column | PlotKind::Bar) {
+    if exodus_model::plotkind::draws_fill(kind) {
         style.fill = Some(color);
     }
     Ok(Plot {
@@ -81,6 +81,9 @@ pub fn new_plot(
         y_error: None,
         x_error: None,
         y_offset: 0.0,
+        x_offset: 0.0,
+        y_factor: None,
+        x_sampling: None,
         rows: None,
         function: None,
         cells: None,
@@ -207,7 +210,8 @@ impl Viewer {
                 continue;
             }
             let color = next_color(&all);
-            let p = new_plot(&all, x.clone(), cref(c), color)?;
+            let mut p = new_plot(&all, x.clone(), cref(c), color)?;
+            p.x_sampling = c.sampling.filter(|_| p.x.is_none());
             all.push(p.clone());
             out.push(p);
         }

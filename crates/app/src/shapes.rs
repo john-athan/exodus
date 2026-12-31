@@ -111,10 +111,13 @@ pub fn to_page(g: &Graph, l: &Layer, anchor: Anchor, v: (f64, f64)) -> Option<Po
             y: f.y + v.1 * f.height,
         },
         Anchor::Data => {
-            if !l.x.breaks.is_empty() || !l.y.breaks.is_empty() {
+            if l.exchanged || !l.x.breaks.is_empty() || !l.y.breaks.is_empty() {
                 return None;
             }
             let along = |v: f64, a: &exodus_model::Axis| {
+                if v.is_infinite() {
+                    return Some(if v > 0.0 { 1.0 } else { 0.0 });
+                }
                 let (v, p, q) = (
                     scaled(v, a.scale)?,
                     scaled(a.from, a.scale)?,
@@ -136,6 +139,7 @@ fn from_page(g: &Graph, l: &Layer, anchor: Anchor, p: Point) -> Option<(f64, f64
     Some(match anchor {
         Anchor::Page => (p.x / g.width, p.y / g.height),
         Anchor::Frame => ((p.x - f.x) / f.width, (p.y - f.y) / f.height),
+        Anchor::Data if l.exchanged => return None,
         Anchor::Data => {
             let back = |t: f64, a: &exodus_model::Axis| {
                 let (p, q) = (scaled(a.from, a.scale)?, scaled(a.to, a.scale)?);
@@ -533,6 +537,12 @@ impl Viewer {
         layer: usize,
         tool: Tool,
     ) -> Option<String> {
+        let window = self.project.root.window(graph);
+        if let Some(Window::Graph(g)) = window
+            && g.layers.get(layer).is_some_and(|l| l.exchanged)
+        {
+            return Some("Nothing can be drawn on a layer with X and Y exchanged".into());
+        }
         let pe = self.save.writer()?;
         pe.original().project.root.window(graph)?;
         pe.can_add_shape(graph, layer, tool.line())

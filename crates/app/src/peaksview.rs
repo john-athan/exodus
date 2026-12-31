@@ -157,6 +157,9 @@ impl Viewer {
             p.text(f.x, f.y + 7.0, s, 12.0, true, th.muted, HAlign::Left);
             f.y += 18.0;
         };
+        if self.axes_exchanged(self.peaks_target().and_then(|t| t.1.graph)) {
+            self.an_text(p, &mut f, crate::processview::NOT_OVER_TURNED, th.warn);
+        }
         head(p, &mut f, "Baseline");
         let names: Vec<&str> = BaseMethod::ALL.iter().map(|m| m.name()).collect();
         let at = BaseMethod::ALL

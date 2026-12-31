@@ -26,36 +26,23 @@ fn cp1251(b: u8) -> char {
     }
 }
 
-/// [`decode_text`], except that the contents of each `\f:<name> CYR(...)` group are read as
-/// Windows-1251 when the file's code page is Windows-1252.
-pub(crate) fn decode_annotation_text(cp: CodePage, bytes: &[u8]) -> String {
-    const MARK: &[u8] = b" CYR(";
-    if cp != CodePage::Windows1252
-        || !bytes.windows(MARK.len()).any(|w| w == MARK)
-        || std::str::from_utf8(bytes).is_ok()
+/// The stretches of an annotation's bytes, in order, and whether each is the inside of a
+/// `\f:<name> CYR(...)` group (read as Windows-1251).
+fn stretches(bytes: &[u8]) -> Vec<(&[u8], bool)> {
+    let mut out = Vec::new();
+    let (mut from, mut i) = (0, 0);
+    // The next `\f:` whose name ends in ` CYR` right before its parenthesis.
+    while let Some(f) = bytes[i..]
+        .windows(3)
+        .position(|w| w == b"\\f:")
+        .map(|p| i + p)
     {
-        return decode_text(cp, bytes);
-    }
-    let mut out = String::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        // The next `\f:` whose name ends in ` CYR` right before its parenthesis.
-        let next = bytes[i..]
-            .windows(3)
-            .position(|w| w == b"\\f:")
-            .map(|p| i + p);
-        let Some(f) = next else {
-            out.push_str(&decode_text(cp, &bytes[i..]));
-            break;
-        };
         let open = bytes[f..].iter().position(|&b| b == b'(').map(|p| f + p);
-        let cyr = open.is_some_and(|o| o >= f + 3 + 4 && &bytes[o - 4..o] == b" CYR");
-        let (Some(o), true) = (open, cyr) else {
-            out.push_str(&decode_text(cp, &bytes[i..f + 3]));
+        let Some(o) = open.filter(|&o| o >= f + 3 + 4 && &bytes[o - 4..o] == b" CYR") else {
             i = f + 3;
             continue;
         };
-        out.push_str(&decode_text(cp, &bytes[i..=o]));
+        out.push((&bytes[from..=o], false));
         let mut depth = 1usize;
         let mut j = o + 1;
         while j < bytes.len() {
@@ -71,10 +58,52 @@ pub(crate) fn decode_annotation_text(cp: CodePage, bytes: &[u8]) -> String {
             }
             j += 1;
         }
-        out.extend(bytes[o + 1..j].iter().map(|&b| cp1251(b)));
-        i = j;
+        out.push((&bytes[o + 1..j], true));
+        (from, i) = (j, j);
+    }
+    out.push((&bytes[from..], false));
+    out
+}
+
+/// [`decode_text`], except that the contents of each `\f:<name> CYR(...)` group are read as
+/// Windows-1251 when the file's code page is Windows-1252.
+pub(crate) fn decode_annotation_text(cp: CodePage, bytes: &[u8]) -> String {
+    const MARK: &[u8] = b" CYR(";
+    if cp != CodePage::Windows1252
+        || !bytes.windows(MARK.len()).any(|w| w == MARK)
+        || std::str::from_utf8(bytes).is_ok()
+    {
+        return decode_text(cp, bytes);
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for (part, cyr) in stretches(bytes) {
+        if cyr {
+            out.extend(part.iter().map(|&b| cp1251(b)));
+        } else {
+            out.push_str(&decode_text(cp, part));
+        }
     }
     out
+}
+
+/// Whether two bytes outside the Cyrillic font groups could be one double-byte character, so
+/// that reading them as Windows-1252 may be wrong. A run of acute accents right after a
+/// Latin letter is a prime mark, not a character (`14834599__Impedancia.opj` labels its axes
+/// `Z\u{b4}\u{b4} / Ohm`, the imaginary part of an impedance).
+pub(crate) fn may_be_double_byte(bytes: &[u8]) -> bool {
+    const ACUTE: u8 = 0xB4;
+    stretches(bytes).into_iter().any(|(part, cyr)| {
+        let mut prime = false;
+        !cyr && part.windows(2).enumerate().any(|(i, w)| {
+            prime = match w[0] {
+                ACUTE => prime || (i > 0 && part[i - 1].is_ascii_alphabetic()),
+                _ => false,
+            };
+            !(prime && w[1] == ACUTE)
+                && (0xA1..=0xFE).contains(&w[0])
+                && (0xA1..=0xFE).contains(&w[1])
+        })
+    })
 }
 
 #[cfg(test)]
@@ -104,5 +133,15 @@ mod tests {
             decode_annotation_text(CodePage::Windows1252, b"\\f:A CYR(\xc0"),
             "\\f:A CYR(\u{410}"
         );
+    }
+
+    #[test]
+    fn double_byte_pairs() {
+        assert!(may_be_double_byte(b"\xb2\xa8\xb3\xa4"));
+        assert!(!may_be_double_byte(b"Z\xb4\xb4 / Ohm"));
+        assert!(may_be_double_byte(b"\xb4\xb4"));
+        assert!(!may_be_double_byte(b"\\f:A CYR(\xd0\xe0) x"));
+        assert!(may_be_double_byte(b"\\f:A CYR(\xd0\xe0) \xd0\xe0"));
+        assert!(!may_be_double_byte(b"\xb0C \xb5m"));
     }
 }

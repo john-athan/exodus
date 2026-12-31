@@ -864,10 +864,7 @@ impl Viewer {
         if let Some(t) = v.tab
             && let Some((id, _)) = self.handle_at(v.id, t, v.parts.body, p)
         {
-            return match id.kind {
-                AxisKind::X => Cursor::ResizeLeftRight,
-                AxisKind::Y => Cursor::ResizeUpDown,
-            };
+            return self.resize_cursor(id);
         }
         if let Some(e) = &self.editing
             && e.on_figure == Some(v.id)
@@ -893,14 +890,29 @@ impl Viewer {
             }
             Drag::Moving { .. } | Drag::Frame { grip: None, .. } => Cursor::ClosedHand,
             Drag::Frame { grip: Some(g), .. } => crate::deskview::grip_cursor(*g),
-            Drag::Handle { axis, .. } => match axis.kind {
-                AxisKind::X => Cursor::ResizeLeftRight,
-                AxisKind::Y => Cursor::ResizeUpDown,
-            },
+            Drag::Handle { axis, .. } => self.resize_cursor(*axis),
             Drag::Band { .. } | Drag::Zoom { .. } => Cursor::Crosshair,
             Drag::Object { .. } | Drag::Columns { .. } | Drag::Turn { .. } => Cursor::ClosedHand,
             _ => return None,
         })
+    }
+
+    /// Whether axis `id` is drawn along the page: the X axis, unless its layer has X and Y
+    /// exchanged.
+    pub(crate) fn runs_across(&self, id: AxisId) -> bool {
+        let drawn = self.graphs.get(&id.graph).and_then(|g| {
+            let mut axes = g.geom.axes.iter();
+            axes.find(|a| a.layer == id.layer && a.kind == id.kind)
+        });
+        drawn.map_or(id.kind == AxisKind::X, |a| a.across())
+    }
+
+    fn resize_cursor(&self, id: AxisId) -> Cursor {
+        if self.runs_across(id) {
+            Cursor::ResizeLeftRight
+        } else {
+            Cursor::ResizeUpDown
+        }
     }
 
     /// The inspector boxes for axis `id`, with room for its refusal if there is one.
@@ -965,7 +977,7 @@ impl Viewer {
                     .copied()
             });
             match ax {
-                Some(a) if e.axis.kind == AxisKind::X => Rect {
+                Some(a) if a.across() => Rect {
                     x: (a.a.x + a.b.x) / 2.0,
                     y: a.a.y + 30.0,
                     width: 0.0,

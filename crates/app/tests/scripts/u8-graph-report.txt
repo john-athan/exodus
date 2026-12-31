@@ -1,0 +1,14 @@
+# file: corpus:21257118__Figure5_PWM_Airflow_Velocity.opju
+# The report of one graph opens over Compare, and Escape closes it without leaving Compare. (The
+# example cannot show this: none of its graphs has a warning any more.)
+motion off
+size 1440 900
+open "corpus:21257118__Figure5_PWM_Airflow_Velocity.opju"
+click tree:Graph1
+key c
+expect "workspace: Compare"
+click tool:GraphReport
+key esc
+expect "workspace: Compare"
+click tool:BackToFigure
+expect "workspace: Figure"

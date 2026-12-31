@@ -95,7 +95,7 @@ impl Header {
     }
 }
 
-fn parse_ihdr(d: &[u8]) -> Res<Header> {
+fn parse_ihdr(d: &[u8], max_dimension: u32, max_pixels: usize) -> Res<Header> {
     let [
         w0,
         w1,
@@ -119,12 +119,12 @@ fn parse_ihdr(d: &[u8]) -> Res<Header> {
     if width == 0 || height == 0 {
         return Err(PngError("image width or height is zero"));
     }
-    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+    if width > max_dimension || height > max_dimension {
         return Err(PngError("image dimension exceeds 8192 pixels"));
     }
     let (width, height) = (width as usize, height as usize);
     match width.checked_mul(height) {
-        Some(p) if p <= MAX_PIXELS => {}
+        Some(p) if p <= max_pixels => {}
         _ => return Err(PngError("image has too many pixels")),
     }
     match depth {
@@ -223,6 +223,17 @@ fn unfilter(ft: u8, row: &mut [u8], prev: &[u8], bpp: usize) -> Res<()> {
 
 /// Decodes a PNG file held in memory.
 pub(crate) fn decode_png(bytes: &[u8]) -> Result<Image, PngError> {
+    decode(bytes, MAX_DIMENSION, MAX_PIXELS, u64::MAX)
+}
+
+/// Decodes a picture that is only shown, and may be larger than [`MAX_DIMENSION`] (a pasted
+/// scan of 9648 x 7385, `19550276__Figures_v19`): it is reduced to `keep` pixels while it is
+/// unfiltered, so the whole of it is never held as RGBA.
+pub(crate) fn decode_png_reduced(bytes: &[u8], keep: u64) -> Result<Image, PngError> {
+    decode(bytes, 2 * MAX_DIMENSION, 6 * MAX_PIXELS, keep)
+}
+
+fn decode(bytes: &[u8], max_dimension: u32, max_pixels: usize, keep: u64) -> Res<Image> {
     if bytes.len() > MAX_PNG_BYTES {
         return Err(PngError("PNG file is larger than 64 MiB"));
     }
@@ -278,7 +289,7 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<Image, PngError> {
                 if header.is_some() {
                     return Err(PngError("duplicate IHDR chunk"));
                 }
-                header = Some(parse_ihdr(data)?);
+                header = Some(parse_ihdr(data, max_dimension, max_pixels)?);
             }
             b"PLTE" => {
                 if !idat.is_empty() {
@@ -324,25 +335,45 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<Image, PngError> {
         .checked_add(1)
         .and_then(|r| r.checked_mul(hdr.height))
         .ok_or(PngError("image size overflows"))?;
+    if expected > 8 * MAX_PIXELS {
+        return Err(PngError("image has too many bytes"));
+    }
     let mut raw = zlib_decompress(&idat, expected)?;
     drop(idat);
     if raw.len() != expected {
         return Err(PngError("decompressed image has the wrong length"));
     }
-    let mut rgba: Vec<u8> = Vec::with_capacity(hdr.width * hdr.height * 4);
+    // The whole factor [`reduce`] would take, applied a band of rows at a time.
+    let mut f = 1;
+    while (hdr.width.div_ceil(f) * hdr.height.div_ceil(f)) as u64 > keep {
+        f += 1;
+    }
+    let (w, h) = (hdr.width.div_ceil(f), hdr.height.div_ceil(f));
+    let mut rgba: Vec<u8> = Vec::with_capacity(w * h * 4);
+    let mut band: Vec<u8> = Vec::new();
     let mut prev = vec![0u8; stride];
-    for line in raw.chunks_exact_mut(stride + 1) {
+    for (y, line) in raw.chunks_exact_mut(stride + 1).enumerate() {
         let Some((ft, row)) = line.split_first_mut() else {
             return Err(PngError("image row is empty"));
         };
         unfilter(*ft, row, &prev, channels)?;
-        push_row(hdr.color_type, row, &trns, pal, &mut rgba)?;
+        push_row(hdr.color_type, row, &trns, pal, &mut band)?;
         prev.clear();
         prev.extend_from_slice(row);
+        if f == 1 {
+            rgba.append(&mut band);
+        } else if (y + 1) % f == 0 || y + 1 == hdr.height {
+            let full = Image {
+                width: hdr.width as u32,
+                height: (band.len() / (hdr.width * 4)) as u32,
+                rgba: std::mem::take(&mut band),
+            };
+            rgba.extend(reduce_by(&full, f as u64).rgba);
+        }
     }
     Ok(Image {
-        width: hdr.width as u32,
-        height: hdr.height as u32,
+        width: w as u32,
+        height: h as u32,
         rgba,
     })
 }
@@ -396,6 +427,12 @@ pub(crate) fn reduce(img: Image, max_pixels: u64) -> Image {
     while w.div_ceil(f) * h.div_ceil(f) > max_pixels {
         f += 1;
     }
+    reduce_by(&img, f)
+}
+
+/// `img` with each block of `f` by `f` pixels as its mean.
+fn reduce_by(img: &Image, f: u64) -> Image {
+    let (w, h) = (u64::from(img.width), u64::from(img.height));
     let (nw, nh) = (w.div_ceil(f), h.div_ceil(f));
     let mut out = Vec::with_capacity((nw * nh * 4) as usize);
     for by in 0..nh {

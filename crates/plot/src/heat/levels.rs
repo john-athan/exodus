@@ -40,6 +40,7 @@ pub fn recolor(map: &ColorMap, scheme: Scheme) -> ColorMap {
             .collect(),
         below: map.below.and(color(0.0)),
         above: map.above.and(color(1.0)),
+        lines: None,
     }
 }
 
@@ -365,6 +366,7 @@ pub fn color_map(heat: &Heat, values: &[f64]) -> Result<(ColorMap, Vec<(usize, S
         below: color(first),
         above: color(last),
         levels,
+        lines: None,
     };
     Ok((map, labels))
 }

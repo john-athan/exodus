@@ -12,7 +12,7 @@ const MAX_SEGMENTS: usize = 150_000;
 
 /// The corners of the cell whose first node is `(c, r)`, round it: `(c, r)`, `(c + 1, r)`,
 /// `(c + 1, r + 1)`, `(c, r + 1)`. `None` when one of them has no value.
-pub(super) fn corners(f: &Field, c: usize, r: usize) -> Option<[f64; 4]> {
+pub(crate) fn corners(f: &Field, c: usize, r: usize) -> Option<[f64; 4]> {
     let v = [
         f.at(c, r),
         f.at(c + 1, r),
@@ -50,7 +50,7 @@ fn crossing(f: &Field, c: usize, r: usize, v: [f64; 4], k: usize, level: f64) ->
 
 /// The part of the cell above `level`: one polygon, or two triangles at a saddle whose middle
 /// is below, all turning as the cell's corners do.
-pub(super) fn above(
+pub(crate) fn above(
     f: &Field,
     c: usize,
     r: usize,

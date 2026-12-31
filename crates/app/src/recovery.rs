@@ -260,6 +260,8 @@ fn get_mask(d: &mut Dec<'_>) -> R<Mask> {
 /// Set in the designation's byte when a column width follows it; a journal of an older
 /// Exodus has none.
 const HAS_WIDTH: u8 = 0x80;
+/// A column with a sampling interval: first x and step follow the formula.
+const IS_SAMPLED: u8 = 0x20;
 
 fn put_designation_width(e: &mut Enc, designation: Designation, width: u16) {
     let at = e.0.len();
@@ -275,7 +277,7 @@ const IS_HIDDEN: u8 = 0x40;
 
 fn get_designation_width(d: &mut Dec<'_>) -> R<(Designation, u16)> {
     let code = d.u8()?;
-    let designation = get_designation(&mut Dec(&[code & !(HAS_WIDTH | IS_HIDDEN)]))?;
+    let designation = get_designation(&mut Dec(&[code & !(HAS_WIDTH | IS_HIDDEN | IS_SAMPLED)]))?;
     let width = match code & HAS_WIDTH {
         0 => 0,
         _ => u16::from_le_bytes(d.take(2)?.try_into().expect("2")),
@@ -321,6 +323,7 @@ fn put_column(e: &mut Enc, c: &Column) {
         formula,
         width,
         hidden,
+        sampling,
     } = c;
     e.str(name);
     e.str(long_name);
@@ -334,13 +337,19 @@ fn put_column(e: &mut Enc, c: &Column) {
     put_data(e, data);
     put_mask(e, mask);
     put_formula(e, formula.as_deref());
+    if let Some((first, step)) = sampling {
+        e.0[at] |= IS_SAMPLED;
+        e.0.extend_from_slice(&first.to_le_bytes());
+        e.0.extend_from_slice(&step.to_le_bytes());
+    }
 }
 
 fn get_column(d: &mut Dec<'_>) -> R<Column> {
     let (name, long_name, units, comments) = (d.str()?, d.str()?, d.str()?, d.str()?);
     let hidden = d.0.first().is_some_and(|b| b & IS_HIDDEN != 0);
+    let sampled = d.0.first().is_some_and(|b| b & IS_SAMPLED != 0);
     let (designation, width) = get_designation_width(d)?;
-    Ok(Column {
+    let mut column = Column {
         hidden,
         name,
         long_name,
@@ -351,7 +360,13 @@ fn get_column(d: &mut Dec<'_>) -> R<Column> {
         data: get_data(d)?,
         mask: get_mask(d)?,
         formula: get_formula(d)?,
-    })
+        sampling: None,
+    };
+    if sampled {
+        let mut f = || -> R<f64> { Ok(f64::from_le_bytes(d.take(8)?.try_into().expect("8"))) };
+        column.sampling = Some((f()?, f()?));
+    }
+    Ok(column)
 }
 
 /// A column formula with what the file does not store: whether Exodus computes it, so a

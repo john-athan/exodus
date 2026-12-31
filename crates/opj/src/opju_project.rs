@@ -533,6 +533,7 @@ pub(crate) fn project_with(
     }
     let (rf, mut vals) = records(o, &mut warnings);
     let mut d = Decoder::new(&rf)?;
+    d.opju = true;
     d.cp = CodePage::Utf8;
     let mut params_of_ds: HashMap<usize, Vec<String>> = HashMap::new();
     for (i, ds) in t.datasets.iter().enumerate() {
@@ -555,6 +556,23 @@ pub(crate) fn project_with(
         let c = crate::graph_points::connectors(&w.storage.payload);
         if !c.is_empty() {
             d.connectors.insert(w.header.offset, c);
+        }
+        for l in &w.layers {
+            if let Some(r) = crate::right_y::range(&l.extra.payload) {
+                d.right_y.insert(l.header.offset, r);
+            }
+            if let Some(r) = crate::ref_lines::RefLines::read(&l.extra.payload) {
+                d.ref_lines.insert(l.header.offset, r);
+            }
+            let p = crate::right_y::panel_columns(&l.extra.payload);
+            if !p.is_empty() {
+                d.panels.insert(l.header.offset, p);
+            }
+        }
+        for c in w.layers.iter().flat_map(|l| &l.curves) {
+            if let Some(n) = crate::graph_labels::column_name(&c.storage.payload) {
+                d.label_columns.insert(c.header.offset, n);
+            }
         }
         for a in w.layers.iter().flat_map(|l| &l.annotations) {
             let s = a
@@ -587,17 +605,19 @@ pub(crate) fn project_with(
             params.insert((cref.book_id, cref.sheet.clone(), cref.column.clone()), p);
         }
     }
+    let file = || o.to_bytes();
+    let reports = crate::report::Lazy::new(&file, &rf);
     let referenced = if evaluate {
-        crate::cellformula::evaluate_with(&mut project, &params, &mut warnings)
+        crate::cellformula::evaluate_with(&mut project, &params, Some(&reports), &mut warnings)
     } else {
         Default::default()
     };
-    crate::graph_codes::attach(&mut project, &mut d.warnings, || o.to_bytes());
+    crate::graph_codes::attach(&mut project, &mut d.warnings, &reports);
     crate::graph_table::attach(
         &mut project,
         std::mem::take(&mut d.tables),
         &mut warnings,
-        || o.to_bytes(),
+        &reports,
     );
     // graph.rs flags text with two bytes from 0xA1..=0xFE in a row as possibly East Asian;
     // in UTF-8 every non-ASCII character is such a pair, and the text decoded right.
@@ -620,6 +640,7 @@ pub(crate) fn project_with(
     }
     warnings.sort_by_key(|w| w.offset);
     warnings.extend(fonts);
+    crate::graph_blank::note(&project, &rf.windows, &mut warnings);
     Ok(Decoded {
         project,
         warnings,

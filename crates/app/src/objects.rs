@@ -473,7 +473,15 @@ impl Viewer {
             if on_point {
                 return None;
             }
-            shapes::shape_at(g, q, reach).map(|(l, i)| (l, Which::Shape(i)))
+            // An axis line wins over a filled shape around it: a band behind the data spans
+            // the frame and would otherwise take every press on both x axes.
+            let on_axis = self
+                .graphs
+                .get(&row)
+                .is_some_and(|gv| matches!(gv.geom.hit(q, reach, 0.0), figure::Hit::Axis(_)));
+            shapes::shape_at(g, q, reach)
+                .filter(|&(l, i)| !on_axis || g.layers[l].shapes[i].fill.is_none())
+                .map(|(l, i)| (l, Which::Shape(i)))
         });
         // Alt takes the layer's frame; a drag inside a selected frame moves it.
         let found = if mods.alt {

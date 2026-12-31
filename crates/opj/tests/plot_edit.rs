@@ -384,7 +384,14 @@ fn cases() -> Vec<Case> {
                     .add_plot(g.id, l, x.as_ref(), &y, Rgba(10, 120, 200, 255))
                     .and_then(|_| e.add_plot(g.id, l, x.as_ref(), &y, Rgba(200, 20, 20, 255)))
                     .and_then(|_| {
-                        e.add_plot_offset(g.id, l, x.as_ref(), &y, Rgba(1, 2, 3, 255), 1.5)
+                        e.add_plot_offset(
+                            g.id,
+                            l,
+                            x.as_ref(),
+                            &y,
+                            Rgba(1, 2, 3, 255),
+                            (0.0, 1.5, None),
+                        )
                     });
                 Some((l, r.map(|_| ())))
             },
@@ -553,5 +560,39 @@ fn plot_edits_are_written_and_read_back() {
     }
     for (name, t) in &out {
         assert!(t.wrong.is_empty(), "{name}: {:?}", t.wrong);
+    }
+}
+
+/// A stacked column, stored as a column plot with the stack bit (203) or as a type of its own
+/// (213), can still be taken out of its stack and changed.
+#[test]
+fn a_stacked_column_changes_type() {
+    let Some(dir) =
+        corpus_files().and_then(|f| f.first().and_then(|p| p.parent()).map(PathBuf::from))
+    else {
+        return;
+    };
+    for (file, graph) in [
+        ("21346161__UNTITLED.opju", "Graph7"),
+        (
+            "17853876__Figure_6_Keratinization_origin_file.opju",
+            "cornealkeratinizationsco",
+        ),
+    ] {
+        let bytes = std::fs::read(dir.join(file)).expect("corpus file");
+        let mut e = ProjectEdit::open(bytes).expect("opens");
+        let mut all = Vec::new();
+        graphs(&e.project().root, &mut all);
+        let g = all.iter().find(|g| g.name == graph).expect("graph");
+        assert_eq!(g.layers[0].plots[0].kind, PlotKind::StackedColumn);
+        e.set_plot_kind(g.id, 0, 0, PlotKind::Column)
+            .unwrap_or_else(|x| panic!("{file}: {x}"));
+        let back = read_project(&e.to_bytes().expect("written"))
+            .expect("read back")
+            .project;
+        let got = graph_of(&back, g.id).expect("graph");
+        let kinds: Vec<_> = got.layers[0].plots.iter().map(|p| p.kind).collect();
+        assert_eq!(kinds[0], PlotKind::Column, "{file}");
+        assert_eq!(kinds[1], PlotKind::StackedColumn, "{file}");
     }
 }

@@ -1627,6 +1627,7 @@ pub(crate) fn new_sheets(sheets: &[Worksheet]) -> Vec<exodus_opj::NewSheet> {
                     comments: c.comments.clone(),
                     date: false,
                     width: c.width,
+                    sampling: c.sampling,
                 })
                 .collect(),
         })
@@ -1696,6 +1697,9 @@ fn run_step(pe: &mut ProjectEdit, step: &Step) -> Result<bool, String> {
         } => book_for(pe, *book_id, step)
             .and_then(|b| pe.add_column(b, sheet, &column.name, column.designation, &column.data))
             .and_then(|c| {
+                if let Some(s) = column.sampling {
+                    pe.set_new_column_sampling(&c, s)?;
+                }
                 if !column.mask.is_empty() {
                     pe.set_mask(&c, column.mask.rows())?;
                 }
@@ -1839,7 +1843,8 @@ fn add_or_show(pe: &mut ProjectEdit, g: WindowId, l: usize, p: &Plot) -> exodus_
     if p.rows.is_some() {
         return refuse("the writer cannot give an added plot a row range");
     }
-    let at = pe.add_plot_offset(g, l, p.x.as_ref(), &p.y, p.style.color, p.y_offset)?;
+    let drawn = (p.x_offset, p.y_offset, p.y_factor);
+    let at = pe.add_plot_offset(g, l, p.x.as_ref(), &p.y, p.style.color, drawn)?;
     // The new curve is a copy of one of the layer's; give it this plot's type and style.
     let written = match pe.project().root.window(g) {
         Some(Window::Graph(gr)) => gr.layers.get(l).and_then(|la| la.plots.get(at)).cloned(),

@@ -429,6 +429,8 @@ impl Extent {
 fn style(kind: PlotKind, i: usize) -> PlotStyle {
     let symbols = matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol);
     PlotStyle {
+        by_column: None,
+        right_y: false,
         labels: None,
         color: COLORS[i % COLORS.len()],
         line_width: LINE_WIDTH,
@@ -448,9 +450,16 @@ fn style(kind: PlotKind, i: usize) -> PlotStyle {
         error_bar: None,
         box_form: Default::default(),
         box_quartiles: Default::default(),
+        box_mean: false,
+        box_join: false,
         points: Vec::new(),
         color_map: None,
+        gradient: None,
         hatch: None,
+        area: None,
+        percent: false,
+        drop_lines: None,
+        column_width: None,
     }
 }
 
@@ -482,7 +491,7 @@ pub(crate) fn axis(from_to: (f64, f64), title: String) -> Axis {
 pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
     let is_box = kind == PlotKind::Box;
     let swap = kind == PlotKind::Bar;
-    let zero = matches!(kind, PlotKind::Column | PlotKind::Bar);
+    let zero = exodus_model::plotkind::draws_fill(kind);
     let mut xs = Extent::EMPTY;
     let mut ys = Extent::EMPTY;
     let mut plots = Vec::new();
@@ -490,6 +499,10 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
         let yv = src.values(c.y);
         let xv: Vec<Option<f64>> = match c.x {
             XRole::Column(x) if !is_box => src.values(x),
+            XRole::Index if !is_box => {
+                let y = &src.columns[c.y];
+                (0..src.len(c.y)).map(|k| Some(y.row_x(k))).collect()
+            }
             _ => (1..=src.len(c.y)).map(|k| Some(k as f64)).collect(),
         };
         let ye = c.y_error.filter(|_| !is_box).map(|e| src.values(e));
@@ -511,6 +524,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
             }
         }
         plots.push(Plot {
+            skipped: Vec::new(),
             heat: None,
             name: format!("{}_{}", src.book, src.columns[c.y].name),
             kind,
@@ -522,6 +536,9 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
             y_error: c.y_error.filter(|_| !is_box).map(|e| src.colref(e)),
             x_error: c.x_error.filter(|_| !is_box).map(|e| src.colref(e)),
             y_offset: 0.0,
+            x_offset: 0.0,
+            y_factor: None,
+            x_sampling: None,
             style: style(kind, i),
             rows: None,
             function: None,
@@ -532,6 +549,7 @@ pub fn build(src: &Source, plan: &Plan, kind: PlotKind, name: &str) -> Graph {
     let x_title = match first.x {
         _ if is_box => String::new(),
         XRole::Column(c) | XRole::Categories(c) => title(&src.columns[c]),
+        XRole::Index if src.columns[first.y].sampling.is_some() => "X".to_string(),
         XRole::Index => "Row".to_string(),
     };
     let y_title = title(&src.columns[first.y]);

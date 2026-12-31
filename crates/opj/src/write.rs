@@ -152,6 +152,21 @@ fn u16_at(h: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(h.get(at..at + 2)?.try_into().ok()?))
 }
 
+/// Writes a dataset header's sampling interval (f64 0x25 the first x, 0x2D the step; 1 and 1
+/// are row numbers). A header without one is left as it is when there is none to write.
+pub(super) fn put_sampling(header: &mut [u8], s: Option<(f64, f64)>) -> Result<()> {
+    if s.is_none() && crate::graph::sampling(header).is_none() {
+        return Ok(());
+    }
+    let (first, step) = s.unwrap_or((1.0, 1.0));
+    let f = header
+        .get_mut(0x25..0x35)
+        .ok_or_else(|| refuse("dataset header too short for a sampling interval"))?;
+    f[..8].copy_from_slice(&first.to_le_bytes());
+    f[8..].copy_from_slice(&step.to_le_bytes());
+    Ok(())
+}
+
 fn put_u32(h: &mut [u8], at: usize, v: u32) -> Result<()> {
     let len = h.len();
     h.get_mut(at..at + 4)
@@ -1597,6 +1612,8 @@ impl ProjectEdit {
             .ok_or_else(|| refuse("dataset header too short"))?;
         f.fill(0);
         f[..dsname.len()].copy_from_slice(dsname.as_bytes());
+        // The model column's sampling interval is its own, not the new one's.
+        put_sampling(&mut header, None)?;
         let mut curve_header = t.curve_header.clone();
         put_u16(&mut curve_header, CURVE_DS, id)?;
         let f = curve_header
@@ -1675,6 +1692,25 @@ impl ProjectEdit {
         self.edited_books.insert(book_id);
         self.set_values(&cref, data)?;
         Ok(cref)
+    }
+
+    /// Gives a column this edit added the sampling interval `(first, step)` its curves run
+    /// along when they have no x column.
+    pub fn set_new_column_sampling(&mut self, c: &ColumnRef, s: (f64, f64)) -> Result<()> {
+        let c = &self.with_id(c)?;
+        let i = self.placed(c)?;
+        if !self.cols[i].new {
+            return Err(refuse(format!(
+                "the sampling interval of column {c:?} of the file cannot be changed"
+            )));
+        }
+        put_sampling(&mut self.cols[i].header, Some(s))?;
+        if let Some(col) = find_sheet_mut(&mut self.after.root, c)
+            .and_then(|s| s.columns.iter_mut().find(|x| x.name == c.column))
+        {
+            col.sampling = Some(s);
+        }
+        Ok(())
     }
 
     /// Deletes a column. Only the column whose dataset is the file's last one can go (deleting
@@ -2545,11 +2581,21 @@ impl ProjectEdit {
                 "read back: the project differs outside the column values{line}"
             )));
         }
+        // What the cells make a graph say may change with an edit: the file read back has to
+        // say what the edited project says, and everything else what the file said before.
+        let findings = crate::data_findings;
+        if findings(&self.after) != findings(&got.project) {
+            return Err(refuse(
+                "read back: the warnings about the data of the graphs differ",
+            ));
+        }
+        let (old, new) = (findings(&self.before.project), findings(&got.project));
         let key = |w: &Warning| (w.subject.clone(), w.message.clone());
         let mut a: Vec<_> = self
             .before
             .warnings
             .iter()
+            .filter(|w| !old.contains(&key(w)))
             .filter(|w| !self.of_edited_book(&w.subject) && !self.of_edited_graph(&w.subject))
             .filter(|w| !self.of_edited_table(&w.message))
             .map(key)
@@ -2557,6 +2603,7 @@ impl ProjectEdit {
         let mut b: Vec<_> = got
             .warnings
             .iter()
+            .filter(|w| !new.contains(&key(w)))
             .filter(|w| !self.of_edited_book(&w.subject) && !self.of_edited_graph(&w.subject))
             .filter(|w| !self.of_edited_table(&w.message))
             .map(key)
@@ -2690,14 +2737,20 @@ fn take_matrix_values(f: &mut Folder, out: &mut Vec<Vec<f64>>) {
     }
 }
 
-/// Moves every picture's pixels out of the folder's graphs (leaving an empty buffer), so the
-/// project can be compared as text and the pixels as bytes.
-fn take_picture_pixels(f: &mut Folder, out: &mut Vec<std::sync::Arc<Vec<u8>>>) {
+/// A picture's pixels and vector items.
+type PictureContent = (
+    std::sync::Arc<Vec<u8>>,
+    Option<std::sync::Arc<exodus_scene::Scene>>,
+);
+
+/// Moves every picture's content out of the folder's graphs, so the project can be compared as
+/// text and the pixels and vector items as values.
+fn take_picture_pixels(f: &mut Folder, out: &mut Vec<PictureContent>) {
     for w in &mut f.windows {
         if let Window::Graph(g) = w {
             for l in &mut g.layers {
                 for p in &mut l.pictures {
-                    out.push(std::mem::take(&mut p.rgba));
+                    out.push((std::mem::take(&mut p.rgba), p.vector.take()));
                 }
             }
         }

@@ -13,14 +13,16 @@ use super::*;
 use crate::fields::Fields;
 use crate::graph::{connect_of, derive_plot_style, renumber_legend};
 use crate::records::Record;
-use exodus_model::plotkind::{CHANGEABLE, draws_fill, draws_line, draws_symbols, restyle_for_kind};
-use exodus_model::{ColumnRef, Connect, ErrorBar, Plot, PlotStyle};
+use exodus_model::plotkind::{
+    CHANGEABLE, changes_type, draws_fill, draws_line, draws_symbols, restyle_for_kind,
+};
+use exodus_model::{AreaFill, ColumnRef, Connect, ErrorBar, LabelFrom, Plot, PlotStyle};
 
 /// Curve header: the line connection (code of `connect_of`), the x dataset, the plot's row range
 /// (begin, end), the symbol interior, the inside colour and edge of an open symbol, the fill of a
 /// column, its pattern, the plot's offset.
 const CONNECTION: usize = 0x11;
-const CURVE_X: usize = 0x23;
+pub(super) const CURVE_X: usize = 0x23;
 const ROWS_BEGIN: usize = 0x07;
 const ROWS_END: usize = 0x0B;
 const SYMBOL_INSIDE: usize = 0x12E;
@@ -34,12 +36,17 @@ pub fn has_fill_field(kind: PlotKind) -> bool {
     )
 }
 
-fn rounded(e: ErrorBar) -> (i64, i64, Option<Rgba>) {
+fn rounded(e: ErrorBar) -> (i64, i64, Option<Rgba>, Option<AreaFill>) {
     let r = |v: f64| (v * 1e6).round() as i64;
-    (r(e.width), r(e.cap), e.color)
+    (r(e.width), r(e.cap), e.color, e.band)
 }
 const FILL_PATTERN: usize = 0xCE;
 const Y_OFFSET: usize = 0x1CA;
+const X_OFFSET: usize = 0x1AA;
+/// Curve header: bit 0x10 marks a follower of a plot group (`docs/format/plots.md`).
+const GROUP_FLAGS: usize = 0x06;
+const GROUP_FOLLOWER: u8 = 0x10;
+const Y_FACTOR: usize = 0x1C2;
 /// What a column's connection byte holds when the file has no column to copy it from: the
 /// value 86 of the corpus's 161 columns store (the other 75 store 0x60).
 const COLUMN_CONNECTION: u8 = 0x61;
@@ -73,6 +80,7 @@ fn connect_code(c: Connect) -> u8 {
         Connect::StepHorizontalCenter => 13,
         Connect::StepVerticalCenter => 14,
         Connect::Bezier => 15,
+        Connect::Akima => 10,
     }
 }
 
@@ -84,6 +92,12 @@ fn scaled(mut st: PlotStyle, f: f64) -> PlotStyle {
         st.symbol_edge = st.symbol_edge.map(|e| e * f);
         for d in &mut st.dash {
             *d *= f;
+        }
+        if let Some(l) = &mut st.drop_lines {
+            l.width *= f;
+            for d in &mut l.dash {
+                *d *= f;
+            }
         }
     }
     st
@@ -109,6 +123,13 @@ fn style_diff(a: &PlotStyle, b: &PlotStyle) -> Option<&'static str> {
         Some("line connection")
     } else if a.fill != b.fill {
         Some("fill")
+    } else if a.area != b.area {
+        Some("area fill")
+    } else if a.drop_lines != b.drop_lines {
+        Some("drop lines")
+    } else if a.column_width.map(|w| (w * 1e4).round()) != b.column_width.map(|w| (w * 1e4).round())
+    {
+        Some("column width")
     } else if a.symbol_color != b.symbol_color {
         Some("symbol colour")
     } else if a.symbol_fill != b.symbol_fill {
@@ -184,7 +205,12 @@ impl ProjectEdit {
         to: PlotKind,
     ) -> Result<()> {
         let (wi, ci, mut h, from, f) = self.plot_curve(graph, layer, plot)?;
-        let (Some(from_code), Some(to_code)) = (type_code(from), type_code(to)) else {
+        // A stacked column is a column plot with the stack bit (203) or a type of its own (213).
+        let from_code = match h.get(CURVE_TYPE) {
+            Some(&c @ (203 | 213)) if from == PlotKind::StackedColumn => Some(c),
+            _ => type_code(from),
+        };
+        let (Some(from_code), Some(to_code)) = (from_code, type_code(to)) else {
             return Err(refuse(
                 "only line, scatter, line and symbol, column, bar and area plots change their type",
             ));
@@ -192,19 +218,27 @@ impl ProjectEdit {
         if from == to {
             return Ok(());
         }
-        debug_assert!(CHANGEABLE.contains(&from) && CHANGEABLE.contains(&to));
+        debug_assert!(changes_type(from) && CHANGEABLE.contains(&to));
         let p = self.editable_plot(graph, layer, plot)?;
         if h.len() <= SYMBOL_EDGE || h.len() < FILL_PATTERN + 1 {
             return Err(refuse(
                 "the curve header is too short to change the plot type",
             ));
         }
-        let want = restyle_for_kind(&p.style, from, to);
+        let mut want = restyle_for_kind(&p.style, from, to);
         let rgb = rgb_field(want.color)?;
         if h.get(CURVE_TYPE) != Some(&from_code) {
             return Err(refuse("the curve's type is not the one the model shows"));
         }
         h[CURVE_TYPE] = to_code;
+        // A header may ask for value labels the old type does not show and the new one would.
+        if p.style.labels.is_none() {
+            crate::graph_labels::clear(&mut h);
+        }
+        // Other types use these bits for other things; only a stack's own are cleared.
+        if from == PlotKind::StackedColumn {
+            crate::graph_area::put_stacked(&mut h, false, false);
+        }
         put(&mut h, LINE_COLOUR, &rgb, "line colour")?;
         put(&mut h, SYMBOL_COLOUR, &rgb, "symbol colour")?;
         // The connection: a scatter plot stores none, a line keeps its own, a column what the
@@ -240,13 +274,35 @@ impl ProjectEdit {
         }
         // The fill of columns and bars, plain.
         if draws_fill(to) && !draws_fill(from) {
+            crate::graph_area::put_column_width(&mut h, None);
+            want.column_width = None;
             let fill = want.fill.map_or(Ok(rgb), rgb_field)?;
             put(&mut h, FILL_COLOUR, &fill, "fill colour")?;
             if !matches!(h[FILL_PATTERN], 0 | 1 | 4) {
                 h[FILL_PATTERN] = 0;
             }
         }
-        let got = self.derived_style(&h, to, f)?;
+        if draws_line(to) || draws_symbols(to) {
+            if to == PlotKind::Area && want.area.is_none() {
+                want.area = Some(crate::graph_area::DEFAULT_AREA);
+            }
+            crate::graph_area::put_area(&mut h, want.area, rgb_field)?;
+            // The header keeps the drop lines' own unscaled size; only the switch can go.
+            if want.drop_lines.is_none() {
+                crate::graph_area::put_drop_lines(&mut h, None, rgb_field)?;
+            }
+        }
+        let mut got = self.derived_style(&h, to, f)?;
+        // The labels are read apart from the style; the new type reads the same bytes anew.
+        if let Some(old) = &p.style.labels {
+            let column = match &old.from {
+                LabelFrom::Column(c) => Some(c.clone()),
+                _ => None,
+            };
+            let data = self.graph.payload(GRec::CurveData(wi, layer, ci));
+            let data = data.unwrap_or_default();
+            crate::graph_labels::apply(&h, data, None, column, to, &mut got);
+        }
         if let Some(what) = style_diff(&got, &want) {
             return Err(refuse(format!(
                 "the {what} of this plot would not read back as the window shows it after the type change"
@@ -373,7 +429,14 @@ impl ProjectEdit {
                 "points of this plot have fills of their own; not written yet",
             ));
         }
-        put(&mut h, FILL_COLOUR, &rgb_field(color)?, "fill colour")?;
+        if crate::graph_fill::takes_series_colour(&h, kind, p.style.box_form) {
+            return Err(refuse(
+                "this plot is drawn in the colour of its group; change the plot colour",
+            ));
+        }
+        if !crate::graph_area::put_fill(&mut h, color, rgb_field)? {
+            return Err(refuse("the curve header is too short for a fill colour"));
+        }
         // An automatic outline reads as the fill, so the plot's colour may follow.
         let got = self.derived_style(&h, kind, 1.0)?;
         self.patch(graph, GRec::Curve(wi, layer, ci), h);
@@ -473,7 +536,10 @@ impl ProjectEdit {
             self.patch(graph, loc, b);
         }
         let back = |v: [u8; 2]| f64::from(u16::from_le_bytes(v)) / 500.0 * f;
-        self.layer_mut(graph, layer).plots[plot].style.error_bar = Some(ErrorBar {
+        let st = &mut self.layer_mut(graph, layer).plots[plot].style;
+        // The fill of a band is not edited here; it stays in the records as it is.
+        st.error_bar = Some(ErrorBar {
+            band: st.error_bar.and_then(|e| e.band),
             width: back(width),
             cap: back(cap),
             color: to.color,
@@ -719,6 +785,11 @@ impl ProjectEdit {
         let (wi, ci, mut h, _, _) = self.plot_curve(graph, layer, plot)?;
         let l = self.graph_layer(graph, layer)?.1.clone();
         let p = l.plots[plot].clone();
+        if p.style.right_y {
+            return Err(refuse(
+                "a plot of the right Y axis is not hidden: its axis is not written yet",
+            ));
+        }
         if l.plots.len() < 2 {
             return Err(refuse(
                 "the layer's only plot; a layer without plots is not written",
@@ -909,11 +980,11 @@ impl ProjectEdit {
         y: &ColumnRef,
         color: Rgba,
     ) -> Result<usize> {
-        self.add_plot_offset(graph, layer, x, y, color, 0.0)
+        self.add_plot_offset(graph, layer, x, y, color, (0.0, 0.0, None))
     }
 
-    /// [`Self::add_plot`] for a plot drawn `y_offset` above its values, as the curves of a
-    /// stacked graph are.
+    /// [`Self::add_plot`] for a plot drawn `(x, y)` beside its values, as the curves of a
+    /// stacked graph are, with its y values times `y_factor` (`None`: as they are).
     pub fn add_plot_offset(
         &mut self,
         graph: WindowId,
@@ -921,9 +992,10 @@ impl ProjectEdit {
         x: Option<&ColumnRef>,
         y: &ColumnRef,
         color: Rgba,
-        y_offset: f64,
+        (x_offset, y_offset, y_factor): (f64, f64, Option<f64>),
     ) -> Result<usize> {
-        if !y_offset.is_finite() {
+        let y_factor = y_factor.unwrap_or(1.0);
+        if !x_offset.is_finite() || !y_offset.is_finite() || !y_factor.is_finite() {
             return Err(refuse("the plot offset is not a number"));
         }
         let (wi, l) = self.graph_layer(graph, layer)?;
@@ -984,12 +1056,20 @@ impl ProjectEdit {
         put(&mut h, ROWS_BEGIN, &0u32.to_le_bytes(), "row range")?;
         put(&mut h, ROWS_END, &0u32.to_le_bytes(), "row range")?;
         put(&mut h, Y_OFFSET, &y_offset.to_le_bytes(), "plot offset")?;
+        put(&mut h, X_OFFSET, &x_offset.to_le_bytes(), "plot offset")?;
+        put(&mut h, Y_FACTOR, &y_factor.to_le_bytes(), "plot factor")?;
+        // A follower of a plot group without x would read its head's x column: not this plot.
+        if xid == 0 {
+            h[GROUP_FLAGS] &= !GROUP_FOLLOWER;
+        }
         put(&mut h, LINE_COLOUR, &rgb, "line colour")?;
         put(&mut h, SYMBOL_COLOUR, &rgb, "symbol colour")?;
         if draws_fill(kind) {
             put(&mut h, FILL_COLOUR, &rgb, "fill colour")?;
         }
         h[CURVE_SHOW] |= SHOW_BIT;
+        crate::graph_labels::clear(&mut h);
+        crate::graph_gradient::clear(&mut h);
         let f = layer_factor(
             self.graph
                 .payload(GRec::Layer(wi, layer))
@@ -1005,6 +1085,7 @@ impl ProjectEdit {
             .cloned()
             .ok_or_else(|| refuse("the y dataset has no name"))?;
         let plot = Plot {
+            skipped: Vec::new(),
             heat: None,
             name,
             kind,
@@ -1013,6 +1094,24 @@ impl ProjectEdit {
             y_error: None,
             x_error: None,
             y_offset,
+            x_offset,
+            y_factor: Some(y_factor).filter(|&f| f != 1.0 && f != 0.0),
+            // Read back from the y dataset when the plot names no x column.
+            x_sampling: match x {
+                Some(_) => None,
+                None => self
+                    .after
+                    .root
+                    .all_windows()
+                    .into_iter()
+                    .find_map(|w| match w {
+                        Window::Workbook(b) if b.name == y.book => Some(b),
+                        _ => None,
+                    })
+                    .and_then(|b| b.sheets.iter().find(|s| s.name == y.sheet))
+                    .and_then(|s| s.columns.iter().find(|c| c.name == y.column))
+                    .and_then(|c| c.sampling),
+            },
             style,
             rows: None,
             function: None,

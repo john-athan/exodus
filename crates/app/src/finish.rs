@@ -178,7 +178,7 @@ fn without_font(text: &str) -> &str {
 fn head_of(h: ArrowHead) -> u8 {
     match h {
         ArrowHead::None => 0,
-        ArrowHead::Filled { .. } => 1,
+        ArrowHead::Filled { .. } | ArrowHead::Chevron { .. } => 1,
         ArrowHead::Open { .. } => 2,
         ArrowHead::Bar { .. } => 3,
     }
@@ -186,7 +186,9 @@ fn head_of(h: ArrowHead) -> u8 {
 
 fn head(kind: u8, was: ArrowHead) -> ArrowHead {
     let (width, length) = match was {
-        ArrowHead::Filled { width, length } | ArrowHead::Open { width, length } => (width, length),
+        ArrowHead::Filled { width, length }
+        | ArrowHead::Open { width, length }
+        | ArrowHead::Chevron { width, length } => (width, length),
         _ => (7.0, 10.0),
     };
     match kind {

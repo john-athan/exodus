@@ -15,7 +15,7 @@ fn graphs<'a>(f: &'a Folder, out: &mut Vec<&'a Graph>) {
 
 /// File, layout pages, objects placed on them, objects resolved to a graph, pictures.
 const FILES: &[(&str, usize, usize, usize, usize)] = &[
-    ("17598552__Figure S3 + Figure 4.opju", 2, 6, 2, 0),
+    ("17598552__Figure S3 + Figure 4.opju", 2, 2, 2, 4),
     ("18746519__source data.opju", 5, 16, 16, 21),
     ("19114867__PL.opju", 3, 22, 22, 0),
     ("20412964__FIGURE 1.opju", 1, 4, 4, 0),
@@ -29,7 +29,7 @@ const FILES: &[(&str, usize, usize, usize, usize)] = &[
         19,
         6,
     ),
-    ("22937353__AchE_docking.opju", 3, 13, 10, 1),
+    ("22937353__AchE_docking.opju", 3, 10, 10, 4),
     ("23059953__STObare_PLV399_Fig6.opju", 2, 4, 4, 0),
     (
         "23059953__Trilayer-withPZT_PLV406-set2_FigS7.opju",

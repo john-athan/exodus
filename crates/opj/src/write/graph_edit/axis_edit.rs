@@ -139,7 +139,15 @@ fn record_indexes(a: &Axis) -> (usize, usize, usize) {
 impl ProjectEdit {
     fn axis_of(&self, graph: WindowId, layer: usize, axis: GraphAxis) -> Result<(usize, Axis)> {
         let (wi, l) = self.graph_layer(graph, layer)?;
-        Ok((wi, if axis == GraphAxis::X { &l.x } else { &l.y }.clone()))
+        let mut a = if axis == GraphAxis::X { &l.x } else { &l.y }.clone();
+        // The side whose records hold the axis, not always the side it is drawn on.
+        let k = axis as usize;
+        if let Some(rec) = self.graph.windows[wi].layers[layer].axis_params.get(k)
+            && !rec.is_empty()
+        {
+            a.side = crate::axis_flags::record_side(rec, k);
+        }
+        Ok((wi, a))
     }
 
     fn model_axis(&mut self, graph: WindowId, layer: usize, axis: GraphAxis) -> &mut Axis {
@@ -197,6 +205,15 @@ impl ProjectEdit {
         idx: usize,
         payload: Vec<u8>,
     ) {
+        // The far side's records of a layer with its own right Y axis are that axis's.
+        let right = k == 1
+            && idx >= 4
+            && self
+                .graph_layer(graph, layer)
+                .is_ok_and(|(_, l)| l.right_y.is_some());
+        if right {
+            return;
+        }
         self.graph.axis.records.insert((wi, layer, k, idx), payload);
         self.mark_graph(graph);
     }
@@ -504,6 +521,23 @@ impl ProjectEdit {
         let idx = if opposite { opp } else { own };
         let mut h = self.writable_record(wi, layer, axis, idx, LINE_SHOWN + 1)?;
         let now = if opposite { a.opposite } else { a.line };
+        if opposite && axis == GraphAxis::Y && self.graph_layer(graph, layer)?.1.right_y.is_some() {
+            return Err(refuse(
+                "the right side of this layer is a Y axis with a scale of its own, which is not written yet",
+            ));
+        }
+        // With the other axis reversed, which lines are shown also decides this axis's side.
+        if opposite
+            && line.shown != now.shown
+            && crate::axis_flags::reversed(
+                &self.graph.windows[wi].layers[layer].header.payload,
+                1 - k,
+            )
+        {
+            return Err(refuse(
+                "the other axis is reversed; showing or hiding this line would move the axis",
+            ));
+        }
         if !opposite && line.shown != now.shown {
             return Err(refuse(
                 "hiding the axis's own line moves the axis to the other side in the file; set its ticks to none instead",

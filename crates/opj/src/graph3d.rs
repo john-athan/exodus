@@ -80,7 +80,8 @@ pub(crate) fn settings(b: &[u8]) -> Result<Space, String> {
         z: Axis {
             from,
             to,
-            major_step: (step > 0.0).then_some(step),
+            // Negative on a reversed axis, as in two dimensions.
+            major_step: (step.is_finite() && step != 0.0).then(|| step.abs()),
             ..Axis::default()
         },
         ..Space::default()

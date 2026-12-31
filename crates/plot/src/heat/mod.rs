@@ -1,7 +1,7 @@
 //! Heatmaps and contour plots made in Exodus: their grid, their levels and colours, and how
 //! they are drawn.
 
-mod contour;
+pub(crate) mod contour;
 mod delaunay;
 pub(crate) mod draw;
 mod field;

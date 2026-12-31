@@ -389,7 +389,7 @@ impl Viewer {
     pub fn sample_x(&self, pair: Pair, sample: usize) -> Option<f64> {
         match pair.x {
             Some(x) => numeric(self.column_at(x)?, sample),
-            None => Some((sample + 1) as f64),
+            None => Some(self.column_at(pair.y)?.row_x(sample)),
         }
     }
 
@@ -406,6 +406,7 @@ impl Viewer {
             g.width * 0.5
         };
         let column = pair.x.and_then(|c| self.column_at(c));
+        let y_column = self.column_at(pair.y);
         let nearest = |x: Option<f64>| {
             points
                 .iter()
@@ -413,7 +414,7 @@ impl Viewer {
                     let distance = match x {
                         Some(v) => (match column {
                             Some(col) => numeric(col, p.row)?,
-                            None => (p.row + 1) as f64,
+                            None => y_column?.row_x(p.row),
                         } - v)
                             .abs(),
                         None => (p.at.x - center).abs(),

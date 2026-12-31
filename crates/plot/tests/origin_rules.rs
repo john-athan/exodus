@@ -483,6 +483,27 @@ fn tight_tick_labels_of_a_segment_are_thinned_with_a_gap() {
 }
 
 #[test]
+fn formula_labels_off_their_step_are_reported() {
+    let said = |formula: &str| {
+        let mut y = axis(-3.354, -0.4, "");
+        y.major_step = Some(0.5);
+        y.label_formula = Some(formula.into());
+        let l = layer(
+            (40.0, 20.0, 200.0, 300.0),
+            axis(0.0, 4.0, ""),
+            y,
+            Vec::new(),
+        );
+        let out = lay(&graph(vec![l]), &book(Vec::new()));
+        out.warnings
+            .iter()
+            .any(|w| w.message.contains("anchor tick"))
+    };
+    assert!(said("X+1.877"));
+    assert!(!said("X+2"));
+}
+
+#[test]
 fn a_legend_hanging_over_the_page_edge_grows_the_scene_to_hold_it() {
     let mut l = layer(
         (40.0, 20.0, 200.0, 150.0),
@@ -504,4 +525,26 @@ fn a_legend_hanging_over_the_page_edge_grows_the_scene_to_hold_it() {
     let out = lay(&graph(vec![l]), &books);
     assert!(out.scene.width > 300.0, "{}", out.scene.width);
     assert_eq!(out.scene.height, 220.0);
+}
+
+#[test]
+fn a_legend_longer_than_the_page_leaves_the_page_its_size() {
+    let mut l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 4.0, ""),
+        vec![plot(PlotKind::Line, "A", "C", (0, 0, 0), Symbol::None); 30],
+    );
+    l.legend = Some(TextLabel {
+        x: 1.1,
+        y: 0.1,
+        size: 20.0,
+        ..TextLabel::default()
+    });
+    let books = book(vec![
+        col("A", Designation::X, vec![1.0, 2.0]),
+        col("C", Designation::Y, vec![1.0, 2.0]),
+    ]);
+    let out = lay(&graph(vec![l]), &books);
+    assert_eq!((out.scene.width, out.scene.height), (300.0, 220.0));
 }

@@ -118,6 +118,7 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
             x: axis(10.0, "Time (s)"),
             y: ya,
             plots: vec![Plot {
+                skipped: Vec::new(),
                 heat: None,
                 name: format!("{}_{}", y.book, y.column),
                 kind,
@@ -126,7 +127,12 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                 y_error: err.cloned(),
                 x_error: None,
                 y_offset: 0.0,
+                x_offset: 0.0,
+                y_factor: None,
+                x_sampling: None,
                 style: PlotStyle {
+                    by_column: None,
+                    right_y: false,
                     labels: None,
                     color: Rgba(0x51, 0x51, 0x51, 255),
                     line_width: 0.5,
@@ -146,9 +152,16 @@ fn graph(kind: PlotKind, x: &ColumnRef, y: &ColumnRef, err: Option<&ColumnRef>) 
                     error_bar: None,
                     box_form: Default::default(),
                     box_quartiles: Default::default(),
+                    box_mean: false,
+                    box_join: false,
                     points: Vec::new(),
                     color_map: None,
                     hatch: None,
+                    gradient: None,
+                    area: None,
+                    percent: false,
+                    drop_lines: None,
+                    column_width: None,
                 },
                 rows: None,
                 function: None,
@@ -308,6 +321,9 @@ fn graphs_made_from_columns_are_written_into_corpus_files() {
             ("line+symbol", graph(PlotKind::LineSymbol, &x, &y, None)),
             ("column", graph(PlotKind::Column, &x, &y, None)),
         ];
+        let mut stacked = graph(PlotKind::StackedColumn, &x, &y, None);
+        stacked.layers[0].plots[0].style.percent = true;
+        wanted.push(("stacked column", stacked));
         if let Some(e) = &err {
             wanted.push(("error bars", graph(PlotKind::Scatter, &x, &y, Some(e))));
         }

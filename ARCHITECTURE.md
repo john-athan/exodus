@@ -7,14 +7,14 @@ into papers, so every boundary below exists to make one kind of silent error imp
 
 | Crate | Owns | Depends on |
 |---|---|---|
-| `model` | Projects, workbooks, columns, graphs: plain data, no I/O | nothing |
+| `model` | Projects, workbooks, columns, graphs: plain data, no I/O | `scene` (vector pictures) |
 | `scene` | The display list (paths, rich text, clips) and the text-metrics trait | nothing |
 | `fit` | Nonlinear and linear least squares, statistics | nothing |
 | `signal` | Curve maths, smoothing, Fourier methods, baselines, peak finding and multi peak fitting as pure functions over slices ([docs](docs/signal.md), "In the app") | `fit` |
 | `image` | Image and matrix processing as pure functions over a grid of values: profile, statistics, filters, background, threshold, objects, geometry, Fourier power spectrum | `model`, `signal` |
 | `stats` | [Statistics](docs/statistics.md): descriptive values, tests, comparisons, distribution checks, relations, control charts, ROC, survival; pure functions | `fit` |
 | `expr` | Formulas: parsing, evaluation, symbolic derivatives; user fit models and column formulas | `model`, `fit` |
-| `opj` | Reading and writing `.opj` and `.opju` | `model` |
+| `opj` | Reading and writing `.opj` and `.opju` | `model`, `scene` |
 | `plot` | Graph in the model to a scene: axes, ticks, plots, legends; SVG export | `model`, `scene` |
 | `shell` | What every platform shares: the `App` trait, events, requests, actions, the menu outline; no unsafe, no OS calls | `scene` |
 | `platform-mac` | Window, input, drawing a scene with CoreGraphics and CoreText | `scene`, `shell` |

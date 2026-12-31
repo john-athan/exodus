@@ -169,6 +169,13 @@ with 80; `19343327__Figure 5 - Statistics for stepped leader.opju` Graph1, texts
 fill, whose letters are not faded). Exodus writes it from the alpha of that colour; the colours
 themselves stay opaque.
 
+An outline stays opaque around its pale fill, except on a box of the second family (kind 0x31):
+there it fades with the fill (`20848516__raw data.opju` Graph2, 90 percent, no black edge in the
+preview).
+
+A legend that is longer or wider than the page does not make the page grow: it runs off, as in
+Origin's preview (`21819240__Raman_data.opju` 350C_Ox), and a note says so.
+
 **Where a plot keeps its transparency is not known.** No curve record of the corpus showed a
 field that goes with see-through fills or symbols in the stored previews: no header byte of the
 curve records holds percent values in a way that fits, and no preview with an evenly see-through
@@ -296,8 +303,106 @@ Annotation kind 0x23 named `Polygon<n>` or `Polyline<n>`; block 2 is the same in
 | polyline arrow heads | record `16 11 11 11` at 0x34; at 0x54 (begin) and 0x64 (end): code byte (the next three are not set), width, length, as for lines | `19818494__Hydrogenolysis-PG_Data` Pd_Mo_160C_190C |
 | corners | after the tag `14 11 11 11`: u32 count at tag + 16, then `(x, y)` f64 pairs | `19151575__Fig4` Graph2 |
 
+Arrow head codes: 0 none, 1 filled, 2 chevron (LabTalk's `arrowhead` shapes; the preview of
+`14919799__2025_02_25_Cr_Paper_Iwamatsu_Figures_Final` Graph2 shows the V). Codes 11, 12 and 13
+occur only in `.opj` files without previews; they are drawn filled and warned.
+
+A bracket (`Bracket`, `67 11 11 11`) has the style, width and colour at the same places. The
+u16 at 4 is 0 (`20412964__FIGURE 1` Graph6, three) or 3 (`22852285__Static_mechanical_tests`,
+495); both hold the bar's y at 0x30. The two feet are counted (u32 2) and stored as `(x, y)`
+pairs at 0x40 for kind 0 and at 0x58 for kind 3. It is drawn as leg, bar, leg; the stars over
+it are ordinary texts. A bar between its feet, as a bracket on its side might store, was not
+seen and is refused.
+
 A polyline is drawn as its straight pieces. A polygon white in both line and fill is not drawn
 and stays reported: `19533297__BandAlignment` Graph12 shows such polygons in colour.
 
 Figure editing does not write either kind: a change to a polyline's piece is refused, and a
 polygon cannot be picked.
+
+## Reference lines (`.opju`)
+
+The reference lines of the axes and the shading between them are not annotations: the `RLX1`,
+`RLY1` objects of a layer are only their labels. The lines are in the layer's extra record,
+entry `_cart_object` `05 01 <varint stored> <u8> <u32 expanded>` and an LZ4 block. In it each
+line is a record `<length> <tag> 04 <tag> 01 04 80 02 c0 01 ... f8 00 00 03 04` followed by:
+
+| Field | Form |
+|---|---|
+| line style | varint; 0 solid, `0x40000` and `0x2000000` dashed |
+| line colour | varint: palette index, `0x01BBGGRR`, or `fffffff7` automatic |
+| line width | varint, 1/500 pt |
+| own format | u8, 1: the line is drawn; then up to 4 zero bytes |
+| value | tag `9 n + 8` and the top `n` bytes of the f64; `64` or nothing for 0 |
+| (unknown) | varint |
+| shaded up to | zigzag varint: index of a line of the same axis, -1 none |
+| opacity | u8, 0 to 255 |
+| fill colour | varint, as the line colour |
+| kind | u8: 2 axis begin, 4 axis end, 0 the user's |
+
+Then `.. 00 03 "All" 00`. The begin and end lines start each axis's list. Lines without a
+format of their own are not drawn (none of them shows in Origin's thumbnails). Proof:
+`22004599__hydrualic_gradient.opju` Graph2 (0 to 30 red, 30 to 100 blue, opacity 25),
+`17864264__carrier_Zenodo.opju` Graph35 (two shaded windows) and Graph68 (dashed blue line at
+15.8), `24531040__09_doksuri.opju` Graph1. Read as shapes anchored to the axis values; where
+they are stored in `.opj` is not known.
+
+A line across the layer, and a shading that ends at the axis's begin or end, stands on the frame:
+the model holds it as an infinite value, so a later range edit does not move it.
+
+## Linked labels
+
+A column's long name, units or comments may be a link to a label of another column of the same
+sheet: `cell://B[L]`, `[U]`, `[C]`. Axis titles (`%(?X)`, `%(?Y)`) and legends show the label it
+points at (`24685760__average_data_zenodo.opju` Graph2); the worksheet keeps the link.
+
+## Labels of straight lines
+
+A straight line (`vline`, `hline`) may carry a text named after it (`vline1Text`, content such as
+`$(vline1.x1, x)`). Bit 0 of byte `0x19` of the text's first block hides it: `22852285` Stepped
+graphs and `21372558` Graph2 show no label in their previews, `19114867__Urbach.opju` Graph2 and
+`14780459` Graph9, with the bit clear, show theirs.
+
+## Embedded pictures
+
+Annotation kind 0x23 named `EMF<n>`, `BMP<n>`, `DIB<n>`, `CVIMG<n>` or `LaTeX`; on a layout
+page block 1 byte 0 is 4 (bitmap) or 7 (metafile). What block 2 holds is told by its first
+bytes (`picture.rs`). The place is the header rectangle in page units.
+
+| Block 2 begins | Holds | Seen in |
+|---|---|---|
+| `01 00 00 00`, ` EMF` at 40 | a whole enhanced metafile, nothing before or after | `15110945__XRD` Graph4 |
+| `28 00 00 00` | a device independent bitmap without its file header; 32 bits may name the usual colour masks | `19533297__BandAlignment` Graph12 |
+| `6e 11 11 11` | a pasted picture: a PNG somewhere in the record, or at 0x100 behind a header whose u32 at 0xE0 is 0x1002 (a JPEG file) or 2 (pixels) | `19114867__PL` Graph143, `21510529__Origin data` Graph7, `20829855__Origin data` Figure5Graph |
+| `71 11 11 11` | a formula: its LaTeX source, then MathJax's SVG with a u32 length before it | `20328786__DATASET SOLMAT` Graph2 |
+
+Plain pixels (flags 2): u32 height, width, channels and row bytes at 0xE4, 0xE8, 0xEC and 0xF0;
+rows from the top, blue first. PNGs up to 9648 x 7385 occur (`20394635__data_QCM2`); such a one
+is reduced to 4 Mpixel while it is decoded.
+
+**Metafiles** are played by `emf.rs` into paths, texts and bitmaps in the device pixels of the
+header's frame. Every EMF+ stream of the corpus is "dual", with the same drawing in plain
+records, so the EMF+ comments are passed over. A picture with a clear ground is drawn there as
+two bitmaps, `SRCPAINT` of a black and white mask and then `SRCAND` of the picture
+(`19550276__Figures_v19` Graph2): white is let through, which is exact over a white page. Text
+is placed word by word at the advances the record stores, so it sits where Windows put it
+whatever font is at hand. Records that are not played are named in a warning.
+
+**Formulas.** The SVG (`svg_in.rs`) is outlines in `<defs>`, placed by `<use>` in groups with
+transforms, and `<rect>` rules. It names no colour and Origin's preview shows it black, though
+header 0x33 of `20328786__DATASET SOLMAT` Graph2 says red.
+
+Not read: a graph window placed on a graph page (`19151392__Fig1e，f` Graph10), and a
+progressive JPEG.
+
+## A text scaled down as a whole
+
+A line written entirely at a smaller size (`\p32(350 Hz)`) keeps the baseline of the object's
+own font size, so it stands at the foot of its rectangle (`18746519__source data.opju`
+Graph28). Five texts of the corpus are such lines.
+
+## An empty layer over a picture
+
+`19914117__dataset1.opju` Graph34 has a second layer without plots over the picture of the
+first; its preview shows none of that layer's axes. Which byte hides it is not found, so the
+reader warns.

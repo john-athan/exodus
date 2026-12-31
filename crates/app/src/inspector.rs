@@ -152,6 +152,7 @@ pub fn connection(c: Connect) -> &'static str {
         Connect::Spline => "Spline",
         Connect::BSpline => "B-spline",
         Connect::Bezier => "Bézier",
+        Connect::Akima => "Akima",
         Connect::StepHorizontal => "Step horizontal",
         Connect::StepVertical => "Step vertical",
         Connect::StepHorizontalCenter => "Centered horizontal",
@@ -841,7 +842,9 @@ impl Viewer {
             plot.x.as_ref().map_or("Row", |c| c.column.as_str()),
             plot.y.column.as_str(),
         );
-        let offset = if plot.y_offset == 0. {
+        let offset = if plot.x_offset != 0. {
+            format!("X {:+.4}, Y {:+.4}", plot.x_offset, plot.y_offset)
+        } else if plot.y_offset == 0. {
             "None".into()
         } else {
             format!("{:+.4}", plot.y_offset)

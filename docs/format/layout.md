@@ -49,7 +49,7 @@ far as this reader needs it.
 |---|---|---|
 | `6` | a window. Block 2 starts with its short name, NUL padded (the name field is at least 25 bytes; 107 references, every one the name of a graph window of the file) | `22077956__layout4.opju` Layout2: `Graph18`, `Graph17`, `Graph16` |
 | `4` | a bitmap: block 2 is a device independent bitmap (40 byte header, palette, rows from the bottom), 4, 8, 24 or 32 bits, uncompressed; the fourth byte of 32 bits is alpha where any pixel has it set | `18746519__source data.opju` Layout7 |
-| `7` | an enhanced metafile (EMF) | `17598552__Figure S3 + Figure 4.opju` LayoutFigureS3 |
+| `7` | an enhanced metafile (EMF), played as in a graph ([graph-objects.md](graph-objects.md) "Embedded pictures") | `17598552__Figure S3 + Figure 4.opju` LayoutFigureS3 |
 | `8` | a PNG (`CVIMG`, as in a graph) or settings (`__LayerInfoStorage`) | `22304099__...` Layout2, `21914369__KPFM Data (Figure 6).opj` |
 
 A placed window is named, not numbered: no field of the object was found to hold the window's
@@ -81,7 +81,7 @@ layer frame's width and height. It is not read.
 
 | What | Shown as |
 |---|---|
-| an EMF picture | a dashed frame with the object's name and `(not drawn)` |
+| a picture that cannot be read | a dashed frame with the object's name and `(not drawn)`, and a warning |
 | a window that is not a graph, or a name no window has | a dashed frame with the name, and a warning |
 | the order between pictures and drawn objects | placed windows and pictures first, then lines, boxes and texts |
 
@@ -95,7 +95,6 @@ say nothing. Visible differences:
 
 | Page | Difference |
 |---|---|
-| `17598552__…` LayoutFigureS3, `22937353__…` Layout1 and Layout2 | EMF pictures are frames |
 | `18746519__…` Layout6 | the row of captions `a) … d)` above the pictures is missing: it is drawn above the page's top edge. A text wholly in `\p32(…)` is placed at the top of a rectangle sized for the full font; not fixed, because the same rule places texts on graphs |
 | `18746519__…` Layout5 | the graph named `Graph29A` is not the one Origin shows (see above) |
 | `18746519__…` Layout6A | the colour maps of the four placed contour graphs are empty: the graphs are not decoded on their own either, and the page warns about each |

@@ -93,7 +93,7 @@ fn places(
             let at: Vec<f64> = (drawn.iter())
                 .filter_map(|&(k, _)| match &x {
                     Some(x) => x.get(k).copied().filter(|&v| finite(v)),
-                    None => Some((k + 1) as f64),
+                    None => Some(p.row_x(k)),
                 })
                 .collect();
             let lo = at.iter().copied().fold(f64::INFINITY, f64::min);
@@ -173,7 +173,8 @@ fn place(
         for k in begin.min(y.len())..end.min(y.len()) {
             if finite(y[k]) {
                 let e = e.as_ref().and_then(|e| e.get(k).copied());
-                base = base.max(y[k] + e.filter(|&e| finite(e)).map_or(0.0, f64::abs) + p.y_offset);
+                let e = e.filter(|&e| finite(e)).map_or(0.0, f64::abs);
+                base = base.max(p.drawn_y(y[k] + e));
             }
         }
     }
@@ -281,6 +282,9 @@ fn find(
             let linear = |a: &exodus_model::Axis| a.scale == Scale::Linear && a.from < a.to;
             let reason = match at {
                 Err(()) => format!("{} does not draw each group at one place", g.name),
+                Ok(_) if layer.exchanged => {
+                    format!("{} has its X and Y axes exchanged", g.name)
+                }
                 Ok(_) if !linear(&layer.x) || !linear(&layer.y) => {
                     format!("{} has an axis that is not linear and ascending", g.name)
                 }

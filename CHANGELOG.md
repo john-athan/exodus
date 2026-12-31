@@ -26,6 +26,17 @@ All notable changes to this project are documented here. Format loosely follows
 - Several graphs become one figure: choose them in the sidebar and combine them. The originals stay as they are.
 - Insets: "Add Inset" puts a small graph into the corner with the most room. It shows the X range of the points you dragged over, else where the curves change most. Move it and resize it by its handles.
 - A layer added by a second Y axis or an inset can be deleted again; of a graph in the file only the last layer. Save writes new figures into the project file where it can, else keeps them in the companion file. It cannot do that for a layer added to a graph already in the file: where the file takes none, Save says why, leaves the file unchanged and offers a partial copy.
+- Value labels at points and columns are drawn with the position, size, colour, font, rotation and decimals the file stores.
+- Areas under curves, areas between two curves, error bands, drop lines, and the reference lines and shaded ranges of an axis in `.opju` files are drawn.
+- Pictures placed on a graph (EMF, JPEG, PNG and SVG), LaTeX pictures and brackets are drawn.
+- A second Y axis inside one layer is drawn with its own scale. It can be read but not edited, and Exodus says so.
+- Layers with X and Y exchanged are drawn turned, and the tools change the right axis.
+- Category axes with two rows of names, Origin's tick label table, show both rows and their lines.
+- Filled contours draw the lines and labels the file asks for, contours without a fill are drawn as lines, and contours of X, Y and Z columns are drawn.
+- Symbols whose size or colour comes from a column follow that column, with their colour scale.
+- One-colour gradients, coloured hatching and transparency of columns and boxes.
+- Date and time stamps in texts show the date the file stores.
+- `exodus --compare FILE OUTDIR` compares every graph with Origin's stored thumbnail, to find graphs that are drawn wrong without a warning.
 
 ### Fixed
 
@@ -35,6 +46,18 @@ All notable changes to this project are documented here. Format loosely follows
 - Long slanted category labels break into two lines instead of running off the page, and an axis title no longer lies on the tick labels.
 - Filled levels, cells and the colour scale show no fine lines where two steps meet.
 - Crash recovery keeps a change that was undone back to the saved state and then redone. Until now such a change to the structure of a project was lost.
+- Curves with a stored X offset or Y factor are drawn where Origin draws them.
+- Columns without an X column use their stored start and step as X, in the drawing and in fits, peaks and Fourier transforms. Until now both used row numbers. A copied column keeps them.
+- Numbers in quoted analysis reports lost a digit where digits repeat: 1.5888838 was shown as 1.588838.
+- Axes that run backwards are drawn that way and keep their tick step.
+- Boxes stand over their own names where a graph has hidden box charts.
+- Grouped columns and boxes, and the legends that name them, show the colour of each series.
+- Columns have the width Origin gave them. Stacked and 100 % stacked columns are stacked.
+- Curves of a group without an X column of their own, curves stored outside the worksheets and error bars in legends are no longer left out.
+- Long category names wrap instead of being left out.
+- Scaled-down texts sit where Origin puts them, and a legend longer than the page no longer shrinks the graph.
+- Axis titles that link to a cell show its text.
+- Empty graphs say why they are empty.
 
 ## [0.3.0] - 2026-12-27
 

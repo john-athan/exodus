@@ -5,7 +5,7 @@
 //! (`EXODUS_REQUIRE_CORPUS=1` makes that a failure).
 
 use exodus_model::{Cell, ColumnData, Designation, Folder, MISSING, Project, Window, WindowId};
-use exodus_opj::{NewColumn, NewSheet, ProjectEdit, read_project};
+use exodus_opj::{NewColumn, NewSheet, ProjectEdit, read_project, read_project_stored};
 use std::path::PathBuf;
 
 fn corpus() -> Option<Vec<PathBuf>> {
@@ -45,6 +45,7 @@ fn col(name: &str, d: Designation, data: ColumnData) -> NewColumn {
         date: false,
         width: 0,
         hidden: false,
+        sampling: None,
     }
 }
 
@@ -352,4 +353,123 @@ fn new_windows_sample() {
     );
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(written > 0, "nothing was written");
+}
+
+/// A copied column keeps its sampling interval: without it a curve with no x column would be
+/// drawn and fitted over row numbers after a save.
+#[test]
+fn a_new_column_keeps_its_sampling_interval() {
+    let Some(files) = corpus() else { return };
+    let mut seen = 0;
+    for path in files.iter().filter(|p| {
+        let n = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        n.starts_with("23333679__") || n.starts_with("23820352__")
+    }) {
+        let bytes = std::fs::read(path).expect("read");
+        let mut pe = ProjectEdit::open(bytes).expect("writer");
+        let book = pe
+            .original()
+            .project
+            .root
+            .all_windows()
+            .into_iter()
+            .find_map(|w| match w {
+                Window::Workbook(b) => Some(b.id),
+                _ => None,
+            });
+        let Some(book) = book else { continue };
+        let mut new = sheet("Sampled");
+        new.columns[1].sampling = Some((5.0, 0.25));
+        if pe.add_sheet(book, &new).is_err() {
+            continue;
+        }
+        let out = pe.to_bytes().expect("save");
+        let back = read_project_stored(&out).expect("reread").project;
+        let found = back.root.all_windows().into_iter().any(|w| match w {
+            Window::Workbook(b) => b.sheets.iter().any(|s| {
+                s.name == "Sampled"
+                    && s.columns[1].sampling == Some((5.0, 0.25))
+                    && s.columns[0].sampling.is_none()
+            }),
+            _ => false,
+        });
+        assert!(found, "{}", path.display());
+        seen += 1;
+    }
+    assert!(seen > 0, "no sampled file took a new sheet");
+}
+
+/// The interval also survives a column added to an existing sheet and a duplicated sheet.
+#[test]
+fn an_added_and_a_copied_column_keep_their_sampling() {
+    let Some(files) = corpus() else { return };
+    let (mut added, mut copied) = (0, 0);
+    // Sampled columns are rare, and a sheet with drawn objects cannot be copied: look until
+    // both ways were tried.
+    for path in &files {
+        if added > 0 && copied > 0 {
+            break;
+        }
+        let bytes = std::fs::read(path).expect("read");
+        let project = read_project_stored(&bytes).expect("parse").project;
+        let sampled = project.root.all_windows().into_iter().find_map(|w| {
+            let Window::Workbook(b) = w else { return None };
+            b.sheets.iter().enumerate().find_map(|(i, s)| {
+                let c = s.columns.iter().find(|c| c.sampling.is_some())?;
+                Some((b.id, i, s.name.clone(), c.name.clone(), c.sampling))
+            })
+        });
+        let Some((book, sheet_no, sheet, column, sampling)) = sampled else {
+            continue;
+        };
+        let columns_of = |bytes: &[u8], sheet: &str| {
+            let back = read_project_stored(bytes).expect("reread").project;
+            back.root.all_windows().into_iter().find_map(|w| match w {
+                Window::Workbook(b) if b.id == book => b
+                    .sheets
+                    .iter()
+                    .find(|s| s.name == sheet)
+                    .map(|s| s.columns.clone()),
+                _ => None,
+            })
+        };
+
+        let mut pe = ProjectEdit::open(bytes.clone()).expect("writer");
+        let data = ColumnData::Numeric(vec![1.0, 2.0, 3.0]);
+        let plain = pe.add_column(book, &sheet, "zzplain", Designation::Y, &data);
+        let kept = pe.add_column(book, &sheet, "zzkept", Designation::Y, &data);
+        if let (Ok(_), Ok(kept)) = (plain, kept) {
+            pe.set_new_column_sampling(&kept, (5.0, 0.25))
+                .expect("sampling");
+            let out = pe.to_bytes().expect("save");
+            let columns = columns_of(&out, &sheet).expect("the sheet");
+            let of = |name: &str| {
+                columns
+                    .iter()
+                    .find(|c| c.name == name)
+                    .expect("new")
+                    .sampling
+            };
+            assert_eq!(of("zzkept"), Some((5.0, 0.25)), "{}", path.display());
+            assert_eq!(of("zzplain"), None, "{}", path.display());
+            added += 1;
+        }
+
+        let op = exodus_opj::TreeEdit::DuplicateSheet {
+            book,
+            sheet: sheet_no,
+        };
+        let applied = exodus_opj::apply_tree_edit(bytes, &op);
+        if let Ok(applied) = applied {
+            let back = read_project_stored(&applied.bytes).expect("reread").project;
+            let found = back.root.all_windows().into_iter().any(|w| {
+                matches!(w, Window::Workbook(b) if b.id == book
+                    && b.sheets.iter().filter(|s| s.columns.iter()
+                        .any(|c| c.name == column && c.sampling == sampling)).count() >= 2)
+            });
+            assert!(found, "{}", path.display());
+            copied += 1;
+        }
+    }
+    assert!(added > 0 && copied > 0, "added {added}, copied {copied}");
 }

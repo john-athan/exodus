@@ -14,9 +14,9 @@ use crate::virtual_matrix::{Cells, Matrix};
 use exodus_model::Severity;
 use exodus_model::{
     Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
-    Categories, CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve,
-    Graph, GridLine, Hatch, Layer, MISSING, Notation, OppositeLabels, Picture, Plot, PlotKind,
-    PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
+    Categories, CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, ContourLines,
+    FunctionCurve, Graph, GridLine, Hatch, Layer, MISSING, Notation, OppositeLabels, Picture, Plot,
+    PlotKind, PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Shape, ShapeKind, Symbol, TextFrame,
     TextLabel, TickDir,
 };
 use std::collections::HashMap;
@@ -53,6 +53,12 @@ pub(crate) const LINK_X: u8 = 0x08;
 fn is_special_graph_type(code: u8) -> bool {
     matches!(code, 101..=104 | 106..=192 | 210..=212 | 225 | 236..=242 | 245)
 }
+
+/// Where a layer header says that its X and Y axes are exchanged: six layers of the corpus
+/// have the bit (`19151392__Fig4.opju` Graph15 layer 2, `17598552` Graph21, the right-hand
+/// histograms of `20405232` `*-sandian`), and each preview draws them turned.
+const EXCHANGE_AT: usize = 0x68;
+const EXCHANGE_BIT: u8 = 0x40;
 
 pub(crate) fn scale_of(code: u8) -> Option<Scale> {
     Some(match code {
@@ -250,37 +256,6 @@ fn embedded_kind(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The PNG of a `CVIMG` object (an image pasted into a graph) and its place. Block 2 is a
-/// tagged record `6e 11 11 11` whose data hold the PNG file from its signature to `IEND`
-/// (`19114867__PL` Graph143: 23 903 bytes, the PNG at 144); the place is the header rectangle
-/// in page units, as for texts. Any PNG the bounded decoder refuses (sizes past
-/// [`crate::png::MAX_DIMENSION`] or [`crate::png::MAX_PIXELS`], 16-bit samples, interlacing) is
-/// an `Err` that names why.
-fn embedded_png(a: &AnnotationRec) -> std::result::Result<([f64; 4], crate::png::Image), String> {
-    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-    let Block2::Data(r) = &a.block2 else {
-        return Err("its contents are a group, not a picture".into());
-    };
-    let b = &r.payload;
-    if b.get(..4) != Some(&[0x6E, 0x11, 0x11, 0x11][..]) {
-        return Err("its contents are not a PNG record".into());
-    }
-    let at = b
-        .windows(SIGNATURE.len())
-        .position(|w| w == SIGNATURE)
-        .ok_or("no PNG in its record")?;
-    let img = crate::png::decode_png(&b[at..]).map_err(|e| format!("PNG refused: {e}"))?;
-    // A page needs no more than 4 Mpixel of one picture (`18760052__thesis` holds one of
-    // 2763 x 2864): larger ones are reduced, so the model and the graph store stay bounded.
-    let img = crate::png::reduce(img, crate::png::KEEP_PIXELS);
-    let h = Fields::new(&a.header, "picture header");
-    let rect = [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
-    if !rect.iter().all(|v| v.is_finite()) || rect[2] <= rect[0] || rect[3] <= rect[1] {
-        return Err("its rectangle is empty".into());
-    }
-    Ok((rect, img))
-}
-
 /// Whether a rectangle (left, top, right, bottom) lies wholly outside a page of this size.
 fn off_page([l, t, r, b]: [f64; 4], (w, h): (f64, f64)) -> bool {
     r <= 0.0 || b <= 0.0 || l >= w || t >= h
@@ -353,7 +328,7 @@ struct LayerTexts {
     color_scale: Option<RawScale>,
     /// Embedded pictures: the header rectangle (left, top, right, bottom in page units) and the
     /// decoded pixels.
-    pictures: Vec<([f64; 4], crate::png::Image)>,
+    pictures: Vec<([f64; 4], crate::picture::Content)>,
     /// Tables: the header rectangle, the object's name and offset and its grid.
     tables: Vec<([f64; 4], String, usize, crate::graph_table::Grid)>,
 }
@@ -464,6 +439,7 @@ fn point_style(b: &[u8]) -> Option<(usize, PointStyle, Option<Symbol>)> {
         color,
         fill,
         hollow,
+        size: None,
     };
     Some((curve, point, symbol_of(b[0x0E])))
 }
@@ -504,7 +480,46 @@ pub(crate) fn color_map(o: &[u8]) -> std::result::Result<ColorMap, String> {
         fills: (1..=n).map(fill).collect(),
         below: fill(0),
         above: fill(n + 1),
+        lines: None,
     })
+}
+
+/// The fill, lines and labels of a contour (curve types 103, 226 and 243): bit 0x10 of byte
+/// 0x4A of the level block fills it. The line and label of level `i` are stored in entry
+/// `i + 2`, ahead of that entry's own colour and level: width (u16 at +0x0A, 1/500 point),
+/// colour (+0x0C), and at +0x12 bit 0x02 for no line and bit 0x01 for a label, which is how
+/// Origin keeps lines to the major levels. Proof: `22685540__Hardness` Sample212 (every level
+/// a line, 55 and 60 labelled), 211-1 and 211-3 (major levels only), `22065770` Graph35 (lines,
+/// no labels), `4012308__data` Fig4b and `22643708__AlGaAs_data` figure4c1 (none).
+pub(crate) fn contour_form(o: &[u8], map: &mut ColorMap) -> Option<&'static str> {
+    let (s, n) = level_block(o).ok()?;
+    let filled = o.get(s + 0x4A)? & 0x10 != 0;
+    let mut unknown = false;
+    let (mut strokes, mut labelled) = (Vec::new(), Vec::new());
+    for k in 2..=n + 2 {
+        let entry = level_colour(s, k) - 0x28;
+        let line = o.get(entry..entry + 0x14);
+        let flags = line.map_or(0x02, |l| l[0x12]);
+        let mut stroke = (Rgba(0, 0, 0, 255), 0.0);
+        if let Some(l) = line.filter(|_| flags & 0x02 == 0) {
+            stroke.1 = f64::from(u16::from_le_bytes([l[0x0A], l[0x0B]])) / 500.0;
+            match colour(&l[0x0C..0x10]) {
+                Colour::Rgb(c) => stroke.0 = c,
+                Colour::Unresolved(_) => unknown = true,
+            }
+        }
+        strokes.push(stroke);
+        labelled.push(flags & 0x01 != 0);
+    }
+    if filled && strokes.iter().all(|s| s.1 <= 0.0) && !labelled.contains(&true) {
+        return None;
+    }
+    map.lines = Some(ContourLines {
+        filled,
+        strokes,
+        labelled,
+    });
+    unknown.then_some("the colour of some contour lines is not known; drawn black")
 }
 
 /// Where the 4 colour bytes of entry `k` of the level block at `s` lie: 0 is the colour below
@@ -893,6 +908,20 @@ fn vertical_line_x(block1: &[u8]) -> Option<f64> {
     (a.is_finite() && a == b).then_some(a)
 }
 
+/// Replaces `$(@D,D0)`, LabTalk's current date in the short date format, with the day the
+/// graph window was made (header `f64` 0x73). Origin writes the day of drawing, and its stored
+/// thumbnails show that one: `8161216__Deconvolution_sediments.opju` GreenRiverseddecon and
+/// Confuciusornisseddecon were made on 17 May 2023 and changed in July, Sinornithosaurusseddecon
+/// was made on the 18th, and their thumbnails read 17/05, 17/05 and 18/05/2023. The order of
+/// day and month is that of the computer that drew it (`19114867__Urbach` reads 12/9/2025), so
+/// the date is written year first. Without a date the variable stays.
+fn dated(text: &str, day: Option<f64>) -> String {
+    match day.and_then(exodus_model::civil_date) {
+        Some((y, m, d)) => text.replace("$(@D,D0)", &format!("{y:04}-{m:02}-{d:02}")),
+        None => text.to_string(),
+    }
+}
+
 /// Replaces Origin's label variables `$(name.x)` and `$(name.x, fmt)` that name a vertical line
 /// object of the layer with its x value, written as `fmt` says: `x` or `y` (and none) as 4
 /// significant digits without trailing zeros, `*n` as `n` significant digits, `.n` with `n`
@@ -956,6 +985,24 @@ fn format_value(v: f64, fmt: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A comma between two digits as a decimal point, for the factors and formulas of a project
+/// that writes decimal commas: `18746519__source data.opju` Graph28 stores `1,299` and labels
+/// 0 to 200 over 0 to 259.8, Graph7 `0,000001` and labels 0 to 20 over 0 to 2E-5.
+fn comma_decimals(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    c.iter()
+        .enumerate()
+        .map(|(i, &ch)| {
+            if ch == ',' && i > 0 && digit(i - 1) && digit(i + 1) {
+                '.'
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 /// The multiple `m` of a tick label formula that is `m` times x (Origin's tick label display
@@ -1160,15 +1207,6 @@ fn text_anchor(rect: [f64; 4], rotation: f64) -> (f64, f64) {
     }
 }
 
-/// Whether text decoded as Windows-1252 holds two characters in a row from 0xA1..=0xFE, the
-/// lead and trail range of the double-byte East Asian code pages (GBK, Shift-JIS, Big5). No
-/// .opj in the corpus declares a code page, so such text cannot be decoded with certainty.
-fn looks_double_byte(bytes: &[u8]) -> bool {
-    bytes
-        .windows(2)
-        .any(|w| (0xA1..=0xFE).contains(&w[0]) && (0xA1..=0xFE).contains(&w[1]))
-}
-
 /// Origin symbol shape index to the model. LabPlot's importer and the curve types agree on
 /// these: line plots always store 0, and LabPlot draws no symbol for 0. 11 to 14 (numbers,
 /// letters) have no model equivalent.
@@ -1239,7 +1277,7 @@ impl Decoder<'_> {
             .position(|&b| b == 0)
             .unwrap_or(r.payload.len());
         let bytes = &r.payload[..end];
-        if looks_double_byte(bytes) && std::str::from_utf8(bytes).is_err() {
+        if crate::fontcp::may_be_double_byte(bytes) && std::str::from_utf8(bytes).is_err() {
             self.warn(
                 a.header.offset,
                 gname,
@@ -1272,7 +1310,47 @@ impl Decoder<'_> {
         }))
     }
 
-    /// A `Polygon` as one filled and outlined shape, a `Polyline` as its straight pieces.
+    /// A picture or formula on a graph, at its header rectangle in page units, as for texts.
+    /// What it holds that is not drawn is named.
+    fn picture_object(
+        &mut self,
+        a: &AnnotationRec,
+        what: &str,
+        name: &str,
+        gname: &str,
+        out: &mut Vec<([f64; 4], crate::picture::Content)>,
+    ) {
+        let h = Fields::new(&a.header, "picture header");
+        let rect = [0x03, 0x05, 0x07, 0x09].map(|o| h.i16(o).map_or(f64::NAN, f64::from));
+        let content = match &a.block2 {
+            // A formula's SVG names no colour of its own, and Origin's preview shows black
+            // where header 0x33 says red (`20328786__DATASET SOLMAT` Graph2).
+            Block2::Data(r) => crate::picture::read(&r.payload),
+            Block2::Group { .. } => Err("its contents are a group, not a picture".into()),
+        };
+        match content {
+            Ok(_)
+                if !(rect.iter().all(|v| v.is_finite())
+                    && rect[2] > rect[0]
+                    && rect[3] > rect[1]) =>
+            {
+                self.warn(
+                    a.header.offset,
+                    gname,
+                    format!("{what} {name:?} not drawn: its rectangle is empty"),
+                );
+            }
+            Ok(content) => out.push((rect, content)),
+            Err(why) => self.warn(
+                a.header.offset,
+                gname,
+                format!("{what} {name:?} not drawn: {why}"),
+            ),
+        }
+    }
+
+    /// A `Polygon` as one filled and outlined shape, a `Polyline` and a `Bracket` (leg, bar,
+    /// leg) as straight pieces.
     fn polygon(
         &mut self,
         a: &AnnotationRec,
@@ -1281,7 +1359,20 @@ impl Decoder<'_> {
         let Block2::Data(r) = &a.block2 else {
             return Err("its contents are a group".into());
         };
-        let p = crate::graph_poly::parse(&r.payload)?;
+        let p = if r.payload.first() == Some(&0x67) {
+            let b = crate::graph_poly::bracket(&r.payload)?;
+            let [(x1, y1), (x2, y2)] = b.feet;
+            crate::graph_poly::Poly {
+                width: b.width,
+                style: b.style,
+                colour: b.colour,
+                fill: None,
+                points: vec![(x1, y1), (x1, b.level), (x2, b.level), (x2, y2)],
+                heads: [(0, 0, 0); 2],
+            }
+        } else {
+            crate::graph_poly::parse(&r.payload)?
+        };
         let h = Fields::new(&a.header, "drawn object header");
         let attach = h.u8(0x28).map_err(|_| "header too short".to_string())? & 0x0F;
         let anchor = match attach {
@@ -1356,6 +1447,7 @@ impl Decoder<'_> {
                     match code {
                         0 => Ok(ArrowHead::None),
                         1 => Ok(ArrowHead::Filled { width, length }),
+                        2 => Ok(ArrowHead::Chevron { width, length }),
                         3 => Ok(ArrowHead::Open { width, length }),
                         7 => Ok(ArrowHead::Bar { width }),
                         other => Err(format!("arrow head {other} not known")),
@@ -1420,9 +1512,12 @@ impl Decoder<'_> {
         let seen_through = |c: Rgba| c.seen_through(transparency);
         let line = matches!(kind, 0x22 | 0x32);
         // An outline stays opaque around its pale fill (`22932706__fig.6.opju` Graph2, a dashed
-        // box); a line has nothing else to fade (`19533297__BandAlignment.opju` Graph6).
+        // box); a line has nothing else to fade (`19533297__BandAlignment.opju` Graph6), and the
+        // outline of a box of the second family fades with it (`20848516__raw data.opju`
+        // Graph2: at 90 % the preview shows the pale fill and no black edge).
+        let fades = line || kind == 0x31;
         let color =
-            colour_at(h.bytes(0x33, 4).ok()).map(|c| if line { seen_through(c) } else { c });
+            colour_at(h.bytes(0x33, 4).ok()).map(|c| if fades { seen_through(c) } else { c });
         let (width_at, style_at) = if line { (0x13, 0x12) } else { (0x05, 0x08) };
         let width = f64::from(u16_at(width_at).ok_or_else(|| short("line width"))?) / 500.0;
         let style = *b.get(style_at).ok_or_else(|| short("line style"))?;
@@ -1480,6 +1575,10 @@ impl Decoder<'_> {
                     width: w,
                     length: l,
                 },
+                2 => ArrowHead::Chevron {
+                    width: w,
+                    length: l,
+                },
                 3 => ArrowHead::Open {
                     width: w,
                     length: l,
@@ -1529,6 +1628,24 @@ impl Decoder<'_> {
             // Attachment byte: bit 0x10 marks an annotation that is not shown (hidden titles
             // store 0x32, hidden page buttons 0x11).
             let hidden = h.u8(0x28).is_ok_and(|b| b & 0x10 != 0);
+            // The label a straight line carries (`vline.x1` names `vline1Text`'s line) is not
+            // shown when bit 0 of its block's byte 0x19 is set: `22852285` Stepped graphs and
+            // `21372558` Graph2 show none in their previews, `19114867__Urbach` Graph2 and
+            // `14780459` Graph9, with the bit clear, show theirs.
+            let line_label =
+                name.ends_with("Text") && (name.starts_with("vline") || name.starts_with("hline"));
+            if line_label && a.block1.payload.get(0x19).is_some_and(|b| b & 1 != 0) {
+                continue;
+            }
+            // The axis dialog's reference lines of an `.opj`: named objects whose bytes are
+            // not decoded (`5004700__3._Figure_4BC.opj`).
+            if (name.starts_with("RLX") || name.starts_with("RLY")) && !hidden && !self.opju {
+                self.warn(
+                    a.header.offset,
+                    gname,
+                    format!("reference line {name} of the axis dialog is not drawn"),
+                );
+            }
             match name.as_str() {
                 "XB" | "XT" | "YL" | "YR" => {
                     let h = Fields::new(&a.header, "annotation header");
@@ -1548,7 +1665,10 @@ impl Decoder<'_> {
                     out.user_ticks[1] = Some(self.cp.decode_cstr(&a.block1.payload));
                 }
                 "OB" | "OT" | "OL" | "OR" | "FB" | "FT" | "FL" | "FR" => {
-                    let text = self.cp.decode_cstr(&a.block1.payload);
+                    let mut text = self.cp.decode_cstr(&a.block1.payload);
+                    if self.decimal_comma {
+                        text = comma_decimals(&text);
+                    }
                     out.factors.push((name, text, a.block1.offset));
                 }
                 "ZF" | "ZB" => {}
@@ -1624,29 +1744,25 @@ impl Decoder<'_> {
                 }
                 n if matches!(kind, 0x23 | 0x33)
                     && !hidden
-                    && embedded_kind(n) == Some("polygon") =>
+                    && matches!(embedded_kind(n), Some("polygon" | "bracket")) =>
                 {
                     match self.polygon(a, gname) {
                         Ok(shapes) => out.shapes.extend(shapes),
-                        Err(why) => self.warn(
-                            a.header.offset,
-                            gname,
-                            format!("polygon {n:?} not drawn: {why}"),
-                        ),
+                        Err(why) => {
+                            let what = embedded_kind(n).unwrap_or("polygon");
+                            self.warn(
+                                a.header.offset,
+                                gname,
+                                format!("{what} {n:?} not drawn: {why}"),
+                            );
+                        }
                     }
                 }
                 n if matches!(kind, 0x23 | 0x33)
                     && !hidden
                     && n.trim_end_matches(|c: char| c.is_ascii_digit()) == "CVIMG" =>
                 {
-                    match embedded_png(a) {
-                        Ok((rect, img)) => out.pictures.push((rect, img)),
-                        Err(why) => self.warn(
-                            a.header.offset,
-                            gname,
-                            format!("embedded picture {n:?} not drawn: {why}"),
-                        ),
-                    }
+                    self.picture_object(a, "embedded picture", n, gname, &mut out.pictures);
                 }
                 _ if self.layout.is_some() && matches!(kind, 0x23 | 0x33) => {}
                 n if matches!(kind, 0x23 | 0x33) && !hidden => {
@@ -1669,6 +1785,10 @@ impl Decoder<'_> {
                                 .push((rect, n.to_string(), a.header.offset, grid));
                             continue;
                         }
+                    }
+                    if matches!(what, "embedded picture" | "LaTeX image") {
+                        self.picture_object(a, what, n, gname, &mut out.pictures);
+                        continue;
                     }
                     self.warn(
                         a.header.offset,
@@ -1706,7 +1826,8 @@ impl Decoder<'_> {
             if !t.text.contains("$(") {
                 continue;
             }
-            let (text, unresolved) = substitute_values(&t.text, &out.vlines);
+            let dated = dated(&t.text, self.drawn_on);
+            let (text, unresolved) = substitute_values(&dated, &out.vlines);
             t.text = text;
             for u in unresolved {
                 // `$(%(1)*1000)` is computed when the graph is drawn, from the plot's name.
@@ -1841,6 +1962,11 @@ impl Decoder<'_> {
         match eval_factor(&text) {
             Some(v) if v == 0.0 || v == 1.0 => None,
             Some(v) => Some(v),
+            // Origin divides by a number only: with a formula in `x` here the labels stay as
+            // they are (`22106814__All_Data_and_Graphs.opju` Graph12 stores `x/1.2` and labels
+            // 24 to 44, its own values; `6623361__6623361_Dataset_2022.165847.opju` Graph6a
+            // `x/60*7`, 0 to 1800 below).
+            None if exodus_model::formula::parses(&text) => None,
             None => {
                 self.warn(
                     off,
@@ -1861,7 +1987,8 @@ impl Decoder<'_> {
     /// (`Fraction#`, 1 to 25) on its top axis and `_XBUserTicks` = `EcoliNB10uM_L` (`Start
     /// Volume`, 4.5, 5.502, 6.504 ...); Origin's thumbnail labels that axis 1, 2, ... 20 at the
     /// fractions' start volumes. The same u16 with `ff ff` at 0x1F is the text column of a
-    /// categorical axis, which the plots name already. Any other case labels the values.
+    /// categorical axis, which the plots name already. With `0` in the u16 the byte means
+    /// nothing. A dataset that is not found labels the values and is reported.
     fn tick_dataset(
         &mut self,
         params: &[Record],
@@ -1879,7 +2006,14 @@ impl Decoder<'_> {
         if f.u8(0x1F).ok()? != 0x16 {
             return None;
         }
-        let labels = self.column_ref(f.u16(0x23).ok()?);
+        // No dataset number: nothing is named, and the values are what Origin labels
+        // (`17568142__FigS4.opju` Graph1, top axis: -2 to 20 in its thumbnail; so in every
+        // case of the corpus).
+        let dataset = f.u16(0x23).ok()?;
+        if dataset == 0 {
+            return None;
+        }
+        let labels = self.column_ref(dataset);
         let at = user.and_then(|name| {
             let (book, column) = name.rsplit_once('_')?;
             // A column of a later sheet is named `Book1_A@2`.
@@ -2041,6 +2175,13 @@ impl Decoder<'_> {
             self.warn(w.header.offset, name, "ternary graph; not decoded");
             return Ok(None);
         }
+        // The window's creation day, for `$(@D,D0)`.
+        self.drawn_on = w
+            .header
+            .payload
+            .get(0x73..0x7B)
+            .and_then(|b| b.try_into().ok())
+            .map(f64::from_le_bytes);
         let layout_page = crate::layout::is_layout(w);
         // Surface layers are decoded; other 3D, ternary, polar and contour graphs are not.
         let mut spaces = Vec::new();
@@ -2115,6 +2256,15 @@ impl Decoder<'_> {
             match self.layer(layer, name, &to_pt, space)? {
                 Some((l, map)) => {
                     let hidden = std::mem::take(&mut self.hidden_layer);
+                    // An empty frame says why, also where no legend names the plots
+                    // (`18667820` AnHe1-8 has six such layers).
+                    if l.plots.is_empty() && l.legend.is_none() && !hidden.is_empty() {
+                        let message = format!(
+                            "layer {}: every plot of this layer is hidden (Show unticked); the layer is empty",
+                            layers.len() + 1
+                        );
+                        self.say(Severity::Note, layer.header.offset, name, message);
+                    }
                     if !hidden.is_empty() {
                         self.hidden_graph.push((layers.len(), hidden));
                     }
@@ -2200,17 +2350,25 @@ impl Decoder<'_> {
                 }
                 // The plot was deleted and the legend kept its entry. Origin prints the bare
                 // code there (`22303559__Manuscript data OER.opju` Graph8: `%(2)` to `%(12)`).
+                // In a layer without any curve record nothing says whether the plots were
+                // deleted: `18551232` Graph8 stores none for the nine its legend names, its
+                // stored preview shows them, and the sheets are still in the file.
                 if !gone.is_empty() {
-                    self.say(
-                        Severity::Note,
-                        off,
-                        name,
+                    let message = if w.layers[li].curves.is_empty() {
+                        let n = gone.len();
+                        format!(
+                            "layer {}: the file stores no curve for this layer, though its legend names {n} plot{}; the layer is empty and those entries are left out",
+                            li + 1,
+                            if n == 1 { "" } else { "s" }
+                        )
+                    } else {
                         format!(
                             "layer {}: the legend still lists {}; left out of the legend",
                             li + 1,
                             plots_named(&gone, "deleted")
-                        ),
-                    );
+                        )
+                    };
+                    self.say(Severity::Note, off, name, message);
                 }
             }
             // An empty legend text means "every plot": a legend whose lines were all left out is
@@ -2236,6 +2394,29 @@ impl Decoder<'_> {
                     x: h.get(LINK_AXES).is_some_and(|b| b & LINK_X != 0),
                 });
         }
+        // An empty frame over an earlier layer's picture: `19914117__dataset1.opju` Graph34
+        // shows none of the second layer's axes in its preview, and which byte hides it is not
+        // known.
+        for (li, l) in layers.iter().enumerate() {
+            let under = layers[..li].iter().position(|e| {
+                let (a, b) = (e.frame, l.frame);
+                !e.pictures.is_empty()
+                    && a.x < b.x + b.width
+                    && b.x < a.x + a.width
+                    && a.y < b.y + b.height
+                    && b.y < a.y + a.height
+            });
+            let empty = l.plots.is_empty() && !self.hidden_graph.iter().any(|h| h.0 == li);
+            if let Some(e) = under.filter(|_| empty && (l.x.line.shown || l.y.line.shown)) {
+                let message = format!(
+                    "layer {} has no plots and its axes are drawn over the picture of layer {}; \
+                     Origin may hide it",
+                    li + 1,
+                    e + 1
+                );
+                self.say(Severity::Gap, w.header.offset, name, message);
+            }
+        }
         let label = self.window_label_pub(w);
         // `%(page.longname$)` is the window's long name: `22828403__Solubility Data.opju`
         // titles 110 graphs so, Graph2AHN "PBI-G Calibration" as its thumbnail shows.
@@ -2253,6 +2434,7 @@ impl Decoder<'_> {
                 }
             }
         }
+        crate::graph_fill::group_colours(&mut layers);
         Ok(Some(Graph {
             id: Default::default(),
             name: name.to_string(),
@@ -2292,8 +2474,11 @@ impl Decoder<'_> {
                 radius_from_x: b & 0x40 != 0,
             });
         let mut axes = Vec::new();
-        for (base, minor_off, scale_off, step_off) in
+        let flipped = [0, 1].map(|k| crate::axis_flags::reversed(&layer.header.payload, k));
+        for (k, (base, minor_off, scale_off, step_off)) in
             [(0x0F, 0x37, 0x38, 0x1F), (0x3A, 0x62, 0x63, 0x4A)]
+                .into_iter()
+                .enumerate()
         {
             let code = lh.u8(scale_off)?;
             let Some(scale) = scale_of(code) else {
@@ -2305,15 +2490,19 @@ impl Decoder<'_> {
                 return Ok(None);
             };
             let step = lh.f64(step_off)?;
+            let (mut from, mut to) = (lh.f64(base)?, lh.f64(base + 8)?);
+            // The model holds the range as drawn (see `axis_flags`).
+            if flipped[k] {
+                std::mem::swap(&mut from, &mut to);
+            }
             axes.push(Axis {
-                from: lh.f64(base)?,
-                to: lh.f64(base + 8)?,
+                from,
+                to,
                 scale,
-                major_step: if step.is_finite() && step > 0.0 {
-                    Some(step)
-                } else {
-                    None
-                },
+                // A reversed axis stores a negative step: all 335 of the corpus, and
+                // `23984126__Raman TO-TM nova.opju` Graph8 (2000 to 100, -200) labels every
+                // 200 in its thumbnail.
+                major_step: (step.is_finite() && step != 0.0).then(|| step.abs()),
                 minor_count: u32::from(lh.u8(minor_off)?),
                 ..Axis::default()
             });
@@ -2557,6 +2746,12 @@ impl Decoder<'_> {
         // the axes moved out by 11 % lie 72 pt and 51 pt from the frame, which the default
         // placement beside the labels overshoots past the page). A box on the wrong side of the
         // frame says nothing about the axis and is ignored.
+        if flipped[0] {
+            crate::axis_flags::mirror_across(&mut y, &layer.axis_params[1]);
+        }
+        if flipped[1] {
+            crate::axis_flags::mirror_across(&mut x, &layer.axis_params[0]);
+        }
         let gap_of = |rect: Option<[f64; 4]>, side: AxisSide| {
             let [rl, rt, rr, rb] = rect?;
             let d = match side {
@@ -2590,19 +2785,42 @@ impl Decoder<'_> {
         // The titles of the values of virtual matrices, by dataset.
         let mut matrix_titles: HashMap<u16, String> = HashMap::new();
         let mut hidden_warned: Option<usize> = None;
+        // Whether the head of the current plot group (bit 0x20 of byte 0x06) names an x.
+        let mut head_has_x = false;
         for (ci, c) in layer.curves.iter().enumerate() {
             let ch = Fields::new(&c.header, "curve header");
             let ty = ch.u8(0x4C)?;
             let yid = ch.u16(0x04)?;
-            let xid = ch.u16(0x23)?;
+            let mut xid = ch.u16(0x23)?;
+            // A follower of a group (bit 0x10) that names no x is read against the nearest X
+            // column left of its y: `5082192` TgPEO, `24685760` Graph15.
+            let group = ch.u8(0x06)?;
+            if group & 0x20 != 0 {
+                head_has_x = xid != 0;
+            } else if group & 0x10 != 0 && xid == 0 && head_has_x {
+                let x = usize::from(yid)
+                    .checked_sub(1)
+                    .and_then(|y| self.x_left.get(&y));
+                xid = x.and_then(|&x| u16::try_from(x + 1).ok()).unwrap_or(0);
+            }
             // The surfaces of a 3D layer are in `space`, not in its plots.
             if space.is_some() && ty == crate::graph3d::SURFACE {
                 continue;
             }
-            if matches!(ty, 231 | 254 | 233) {
+            // Type 232 is a text plot: the cells of its column written at the points of the
+            // plot its x field names, as an error bar names its plot.
+            if matches!(ty, 231..=233 | 254) {
                 // Error bars are attached once every plot of the layer is known: they may be
                 // stored before their plot or after other plots.
-                error_bars.push((ty, yid, xid, c.header.offset, error_style(&c.header)));
+                let shown = ch.u8(0x26)? & 0x40 != 0;
+                error_bars.push((
+                    (ci, shown),
+                    ty,
+                    yid,
+                    xid,
+                    c.header.offset,
+                    error_style(&c.header),
+                ));
                 continue;
             }
             // Bit 0x40 of byte 0x26 is clear for a plot Origin keeps in the layer but does not
@@ -2622,9 +2840,41 @@ impl Decoder<'_> {
                 hidden_yid.push(yid);
                 hidden_warned = Some(self.warnings.len());
             }
+            if ty == crate::graph_xyz::TYPE {
+                let xds = ch.u16(0x4D)?;
+                let columns = [xds, xid, yid].map(|id| self.column_ref(id));
+                let map = color_map(&c.data.payload);
+                match (columns, map) {
+                    ([Some(x), Some(y), Some(z)], Ok(mut map)) if !hidden => {
+                        if let Some(m) = contour_form(&c.data.payload, &mut map) {
+                            self.warn(c.header.offset, gname, m);
+                        }
+                        let name = self.ds[usize::from(yid) - 1].name.clone();
+                        model_index[ci] = Some(plots.len());
+                        plot_yid.push(yid);
+                        plots.push(crate::graph_xyz::plot(name, x, y, z, map));
+                        self.warn(
+                            c.header.offset,
+                            gname,
+                            "contour from XYZ columns: filled out to the outer points; a boundary set in the graph is not read",
+                        );
+                    }
+                    _ if hidden => {}
+                    (_, Err(why)) => self.warn(
+                        c.header.offset,
+                        gname,
+                        format!("colour levels not decoded ({why}); plot not drawn"),
+                    ),
+                    _ => self.warn(
+                        c.header.offset,
+                        gname,
+                        "contour from XYZ columns: a dataset of it is not a worksheet column; plot not decoded",
+                    ),
+                }
+                continue;
+            }
             let Some(kind) = plot_kind(ty) else {
                 let what = match ty {
-                    243 => Some("contour from XYZ columns"),
                     236 | 237 => Some("colour-mapped surface"),
                     _ => None,
                 };
@@ -2637,6 +2887,7 @@ impl Decoder<'_> {
                 self.warn(c.header.offset, gname, msg);
                 continue;
             };
+            let kind = crate::graph_area::stacked(&c.header.payload, kind);
             if kind == PlotKind::ColorMap {
                 let di = usize::from(yid).wrapping_sub(1);
                 let source = match self.matrix_of_ds.get(&di) {
@@ -2656,7 +2907,7 @@ impl Decoder<'_> {
                         continue;
                     }
                 };
-                let map = match color_map(&c.data.payload) {
+                let mut map = match color_map(&c.data.payload) {
                     Ok(m) => m,
                     Err(why) => {
                         self.warn(
@@ -2669,6 +2920,11 @@ impl Decoder<'_> {
                 };
                 if hidden {
                     continue;
+                }
+                if matches!(ty, 103 | 226)
+                    && let Some(m) = contour_form(&c.data.payload, &mut map)
+                {
+                    self.warn(c.header.offset, gname, m);
                 }
                 // Bit 0x10 of byte 0x174: each cell shows its value as text. Set in the two of
                 // the corpus's 15 heatmaps whose thumbnails do
@@ -2683,6 +2939,7 @@ impl Decoder<'_> {
                 model_index[ci] = Some(plots.len());
                 plot_yid.push(yid);
                 plots.push(Plot {
+                    skipped: Vec::new(),
                     heat: None,
                     name: self.ds[usize::from(yid) - 1].name.clone(),
                     kind,
@@ -2691,6 +2948,9 @@ impl Decoder<'_> {
                     y_error: None,
                     x_error: None,
                     y_offset: 0.0,
+                    x_offset: 0.0,
+                    y_factor: None,
+                    x_sampling: None,
                     style: PlotStyle {
                         color_map: Some(map),
                         ..PlotStyle::default()
@@ -2701,7 +2961,13 @@ impl Decoder<'_> {
                 });
                 continue;
             }
-            if let Some(f) = self.function_plot(&ch, yid, kind, x_range, gname)? {
+            let warned = self.warnings.len();
+            let function = self.function_plot(&ch, yid, kind, x_range, gname)?;
+            // A function that could not be drawn has said why.
+            if function.is_none() && self.warnings.len() > warned {
+                continue;
+            }
+            if let Some(f) = function {
                 if hidden {
                     continue;
                 }
@@ -2711,7 +2977,19 @@ impl Decoder<'_> {
                 continue;
             }
             let Some(y_ref) = self.column_ref(yid) else {
-                self.warn(c.header.offset, gname, format!("plot refers to dataset {yid}, which is not a worksheet column; plot not decoded"));
+                if let Some(p) = self.loose_plot(&ch, yid, kind, gname)? {
+                    if !hidden {
+                        model_index[ci] = Some(plots.len());
+                        plot_yid.push(yid);
+                        plots.push(p);
+                    }
+                    continue;
+                }
+                let name = usize::from(yid)
+                    .checked_sub(1)
+                    .and_then(|i| self.ds.get(i))
+                    .map_or_else(String::new, |d| format!(" ({})", d.name));
+                self.warn(c.header.offset, gname, format!("plot refers to dataset {yid}{name}, which is not a worksheet column; plot not decoded"));
                 continue;
             };
             let x_ref = if xid == 0 {
@@ -2725,49 +3003,75 @@ impl Decoder<'_> {
                     }
                 }
             };
+            let x_sampling = (xid == 0)
+                .then(|| sampling(&self.ds[usize::from(yid) - 1].rec.header.payload))
+                .flatten();
             let style = match self.plot_style(&ch, kind, gname) {
                 Ok(mut s) => {
+                    crate::graph_area::before_error_curve(&mut s, layer.curves.get(ci + 1));
                     if kind == PlotKind::Box {
-                        s.box_form = box_form(&c.data.payload);
-                        // The byte at 380 of the data record is the percentile rule: 1 in the
-                        // two graphs of `20328786__DATASET SOLMAT` whose previews follow
-                        // "weighted average right", 0 where they follow the default.
-                        match c.data.payload.get(380) {
-                            Some(1) => s.box_quartiles = exodus_model::BoxQuartiles::WeightedRight,
-                            Some(0) | None => {}
-                            Some(_) if matches!(s.box_form, BoxForm::Box | BoxForm::BoxSd) => self
-                                .warn(
-                                c.header.offset,
-                                gname,
-                                "box chart: its percentile rule is not known; taken as the default"
-                                    .to_string(),
-                            ),
-                            Some(_) => {}
+                        let mut told = crate::graph_box::apply(&c.data.payload, &mut s);
+                        // The distribution curve of a violin is not found in the records.
+                        // This value of 0x14 occurs in the one file with violins and in no
+                        // other box chart.
+                        if ch.rec.payload.get(0x14) == Some(&7) {
+                            told.push("box chart: it may be a violin plot, drawn as a box");
                         }
-                        // A column type with no fill shows no column: only the values are seen
-                        // (`22937353__AchE_docking` Graph34, fill `fc ff ff ff`).
-                        if s.box_form == BoxForm::Column && s.fill.is_none() {
-                            s.box_form = BoxForm::Data;
-                        }
-                        let missing = match s.box_form {
-                            BoxForm::Box | BoxForm::BoxSd => Some(
-                                "box chart: data points and the mean mark of a box are not read",
-                            ),
-                            BoxForm::Plain => Some(
-                                "box chart: its settings are in an older form; shown as a plain box",
-                            ),
-                            // Header 0x11 bit 0x01 is set where Origin's preview joins the means.
-                            BoxForm::Mean | BoxForm::MeanSd
-                                if c.header.payload.get(0x11).is_some_and(|b| b & 1 != 0) =>
+                        for m in told {
+                            // Said once a graph: every box of it has the same question.
+                            let once = m.contains("over the box") || m.contains("violin");
+                            if !(once
+                                && self
+                                    .warnings
+                                    .iter()
+                                    .any(|w| w.subject == gname && w.message == m))
                             {
-                                Some("box chart: lines joining the means are left out")
+                                self.warn(c.header.offset, gname, m.to_string());
                             }
-                            _ => None,
-                        };
-                        if let Some(m) = missing {
-                            self.warn(c.header.offset, gname, m.to_string());
                         }
                     }
+                    for m in self.by_column(yid, &c.header.payload, &c.data.payload, kind, &mut s) {
+                        self.warn(c.header.offset, gname, m);
+                    }
+                    for m in
+                        crate::graph_fill::apply(&c.header.payload, &c.data.payload, kind, &mut s)
+                    {
+                        self.warn(c.header.offset, gname, m.to_string());
+                    }
+                    let column = self
+                        .label_columns
+                        .get(&c.header.offset)
+                        .and_then(|n| self.ds.iter().position(|d| d.name == *n))
+                        .and_then(|i| self.col_of_ds.get(&i).cloned());
+                    let values = usize::from(yid)
+                        .checked_sub(1)
+                        .and_then(|i| self.ds_values.get(i))
+                        .and_then(Option::as_ref);
+                    for m in crate::graph_labels::apply(
+                        &c.header.payload,
+                        &c.data.payload,
+                        values,
+                        column,
+                        kind,
+                        &mut s,
+                    ) {
+                        // Said once a graph, however many of its plots it is true of.
+                        let told = |w: &crate::Warning| w.subject == gname && w.message == m;
+                        if !hidden && !self.warnings.iter().any(told) {
+                            self.warn(c.header.offset, gname, m);
+                        }
+                    }
+                    let (gradient, unread) = crate::graph_gradient::read(&c.header.payload, kind);
+                    s.gradient = gradient;
+                    if let Some(m) = unread
+                        && !hidden
+                        && !(self.warnings.iter()).any(|w| w.subject == gname && w.message == m)
+                    {
+                        self.warn(c.header.offset, gname, m.to_string());
+                    }
+                    s.right_y = self.right_y.contains_key(&layer.header.offset)
+                        && (c.data.payload.get(crate::right_y::PLOT_AT))
+                            .is_some_and(|b| b & crate::right_y::PLOT_BIT != 0);
                     s
                 }
                 Err(_) if hidden => continue,
@@ -2776,26 +3080,34 @@ impl Decoder<'_> {
             // Origin's per-plot offset (Plot Details, "Offset"): the double at 0x1CA. Seen as
             // -5, -10, ... in labplot__Stack_lines_with_Y_offset.opj and as 0, 9573.5, 31632
             // for the stacked patterns of 6194713__Figure_5_spectra.opj XRD_hyd.
-            let y_offset = if ch.len() >= 0x1D2 {
-                let Ok(v) = ch.f64(0x1CA) else {
-                    if hidden {
-                        continue;
-                    }
-                    return Err(ch.f64(0x1CA).unwrap_err());
-                };
-                if v.is_finite() {
-                    v
-                } else {
-                    self.warn(
+            // The x half of the offset is the double at 0x1AA: `22131617__All plots.opju`
+            // Graph2B stores 0, 31.2, 61.8, 90.0 and 119.5 for five runs that all start at 0,
+            // which its thumbnail draws one beside the other; `15779140__Force-Deflection`
+            // Cyclic likewise (0.5 to 3.5).
+            let mut offsets = [0.0; 2];
+            for (v, at) in offsets.iter_mut().zip([0x1AA, 0x1CA]) {
+                if ch.len() < 0x1D2 {
+                    continue;
+                }
+                match ch.f64(at) {
+                    Ok(o) if o.is_finite() => *v = o,
+                    Ok(_) => self.warn(
                         c.header.offset,
                         gname,
                         "plot offset is not finite; not applied",
-                    );
-                    0.0
+                    ),
+                    Err(_) if hidden => {}
+                    Err(e) => return Err(e),
                 }
-            } else {
-                0.0
-            };
+            }
+            let [x_offset, y_offset] = offsets;
+            // The double at 0x1C2 multiplies the y values first: `19114867__Urbach.opju`
+            // Graph11 stores 0.0132 to 0.0142 there, and its thumbnail shows the tail so
+            // scaled above the offset. 0 and 1 are none.
+            let y_factor = (ch.len() >= 0x1D2)
+                .then(|| ch.f64(0x1C2).ok())
+                .flatten()
+                .filter(|&v| v.is_finite() && v != 0.0 && v != 1.0);
             let name = self.ds[usize::from(yid) - 1].name.clone();
             // The plot range: rows `begin..end` from 0, u32 at 0x07 and 0x0B (end 0 when the
             // plot was never limited). Proof: `22106814__All_Data_and_Graphs.opju` Graph8
@@ -2807,6 +3119,7 @@ impl Decoder<'_> {
                 _ => None,
             };
             let plot = Plot {
+                skipped: Vec::new(),
                 heat: None,
                 name,
                 kind,
@@ -2815,6 +3128,9 @@ impl Decoder<'_> {
                 y_error: None,
                 x_error: None,
                 y_offset,
+                x_offset,
+                y_factor,
+                x_sampling,
                 style,
                 rows,
                 function: None,
@@ -2826,6 +3142,16 @@ impl Decoder<'_> {
             }
             model_index[ci] = Some(plots.len());
             plot_yid.push(yid);
+            let mut plot = plot;
+            if plot.kind == PlotKind::Box {
+                // A hidden box keeps its place: `22106814` Graph9 sets its groups apart so,
+                // `17948755` Graph3 puts its last box at the ninth position.
+                plot.skipped = hidden_plots
+                    .iter()
+                    .filter(|(_, at, p)| *at == plots.len() && p.kind == PlotKind::Box)
+                    .map(|(_, _, p)| p.y.clone())
+                    .collect();
+            }
             plots.push(plot);
         }
         if let Some(w) = hidden_warned.take() {
@@ -2846,7 +3172,7 @@ impl Decoder<'_> {
         // An error bar names the y dataset of its plot in its x field (0x23): true of all 49
         // error bars in the corpus, where only 20 follow their plot directly (the 8 of
         // 4950197 come after all 8 column plots; those of 5014790 Graph3 before their plots).
-        for (ty, yid, xid, off, style) in error_bars {
+        for ((ci, shown), ty, yid, xid, off, style) in error_bars {
             if hidden_yid.contains(&xid) && !plot_yid.contains(&xid) {
                 continue;
             }
@@ -2859,12 +3185,35 @@ impl Decoder<'_> {
                         "the plot it belongs to (dataset {xid}) was not decoded, e.g. skipped for its kind or data"
                     )
                 };
-                self.warn(off, gname, format!("error bar not decoded: {why}"));
+                let what = if ty == 232 {
+                    "data labels"
+                } else {
+                    "error bar"
+                };
+                self.warn(off, gname, format!("{what} not decoded: {why}"));
                 continue;
             };
+            if ty == 232 {
+                let mut labels =
+                    exodus_model::PointLabels::new(exodus_model::LabelFrom::Column(err));
+                labels.color = style.and_then(|s| s.color);
+                plots[k].style.labels = Some(labels);
+                self.warn(
+                    off,
+                    gname,
+                    "data labels drawn above their points; their own place and size are not read",
+                );
+                continue;
+            }
             // One style for both directions: the y bars' where there are both.
             if ty != 233 || plots[k].style.error_bar.is_none() {
                 plots[k].style.error_bar = style;
+            }
+            // A legend entry may name the error bar's own curve: it takes the sample of the
+            // plot that carries the bars (`20767290` Graph11 names its plot 30 "Cp(T)"). A hidden
+            // bar has no entry, as any hidden plot: Origin's thumbnails leave it out.
+            if shown {
+                model_index[ci] = Some(k);
             }
             if ty == 233 {
                 plots[k].x_error = Some(err);
@@ -2884,6 +3233,8 @@ impl Decoder<'_> {
                         p.hollow = None;
                     }
                     if p.fill.is_some() || p.color.is_some() || p.hollow.is_some() {
+                        // A point edited by hand overrides the colour its list gave it.
+                        plots[k].style.points.retain(|s| s.row != p.row);
                         plots[k].style.points.push(p);
                     }
                 }
@@ -2898,11 +3249,18 @@ impl Decoder<'_> {
         for p in &mut plots {
             p.style.points.sort_by_key(|s| s.row);
         }
+        self.tick_table(&mut x, &layer.axis_params[0], &plots, off, gname);
         // Axis colours; Origin's automatic one is the colour of the layer's first plot for the
         // line, and the line's for the tick labels and the title.
         let first = plots.first().map_or_else(Rgba::default, |p| p.style.color);
+        let first_left = (plots.iter().find(|p| !p.style.right_y)).map(|p| p.style.color);
         for (k, (axis, which)) in [(&mut x, "x"), (&mut y, "y")].into_iter().enumerate() {
-            let far = matches!(axis.side, AxisSide::Top | AxisSide::Right);
+            let first = first_left.filter(|_| k == 1).unwrap_or(first);
+            // The records that hold the axis, also where a reversed other axis mirrors it.
+            let far = matches!(
+                crate::axis_flags::record_side(&layer.axis_params[k], k),
+                AxisSide::Top | AxisSide::Right
+            );
             let (line_at, label_at, other_at) = if far { (5, 4, 3) } else { (3, 2, 5) };
             let params = &layer.axis_params[k];
             let mut resolve =
@@ -2931,6 +3289,41 @@ impl Decoder<'_> {
             }
             axis.settle_opposite();
         }
+        if let Some(by) = self.panels.get(&layer.header.offset) {
+            let by = by.join(", ");
+            self.warn(
+                off,
+                gname,
+                format!("trellis panels (split by {by}) not drawn: they lie on top of each other"),
+            );
+        }
+        // Plots marked for a right Y axis of the layer's own (see `right_y`): that axis
+        // takes the place of the left one's opposite line.
+        let right_colour = plots
+            .iter()
+            .find(|p| p.style.right_y)
+            .map(|p| p.style.color);
+        let right_y = match (self.right_y.get(&layer.header.offset), right_colour) {
+            (Some(&range), Some(colour)) if y.side == AxisSide::Left => {
+                if y.scale != Scale::Linear {
+                    self.warn(
+                        off,
+                        gname,
+                        "right Y axis beside a scaled left one: its scale type is not read; drawn linear",
+                    );
+                }
+                let mut right = self.right_axis(layer, &texts, range, colour, gname);
+                right.title_offset =
+                    (texts.title("YR")).and_then(|t| gap_of(Some(t.3), AxisSide::Right));
+                y.opposite.shown = false;
+                (y.opposite_color, y.opposite_width) = (None, None);
+                if texts.title("YL").is_none() {
+                    y.title.clear();
+                }
+                Some(Box::new(right))
+            }
+            _ => None,
+        };
         // Text rectangles are in page units like the layer's frame; a label keeps its place
         // relative to the frame, as in Origin, whatever the axis ranges.
         let label = |t: RawText| {
@@ -2955,12 +3348,16 @@ impl Decoder<'_> {
                 if b > t_ { (y - t_) / (b - t_) } else { 0.0 },
             )
         };
-        // The colour scale shows the first colour-mapped plot; its rectangle is in page units.
+        // The colour scale shows the first colour-mapped plot, or else the first whose symbols
+        // take their colours from a column; its rectangle is in page units.
         let color_scale = texts.color_scale.and_then(|raw| {
             // In a 3D layer the scale belongs to its first surface.
             let plot = match &space {
                 Some(_) => 0,
-                None => plots.iter().position(|p| p.kind == PlotKind::ColorMap)?,
+                None => plots
+                    .iter()
+                    .position(|p| p.kind == PlotKind::ColorMap)
+                    .or_else(|| plots.iter().position(|p| column_colors(p).is_some()))?,
             };
             let [rl, rt, rr, rb] = raw.rect;
             let (x, y) = frac(rl, rt);
@@ -2986,7 +3383,11 @@ impl Decoder<'_> {
             };
             let map = match &space {
                 Some(s) => &s.surfaces.first()?.map,
-                None => plots[plot].style.color_map.as_ref()?,
+                None => plots[plot]
+                    .style
+                    .color_map
+                    .as_ref()
+                    .or_else(|| column_colors(&plots[plot]))?,
             };
             Some(ColorScale {
                 plot,
@@ -3033,16 +3434,15 @@ impl Decoder<'_> {
                 (shape, s.on_page)
             })
             .collect();
-        let pictures: Vec<Picture> = std::mem::take(&mut texts.pictures)
-            .into_iter()
-            .map(|([l, t, r, b], img)| Picture {
-                from: frac(l, t),
-                to: frac(r, b),
-                width: img.width,
-                height: img.height,
-                rgba: std::sync::Arc::new(img.rgba),
-            })
-            .collect();
+        let mut pictures: Vec<Picture> = Vec::new();
+        for ([l, t, r, b], content) in std::mem::take(&mut texts.pictures) {
+            let (picture, missed) = content.place(frac(l, t), frac(r, b));
+            if !missed.is_empty() {
+                let message = format!("a picture is not drawn in full: {}", missed.join(", "));
+                self.warn(layer.header.offset, gname, message);
+            }
+            pictures.push(picture);
+        }
         for ([l, t, r, b], name, offset, grid) in std::mem::take(&mut texts.tables) {
             self.graph_tables.push(crate::graph_table::PendingTable {
                 graph: Default::default(),
@@ -3091,11 +3491,20 @@ impl Decoder<'_> {
                 for p in hidden_plots.iter_mut().map(|h| &mut h.2).chain(&mut plots) {
                     p.style.line_width *= f;
                     p.style.symbol_size *= f;
+                    if let Some(l) = &mut p.style.labels {
+                        l.size *= f;
+                    }
                     if let Some(e) = &mut p.style.symbol_edge {
                         *e *= f;
                     }
                     for d in &mut p.style.dash {
                         *d *= f;
+                    }
+                    if let Some(l) = &mut p.style.drop_lines {
+                        l.width *= f;
+                        for d in &mut l.dash {
+                            *d *= f;
+                        }
                     }
                     if let Some(e) = &mut p.style.error_bar {
                         e.width *= f;
@@ -3119,6 +3528,16 @@ impl Decoder<'_> {
             );
             shapes.clear();
         }
+        // The shading between reference lines lies behind the drawn objects.
+        if let Some(r) = self.ref_lines.get(&off) {
+            let (fills, missing) = r.shapes(&x, &y);
+            for m in missing {
+                self.warn(off, gname, m);
+            }
+            if space.is_none() && polar.is_none() {
+                shapes.splice(0..0, fills.into_iter().map(|s| (s, false)));
+            }
+        }
         self.hidden_layer = hidden_plots
             .into_iter()
             .map(|(curve, at, plot)| crate::decode::HiddenPlot { curve, at, plot })
@@ -3138,9 +3557,65 @@ impl Decoder<'_> {
                 polar,
                 space: space.map(Box::new),
                 link: None,
+                right_y,
+                exchanged: (layer.header.payload.get(EXCHANGE_AT))
+                    .is_some_and(|b| b & EXCHANGE_BIT != 0),
             },
             model_index,
         )))
+    }
+
+    /// The right Y axis of a layer that has its own, from the far side's records of the
+    /// Y axis and the `[from, to, step]` stored apart.
+    fn right_axis(
+        &mut self,
+        layer: &LayerRec,
+        texts: &LayerTexts,
+        [from, to, step]: [f64; 3],
+        first: Rgba,
+        gname: &str,
+    ) -> Axis {
+        let params = &layer.axis_params[1];
+        let side = AxisSide::Right;
+        let mut axis = Axis {
+            from,
+            to,
+            side,
+            major_step: Some(step.abs()),
+            // Its minor count is not found; one, Origin's default.
+            minor_count: 1,
+            position: self.axis_position(params, side, gname),
+            tick_labels_hidden: labels_hidden(params, side),
+            label_size: label_size(params, side),
+            label_rotation: label_rotation(params, side),
+            tick_length: tick_length(params, side),
+            line: axis_lines(params, side).0,
+            opposite: AxisLine {
+                shown: false,
+                ..AxisLine::default()
+            },
+            ..Axis::default()
+        };
+        axis.format.decimal_comma = self.decimal_comma;
+        axis.format.decimals = label_decimals(params, side);
+        axis.format.notation = label_notation(params, side).unwrap_or(Notation::Decimal);
+        axis.line_width = line_widths(params, side).0.unwrap_or(0.0);
+        let resolve = |index, auto| match axis_colour(params, index) {
+            AxisColour::Rgb(c) => c,
+            _ => auto,
+        };
+        axis.color = resolve(5, first);
+        axis.label_color = resolve(4, axis.color);
+        axis.title_color = axis.color;
+        if let Some(&(_, ref text, size, _, colour, font)) = texts.title("YR") {
+            axis.title.clone_from(text);
+            axis.title_size = size;
+            axis.title_font = font;
+            axis.title_color = colour.unwrap_or(axis.color);
+        }
+        axis.factor = self.factor(texts, "OR", gname);
+        axis.label_formula = label_formula(texts, "OR");
+        axis
     }
 
     /// Where the axis line of `side` sits (liborigin's `formatAxis[i].axisPosition`): the low
@@ -3186,6 +3661,82 @@ impl Decoder<'_> {
     /// A plot of a function dataset (see [`crate::function`]): `None` when `yid` names no
     /// function, else the plot with its points, or `None` and a warning when the formula cannot
     /// be evaluated here.
+    /// A curve of a dataset that stands in no worksheet (no `Book_` in its name): its stored
+    /// values over those of its x dataset, else along its sampling interval, held as a function
+    /// plot holds its points. `23820352__TBD2itcB.OPJ` RawITC draws the baseline
+    /// `B8ITBD2CCBBASE` of its ITC trace so.
+    fn loose_plot(
+        &mut self,
+        ch: &Fields<'_>,
+        yid: u16,
+        kind: PlotKind,
+        gname: &str,
+    ) -> Result<Option<Plot>> {
+        if yid == 0 {
+            return Ok(None);
+        }
+        // Without a `_` a dataset is a matrix sheet's, unless no matrix window holds it.
+        let loose = |i: usize| {
+            self.ds.get(i).filter(|d| {
+                d.kind == DsKind::Matrix
+                    && !d.name.contains('@')
+                    && !self.matrix_of_ds.contains_key(&i)
+                    && !self.virtual_ds.contains_key(&i)
+            })
+        };
+        let Some(ds) = loose(usize::from(yid) - 1) else {
+            return Ok(None);
+        };
+        let values = |d| match crate::decode::column_values(d, false, self.cp, &mut Vec::new()) {
+            Ok(ColumnData::Numeric(v)) => Some(v),
+            _ => None,
+        };
+        let Some(mut y) = values(ds) else {
+            return Ok(None);
+        };
+        let name = ds.name.clone();
+        let x = match usize::from(ch.u16(0x23)?).checked_sub(1) {
+            None => {
+                let (first, step) = sampling(&ds.rec.header.payload).unwrap_or((1.0, 1.0));
+                (0..y.len()).map(|i| first + i as f64 * step).collect()
+            }
+            // A second dataset of the same kind: `22131617` Graph1H draws Clipb1 over Clipb2.
+            Some(xi) => {
+                let Some(x) = loose(xi).and_then(values) else {
+                    return Ok(None);
+                };
+                y.truncate(x.len());
+                let mut x: Vec<f64> = x;
+                x.truncate(y.len());
+                x
+            }
+        };
+        let style = self.plot_style(ch, kind, gname)?;
+        self.say(
+            Severity::Note,
+            ch.rec.offset,
+            gname,
+            format!("plot of {name}, a dataset no worksheet shows: drawn from its stored values"),
+        );
+        Ok(Some(Plot {
+            name: name.clone(),
+            kind,
+            y: ColumnRef {
+                book: String::new(),
+                book_id: Default::default(),
+                sheet: String::new(),
+                column: name.clone(),
+            },
+            style,
+            function: Some(FunctionCurve {
+                formula: name,
+                x,
+                y,
+            }),
+            ..Plot::default()
+        }))
+    }
+
     fn function_plot(
         &mut self,
         ch: &Fields<'_>,
@@ -3246,6 +3797,7 @@ impl Decoder<'_> {
             .collect();
         let style = self.plot_style(ch, kind, gname)?;
         Ok(Some(Plot {
+            skipped: Vec::new(),
             heat: None,
             name: name.clone(),
             kind,
@@ -3259,6 +3811,9 @@ impl Decoder<'_> {
             y_error: None,
             x_error: None,
             y_offset: 0.0,
+            x_offset: 0.0,
+            y_factor: None,
+            x_sampling: None,
             style,
             rows: None,
             cells: None,
@@ -3278,44 +3833,6 @@ impl Decoder<'_> {
             self.warn(off, gname, m);
         }
         Ok(style)
-    }
-}
-
-/// The box chart type from the curve's data record: after the tag `75 11 11 11` stand a u16
-/// count, a u16 one, a u32 size and that many bytes of percentile symbols, then `01 00 00 00`,
-/// `00`, a u32 item count and a first item of length 2: the range code and the type code
-/// (`docs/format/plots.md`, "Box charts"). See [`BoxForm::Plain`] for records without the item.
-fn box_form(data: &[u8]) -> BoxForm {
-    let tag = data.windows(4).position(|w| w == [0x75, 0x11, 0x11, 0x11]);
-    let symbols = |at: usize| {
-        data.get(at + 8..at + 12)
-            .map(|b| b == 0x2c_u32.to_le_bytes())
-    };
-    let item = || {
-        let at = tag? + 4;
-        let size = u32::from_le_bytes(data.get(at + 4..at + 8)?.try_into().ok()?);
-        let rest = data.get(at + 8..)?.get(usize::try_from(size).ok()?..)?;
-        let head = rest.get(..15)?;
-        (head[..5] == [1, 0, 0, 0, 0]
-            && (2..=4).contains(&head[5])
-            && head[6..9] == [0; 3]
-            && head[9..13] == [2, 0, 0, 0])
-        .then(|| (head[13], head[14]))
-    };
-    match item() {
-        Some((_, 3)) => BoxForm::Column,
-        Some((0, 0)) => BoxForm::Data,
-        Some((0x14, 0 | 8)) => BoxForm::MeanSd,
-        // Range 1 with type 0 shows boxes with a mean mark (`17864264__carrier_Zenodo`
-        // Graph65).
-        Some((1, 0 | 8)) => BoxForm::Box,
-        Some((_, 0 | 8)) => BoxForm::Mean,
-        Some((5, 1)) => BoxForm::BoxSd,
-        // No item and the shortest symbol list (0x2c bytes) is the older form. A record
-        // without the tag belongs to a plot that was not made as a box chart, and longer lists
-        // without an item are outlined as a box is (`20412964__FIGURE 1` Graph1A).
-        None if tag.and_then(symbols) == Some(true) => BoxForm::Plain,
-        _ => BoxForm::Box,
     }
 }
 
@@ -3409,10 +3926,11 @@ pub(crate) fn derive_plot_style(
     // (`22010537__MOD_inks` Graph46, the "used" columns); 2 and 5 draw both diagonals
     // (`15300633__Carbon_Trends_Paper_Data` Graph3, the NaCl columns; `20426478__Fig12-16`
     // Fig16, the first and third of each group, as their legend boxes). 1 and 4 show no lines
-    // in `22852285__Static_mechanical_tests` Graph_All_50's thumbnail and are left plain.
+    // in `22852285__Static_mechanical_tests` Graph_All_50's thumbnail and are left plain,
+    // but for 1 on white.
     let hatch = if matches!(
         kind,
-        PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn
+        PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn | PlotKind::Box
     ) && ch.len() > 0xCE
     {
         let color = match colour(ch.bytes(0xCA, 4)?) {
@@ -3425,7 +3943,17 @@ pub(crate) fn derive_plot_style(
                 cross: false,
                 color,
             }),
+            // On a white fill the pattern is all that names the series: fine rising lines in
+            // its colour (`19549171__Small_Science_Paper` Fig6a to 6d and
+            // `15300633__Carbon_Trends_Paper_Data` Figure5a, the NaCl columns).
+            1 if color.is_some() && fill == Some(Rgba(255, 255, 255, 255)) => Some(Hatch {
+                cross: false,
+                color,
+            }),
             0 | 1 | 4 => None,
+            // A box chart's column form is filled like a column; its other forms draw no
+            // pattern.
+            _ if kind == PlotKind::Box => None,
             n => {
                 warn(format!(
                     "fill pattern {n} not known; the fill is drawn plain"
@@ -3436,8 +3964,41 @@ pub(crate) fn derive_plot_style(
     } else {
         None
     };
+    // A scatter plot whose symbol edge has no colour (`fc`) shows only the inside, the colour
+    // at 0x12E: `19160474__DySbTe_graphs.opju` Graph2 (61 9f c9) has blue points in its
+    // thumbnail, `19228511__Fig2 metal_MoS2_fatband.opju` Graph5 (palette 11) green ones. The
+    // model has no edge without colour, so the edge takes the inside's.
+    let inside_only = match (kind, symbol_colour) {
+        (PlotKind::Scatter, Some([0xFC, _, _, 0xFF])) if ch.len() >= 0x132 => {
+            match colour(ch.bytes(0x12E, 4)?) {
+                Colour::Rgb(c) => Some(c),
+                Colour::Unresolved(_) => None,
+            }
+        }
+        _ => None,
+    };
     let color = match raw.map(colour) {
+        _ if inside_only.is_some() => inside_only.unwrap_or_default(),
         Some(Colour::Rgb(c)) => c,
+        // Origin draws the automatic colour (`f7`) of a line or symbol black, wherever the
+        // plot stands in its layer: `21494326__Fig5_6_7_8_9_11_12.opju` Fig9 second of three,
+        // `21966320__ProteinDenat_Analysis.opju` Graph6 the eighth (the fitted line),
+        // `24531040__09_doksuri.opju` Graph4, `20812208__Figure_4.opju` LSVallGraph.
+        Some(Colour::Unresolved("automatic colour"))
+            if matches!(
+                kind,
+                PlotKind::Line | PlotKind::LineSymbol | PlotKind::Scatter
+            ) =>
+        {
+            Rgba(0, 0, 0, 255)
+        }
+        // Symbols coloured by a column: [`crate::graph_by_column`] gives each its colour, and
+        // says so where it cannot.
+        Some(Colour::Unresolved(_))
+            if shows_symbols && matches!(raw, Some([101..=199, 0, 0x40, 0])) =>
+        {
+            Rgba(0, 0, 0, 255)
+        }
         // An automatic outline of a filled column or box: the fill stands for the plot.
         Some(Colour::Unresolved(_)) if fill.is_some() => fill.unwrap_or_default(),
         Some(Colour::Unresolved(why)) => {
@@ -3449,6 +4010,7 @@ pub(crate) fn derive_plot_style(
             Rgba::default()
         }
     };
+    let fill = crate::graph_area::see_through(ch, kind, fill, color)?;
     // A line-and-symbol plot draws its symbols in the symbol colour when one is set: 192 of
     // the corpus's 1 967 such curves store one that differs from the line's
     // (`19160428__ErSbTe-graphs.opju` C_T_H0: blue (3) at 0x132, black at 0x16A, blue points
@@ -3496,6 +4058,8 @@ pub(crate) fn derive_plot_style(
         })
     };
     Ok(PlotStyle {
+        by_column: None,
+        right_y: false,
         labels: None,
         fill,
         color,
@@ -3508,11 +4072,22 @@ pub(crate) fn derive_plot_style(
         symbol_color,
         symbol_fill,
         symbol_edge,
+        area: crate::graph_area::area_of(ch, kind, warn)?,
+        percent: crate::graph_area::percent_of(ch, kind)?,
+        column_width: if ch.len() >= 0x33 {
+            crate::graph_area::column_width_of(ch.bytes(0x2F, 4)?, kind)
+        } else {
+            None
+        },
+        drop_lines: crate::graph_area::drop_lines_of(ch, kind, warn)?,
         error_bar: None,
         box_form: BoxForm::default(),
         box_quartiles: Default::default(),
+        box_mean: false,
+        box_join: false,
         points: Vec::new(),
         color_map: None,
+        gradient: None,
         hatch,
     })
 }
@@ -3527,8 +4102,12 @@ fn error_style(h: &crate::records::Record) -> Option<exodus_model::ErrorBar> {
         b.get(at..at + 2)
             .map(|v| f64::from(u16::from_le_bytes([v[0], v[1]])) / 500.0)
     };
+    let band = crate::graph_area::band_of(&h.payload);
+    // A band's own lines are switched off with `fc`, no colour.
+    let lines_off = band.is_some() && b.get(0x16A) == Some(&0xFC);
     Some(exodus_model::ErrorBar {
-        width: u16_at(0x15)?,
+        band,
+        width: if lines_off { 0.0 } else { u16_at(0x15)? },
         cap: u16_at(0x19)?,
         color: b.get(0x16A..0x16E).and_then(|c| match colour(c) {
             Colour::Rgb(c) => Some(c),
@@ -3549,6 +4128,8 @@ pub(crate) fn connect_of(code: u8) -> Option<Connect> {
         2 => Connect::Segments2,
         3 => Connect::Segments3,
         8 => Connect::BSpline,
+        // Modified Bezier and Akima Spline: which code is which is not known.
+        7 | 10 => Connect::Akima,
         9 => Connect::Spline,
         11 => Connect::StepHorizontal,
         12 => Connect::StepVertical,
@@ -3557,6 +4138,27 @@ pub(crate) fn connect_of(code: u8) -> Option<Connect> {
         15 => Connect::Bezier,
         _ => return None,
     })
+}
+
+/// The sampling interval of a dataset, for a curve without an x dataset: f64 0x25 the first x
+/// and 0x2D the step of its header, 1 and 1 (the row numbers) unless "Set Sampling Interval"
+/// was used. `23333679__Bi2Se2Te.opju` xx_77K stores 0.0156 and 5e-6 and `20114138__2026
+/// _Nidoped_figures.opju` Graph2 -25 and 38.9; their previews draw those values.
+pub(crate) fn sampling(header: &[u8]) -> Option<(f64, f64)> {
+    let f = |at: usize| {
+        header
+            .get(at..at + 8)
+            .and_then(|b| b.try_into().ok())
+            .map(f64::from_le_bytes)
+            .filter(|v| v.is_finite() && !exodus_model::is_missing(*v))
+    };
+    let (first, step) = (f(0x25)?, f(0x2D)?);
+    (step != 0.0 && (first, step) != (1.0, 1.0)).then_some((first, step))
+}
+
+/// The levels of a plot whose symbols take their colours from a column.
+fn column_colors(p: &Plot) -> Option<&ColorMap> {
+    Some(&p.style.by_column.as_ref()?.color.as_ref()?.1)
 }
 
 /// Origin's line styles (curve header 0x12; liborigin's `GraphCurve::LineStyle`, LabPlot maps
@@ -3813,7 +4415,7 @@ fn head_size(raw: u32) -> f64 {
 mod break_tests {
     use super::{
         break_fraction, dash_pattern, eval_factor, integration_area, legend_sample,
-        looks_double_byte, renumber_legend, symbol_of, text_anchor,
+        renumber_legend, symbol_of, text_anchor,
     };
     use exodus_model::{Rgba, Symbol};
 
@@ -3960,14 +4562,6 @@ mod break_tests {
         assert_eq!(text_anchor(r, 270.0), (30.0, 20.0));
         assert_eq!(text_anchor(r, -90.0), (30.0, 20.0));
         assert_eq!(text_anchor(r, 1e300), text_anchor(r, 1e300));
-    }
-
-    #[test]
-    fn double_byte_pairs() {
-        // GBK degree Celsius as written in 4998554; a lone degree sign is Windows-1252.
-        assert!(looks_double_byte(b"(\xa1\xe6)"));
-        assert!(!looks_double_byte(b"25 \xb0C"));
-        assert!(!looks_double_byte(b""));
     }
 
     #[test]

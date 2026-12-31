@@ -8,7 +8,7 @@
 //! made in Exodus keep their whole style in the companion file, so only what the drawing
 //! cannot show is refused there.
 
-use exodus_model::plotkind::{CHANGEABLE, draws_line, draws_symbols, restyle_for_kind};
+use exodus_model::plotkind::{changes_type, draws_line, draws_symbols, restyle_for_kind};
 use exodus_model::{Connect, Graph, Layer, Plot, PlotKind, PlotStyle, Rgba, Symbol};
 
 /// A plot type of the inspector: the six types of [`CHANGEABLE`] and Step, which is a line plot
@@ -344,6 +344,9 @@ pub fn refusal(prop: Prop, at: &Where<'_>, plot: &Plot) -> Option<String> {
             "A colour-mapped plot is drawn from its levels; its style is not written.".into(),
         );
     }
+    if prop == Prop::Hide && at.file && plot.style.right_y {
+        return Some(crate::figure::RIGHT_Y_KEPT.into());
+    }
     let draws_symbols = draws_symbols(kind);
     let symbols_only =
         "Only scatter and line + symbol plots draw symbols; change the plot type first.";
@@ -417,7 +420,7 @@ pub fn refusal(prop: Prop, at: &Where<'_>, plot: &Plot) -> Option<String> {
         }
         Prop::Hide => hide_refusal(at, plot),
         Prop::Kind => {
-            if !CHANGEABLE.contains(&kind) {
+            if !changes_type(kind) {
                 Some("Only line, scatter, line + symbol, column, bar and area plots change their type.".into())
             } else if at.file && plot.function.is_some() {
                 Some("A function plot has no worksheet data to change the type of.".into())
@@ -718,6 +721,7 @@ pub fn apply(g: &mut Graph, change: &StyleChange, forward: bool) {
                     p.x = to.x.clone();
                     p.y = to.y.clone();
                     p.y_error = to.y_error.clone();
+                    p.x_sampling = to.x_sampling;
                 }
             }
             // Handled above: they are not one layer's.

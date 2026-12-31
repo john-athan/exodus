@@ -590,6 +590,7 @@ mod tests {
             formula: None,
             width: 0,
             hidden: false,
+            sampling: None,
         };
         Worksheet {
             name: "Sheet1".into(),

@@ -651,8 +651,24 @@ impl ProjectEdit {
         let k = axis as usize;
         self.no_breaks(wi, layer, axis, "range")?;
         let at = &AXIS_AT[k];
-        put(&mut h, at.from, &from.to_le_bytes(), "axis range")?;
-        put(&mut h, at.from + 8, &to.to_le_bytes(), "axis range")?;
+        // With the axis's "Reverse" box ticked the file holds the range the other way round.
+        let (first, last) = if crate::axis_flags::reversed(&h, k) {
+            (to, from)
+        } else {
+            (from, to)
+        };
+        put(&mut h, at.from, &first.to_le_bytes(), "axis range")?;
+        put(&mut h, at.from + 8, &last.to_le_bytes(), "axis range")?;
+        // The stored step runs the way the axis does.
+        if let Some(step) = h
+            .get(at.step..at.step + 8)
+            .and_then(|b| b.try_into().ok())
+            .map(f64::from_le_bytes)
+            .filter(|s| s.is_finite() && *s != 0.0)
+        {
+            let step = step.abs().copysign(last - first);
+            put(&mut h, at.step, &step.to_le_bytes(), "axis range")?;
+        }
         self.patch(graph, GRec::Layer(wi, layer), h);
         let l = self.layer_mut(graph, layer);
         let a = if k == 0 { &mut l.x } else { &mut l.y };
@@ -716,7 +732,16 @@ impl ProjectEdit {
             return Err(refuse("a major step must be a positive number"));
         }
         let (wi, mut h) = self.axis_header(graph, layer)?;
-        put(&mut h, AXIS_AT[k].step, &step.to_le_bytes(), "major step")?;
+        let (_, l) = self.graph_layer(graph, layer)?;
+        let a = if k == 0 { &l.x } else { &l.y };
+        // Stored negative on a reversed axis.
+        let way = if crate::axis_flags::reversed(&h, k) {
+            a.from - a.to
+        } else {
+            a.to - a.from
+        };
+        let stored = step.copysign(way);
+        put(&mut h, AXIS_AT[k].step, &stored.to_le_bytes(), "major step")?;
         self.patch(graph, GRec::Layer(wi, layer), h);
         let l = self.layer_mut(graph, layer);
         if k == 0 {
@@ -761,7 +786,11 @@ impl ProjectEdit {
     ) -> Result<()> {
         let (wi, l) = self.graph_layer(graph, layer)?;
         let a = if axis == GraphAxis::X { &l.x } else { &l.y };
-        let (near, far) = match (axis, a.side) {
+        let side = crate::axis_flags::record_side(
+            &self.graph.windows[wi].layers[layer].axis_params[axis as usize],
+            axis as usize,
+        );
+        let (near, far) = match (axis, side) {
             (GraphAxis::X, AxisSide::Top) => ("XT", "XB"),
             (GraphAxis::X, _) => ("XB", "XT"),
             (GraphAxis::Y, AxisSide::Right) => ("YR", "YL"),
@@ -1089,8 +1118,14 @@ impl ProjectEdit {
         let s = sizes(h, kind, f).ok_or_else(|| refuse("the curve header is too short"))?;
         let st = &mut self.layer_mut(graph, layer).plots[plot].style;
         st.line_width = s.line_width;
-        st.dash = s.dash;
-        st.symbol_size = s.symbol_size;
+        // A box chart's dash is its join line's, from the data record, whatever the width.
+        if kind != PlotKind::Box {
+            st.dash = s.dash;
+        }
+        // A size from a column keeps the column's factor; the header field names the column.
+        if st.by_column.as_ref().is_none_or(|b| b.size.is_none()) {
+            st.symbol_size = s.symbol_size;
+        }
         st.symbol_edge = s.symbol_edge;
         Ok(())
     }
@@ -1188,6 +1223,12 @@ impl ProjectEdit {
         size: f64,
     ) -> Result<()> {
         let (wi, ci, mut h, kind, f) = self.plot_curve(graph, layer, plot)?;
+        let by = &self.layer_mut(graph, layer).plots[plot].style.by_column;
+        if by.as_ref().is_some_and(|b| b.size.is_some()) {
+            return Err(refuse(
+                "the symbols of this plot take their sizes from a column",
+            ));
+        }
         let raw = (size / f * 500.0).round();
         if !(0.0..=65535.0).contains(&raw) {
             return Err(refuse("a symbol size must be between 0 and 131 pt"));
@@ -1218,9 +1259,17 @@ impl ProjectEdit {
         if h.len() < LINE_COLOUR + 4 || h.len() < SYMBOL_COLOUR + 4 {
             return Err(refuse("the curve header is too short to hold a colour"));
         }
+        if matches!(h[SYMBOL_COLOUR..SYMBOL_COLOUR + 4], [101..=199, 0, 0x40, 0])
+            && matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol)
+        {
+            return Err(refuse(
+                "the symbols of this plot take their colours from a column",
+            ));
+        }
         let before = self.layer_mut(graph, layer).plots[plot].style.clone();
         let sym = &h[SYMBOL_COLOUR..SYMBOL_COLOUR + 4];
         let sym_auto = sym[3] == 0xFF && sym[0] == 0xF7;
+        let old = h.clone();
         put(&mut h, LINE_COLOUR, &field, "line colour")?;
         let with_symbol = match kind {
             PlotKind::Scatter | PlotKind::Box => true,
@@ -1241,13 +1290,37 @@ impl ProjectEdit {
         } else {
             None
         };
+        let fill = crate::graph_fill::recolour(&mut h, &old, kind, color, field);
         self.patch(graph, GRec::Curve(wi, layer, ci), h);
         let l = self.layer_mut(graph, layer);
         let st = &mut l.plots[plot].style;
         st.color = color;
         st.symbol_color = symbol_color;
+        if fill.is_some() {
+            st.fill = fill;
+        }
         if let Some(auto) = auto {
             follow_first_plot(l, auto, color);
+        }
+        // A right Y axis of the layer's own takes the colour of the first plot drawn against
+        // it, where its records say automatic.
+        let l = self.layer_mut(graph, layer);
+        if l.plots.iter().position(|p| p.style.right_y) == Some(plot) {
+            let params = &self.graph.windows[wi].layers[layer].axis_params[1];
+            let auto = |i: usize| params.get(i).and_then(|r| r.payload.get(0x0F)) == Some(&0xF7);
+            let (line, label) = (auto(5), auto(4));
+            if let Some(a) = self.layer_mut(graph, layer).right_y.as_deref_mut() {
+                let followed = a.title_color == a.color;
+                if line {
+                    a.color = color;
+                    if label {
+                        a.label_color = color;
+                    }
+                    if followed {
+                        a.title_color = color;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1309,15 +1382,22 @@ impl ProjectEdit {
     /// Per axis (x, y): what is in Origin's automatic colour (both lines take the first plot's,
     /// the labels and the title the line's).
     fn auto_axis_colours(&self, graph: WindowId, wi: usize, li: usize) -> Result<[AutoColours; 2]> {
+        if self.graph_layer(graph, li)?.1.right_y.is_some() {
+            return Err(refuse(
+                "the layer has a right Y axis of its own, whose colour follows its plots; not written yet",
+            ));
+        }
         let l = &self.graph.windows[wi].layers[li];
-        let model = match self.after.root.window(graph) {
-            Some(Window::Graph(g)) => &g.layers[li],
-            _ => return Err(refuse("not a graph")),
-        };
+        if !matches!(self.after.root.window(graph), Some(Window::Graph(_))) {
+            return Err(refuse("not a graph"));
+        }
         let slots = self.graph.slots(wi, li);
         let mut out = [AutoColours::default(); 2];
-        for (k, axis) in [&model.x, &model.y].into_iter().enumerate() {
-            let far = matches!(axis.side, AxisSide::Top | AxisSide::Right);
+        for k in 0..2 {
+            let far = matches!(
+                crate::axis_flags::record_side(&l.axis_params[k], k),
+                AxisSide::Top | AxisSide::Right
+            );
             let (line_at, label_at, across_at) = if far { (5, 4, 3) } else { (3, 2, 5) };
             let params = &l.axis_params[k];
             let auto = |i: usize| {

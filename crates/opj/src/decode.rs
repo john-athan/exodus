@@ -388,6 +388,8 @@ pub(crate) struct Decoder<'a> {
     /// Fonts drawn in the default one. Kept apart so that they are listed after everything
     /// that matters more.
     pub font_warnings: Vec<Warning>,
+    /// The Julian day the graph window being decoded was made (`$(@D,D0)`).
+    pub drawn_on: Option<f64>,
     /// The hidden plots of the graphs decoded so far, and of the graph being decoded
     /// (`hidden_graph`, by layer; `hidden_layer` is the layer's, taken by the graph).
     pub hidden: Vec<HiddenPlots>,
@@ -404,6 +406,10 @@ pub(crate) struct Decoder<'a> {
     pub col_of_ds: HashMap<usize, ColumnRef>,
     /// Dataset index of each worksheet column, for edits.
     pub ds_of_col: HashMap<ColumnRef, usize>,
+    /// For each column dataset, those of the columns right of it (see [`crate::graph_by_column`]).
+    pub right_of: HashMap<usize, Vec<usize>>,
+    /// For each column dataset, that of the nearest X column left of it in its sheet.
+    pub x_left: HashMap<usize, usize>,
     /// Which matrix sheet each dataset index became: its book and sheet, the column empty.
     pub matrix_of_ds: HashMap<usize, ColumnRef>,
     /// The datasets that are virtual matrices, by index, or their axes (`None`); `.opju` only,
@@ -414,6 +420,17 @@ pub(crate) struct Decoder<'a> {
     pub loose_labels: HashMap<usize, crate::opju_attrs::Labels>,
     /// Point labels of each graph window by its header offset (`.opju` only, see
     /// [`crate::graph_points`]), and those of the graph being decoded.
+    /// From, to and step of a layer's own right Y axis, by the layer header's offset (`.opju`
+    /// only, see [`crate::right_y`]).
+    pub right_y: HashMap<usize, [f64; 3]>,
+    /// The reference lines of a layer's axes, by the layer's offset (`.opju` only).
+    pub(crate) ref_lines: HashMap<usize, crate::ref_lines::RefLines>,
+    /// The records come from an `.opju`, whose layers carry their reference lines.
+    pub(crate) opju: bool,
+    /// The dataset a curve's storage names as its label column, by curve header offset.
+    pub(crate) label_columns: HashMap<usize, String>,
+    /// The panel columns of a trellis layer, keyed the same way.
+    pub panels: HashMap<usize, Vec<String>>,
     pub connectors: HashMap<usize, Vec<crate::graph_points::Connector>>,
     pub window_connectors: Vec<crate::graph_points::Connector>,
     /// Legend sample length and line width by the annotation header's offset (`.opju` only,
@@ -480,6 +497,7 @@ impl<'a> Decoder<'a> {
             ds,
             warnings: Vec::new(),
             font_warnings: Vec::new(),
+            drawn_on: None,
             hidden: Vec::new(),
             hidden_graph: Vec::new(),
             hidden_layer: Vec::new(),
@@ -488,10 +506,17 @@ impl<'a> Decoder<'a> {
             page_px: (0.0, 0.0),
             layout: None,
             col_of_ds: HashMap::new(),
+            right_of: HashMap::new(),
+            x_left: HashMap::new(),
             ds_of_col: HashMap::new(),
             matrix_of_ds: HashMap::new(),
             virtual_ds: HashMap::new(),
             loose_labels: HashMap::new(),
+            right_y: HashMap::new(),
+            ref_lines: HashMap::new(),
+            opju: false,
+            label_columns: HashMap::new(),
+            panels: HashMap::new(),
             connectors: HashMap::new(),
             window_connectors: Vec::new(),
             legend_samples: HashMap::new(),
@@ -599,6 +624,7 @@ impl<'a> Decoder<'a> {
         }
         // Loose datasets before graphs: a graph may plot a column of a book with no window.
         let loose = self.loose_workbooks(n_windows + n_notes)?;
+        self.note_columns(windows.iter().flatten(), &loose);
         for (i, (w, (name, kind))) in self.rf.windows.iter().zip(&kinds).enumerate() {
             if *kind == WinKind::Other {
                 // A window the reader cannot draw (3D, ternary, layout page ...) stays in the
@@ -716,6 +742,7 @@ impl<'a> Decoder<'a> {
                 comments: labels.comments,
                 data,
                 mask,
+                sampling: crate::graph::sampling(&info.rec.header.payload),
                 ..Column::default()
             });
         }
@@ -832,6 +859,7 @@ impl<'a> Decoder<'a> {
                     formula,
                     width,
                     hidden,
+                    sampling: crate::graph::sampling(&info.rec.header.payload),
                 });
             }
             sheets.push((

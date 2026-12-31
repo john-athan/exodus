@@ -93,9 +93,20 @@ cell and the tree itself as XML (`<OriginStorage><Calculation AnalysisName="FitL
 Label="Linear Fit (16/02/2023 15:55:10)">` with `Notes`, `Input`, `Parameters`, `RegStats`, ...)
 in records of its own: plain text in an `.opj`, runs in an `.opju` (`crates/opj/src/report.rs`
 has the framing). The report sheet is the one whose records hold the tree's label with its
-time stamp; a label found in no sheet or in two resolves nothing. 1 195 of the 1 246 trees of
-the public corpus find exactly one sheet, and 1 172 of those sheets are named for the analysis
-(`FitLinear1`); the rest are sheets renamed by their authors.
+time stamp.
+
+| Rule | Proof |
+|---|---|
+| In an `.opju` the label may stand packed in an LZ4 block: every block is expanded when a label is found nowhere as written | `19151575__Fig3.opju` Book4 FitNL1 to FitNL4, Chinese labels whose characters repeat |
+| Sheets that share a label (reports of one batch within a second, copied books) show the tree only when the file stores one copy per sheet and all copies say the same: each sheet's own copy is then read. Otherwise none shows it | `19450268__Data.opju` MRR, ToolRa and TWR FitPolynomial1; `20425941__MDC_fits_set2.opju`: the Lorentz curves of 14 sheets give their tree's R-square on their own data to ten digits |
+| Two copies that differ only in an embedded graph's `Picture` number are one report | `20425941__MDC_fits_set2.opju`, `Graph1/Picture/Picture_Col` |
+
+Of 417 linear fit sheets of the public corpus, 275 give the tree's slope and intercept when
+recomputed from the report's own input range, weights and fixed parameters
+(`21805010__fit calib_METAD1.opj` Book1: slope 0.141435472863, R-square 0.998787840042). For
+10 the tree holds no result, for 21 the data moved or was rescaled after the fit, for 33 the
+input is gone, and 78 no longer follow from the data as it is now: the sheet shows the stored
+report, as Origin does until it recalculates.
 
 What the grid shows (display only, the cell keeps its stored text and Save writes it back
 byte for byte; the inspector shows the link text of the selected cell):
@@ -104,15 +115,26 @@ byte for byte; the inspector shows the link text of the selected cell):
 |---|---|---|
 | `.row_label` | the node's label (`Label`, else its `SubHeader0`, else its name) | `Equation`, `Intercept`, `R-Square (COD)` |
 | `.Value+Error` | value and standard error, error to two digits | `8.07 ± 0.38` |
+| `.col_label`, `.col_label2` | the two lines of a column's heading | `Intercept` over `Value` |
 | a node (`Notes.Equation`, `RegStats.C1.RSqCOD`) | its text, a number to seven digits | `y = Intercept + B1*x^1`, `0.9963945` |
+| a table entry with a label, no text and no `DataID` (`ANOVAs.Error1.FValue`) | nothing: Origin's cell is empty | |
 
 `RegStats.SSR.row_label` (no input column) is the label of `RegStats.C1.SSR`. The cell keeps the
-triangle of a computed cell. When the file holds no tree for the sheet or no such node (a peak
-fit's report, a tree stored with back references, a deleted report) the cell shows a short
-muted form in the secondary ink, `FitLinear1 · Intercept`, never the URL. Of 174 177 report
-links in the public corpus 150 094 resolve; 24 083 are muted. Links to a cell address
-(`cell://[Book1]Sheet1!Y[4]`) are the formula cells above. Proof: scripts `a6-report-links`
-(`shown R C` logs the text, `(muted)` for the stand-in), `crates/opj/tests/report_links.rs`.
+triangle of a computed cell. A sheet name with a space stands in quotes
+(`[BookFig2]"Fig 2B FitLinear1"!Notes.Weight`). When the value is not found the cell shows a
+short muted form in the secondary ink, `FitLinear1 · Intercept`, never the URL. Of 181 490
+report links in the public corpus 171 162 resolve. Most of the rest are in two files whose
+reports are stored in an older binary form with no XML tree (7 174 links,
+`8161216__Deconvolution_*.opju`), in cells that hold a report's embedded graph
+(`Graph10001.Label_Row1.Label_Col1`), in entries whose value is in a dataset named by
+`DataID`, and in X-function reports (t-tests) whose tree has no label.
+
+The reader reads the trees too, once per file and only when a book, graph text or graph table
+links into them: a link whose value is shown is not reported as a cell left as text, and a
+formula that reads it gets its number. The model keeps the link, since the file is saved with
+it. A link to a sheet the project does not hold (a deleted report) is a note. Proof: scripts
+`a6-report-links` (`shown R C` logs the text, `(muted)` for the stand-in),
+`crates/opj/tests/report_links.rs`.
 
 ## Dates
 

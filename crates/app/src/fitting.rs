@@ -448,7 +448,7 @@ pub fn points(
             .values(r)
             .ok_or_else(|| format!("Column {} has no numbers", r.column))?
             .into_owned(),
-        None => (1..=y.len()).map(|i| i as f64).collect(),
+        None => (0..y.len()).map(|i| plot.row_x(i)).collect(),
     };
     let sig = match weights {
         Weights::None | Weights::Statistical => None,
@@ -2235,6 +2235,8 @@ pub fn install(
         width: page_w,
         height: page_h,
         layers: vec![Layer {
+            right_y: None,
+            exchanged: false,
             link: None,
             space: None,
             frame: residual_frame(layer.frame, &layer.y, r_lim),
@@ -2329,6 +2331,10 @@ pub fn install(
                 x: Some(rref("X", "Curve")),
                 y: rref(col, "Curve"),
                 y_offset: plot.y_offset,
+                x_offset: plot.x_offset,
+                y_factor: plot.y_factor,
+                // It has an x column, so no sampling interval.
+                x_sampling: None,
                 style: PlotStyle {
                     color: FIT_COLOR,
                     line_width: width,
@@ -2595,6 +2601,8 @@ pub(crate) mod tests {
             width: 600.0,
             height: 400.0,
             layers: vec![Layer {
+                right_y: None,
+                exchanged: false,
                 link: None,
                 space: None,
                 frame: MRect {

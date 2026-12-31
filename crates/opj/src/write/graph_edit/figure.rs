@@ -109,6 +109,7 @@ fn head_code(h: ArrowHead) -> (u32, Option<f64>, Option<f64>) {
     match h {
         ArrowHead::None => (0, None, None),
         ArrowHead::Filled { width, length } => (1, Some(width), Some(length)),
+        ArrowHead::Chevron { width, length } => (2, Some(width), Some(length)),
         ArrowHead::Open { width, length } => (3, Some(width), Some(length)),
         ArrowHead::Bar { width } => (7, Some(width), None),
     }
@@ -144,6 +145,20 @@ fn line_box(l: &Layer, frame: [f64; 4], page: [f64; 2], s: &Shape) -> Result<[f6
                         "the line is placed by its values on an axis with a break; not written",
                     ));
                 }
+                let x = if x.is_finite() {
+                    x
+                } else if x > 0.0 {
+                    l.x.to
+                } else {
+                    l.x.from
+                };
+                let y = if y.is_finite() {
+                    y
+                } else if y > 0.0 {
+                    l.y.to
+                } else {
+                    l.y.from
+                };
                 (
                     fl + along(x, l.x.from, l.x.to, l.x.scale)? * (fr - fl),
                     fb - along(y, l.y.from, l.y.to, l.y.scale)? * (fb - ft),
@@ -529,6 +544,7 @@ impl ProjectEdit {
                     ArrowHead::None => ArrowHead::None,
                     ArrowHead::Filled { .. } => ArrowHead::Filled { width, length },
                     ArrowHead::Open { .. } => ArrowHead::Open { width, length },
+                    ArrowHead::Chevron { .. } => ArrowHead::Chevron { width, length },
                     ArrowHead::Bar { .. } => ArrowHead::Bar { width },
                 };
                 if at == HEADS[0] {

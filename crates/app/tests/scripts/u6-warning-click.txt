@@ -9,7 +9,10 @@ click tool:Root
 expect pane 0 (focus) at 247,76 865x824: []
 key w
 warnings
-expect warning 0: Figure3a (27 windows of this name) -> row 9 | box chart: lines joining the means are left out | offset -
+# Which warning comes first may change as more is read; that it names the window and its row may not.
+expect warning 0: Figure3a (
+warnings
+expect windows of this name) -> row 9 |
 shot u6-warnings
 click warning:0
 expect pane 0 (focus) at 247,76 865x824: [Figure3a]

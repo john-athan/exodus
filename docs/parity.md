@@ -168,7 +168,7 @@ across graph windows; no locale in numbers; it runs on a Mac and in a browser.
 | Auto Recalculate of column formulas (green lock, Manual, Auto) | partial | rethink | formulas recompute with the edit, if set here or if they give the stored values; the file's own mode is not read |
 | Cell formulas (`=A1*2`) and cell links (`cell://`): read and recompute | done | have | recomputed after each edit across books |
 | Cell formulas and links: edit | missing | need | refused: the rules of a second record in the file are not known |
-| Report links into analysis report trees | done | have | 150,094 of 174,177 corpus links resolve |
+| Report links into analysis report trees | done | have | 171,162 of 181,490 corpus links resolve |
 | Insert / delete rows and columns | done | have | context menu; graphs that lose data are named |
 | Rename a column's short name | partial | need | graphs and texts follow; refused where a formula, a saved fit, a link or a search index names the column |
 | Move columns, swap columns (Move to First/Last, Left/Right) | done | have | header menu; refused with the reason where something names a column by its place |

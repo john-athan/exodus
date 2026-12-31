@@ -77,7 +77,7 @@ pub(crate) fn rect(h: &Fields<'_>, page: Option<&Page>) -> Result<[f64; 4]> {
 
 /// A device independent bitmap as Origin stores a pasted picture (block 1 byte 0 is 4): the
 /// 40 byte header, the palette, then rows from the bottom, each padded to four bytes.
-fn dib(b: &[u8]) -> std::result::Result<crate::png::Image, String> {
+pub(crate) fn dib(b: &[u8]) -> std::result::Result<crate::png::Image, String> {
     let u32_at = |o: usize| {
         b.get(o..o + 4)
             .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
@@ -85,7 +85,18 @@ fn dib(b: &[u8]) -> std::result::Result<crate::png::Image, String> {
     };
     let (header, w, h) = (u32_at(0)?, u32_at(4)? as i32, u32_at(8)? as i32);
     let bits = (u32_at(14)? & 0xFFFF) as usize;
-    if header != 40 || u32_at(16)? != 0 || !matches!(bits, 1 | 4 | 8 | 24 | 32) {
+    // Compression 3 (`BI_BITFIELDS`) with the usual masks of 32 bits says nothing new: three
+    // masks stand between the header and the pixels (`19533297__BandAlignment` Graph12).
+    let masks = match u32_at(16)? {
+        0 => 0,
+        3 if bits == 32
+            && [u32_at(40)?, u32_at(44)?, u32_at(48)?] == [0x00FF_0000, 0xFF00, 0xFF] =>
+        {
+            12
+        }
+        _ => return Err("its bitmap is compressed or of a kind not read".into()),
+    };
+    if header != 40 || !matches!(bits, 1 | 4 | 8 | 16 | 24 | 32) {
         return Err("its bitmap is compressed or of a kind not read".into());
     }
     let (top_down, w, h) = (h < 0, w.unsigned_abs(), h.unsigned_abs());
@@ -107,12 +118,13 @@ fn dib(b: &[u8]) -> std::result::Result<crate::png::Image, String> {
     } else {
         0
     };
+    let pixels = 40 + masks + colours * 4;
     let palette = b
         .get(40..40 + colours * 4)
         .ok_or("its palette is cut off")?;
     let stride = (w * bits).div_ceil(32) * 4;
     let rows = b
-        .get(40 + colours * 4..40 + colours * 4 + stride * h)
+        .get(pixels..pixels + stride * h)
         .ok_or("its pixels are cut off")?;
     // The fourth byte of a 32 bit pixel is its alpha where any pixel has one set
     // (`22937353__AchE_docking.opju` Layout1: a structure on a clear ground, white in
@@ -123,6 +135,16 @@ fn dib(b: &[u8]) -> std::result::Result<crate::png::Image, String> {
         let at = if top_down { y } else { h - 1 - y };
         let row = &rows[at * stride..(at + 1) * stride];
         for x in 0..w {
+            // Five bits each of red, green and blue.
+            if bits == 16 {
+                let v = u16::from_le_bytes([row[2 * x], row[2 * x + 1]]);
+                let five = |s: u16| {
+                    let c = (v >> s) & 31;
+                    ((c << 3) | (c >> 2)) as u8
+                };
+                rgba.extend_from_slice(&[five(10), five(5), five(0), 255]);
+                continue;
+            }
             let bgr = match bits {
                 24 => &row[x * 3..x * 3 + 3],
                 32 => &row[x * 4..x * 4 + 3],
@@ -152,7 +174,7 @@ fn dib(b: &[u8]) -> std::result::Result<crate::png::Image, String> {
 impl Decoder<'_> {
     /// The windows placed on a layout layer and the bitmaps pasted on it. Block 1 byte 0 of an
     /// annotation of kind 0x23 says what it is: 6 a window, named at the start of block 2; 4 a
-    /// bitmap; 7 an enhanced metafile, which is not drawn; 8 a PNG (decoded with a graph's) or
+    /// bitmap; 7 an enhanced metafile; 8 a PNG (decoded with a graph's) or
     /// settings. Windows are resolved by [`Decoder::resolve_layouts`].
     pub(crate) fn placed(
         &mut self,
@@ -187,35 +209,34 @@ impl Decoder<'_> {
                     name: self.cp.decode_cstr(&data.payload),
                     window: None,
                 }),
-                Some(4) => match dib(&data.payload) {
-                    Ok(img) if frame[2] > 0.0 && frame[3] > 0.0 => {
-                        let frac =
-                            |x: f64, y: f64| ((x - frame[0]) / frame[2], (y - frame[1]) / frame[3]);
-                        pictures.push(Picture {
-                            from: frac(l, t),
-                            to: frac(r, b),
-                            width: img.width,
-                            height: img.height,
-                            rgba: std::sync::Arc::new(img.rgba),
-                        });
+                // A bitmap (4) or a metafile (7).
+                Some(4 | 7) if frame[2] > 0.0 && frame[3] > 0.0 => {
+                    let frac =
+                        |x: f64, y: f64| ((x - frame[0]) / frame[2], (y - frame[1]) / frame[3]);
+                    match crate::picture::read(&data.payload) {
+                        Ok(content) => {
+                            let (picture, missed) = content.place(frac(l, t), frac(r, b));
+                            if !missed.is_empty() {
+                                let missed = missed.join(", ");
+                                self.warn(
+                                    a.header.offset,
+                                    gname,
+                                    format!(
+                                        "embedded picture {name:?} not drawn in full: {missed}"
+                                    ),
+                                );
+                            }
+                            pictures.push(picture);
+                        }
+                        Err(why) => {
+                            self.warn(
+                                a.header.offset,
+                                gname,
+                                format!("embedded picture {name:?} not drawn: {why}"),
+                            );
+                            windows.push(undrawn(at, &name));
+                        }
                     }
-                    Ok(_) => {}
-                    Err(why) => {
-                        self.warn(
-                            a.header.offset,
-                            gname,
-                            format!("embedded picture {name:?} not drawn: {why}"),
-                        );
-                        windows.push(undrawn(at, &name));
-                    }
-                },
-                Some(7) => {
-                    self.warn(
-                        a.header.offset,
-                        gname,
-                        format!("embedded picture {name:?} not drawn: Windows metafiles (EMF) are not read"),
-                    );
-                    windows.push(undrawn(at, &name));
                 }
                 _ => {}
             }

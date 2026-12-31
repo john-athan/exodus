@@ -52,8 +52,6 @@ click tree:Graph1
 click tool:Compare
 expect "workspace: Compare"
 click tool:Slider
-click tool:GraphReport
-key esc
 expect "workspace: Compare"
 click tool:BackToFigure
 expect "workspace: Figure"

@@ -68,6 +68,120 @@ fn xrd_hyd_offsets_factor_and_legend() {
     assert_eq!(legend.size, 22.0);
 }
 
+/// The per-plot X offset (0x1AA): five runs that all start at time 0, drawn one beside the
+/// other. And the Y factor (0x1C2) with its offset (0x1CA) of the Urbach tails.
+#[test]
+fn plot_x_offsets_and_y_factors() {
+    if let Some(d) = corpus_file("22131617__All plots.opju") {
+        let got: Vec<f64> = graph(&d, "Graph2B").layers[0]
+            .plots
+            .iter()
+            .map(|p| p.x_offset.round())
+            .collect();
+        assert_eq!(got, [31.0, 90.0, 0.0, 119.0, 62.0]);
+    }
+    if let Some(d) = corpus_file("19114867__Urbach.opju") {
+        let p = &graph(&d, "Graph11").layers[0].plots[0];
+        assert!(
+            p.y_factor
+                .is_some_and(|f| (f - 0.013174601685).abs() < 1e-9)
+        );
+        assert!((p.y_offset - 0.013712612141).abs() < 1e-9);
+    }
+}
+
+/// A layer that stores no curve record while its legend names nine says so, instead of
+/// calling the nine deleted.
+#[test]
+fn a_layer_without_curve_records_says_so() {
+    let name = "18551232__THx-CNx-paper_fsTAS_data_published_2026-02_ZENODO_v1.0.opju";
+    let Some(d) = corpus_file(name) else {
+        return;
+    };
+    assert!(graph(&d, "Graph8").layers[0].plots.is_empty());
+    assert!(d.warnings.iter().any(|w| w.subject == "Graph8"
+        && w.message.starts_with(
+            "layer 1: the file stores no curve for this layer, though its legend names 9 plots"
+        )));
+}
+
+/// A layer with every plot hidden says why it is empty, legend or not.
+#[test]
+fn a_layer_with_every_plot_hidden_says_so() {
+    let Some(d) = corpus_file("18667820__HBC-Naph-Anth_repository.opju") else {
+        return;
+    };
+    assert!(d.warnings.iter().any(|w| {
+        w.subject == "AnHe1-8-An2He1-8VIS"
+            && w.message
+                .starts_with("layer 1: every plot of this layer is hidden")
+    }));
+}
+
+/// A curve without an x column runs along its y dataset's sampling interval, not the row
+/// numbers: the 1/B axis of the oscillations.
+#[test]
+fn a_curve_without_x_takes_the_sampling_interval() {
+    let Some(d) = corpus_file("23333679__Bi2Se2Te.opju") else {
+        return;
+    };
+    let p = &graph(&d, "xx_77K").layers[0].plots[0];
+    assert!(p.x.is_none());
+    let (first, step) = p.x_sampling.expect("sampling");
+    assert!((first - 0.01628943).abs() < 1e-8 && (step - 4.938033e-6).abs() < 1e-11);
+    assert_eq!(p.row_x(2), first + 2.0 * step);
+}
+
+/// A curve of a dataset no worksheet holds is drawn from its values along its sampling
+/// interval: the ITC baseline under the raw trace.
+#[test]
+fn a_loose_dataset_curve_is_drawn() {
+    let Some(d) = corpus_file("23820352__TBD2itcB.OPJ") else {
+        return;
+    };
+    let p = &graph(&d, "RawITC").layers[0].plots[1];
+    let f = p.function.as_ref().expect("stored points");
+    assert_eq!(f.formula, "B8ITBD2CCBBASE");
+    assert_eq!((f.x.len(), f.x[0], f.y.len()), (337, 5.0, 337));
+}
+
+/// A follower of a plot group names no x dataset and is read against the nearest X column left
+/// of its y: the second curve of Graph15 has x from column P, not from the first curve's B.
+#[test]
+fn a_follower_of_a_plot_group_takes_the_x_column_left_of_it() {
+    for (file, name, ys, xs) in [
+        ("5082192__3._Figure_4_DSC.opju", "TgPEO", ["E", "H"], "A"),
+        (
+            "24685760__average_data_zenodo.opju",
+            "Graph15",
+            ["V", "V"],
+            "P",
+        ),
+    ] {
+        let Some(d) = corpus_file(file) else { return };
+        let plots = &graph(&d, name).layers[0].plots;
+        for y in ys {
+            let p = plots.iter().find(|p| p.y.column == y).expect("plot");
+            assert_eq!(
+                p.x.as_ref().map(|x| x.column.as_str()),
+                Some(xs),
+                "{name} {y}"
+            );
+        }
+    }
+}
+
+/// Columns that hold one row where the preview draws a spectrum: the empty frame is said.
+#[test]
+fn a_plot_whose_columns_hold_nothing_says_so() {
+    let Some(d) = corpus_file("20339374__Figures 1-3 and 7+8 MALDI.opju") else {
+        return;
+    };
+    assert!(d.warnings.iter().any(|w| {
+        w.subject == "Graph3" && w.message.starts_with("plot of Book2_B: its columns hold")
+    }));
+}
+
 /// BBICS results: pulse widths are stored in seconds and labelled in ns through the OL factor
 /// `1e-9`; the legend has a header line (`LET_th`) before its plot lines.
 #[test]
@@ -1132,26 +1246,14 @@ fn text_frames() {
     );
 }
 
-/// Embedded pictures are named in a warning, not dropped silently. The tables of
-/// `19114867__PL` under a renamed workbook are found (Graph76C names `Table96`, the file holds
-/// `Table96C`).
+/// The tables of `19114867__PL` under a renamed workbook are found (Graph76C names `Table96`,
+/// the file holds `Table96C`).
 #[test]
-fn undecoded_objects_are_named() {
+fn tables_of_a_renamed_workbook_are_found() {
     if let Some(d) = corpus_file("19114867__PL.opju") {
         let g = find(&d.project.root, "Graph76C").expect("Graph76C");
         assert!(g.layers.iter().any(|l| !l.tables.is_empty()));
     }
-    let Some(d) = corpus_file("15110945__XRD.opju") else {
-        return;
-    };
-    assert!(
-        d.warnings
-            .iter()
-            .any(|w| w.subject.contains("Graph4")
-                && w.message.starts_with("embedded picture \"EMF\"")),
-        "{:?}",
-        d.warnings
-    );
 }
 
 /// The integration tool's area is a light grey polygon in axis values under the curve.
@@ -1275,14 +1377,14 @@ fn point_labels_show_their_values() {
     let l = &graph(&d, "Graph2").layers[0];
     assert!(l.texts.iter().any(|t| t.text == "180.5"));
     assert!(!d.warnings.iter().any(|w| w.message.contains("$(x)")));
-    // `.x1` of a vertical line is its x.
+    // Their labels (`$(vline.x1, x)`) are hidden, as the preview shows none; the value of
+    // `.x1` is covered by the reader's own test.
     let Some(d) = corpus_file("21372558__电荷分布Z-q.opju") else {
         return;
     };
     let l = &graph(&d, "Graph2").layers[0];
-    let mut texts: Vec<&str> = l.texts.iter().map(|t| t.text.as_str()).collect();
-    texts.sort();
-    assert!(texts.contains(&"5.5") && texts.contains(&"18"), "{texts:?}");
+    let texts: Vec<&str> = l.texts.iter().map(|t| t.text.as_str()).collect();
+    assert!(!texts.contains(&"5.5"), "{texts:?}");
 }
 
 /// Tick label display 4 is `1.14E+9`; a version line with a decimal comma gives the labels
@@ -1526,4 +1628,479 @@ fn box_percentile_rules() {
             "{name}: {got:?}"
         );
     }
+}
+
+/// Line connections 7 and 10 are both curves through the points; arrow head 2 is a chevron.
+#[test]
+fn akima_lines_and_chevron_heads() {
+    use exodus_model::Connect;
+    if let Some(d) = corpus_file("20356360__DATA.opju") {
+        let mut plots = graph(&d, "fig7").layers.iter().flat_map(|l| &l.plots);
+        assert!(plots.any(|p| p.style.connect == Connect::Akima));
+    }
+    let name = "14919799__2025_02_25_Cr_Paper_Iwamatsu_Figures_Final.opju";
+    if let Some(d) = corpus_file(name) {
+        let g = format!("{:?}", graph(&d, "Graph2"));
+        assert!(g.contains("Chevron {"));
+    }
+}
+
+/// A text plot (curve type 232) labels the points of the plot it sits on.
+#[test]
+fn a_text_plot_labels_the_points_of_its_plot() {
+    let Some(d) = corpus_file("21257118__Figure5_PWM_Airflow_Velocity.opju") else {
+        return;
+    };
+    let g = graph(&d, "Graph1");
+    assert!(
+        g.layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .any(|p| p.style.labels.is_some())
+    );
+}
+
+/// The interval graphs of the older box form: the mean and its standard error, joined.
+#[test]
+fn older_box_settings_give_joined_intervals() {
+    use exodus_model::BoxForm;
+    let Some(d) = corpus_file("23487298__FA_AA_FIRST_SECOND.opju") else {
+        return;
+    };
+    let found = d.project.root.all_windows().into_iter().any(|w| match w {
+        Window::Graph(g) => g
+            .layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .any(|p| p.style.box_form == BoxForm::MeanSe && p.style.box_join),
+        _ => false,
+    });
+    assert!(found);
+}
+
+/// A contour plot of three columns is read with the levels of its colour map.
+#[test]
+fn a_contour_of_xyz_columns() {
+    let Some(d) = corpus_file("22685540__Hardness 210,211,212 .opju") else {
+        return;
+    };
+    let p = &graph(&d, "210-1").layers[0].plots[0];
+    assert!(p.heat.as_ref().is_some_and(|h| h.xyz.is_some()));
+    assert_eq!(p.style.color_map.as_ref().map(|m| m.fills.len()), Some(30));
+}
+
+/// Fat bands: the symbol size comes from the column beside y, kept as that column.
+#[test]
+fn symbol_sizes_from_a_column() {
+    let Some(d) = corpus_file("19228511__Fig2 metal_MoS2_fatband.opju") else {
+        return;
+    };
+    let mut plots = graph(&d, "Graph3").layers.iter().flat_map(|l| &l.plots);
+    assert!(plots.any(|p| p.style.by_column.as_ref().is_some_and(|b| b.size.is_some())));
+}
+
+/// The three series of a grouped chart of means keep one colour each.
+#[test]
+fn grouped_means_take_their_series_colour() {
+    let Some(d) = corpus_file("17948755__Data_and_Graphs.opju") else {
+        return;
+    };
+    for layer in &graph(&d, "Figure7a").layers {
+        let first = layer.plots[0].style.color;
+        assert!(layer.plots.iter().all(|p| p.style.color == first));
+    }
+}
+
+/// The legend `\l(n)` of such a chart names series n: the sample is drawn in the fill of the
+/// legend layer's plot n, which must be the colour of series n (one series a layer).
+#[test]
+fn grouped_means_legend_names_the_series_colours() {
+    for (file, name) in [
+        ("17948755__Data_and_Graphs.opju", "Figure7a"),
+        ("17948755__Data_and_Graphs.opju", "Figure7b"),
+        ("17948755__Data_and_Graphs.opju", "Figure7e"),
+        ("17948755__ALD_Growth_rate.opju", "Graph1"),
+        ("17948755__Material_characterization.opju", "Figure3b"),
+    ] {
+        let Some(d) = corpus_file(file) else {
+            return;
+        };
+        let layers = &graph(&d, name).layers;
+        let legend = layers
+            .iter()
+            .find(|l| l.legend.is_some())
+            .expect("a legend");
+        let series = layers.iter().filter(|l| !l.plots.is_empty());
+        for (n, layer) in series.enumerate() {
+            assert_eq!(
+                legend.plots[n].style.fill,
+                Some(layer.plots[0].style.color),
+                "{name} series {n}"
+            );
+        }
+    }
+}
+
+/// Reference lines with shading (0 to 30 red, 30 to 100 blue) and a dashed line of its own.
+#[test]
+fn reference_lines_shade_and_show() {
+    use exodus_model::ShapeKind;
+    let Some(d) = corpus_file("22004599__hydrualic_gradient.opju") else {
+        return;
+    };
+    let shaded: Vec<_> = graph(&d, "Graph2").layers[0]
+        .shapes
+        .iter()
+        .filter(|s| s.kind == ShapeKind::Rectangle)
+        .map(|s| (s.from.0, s.to.0, s.fill))
+        .collect();
+    assert_eq!(
+        shaded,
+        [
+            // 0 and 100 are the axis's own ends: on the frame, whatever the range.
+            (30.0, f64::NEG_INFINITY, Some(Rgba(255, 0, 0, 25))),
+            (30.0, f64::INFINITY, Some(Rgba(0, 0, 255, 25))),
+        ]
+    );
+    let Some(d) = corpus_file("17864264__carrier_Zenodo.opju") else {
+        return;
+    };
+    let lines: Vec<_> = graph(&d, "Graph68").layers[0]
+        .shapes
+        .iter()
+        .filter(|s| s.kind == ShapeKind::Line)
+        .map(|s| (s.from.0, s.color, s.dash.len()))
+        .collect();
+    assert_eq!(lines, [(15.8, Some(Rgba(0, 0, 255, 255)), 2)]);
+}
+
+/// Area fill to the next curve, error bar curves drawn as a band, and 100 % stacked columns.
+#[test]
+fn area_fill_bands_and_percent_stacks() {
+    use exodus_model::{AreaTo, PlotKind};
+    let Some(d) = corpus_file("20812208__Figure_2.opju") else {
+        return;
+    };
+    let mut plots = graph(&d, "Graph8").layers.iter().flat_map(|l| &l.plots);
+    assert!(plots.any(|p| p.style.area.is_some_and(|a| a.to == AreaTo::Next)));
+    let Some(d) = corpus_file("24685760__average_data_zenodo.opju") else {
+        return;
+    };
+    let mut plots = graph(&d, "Graph2").layers.iter().flat_map(|l| &l.plots);
+    assert!(plots.any(|p| {
+        p.style
+            .error_bar
+            .is_some_and(|e| e.band.is_some() && e.width == 0.0)
+    }));
+    let Some(d) = corpus_file("17853876__Figure_6_Keratinization_origin_file.opju") else {
+        return;
+    };
+    let layer = &graph(&d, "cornealkeratinizationsco").layers[0];
+    assert!(
+        layer
+            .plots
+            .iter()
+            .all(|p| p.kind == PlotKind::StackedColumn && p.style.percent)
+    );
+}
+
+/// Vertical drop lines in their own width and colour, the automatic colour left to the plot.
+#[test]
+fn drop_lines_with_their_own_width_and_colour() {
+    let Some(d) = corpus_file("20907345__edx_nano Cu.opju") else {
+        return;
+    };
+    let mut plots = graph(&d, "Graph1").layers.iter().flat_map(|l| &l.plots);
+    assert!(plots.any(|p| {
+        p.style
+            .drop_lines
+            .as_ref()
+            .is_some_and(|l| l.color.is_some() && l.dash.is_empty() && l.width > 0.0)
+    }));
+    let Some(d) = corpus_file("24349047__SCBO_Figs_and_data.opju") else {
+        return;
+    };
+    let mut plots = graph(&d, "Graph1").layers.iter().flat_map(|l| &l.plots);
+    assert!(plots.any(|p| {
+        p.style
+            .drop_lines
+            .as_ref()
+            .is_some_and(|l| l.color.is_none())
+    }));
+}
+
+/// The line through the means of these box charts is dotted, as their previews show it.
+#[test]
+fn joined_means_are_dotted() {
+    let Some(d) = corpus_file("17948755__Data_and_Graphs.opju") else {
+        return;
+    };
+    let plots = &graph(&d, "Figure7a").layers[0].plots;
+    assert!(
+        plots
+            .iter()
+            .all(|p| p.style.box_join && !p.style.dash.is_empty())
+    );
+}
+
+/// Columns filled white with a fine pattern keep their series' colour as rising lines.
+#[test]
+fn a_pattern_on_white_is_hatched_in_its_colour() {
+    let Some(d) = corpus_file("19549171__Small_Science_Paper.opju") else {
+        return;
+    };
+    let layers = &graph(&d, "Fig6a").layers;
+    let hatched = layers
+        .iter()
+        .flat_map(|l| &l.plots)
+        .filter(|p| p.style.hatch.is_some_and(|h| !h.cross && h.color.is_some()));
+    assert_eq!(hatched.count(), 5);
+}
+
+/// Symbols coloured by a column show their levels on the layer's colour scale.
+#[test]
+fn a_column_coloured_scatter_has_its_colour_scale() {
+    let Some(d) = corpus_file("22219801__fig2.opju") else {
+        return;
+    };
+    let layers = &graph(&d, "Graph3").layers;
+    assert!(layers.iter().any(|l| l.color_scale.is_some()));
+}
+
+/// Columns and boxes are seen through as their header says, the outline stays opaque.
+#[test]
+fn boxes_are_see_through() {
+    let Some(d) = corpus_file("20328786__DATASET SOLMAT.opju") else {
+        return;
+    };
+    let alphas: Vec<u8> = graph(&d, "Figr")
+        .layers
+        .iter()
+        .flat_map(|l| &l.plots)
+        .filter_map(|p| p.style.fill.map(|c| c.3))
+        .collect();
+    assert!(
+        alphas.contains(&(255 - 204)) && alphas.contains(&(255 - 77)),
+        "{alphas:?}"
+    );
+}
+
+/// Cells a heat map leaves blank for want of a colour are said (`20121878`: one value below the
+/// first level, whose colour code is not resolved).
+#[test]
+fn heat_map_cells_without_a_colour_say_so() {
+    let Some(d) =
+        corpus_file("20121878__Fig 4 + Fig S4 -  PCR 2D ipsc vs D0 1 after CHIR 15 jun.opju")
+    else {
+        return;
+    };
+    assert!(d.warnings.iter().any(|w| {
+        w.subject == "Graph1" && w.message.contains("cells lie outside the colour levels")
+    }));
+}
+
+/// The layer and the two corners of a shaded rectangle.
+type Span = (usize, (f64, f64), (f64, f64));
+
+/// A shaded range that ends at the axis ends still does after the range is changed, saved and
+/// read back.
+#[test]
+fn shading_stays_on_the_frame_through_a_range_edit() {
+    use exodus_model::{ShapeKind, Window};
+    let dir = std::env::var_os("EXODUS_CORPUS").map_or_else(
+        || {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join("Downloads/opju-corpus")
+        },
+        PathBuf::from,
+    );
+    let Ok(bytes) = std::fs::read(dir.join("22004599__hydrualic_gradient.opju")) else {
+        return;
+    };
+    let mut e = exodus_opj::ProjectEdit::open(bytes).expect("opens");
+    let spans = |g: &exodus_model::Graph| -> Vec<Span> {
+        g.layers
+            .iter()
+            .enumerate()
+            .flat_map(|(li, l)| l.shapes.iter().map(move |s| (li, s)))
+            .filter(|(_, s)| s.kind == ShapeKind::Rectangle)
+            .map(|(li, s)| (li, s.from, s.to))
+            .collect()
+    };
+    let find = |p: &exodus_model::Project| {
+        p.root
+            .all_windows()
+            .into_iter()
+            .find_map(|w| match w {
+                Window::Graph(g) if g.name == "Graph2" => Some(g.clone()),
+                _ => None,
+            })
+            .expect("graph")
+    };
+    let g = find(e.project());
+    let before = spans(&g);
+    assert!(
+        !before.is_empty()
+            && before
+                .iter()
+                .all(|(_, a, b)| a.0.is_infinite() || a.1.is_infinite() || b.0.is_infinite()),
+        "{before:?}"
+    );
+    let li = before[0].0;
+    for k in [exodus_opj::GraphAxis::X, exodus_opj::GraphAxis::Y] {
+        let a = if k == exodus_opj::GraphAxis::X {
+            &g.layers[li].x
+        } else {
+            &g.layers[li].y
+        };
+        let span = a.to - a.from;
+        e.set_axis_range(g.id, li, k, a.from - span * 0.1, a.to + span * 0.2)
+            .expect("range");
+    }
+    let saved = e.to_bytes().expect("written");
+    let back = exodus_opj::read_project(&saved).expect("read back").project;
+    assert_eq!(spans(&find(&back)), before);
+}
+
+/// Value labels and a label column, with the size and offset of the curve header.
+#[test]
+fn value_labels_and_label_columns() {
+    let Some(d) = corpus_file("17948755__Data_and_Graphs.opju") else {
+        return;
+    };
+    let labels: Vec<_> = graph(&d, "Figure7a")
+        .layers
+        .iter()
+        .flat_map(|l| &l.plots)
+        .filter_map(|p| p.style.labels.as_ref())
+        .collect();
+    assert!(!labels.is_empty());
+    assert!(
+        labels
+            .iter()
+            .all(|l| l.from == exodus_model::LabelFrom::Y && l.offset != (0, 0))
+    );
+    let Some(d) = corpus_file("17568142__Fig1.2.S1.S2.opju") else {
+        return;
+    };
+    assert!(
+        graph(&d, "FIG1")
+            .layers
+            .iter()
+            .flat_map(|l| &l.plots)
+            .any(|p| matches!(
+                p.style.labels.as_ref().map(|l| &l.from),
+                Some(exodus_model::LabelFrom::Column(_))
+            ))
+    );
+}
+
+/// Stacked columns whose gradient runs to a lighter colour, lightness from the curve header.
+#[test]
+fn column_gradients() {
+    let Some(d) = corpus_file("24713672__XPS_AC_first_wash.opju") else {
+        return;
+    };
+    let lightness: Vec<u8> = graph(&d, "Graph2")
+        .layers
+        .iter()
+        .flat_map(|l| &l.plots)
+        .filter_map(|p| p.style.gradient)
+        .collect();
+    assert!(!lightness.is_empty() && lightness.iter().all(|l| (70..90).contains(l)));
+}
+
+/// A contour with the fill switched off draws labelled lines (`23399263`, whose preview shows
+/// them on white); a filled one carries lines and labels at the levels its entries say.
+#[test]
+fn contour_lines_and_labels_by_level() {
+    let lines = |file: &str, name: &str| {
+        let d = corpus_file(file)?;
+        let map = graph(&d, name).layers[0].plots[0].style.color_map.clone();
+        Some(map.expect("a colour map").lines)
+    };
+    let shown = |l: &exodus_model::ContourLines| l.strokes.iter().filter(|s| s.1 > 0.0).count();
+    let labels = |l: &exodus_model::ContourLines| l.labelled.iter().filter(|&&x| x).count();
+    if let Some(l) = lines("23399263__velocity distribution.opju", "h018_AW0") {
+        let l = l.expect("lines only");
+        assert!(!l.filled && labels(&l) > 1 && (l.strokes[1].1 - 0.932).abs() < 1e-9);
+    }
+    let hardness = "22685540__Hardness 210,211,212 .opju";
+    if let Some(l) = lines(hardness, "Sample212") {
+        let l = l.expect("every level");
+        assert!(l.filled && shown(&l) + 2 > l.strokes.len() && labels(&l) < 6);
+    }
+    if let Some(l) = lines(hardness, "211-1") {
+        let l = l.expect("major levels");
+        assert!(shown(&l) < 8 && labels(&l) == 0);
+    }
+    if let Some(l) = lines("4012308__data.opju", "Fig4b") {
+        assert!(l.is_none());
+    }
+}
+
+/// Two datasets no worksheet shows, one drawn over the other (`Clipb1` over `Clipb2`), and a
+/// legend entry that names an error bar's own curve.
+#[test]
+fn loose_pairs_and_error_bar_entries_are_drawn() {
+    if let Some(d) = corpus_file("22131617__All plots.opju") {
+        let plots = &graph(&d, "Graph1H").layers[0].plots;
+        let loose = plots
+            .iter()
+            .find_map(|p| p.function.as_ref().filter(|f| f.formula == "Clipb1"));
+        assert!(loose.is_some_and(|f| !f.x.is_empty() && f.x.len() == f.y.len()));
+    }
+    if let Some(d) = corpus_file("20767290__Origin_dataset_TbAl2Ge2.opju") {
+        let l = &graph(&d, "Graph11").layers[2];
+        assert!(l.legend.as_ref().is_some_and(|t| t.text.contains("Cp(T)")));
+    }
+}
+
+/// The group's width from the f32 at 0x2F; the usual 0.4 is left unset.
+#[test]
+fn column_widths() {
+    let Some(d) = corpus_file("20592622__TOC_TN_P_and_K_Analysis.opju") else {
+        return;
+    };
+    let w = graph(&d, "Graph1").layers[0].plots[0].style.column_width;
+    assert!(w.is_some_and(|w| (w - 0.2).abs() < 1e-6), "{w:?}");
+}
+
+/// A straight line's label is shown only where its block does not hide it.
+#[test]
+fn hidden_labels_of_straight_lines() {
+    let Some(d) = corpus_file("22852285__Static_mechanical_tests.opju") else {
+        return;
+    };
+    let texts = |d: &Decoded, name: &str| -> Vec<String> {
+        graph(d, name)
+            .layers
+            .iter()
+            .flat_map(|l| l.texts.iter().map(|t| t.text.clone()))
+            .collect()
+    };
+    let hidden = texts(&d, "Graph_SEA_Stepped");
+    assert!(
+        !hidden.iter().any(|t| t == "3.5" || t == "7.5"),
+        "{hidden:?}"
+    );
+    let Some(d) = corpus_file("19114867__Urbach.opju") else {
+        return;
+    };
+    let shown = texts(&d, "Graph2");
+    assert!(shown.iter().any(|t| t.starts_with("1.52")), "{shown:?}");
+}
+
+/// Drop lines that join two scatter series of the same x, not the points and the axis.
+#[test]
+fn drop_lines_to_the_next_curve() {
+    let Some(d) = corpus_file("17568142__Fig1.2.S1.S2.opju") else {
+        return;
+    };
+    let plots = &graph(&d, "FIG1").layers[0].plots;
+    assert!(
+        plots
+            .iter()
+            .all(|p| p.style.drop_lines.as_ref().is_some_and(|l| l.to_next))
+    );
 }

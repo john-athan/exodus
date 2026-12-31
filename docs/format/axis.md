@@ -45,8 +45,26 @@ another break, or on an axis whose range edit would move a break (the range and 
 with breaks are refused as before). In `.opju` an empty list is only an end marker (6 bytes), so
 a first break is inserted there.
 
-**Reverse** is From and To swapped (`set_axis_range`); the writer refuses it with a break, which
-follows the range.
+**Major step.** Layer header f64 at 0x1F (x) and 0x4A (y). On a reversed axis it is negative
+(all 335 reversed axes of the corpus, none other): `23984126__Raman TO-TM nova.opju` Graph8 runs
+2000 to 100 with -200, and its thumbnail labels every 200. The model holds the size; the writer
+gives it the sign of the range.
+
+**Reverse** is two things that cancel. From may lie above To, and a layer header byte holds
+Origin's "Reverse" box: bit 0x08 of 0x2D (x) and 0x58 (y). The box mirrors the axis on screen, so
+the axis runs downwards when exactly one of the two holds. The model's From and To are as drawn,
+so a reader swaps them when the box is ticked, and the writer swaps them back. Ten layers of the
+corpus have the box ticked, and nine graphs with a stored preview or data agree with it:
+`22010537__MOD_inks.opju` Graph1 (930 to 973, ticked, drawn 973 to 930),
+`21913898__Figure.opju` Graph6 (95 to 205, ticked), `17878083__Fig.S8.opju` Graph9 (y -1.2 to 0.1,
+ticked), `19550276__Figures_v19.opju` Graph22 (x 2e-12 to 1e-17, ticked: drawn upwards).
+
+A ticked axis also moves the layer's other axis across the frame: Graph6 keeps its y axis in the
+right side's records and draws it at the left, and Graph22 keeps a left y axis moved by -100 %
+and draws it at the left too. An axis with no labels and both lines looks the same on either side
+and is left where its records put it (`22010537__MOD_inks.opju` Graph1). The writer picks records
+by what they hold, not by the drawn side. The writer refuses a range change on an axis with a
+break, which follows the range.
 
 **Proof.** `ProjectEdit::axis_support` dry-runs every setter on an axis and returns the reason each
 is refused (`AxisSupport`); the app disables those controls with the reason as the tooltip.
@@ -66,9 +84,70 @@ changes.
 Not stored: the labels of the opposite side as a toggle,
 the shown flag of the own line, a factor or title object where the file has none.
 
+## Right Y axis in one layer (`.opju`)
+
+Origin 2023 and later can give one layer two Y axes with their own scales, without a second
+linked layer. Two things say so:
+
+- The plot: bit 0x10 of byte 0x17B of the curve data record (after token decoding) puts it on
+  the right.
+- The scale: the layer's extra record holds a property `_cart_object`: `05 01`, the
+  compressed length (varint, counting the size field), `00`, the expanded size (u32), an LZ4
+  block. In the expanded bytes the right axis stands as `00`, From, To, Step, `00 01`, with a
+  property tag 0x13 a few bytes on. Each number is a tag 8 + 9n followed by the n highest bytes
+  of the f64 (the others are zero); 0x64 stands for a From of zero.
+
+Exodus draws a right axis only where both are there: the bit is also set in layers without the
+property, where it changes nothing that was found. Line style, colour, ticks and labels are
+those of the Y axis's far side (records 4 and 5), the title is the `YR` object. The scale type
+of the right axis is not found in the bytes; it is drawn linear, with a warning when the left
+axis is not linear. Proof against the previews: `23257341__D3.opju` Graph1 (-8 to 10) and
+Graph4 (0 to 300), `20394635__data_QCM.opju` Graphkin1 and Graphkin2, `23731328__figure5.opju`
+Graph4, `19100422__Supplementary.opju` Graph10, `21700028__Figure1_Fvegice.opju` Graph3.
+Saving keeps the axis as the file has it; editing it, or writing it into a new graph, is not
+done.
+
+## Trellis panels (`.opju`)
+
+The same `_cart_object` property names the columns a trellis plot splits its layer into panels
+by: each as a byte 1, a length byte and the dataset name. It is present in three graphs of the
+corpus, `18760052__thesis.opju` Graph23, Graph24 and Graph25 (`Book1_B`, `Book1_C`). The panels
+are not drawn; the reader says so.
+
+## Exchanged X and Y axes
+
+Bit 0x40 of byte 0x68 of the layer header is Origin's "Exchange X-Y axes": X runs up the frame,
+Y along it, and every plot turns with them. Six layers of the corpus have it
+(`19151392__Fig4.opju` Graph15, `17598552` Graph21, four `20405232` `*-sandian` histograms).
+The model keeps each axis under its own name (`Layer::exchanged`), so an edit of the X axis
+writes the X records; the app's hit testing does not know the turn yet.
+
+## Tick label table
+
+Bit 0x40 of byte 0x34 of record 2 sets the labels out in two ruled rows. Eight graphs of the
+corpus have it, and every one with a preview shows a table.
+
+| Kind (0x25) | Inner row, at each position | Outer row, once over each run of equal names |
+| --- | --- | --- |
+| 1, text from a dataset | the column after the named one | the named column: `20995634__Fig2.opju` Graph1 to Graph4, `22010537__MOD_inks.opju` Graph69 |
+| 6, column headings, under boxes | the units of each box's column | its long name: `17853876__Figure_4_IOP_origin_flie.opju` IOPgraph, `..._Central_corneal_thickness_origin_file.opju` Graph1 |
+
+Bit 0x04 alone (`19055200__SEC_Data_Figure_6_.opju`) is no table. Not read: the size and angle
+Origin gives the inner names to fit their cells.
+
 ## Tick label angle
 
 The i16 at 0x13 of record 2 (near side) or 4 (far side) is the angle of the tick labels in tenths
 of a degree, counter-clockwise, stored from 0 to 3600; -12345 stands for the automatic angle.
 Checked against Origin's own picture: `17948755__Data_and_Graphs.opju` Figure7a holds 3400 and
 its labels fall by 20 degrees, `18760052__thesis.opju` Graph23 holds 450 and they rise by 45.
+Not established: `17948755__ALD_Growth_rate.opju` Graph1 holds 1100 (the only such value) and
+Origin's picture shows about 20 degrees. It is drawn as stored.
+
+## Ticks and labels Exodus does not place as Origin does
+
+- A label formula whose results are not multiples of the step (-1.123, -0.623): Origin may put the
+  ticks elsewhere (`18746519__source data.opju` Graph29 labels -1.0, -0.5, 0.0). Its anchor tick
+  is not read, and a warning says so.
+- Labels too close to show all are thinned to every n-th. A round step stays round where a stride
+  under twice the smallest one allows it (0.005 is labelled every 0.1, not every 0.07).

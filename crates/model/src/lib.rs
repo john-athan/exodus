@@ -7,12 +7,14 @@
 /// NaN or `None`, so a round trip writes back the same bits.
 pub const MISSING: f64 = -1.23456789e-300;
 
+mod date;
 pub mod formula;
 pub mod host;
 pub mod plotkind;
 mod space;
 pub use space::{Space, SpaceAxis, Surface, View3d};
 mod setformula;
+pub use date::civil_date;
 pub use setformula::SetFormula;
 
 /// True for Origin's missing value, compared bit for bit.
@@ -208,6 +210,10 @@ impl Graph {
                 if let Some(z) = p.heat.as_mut().and_then(|h| h.xyz.as_mut()) {
                     f(&mut z.y);
                 }
+                if let Some(by) = &mut p.style.by_column {
+                    by.size.iter_mut().for_each(&mut *f);
+                    by.color.iter_mut().for_each(|(c, _)| f(c));
+                }
             }
             for s in l.space.iter_mut().flat_map(|s| &mut s.surfaces) {
                 [&mut s.x, &mut s.y, &mut s.z].into_iter().for_each(&mut *f);
@@ -218,6 +224,10 @@ impl Graph {
                     Some(Categories::AtValues { at, labels }) => {
                         f(at);
                         f(labels);
+                    }
+                    Some(Categories::Table { inner, outer }) => {
+                        f(inner);
+                        f(outer);
                     }
                     _ => {}
                 }
@@ -345,6 +355,25 @@ pub struct Column {
     pub width: u16,
     /// Not shown in the worksheet (the file's mark, which Exodus keeps).
     pub hidden: bool,
+    /// Origin's "Set Sampling Interval": the x value of the first row and the step, for a
+    /// column read against no x column. `None` is the row numbers.
+    pub sampling: Option<(f64, f64)>,
+}
+
+impl Column {
+    /// The x value of row `row` (from 0) when this column is read without an x column: what
+    /// drawing and every analysis use.
+    pub fn row_x(&self, row: usize) -> f64 {
+        sampled_row_x(self.sampling, row)
+    }
+}
+
+/// See [`Column::row_x`].
+pub fn sampled_row_x(sampling: Option<(f64, f64)>, row: usize) -> f64 {
+    match sampling {
+        Some((first, step)) => first + row as f64 * step,
+        None => row as f64 + 1.0,
+    }
 }
 
 /// The rows of one column that Origin masked: left out of fits and statistics, drawn red.
@@ -552,6 +581,11 @@ pub struct Layer {
     /// The layer of the same graph this one is linked to (Origin's layer link): a second Y
     /// axis on the same frame, a panel that shares X, an inset. `None` for a layer of its own.
     pub link: Option<Link>,
+    /// A right Y axis of the layer's own, with a scale apart from [`Layer::y`] (Origin's two Y
+    /// axes in one layer): the plots whose [`PlotStyle::right_y`] is set are drawn against it.
+    pub right_y: Option<Box<Axis>>,
+    /// Origin's "Exchange X-Y axes": [`Layer::x`] runs up the frame and [`Layer::y`] along it.
+    pub exchanged: bool,
 }
 
 /// A layer's link to an earlier layer of its graph.
@@ -585,6 +619,10 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: std::sync::Arc<Vec<u8>>,
+    /// A vector picture (a metafile, a typeset formula) instead of pixels: its items in its own
+    /// units, `width` by `height` of which are stretched into the rectangle. `width`, `height`
+    /// and `rgba` above are then empty.
+    pub vector: Option<std::sync::Arc<exodus_scene::Scene>>,
 }
 
 /// A worksheet table placed on a graph. Its grid is stretched into the rectangle `from`
@@ -719,7 +757,8 @@ pub enum Anchor {
     /// keeps its place when an axis range changes.
     #[default]
     Frame,
-    /// Values of the layer's x and y axes: the shape moves with the data.
+    /// Values of the layer's x and y axes: the shape moves with the data. An infinite value
+    /// stands on the frame, `-inf` at the axis's begin and `inf` at its end, whatever the range.
     Data,
     /// Fractions of the page from its top-left corner.
     Page,
@@ -734,6 +773,8 @@ pub enum ArrowHead {
     Filled { width: f64, length: f64 },
     /// Two strokes from the tip back, an open arrow.
     Open { width: f64, length: f64 },
+    /// A filled head with its base notched towards the tip (Origin's "chevron").
+    Chevron { width: f64, length: f64 },
     /// A bar across the line, `width` long.
     Bar { width: f64 },
 }
@@ -978,6 +1019,11 @@ pub enum Categories {
     /// The texts of the cells that say where the first plot's [`Plot::cells`] stand on this
     /// axis.
     Cells,
+    /// Origin's tick label table: at each position the name in `inner`, and below, the name in
+    /// `outer` once over every run of positions that share it, all in ruled cells.
+    Table { inner: ColumnRef, outer: ColumnRef },
+    /// The same for a box chart: under each box its units, and below them its long name.
+    BoxTable,
 }
 
 /// How the numbers of tick labels are written. The default writes as many decimals as the
@@ -1077,6 +1123,20 @@ pub struct ColorMap {
     /// Fill of values below the first level and above the last one; `None` leaves them empty.
     pub below: Option<Rgba>,
     pub above: Option<Rgba>,
+    /// Set for a contour with a line at each level.
+    pub lines: Option<ContourLines>,
+}
+
+/// The contour lines of a [`ColorMap`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContourLines {
+    /// The bands are filled under the lines.
+    pub filled: bool,
+    /// Colour and width in points of the line at each of [`ColorMap::levels`]; width 0 draws
+    /// no line at that level.
+    pub strokes: Vec<(Rgba, f64)>,
+    /// Whether each of [`ColorMap::levels`] is written on its line.
+    pub labelled: Vec<bool>,
 }
 
 /// A colour scale: the levels of a colour-mapped plot as a bar of colours with their values
@@ -1119,6 +1179,18 @@ pub struct Plot {
     /// Added to every y value when the plot is drawn (Origin's per-plot offset, used to stack
     /// spectra); the column data are not changed.
     pub y_offset: f64,
+    /// Added to every x value in the same way (the other half of Origin's offset, used to lay
+    /// runs side by side).
+    pub x_offset: f64,
+    /// Every y value is multiplied by this before [`Plot::y_offset`] is added; `None` is 1.
+    pub y_factor: Option<f64>,
+    /// With no x column, `(first, step)` of the y column's sampling interval: row `i` from 0
+    /// stands at `first + i * step` (Origin's "Set Sampling Interval"); `None` is the row
+    /// number from 1.
+    pub x_sampling: Option<(f64, f64)>,
+    /// For a box chart, the y columns of the hidden box charts stored directly before it: each
+    /// keeps its position and its name on the category axis (see [`Plot::box_columns`]).
+    pub skipped: Vec<ColumnRef>,
     pub style: PlotStyle,
     /// The rows the plot draws, `begin..end` counted from 0 (Origin's plot range); `None`
     /// draws every row. Rows past the data are ignored.
@@ -1132,6 +1204,25 @@ pub struct Plot {
     /// How a heatmap made in Exodus was made, so its choices can be changed again; `None` for
     /// every plot read from a file.
     pub heat: Option<Box<Heat>>,
+}
+
+impl Plot {
+    /// The columns of the category positions this box chart takes, in order: those of the
+    /// hidden boxes before it, empty on the chart, then its own. Boxes and their names both
+    /// count positions by this.
+    pub fn box_columns(&self) -> impl Iterator<Item = &ColumnRef> {
+        self.skipped.iter().chain(std::iter::once(&self.y))
+    }
+
+    /// The height a y value of this plot is drawn at (factor, then offset).
+    pub fn drawn_y(&self, y: f64) -> f64 {
+        y * self.y_factor.unwrap_or(1.0) + self.y_offset
+    }
+
+    /// The x value of row `i` (from 0) of a plot without an x column, before the offset.
+    pub fn row_x(&self, i: usize) -> f64 {
+        sampled_row_x(self.x_sampling, i)
+    }
 }
 
 impl Plot {
@@ -1355,6 +1446,8 @@ pub enum Symbol {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlotStyle {
+    /// Drawn against [`Layer::right_y`] instead of the layer's Y axis.
+    pub right_y: bool,
     pub color: Rgba,
     /// Line width in points.
     pub line_width: f64,
@@ -1382,15 +1475,36 @@ pub struct PlotStyle {
     pub box_form: BoxForm,
     /// The percentile rule of a box chart; the default for every other kind.
     pub box_quartiles: BoxQuartiles,
+    /// A box chart's mark at the mean of a box (the forms without a box draw it themselves).
+    pub box_mean: bool,
+    /// A box chart's line through the means of the layer's boxes of one colour.
+    pub box_join: bool,
     /// Colours of single points that differ from the plot's (Origin's "Edit Point"), by row.
     pub points: Vec<PointStyle>,
+    /// Symbol sizes and colours that columns give row by row; `None` for none.
+    pub by_column: Option<Box<ByColumn>>,
     /// The levels of a [`PlotKind::ColorMap`] plot.
     pub color_map: Option<ColorMap>,
     /// Lines drawn over the fill of columns and bars; `None` for a plain fill.
     pub hatch: Option<Hatch>,
-    /// Values written beside the points; `None` for none. Made in Exodus only: where Origin
-    /// stores a plot's data labels is not known.
+    /// The fill of columns and boxes runs from its colour at the top to the same hue of this
+    /// lightness in percent at the bottom (Origin's one-colour gradient); `None` for a plain
+    /// fill.
+    pub gradient: Option<u8>,
+    /// Values written beside the points; `None` for none. Read from a file without their font,
+    /// size and number format, which are not known.
     pub labels: Option<PointLabels>,
+    /// The area under a line, filled; `None` for none (a [`PlotKind::Area`] plot without
+    /// one is filled lightly in its own colour).
+    pub area: Option<AreaFill>,
+    /// A stacked column drawn as its share of its row's stack, in percent (Origin's 100 %
+    /// stacked column).
+    pub percent: bool,
+    /// How much of the category spacing a group of columns or bars takes (Origin's gap, the
+    /// other way round); `None` the usual 0.8.
+    pub column_width: Option<f64>,
+    /// A line from each point straight down to the x axis (Origin's vertical drop lines).
+    pub drop_lines: Option<DropLines>,
 }
 
 /// What a point label says.
@@ -1414,6 +1528,29 @@ pub enum LabelAt {
     Center,
 }
 
+/// The fill under a line: Origin's "Fill area under curve", and the fill of an area plot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AreaFill {
+    /// `None`: the plot's colour.
+    pub color: Option<Rgba>,
+    /// Percent, 0 opaque.
+    pub transparency: u8,
+    /// What the area reaches to.
+    pub to: AreaTo,
+}
+
+/// Where the filled area under a line ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AreaTo {
+    /// The axis's zero (the low end of a log axis).
+    #[default]
+    Zero,
+    /// The next line of the layer where there is one, else zero.
+    Next,
+    /// The straight piece from the line's last point back to its first.
+    Ends,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PointLabels {
     pub from: LabelFrom,
@@ -1426,6 +1563,13 @@ pub struct PointLabels {
     pub decimals: Option<u8>,
     /// Leave out a label that would cover one drawn before it.
     pub avoid_overlap: bool,
+    /// How far the label is moved from where [`PointLabels::at`] puts it, to the right and
+    /// upward, in percent of its size.
+    pub offset: (i16, i16),
+    /// `None`: the default font.
+    pub font: Option<Font>,
+    /// Counter-clockwise, in degrees.
+    pub rotation: i16,
     /// The rows labelled, from 0 and ascending; empty labels every point.
     pub rows: Vec<usize>,
 }
@@ -1439,6 +1583,9 @@ impl PointLabels {
             color: None,
             decimals: None,
             avoid_overlap: false,
+            offset: (0, 0),
+            font: None,
+            rotation: 0,
             rows: Vec::new(),
         }
     }
@@ -1460,6 +1607,8 @@ pub enum BoxForm {
     Mean,
     /// A symbol at the mean with a standard deviation whisker.
     MeanSd,
+    /// A symbol at the mean with a standard error whisker.
+    MeanSe,
     /// A box chart whose settings are in an older form that is not read: a box whose lines
     /// keep the plot's colour.
     Plain,
@@ -1476,6 +1625,18 @@ pub enum BoxQuartiles {
     WeightedRight,
 }
 
+/// How a plot's drop lines are drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropLines {
+    /// Each line ends at the next plot's point of the same x, not at the axis.
+    pub to_next: bool,
+    pub width: f64,
+    /// `None`: the plot's colour.
+    pub color: Option<Rgba>,
+    /// Dash lengths; empty is solid.
+    pub dash: Vec<f64>,
+}
+
 /// How a plot's error bars are drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ErrorBar {
@@ -1485,6 +1646,9 @@ pub struct ErrorBar {
     pub cap: f64,
     /// `None`: the plot's colour.
     pub color: Option<Rgba>,
+    /// The area between the values minus and plus the errors, filled (Origin's "Fill Area" of
+    /// an error bar); `None` for bars alone. A `width` of 0 then draws no bars.
+    pub band: Option<AreaFill>,
 }
 
 /// A fill pattern of lines (Origin's "Pattern" of a column's fill).
@@ -1494,6 +1658,16 @@ pub struct Hatch {
     pub cross: bool,
     /// The lines' colour; `None` for Origin's automatic one, drawn grey.
     pub color: Option<Rgba>,
+}
+
+/// Symbol sizes and colours that columns give row by row (Origin's "Size from column"),
+/// resolved when the plot is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ByColumn {
+    /// The column of sizes; [`PlotStyle::symbol_size`] is then the points per unit of it.
+    pub size: Option<ColumnRef>,
+    /// The column of values and the levels that colour them.
+    pub color: Option<(ColumnRef, ColorMap)>,
 }
 
 /// The colours one point of a plot is drawn in instead of the plot's.
@@ -1507,6 +1681,8 @@ pub struct PointStyle {
     pub fill: Option<Rgba>,
     /// Whether the point's symbol is open; `None` keeps the plot's.
     pub hollow: Option<bool>,
+    /// Symbol size in points; `None` keeps the plot's.
+    pub size: Option<f64>,
 }
 
 /// How a plot's line joins its points (Origin's "Connect" in Plot Details).
@@ -1524,6 +1700,9 @@ pub enum Connect {
     BSpline,
     /// Cubic Bezier pieces: points 0 to 3, 3 to 6, ...; the two between are control points.
     Bezier,
+    /// A smooth curve through every point that does not swing out at an outlier (Akima's
+    /// method; Origin's "Akima Spline" and "Modified Bezier").
+    Akima,
     /// Horizontal, then vertical, to each next point.
     StepHorizontal,
     /// Vertical, then horizontal.

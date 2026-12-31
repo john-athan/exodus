@@ -9,13 +9,14 @@
 //!
 //! * `.opj`: `u32 n`, then the XML as plain text.
 //! * `.opju`: `u32 n` and the XML as a stream of runs: a control byte below `0x80` takes that
-//!   many literal bytes (in practice 127 and then the rest), `0xC0 | (k - 2)` and one byte
-//!   repeat that byte `k` times (`"2100"` is `"21"`, `C0 30`). Another control byte (a back
+//!   many literal bytes (in practice 127 and then the rest), `0xC0 | (k - 3)` and one byte
+//!   repeat that byte `k` times (`"21000"` is `"21"`, `C0 30`), as in the column records. Another control byte (a back
 //!   reference, not read) ends what can be read.
 //!
 //! The report sheet is found by its label: the label (with Origin's time stamp, one second
 //! resolution) is also written inside the sheet's own records, so the tree belongs to the sheet
-//! whose byte range holds the label. A label found in no sheet, or in two, resolves nothing.
+//! whose byte range holds the label. A label found in no sheet resolves nothing; one found in
+//! several only when the file stores a copy of the tree for each and all say the same.
 
 use crate::records::RecordFile;
 use std::collections::HashMap;
@@ -82,7 +83,7 @@ pub struct LinkRef {
 }
 
 /// Parses `cell://[Book]Sheet!A.B.C`, `cell://Sheet!A.B` or `cell://A.B` (the sheet the link
-/// sits in) when it names a node of a report tree: dot-separated names, no cell address.
+/// sits in; a sheet name with a space stands in quotes) when it names a node of a report tree: dot-separated names, no cell address.
 /// Anything else (`cell://[Book]Sheet1!Y[4]`) is `None`.
 pub fn parse_link(link: &str, own_book: &str, own_sheet: &str) -> Option<LinkRef> {
     let mut rest = link.strip_prefix("cell://")?;
@@ -93,7 +94,10 @@ pub fn parse_link(link: &str, own_book: &str, own_sheet: &str) -> Option<LinkRef
         rest = r;
     }
     let mut sheet = own_sheet;
-    if let Some((s, r)) = rest.split_once('!') {
+    if let Some((s, r)) = rest.strip_prefix('"').and_then(|q| q.split_once("\"!")) {
+        sheet = s;
+        rest = r;
+    } else if let Some((s, r)) = rest.split_once('!') {
         sheet = s;
         rest = r;
     }
@@ -121,6 +125,7 @@ pub fn short_form(link: &str, own_sheet: &str) -> Option<String> {
         .strip_prefix('[')
         .map_or(rest, |r| r.split_once(']').map_or(r, |x| x.1));
     let (sheet, path) = rest.split_once('!').unwrap_or((own_sheet, rest));
+    let sheet = sheet.trim_matches('"');
     let mut segs: Vec<&str> = path.split('.').collect();
     if segs.len() < 2 {
         return None;
@@ -178,14 +183,14 @@ impl Reports {
         let last = path.last()?.as_str();
         let special = matches!(
             last,
-            "row_label" | "row_label2" | "col_label" | "Value+Error"
+            "row_label" | "row_label2" | "col_label" | "col_label2" | "Value+Error"
         );
         if special {
             path = &path[..path.len() - 1];
         }
         let mut n = tree;
         // `Parameters.Value.col_label` heads the column of every parameter's `Value`.
-        let column = if last == "col_label" {
+        let column = if matches!(last, "col_label" | "col_label2") {
             let (name, parents) = path.split_last()?;
             path = parents;
             Some(name.as_str())
@@ -207,9 +212,16 @@ impl Reports {
             "row_label2" => Some(Resolved::Text(
                 n.attr("SubHeader0").unwrap_or(&n.name).to_string(),
             )),
-            "col_label" => {
+            // The two lines of a column's heading: `Intercept` over `Value` in the summary
+            // table of a batch fit (`22828403__Solubility Data.opju`).
+            "col_label" | "col_label2" => {
                 let c = n.children.iter().find_map(|c| c.child(column?))?;
-                Some(Resolved::Text(c.attr("Label")?.to_string()))
+                let attr = if last == "col_label" {
+                    "Label"
+                } else {
+                    "SubHeader0"
+                };
+                Some(Resolved::Text(c.attr(attr)?.to_string()))
             }
             "Value+Error" => {
                 let v = n.child("Value")?.text.trim().parse().ok()?;
@@ -218,12 +230,19 @@ impl Reports {
             }
             _ => {
                 let t = if n.text.trim().is_empty() {
-                    n.child("Value")?.text.trim()
+                    n.child("Value").map_or("", |v| v.text.trim())
                 } else {
                     n.text.trim()
                 };
                 if t.is_empty() {
-                    return None;
+                    // An entry of the table that holds nothing is an empty cell: the F value
+                    // of an ANOVA's residual row, "Special Input Handling" of a plain fit.
+                    // One with a `DataID` keeps its value elsewhere, and one without a label
+                    // is a section.
+                    let blank = n.children.is_empty()
+                        && n.attr("Label").is_some()
+                        && n.attr("DataID").is_none();
+                    return blank.then(|| Resolved::Text(String::new()));
                 }
                 Some(match t.parse::<f64>() {
                     Ok(v) if v.is_finite() => Resolved::Number(v),
@@ -231,6 +250,35 @@ impl Reports {
                 })
             }
         }
+    }
+}
+
+/// The report trees of a file being decoded: read at most once, by the first of the cell
+/// links, the graph texts and the graph tables that asks, and not at all without one.
+pub(crate) struct Lazy<'a> {
+    bytes: &'a dyn Fn() -> Vec<u8>,
+    records: &'a RecordFile,
+    read: std::cell::OnceCell<Reports>,
+}
+
+impl<'a> Lazy<'a> {
+    /// `bytes` gives the file, `records` is its record tree.
+    pub(crate) fn new(bytes: &'a dyn Fn() -> Vec<u8>, records: &'a RecordFile) -> Self {
+        Lazy {
+            bytes,
+            records,
+            read: Default::default(),
+        }
+    }
+
+    pub(crate) fn get(&self) -> &Reports {
+        self.read.get_or_init(|| {
+            let bytes = (self.bytes)();
+            if find(&bytes, b"<Calculation ", 0).is_none() {
+                return Reports::default();
+            }
+            reports_of(&bytes, self.records)
+        })
     }
 }
 
@@ -242,28 +290,50 @@ pub fn read_reports(bytes: &[u8]) -> Reports {
     let Ok(rf) = crate::read_records(bytes) else {
         return Reports::default();
     };
-    let calcs = calculations(bytes);
+    reports_of(bytes, &rf)
+}
+
+/// [`read_reports`] of a file whose record tree `rf` is already read.
+fn reports_of(bytes: &[u8], rf: &RecordFile) -> Reports {
+    let calcs = counted(bytes);
     if calcs.is_empty() {
         return Reports::default();
     }
-    let layers = sheet_ranges(&rf, rf.tail_offset.min(bytes.len()));
+    let layers = sheet_ranges(rf, rf.tail_offset.min(bytes.len()));
     let keys: Vec<&[u8]> = calcs.iter().map(|c| c.0.as_bytes()).collect();
     // A sheet's byte range holds the label in its own records.
     let mut owners: Vec<Vec<&(String, String)>> = vec![Vec::new(); calcs.len()];
-    each_occurrence(bytes, &keys, |k, p| {
-        let i = layers.partition_point(|l| l.0 <= p);
-        if let Some(l) = i.checked_sub(1).map(|i| &layers[i])
-            && p < l.1
-            && !owners[k].contains(&&l.2)
-        {
-            owners[k].push(&l.2);
-        }
-    });
+    // Only the sheets are searched: the datasets before them and the trees after them are
+    // most of a big file.
+    for l in &layers {
+        let sheet = bytes.get(l.0..l.1.min(bytes.len())).unwrap_or_default();
+        each_occurrence(sheet, &keys, |k, _| {
+            if !owners[k].contains(&&l.2) {
+                owners[k].push(&l.2);
+            }
+        });
+    }
     packed_labels(bytes, &keys, &layers, &mut owners);
     let mut out = Reports::default();
-    for ((_, tree), owners) in calcs.into_iter().zip(owners) {
+    let mut shared: HashMap<&(String, String), Vec<&Node>> = HashMap::new();
+    for ((_, tree, copies), owners) in calcs.iter().zip(&owners) {
         if let [owner] = owners.as_slice() {
-            out.sheets.entry((*owner).clone()).or_insert(tree);
+            out.sheets
+                .entry((*owner).clone())
+                .or_insert_with(|| tree.clone());
+        } else if owners.len() == *copies {
+            // Every sheet's own copy is stored and read, and they all say the same.
+            for &owner in owners {
+                shared.entry(owner).or_default().push(tree);
+            }
+        }
+    }
+    // A sheet with a report of its own, or with two such trees, is left as it is.
+    for (owner, trees) in shared {
+        if let [tree] = trees.as_slice() {
+            out.sheets
+                .entry(owner.clone())
+                .or_insert_with(|| (*tree).clone());
         }
     }
     out
@@ -271,55 +341,51 @@ pub fn read_reports(bytes: &[u8]) -> Reports {
 
 /// Labels of an `.opju` sheet stand in LZ4 blocks (`81`, expanded size, stored size, block),
 /// where a repeated run of a label is stored as a copy: the FitPeaks12 sheet of `Book6A` in
-/// `19114867__PL` holds "13:13:10" as "13:" and a copy. A label found nowhere as written is
-/// searched in the blocks that hold its first bytes.
+/// `19114867__PL` holds "13:13:10" as "13:" and a copy, and the Chinese labels of
+/// `19151575__Fig3.opju` repeat their own characters. When a label is found nowhere as
+/// written, every block of every sheet is expanded once and searched.
 fn packed_labels<'a>(
     bytes: &[u8],
     keys: &[&[u8]],
     layers: &'a [(usize, usize, (String, String))],
     owners: &mut [Vec<&'a (String, String)>],
 ) {
-    /// Bytes of a label that must stand as written, and how far before them a block starts.
-    const HEAD: usize = 16;
-    const BACK: usize = 16 << 10;
-    let lost: Vec<usize> = (0..keys.len())
-        .filter(|&k| owners[k].is_empty() && keys[k].len() > HEAD)
-        .collect();
+    let lost: Vec<usize> = (0..keys.len()).filter(|&k| owners[k].is_empty()).collect();
     if lost.is_empty() {
         return;
     }
-    let heads: Vec<&[u8]> = lost.iter().map(|&k| &keys[k][..HEAD]).collect();
-    let mut places = Vec::new();
-    each_occurrence(bytes, &heads, |h, p| places.push((lost[h], p)));
-    // Reports share their first bytes: a block is expanded once for all of them.
-    let mut blocks = std::collections::HashMap::new();
-    for (k, p) in places {
-        let i = layers.partition_point(|l| l.0 <= p);
-        let Some(l) = i.checked_sub(1).map(|i| &layers[i]) else {
-            continue;
-        };
-        if p >= l.1 || owners[k].contains(&&l.2) {
-            continue;
-        }
-        let block = blocks
-            .entry(p)
-            .or_insert_with(|| block_around(bytes, l.0.max(p.saturating_sub(BACK)), p));
-        if block
-            .as_ref()
-            .is_some_and(|b| find(b, keys[k], 0).is_some())
-        {
-            owners[k].push(&l.2);
+    let sought: Vec<&[u8]> = lost.iter().map(|&k| keys[k]).collect();
+    for l in layers {
+        let mut p = l.0;
+        while p < l.1.min(bytes.len()) {
+            match block_at(bytes, p, l.1) {
+                Some((block, end)) => {
+                    each_occurrence(&block, &sought, |h, _| {
+                        if !owners[lost[h]].contains(&&l.2) {
+                            owners[lost[h]].push(&l.2);
+                        }
+                    });
+                    p = end;
+                }
+                None => p += 1,
+            }
         }
     }
 }
 
-/// The nearest LZ4 block that starts at or after `from` and holds the byte at `p`, expanded.
-fn block_around(bytes: &[u8], from: usize, p: usize) -> Option<Vec<u8>> {
-    let varint = |at: &mut usize| -> Option<usize> {
+/// The LZ4 block that starts at `at` and ends by `limit`, expanded, and where it ends.
+fn block_at(bytes: &[u8], at: usize, limit: usize) -> Option<(Vec<u8>, usize)> {
+    /// A sheet's report table expands to some tens of kilobytes.
+    const MAX_BLOCK: usize = 4 << 20;
+    if *bytes.get(at)? != 0x81 {
+        return None;
+    }
+    let mut q = at + 1;
+    let mut varint = || -> Option<usize> {
         let mut v = 0usize;
         for shift in (0..28).step_by(7) {
-            let b = *bytes.get(*at)?;
-            *at += 1;
+            let b = *bytes.get(q)?;
+            q += 1;
             v |= usize::from(b & 0x7F) << shift;
             if b < 0x80 {
                 return Some(v);
@@ -327,18 +393,15 @@ fn block_around(bytes: &[u8], from: usize, p: usize) -> Option<Vec<u8>> {
         }
         None
     };
-    (from..p)
-        .rev()
-        .filter(|&at| bytes[at] == 0x81)
-        .find_map(|at| {
-            let mut q = at + 1;
-            let (want, stored) = (varint(&mut q)?, varint(&mut q)?);
-            let end = q.checked_add(stored)?;
-            if q > p || end <= p || stored >= want {
-                return None;
-            }
-            crate::opju_tree::lz4(bytes.get(q..end)?, want, q).ok()
-        })
+    let (want, stored) = (varint()?, varint()?);
+    let end = q.checked_add(stored)?;
+    if end > limit || stored >= want || !(64..=MAX_BLOCK).contains(&want) {
+        return None;
+    }
+    Some((
+        crate::opju_tree::lz4(bytes.get(q..end)?, want, q).ok()?,
+        end,
+    ))
 }
 
 /// Calls `found` with each key and place where it stands in `bytes`, in one pass: a file
@@ -417,9 +480,15 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     None
 }
 
+/// Each report's label and tree.
 pub(crate) fn calculations(bytes: &[u8]) -> Vec<(String, Node)> {
+    counted(bytes).into_iter().map(|c| (c.0, c.1)).collect()
+}
+
+/// [`calculations`] with the number of copies of each tree the file stores.
+fn counted(bytes: &[u8]) -> Vec<(String, Node, usize)> {
     const OPEN: &[u8] = b"<OriginStorage";
-    let mut found: Vec<(String, Node)> = Vec::new();
+    let mut found: Vec<(String, Node, usize)> = Vec::new();
     let mut clash: Vec<String> = Vec::new();
     let mut from = 0;
     while let Some(p) = find(bytes, OPEN, from) {
@@ -438,13 +507,13 @@ pub(crate) fn calculations(bytes: &[u8]) -> Vec<(String, Node)> {
         if label.is_empty() {
             continue;
         }
-        match found.iter().find(|(l, _)| *l == label) {
-            Some((_, t)) if !agree(t, calc) => clash.push(label),
-            Some(_) => {}
-            None => found.push((label, calc.clone())),
+        match found.iter_mut().find(|f| f.0 == label) {
+            Some(f) if !agree(&f.1, calc) => clash.push(label),
+            Some(f) => f.2 += 1,
+            None => found.push((label, calc.clone(), 1)),
         }
     }
-    found.retain(|(l, _)| !clash.contains(l));
+    found.retain(|f| !clash.contains(&f.0));
     found
 }
 
@@ -456,7 +525,9 @@ fn values(n: &Node) -> Vec<(String, String)> {
         if !n.text.trim().is_empty() {
             out.push((here.clone(), n.text.trim().to_string()));
         }
-        for c in &n.children {
+        // An embedded graph's picture is numbered anew in each copy of a tree
+        // (`20425941__MDC_fits_set2.opju`: `Graph1/Picture/Picture_Col`); no link shows it.
+        for c in n.children.iter().filter(|c| c.name != "Picture") {
             go(c, &here, out);
         }
     }
@@ -515,7 +586,7 @@ fn runs(bytes: &[u8], at: usize, want: usize) -> Option<Vec<u8>> {
             i += 1 + usize::from(c);
         } else if c >= 0xC0 {
             let b = *bytes.get(i + 1)?;
-            out.extend(std::iter::repeat_n(b, usize::from(c & 0x3F) + 2));
+            out.extend(std::iter::repeat_n(b, usize::from(c & 0x3F) + 3));
             i += 2;
         } else {
             break;
@@ -760,7 +831,7 @@ mod tests {
 
     #[test]
     fn runs_expand_literals_and_repeats() {
-        // 4 bytes of length, `<a>21` then C0 '0' (two zeros), then `</a>`.
+        // 4 bytes of length, `<a>21` then C0 '0' (three zeros), then `</a>`.
         let mut b = vec![0u8];
         b.extend_from_slice(&[0, 0, 0, 0]);
         b.extend_from_slice(b"<a>21");
@@ -768,8 +839,8 @@ mod tests {
         b.push(4);
         b.extend_from_slice(b"</a>");
         b[0] = 9;
-        let out = runs(&b, 0, 15).unwrap();
-        assert_eq!(&out[4..], b"<a>2100</a>");
+        let out = runs(&b, 0, 16).unwrap();
+        assert_eq!(&out[4..], b"<a>21000</a>");
     }
 
     #[test]

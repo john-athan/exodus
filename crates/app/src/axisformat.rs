@@ -1238,6 +1238,10 @@ impl Viewer {
             }
         };
         for pl in &layer.plots {
+            // The layer's Y axis is not the one a right-axis plot is drawn against.
+            if id.kind == AxisKind::Y && pl.style.right_y {
+                continue;
+            }
             if let Some(f) = &pl.function {
                 let v = if id.kind == AxisKind::X { &f.x } else { &f.y };
                 v.iter().for_each(|v| see(*v));
@@ -1257,16 +1261,16 @@ impl Viewer {
                 match &pl.x {
                     Some(c) => {
                         if let Some(v) = data.values(c) {
-                            slice(&v).into_iter().for_each(&mut see);
+                            slice(&v).into_iter().for_each(|v| see(v + pl.x_offset));
                         }
                     }
                     None => {
                         let n = data.values(&pl.y).map_or(0, |v| v.len());
-                        (a..n.min(b)).for_each(|i| see(i as f64 + 1.0));
+                        (a..n.min(b)).for_each(|i| see(pl.row_x(i) + pl.x_offset));
                     }
                 }
             } else if let Some(v) = data.values(&pl.y) {
-                slice(&v).into_iter().for_each(|v| see(v + pl.y_offset));
+                slice(&v).into_iter().for_each(|v| see(pl.drawn_y(v)));
             }
         }
         (lo <= hi).then_some((lo, hi))

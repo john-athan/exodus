@@ -1243,6 +1243,8 @@ impl Viewer {
             }
             _ => after.y_error = to,
         }
+        // A column read without x keeps its own sampling interval.
+        after.x_sampling = self.sampling_of(&after.y).filter(|_| after.x.is_none());
         let label = format!("Columns of {}", before.y.column);
         self.style_commit(
             row,

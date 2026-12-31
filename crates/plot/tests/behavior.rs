@@ -207,6 +207,35 @@ fn column_substitution_in_titles() {
     assert!(out.warnings.is_empty());
 }
 
+/// `%(?Y,@LC)` names one part of the column, which may be empty; the text is then gone, not
+/// drawn as the reference.
+#[test]
+fn a_title_reference_with_an_option_names_that_part() {
+    let mut books = book(vec![
+        col("A", Designation::X, vec![1.0]),
+        col("B", Designation::Y, vec![1.0]),
+    ]);
+    books[0].sheets[0].columns[0].long_name = "Voltage".into();
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 5.0, "%(?X,@LL)!"),
+        axis(0.0, 5.0, "%(?Y,@LC)"),
+        vec![plot(PlotKind::Line, "A", "B", (0, 0, 0), Symbol::Square)],
+    );
+    let out = lay(&graph(l), &books);
+    let texts: Vec<String> = out
+        .scene
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { runs, .. } => Some(runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.contains(&"Voltage!".to_string()), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("%(")), "{texts:?}");
+}
+
 /// A plot over a categorical axis has no x; `%(?X)` names the category column.
 #[test]
 fn x_substitution_names_the_category_column() {
@@ -232,6 +261,29 @@ fn x_substitution_names_the_category_column() {
         out.warnings
     );
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
+/// Empty rows between groups take no category where the stored axis ends at the count of the
+/// other rows; where it ends after the last row they stay as gaps.
+#[test]
+fn empty_category_rows_follow_the_stored_axis() {
+    let m = exodus_model::MISSING;
+    let mut books = book(vec![
+        col("A", Designation::X, vec![0.0]),
+        col("B", Designation::Y, vec![1.0, m, 2.0]),
+    ]);
+    books[0].sheets[0].columns[0].data =
+        exodus_model::ColumnData::Text(vec!["one".into(), String::new(), "three".into()]);
+    for (end, third) in [(2.5, 2.0), (3.5, 3.0)] {
+        let mut p = plot(PlotKind::Column, "A", "B", (0, 0, 0), Symbol::None);
+        p.x = None;
+        let mut x = axis(0.5, end, "");
+        x.categories = Some(exodus_model::Categories::Column(cref("A")));
+        let l = layer((0.0, 0.0, 300.0, 150.0), x, axis(0.0, 5.0, ""), vec![p]);
+        let texts = texts(&lay(&graph(l), &books).scene);
+        let at = |name: &str| texts.iter().any(|t| t == name);
+        assert!(at("one") && at("three"), "{end} {third}: {texts:?}");
+    }
 }
 
 #[test]
@@ -523,6 +575,7 @@ fn plot_ranges_and_point_colours() {
         color: None,
         fill: Some(Rgba(200, 0, 0, 255)),
         hollow: None,
+        size: None,
     }];
     let l = layer(
         (40.0, 20.0, 220.0, 160.0),
@@ -549,6 +602,7 @@ fn plot_ranges_and_point_colours() {
         color: Some(Rgba(0, 0, 200, 255)),
         fill: None,
         hollow: None,
+        size: None,
     }];
     let l = layer(
         (40.0, 20.0, 220.0, 160.0),
@@ -607,6 +661,7 @@ fn heatmaps_of_worksheet_cells() {
                     fills: vec![Some(Rgba(0, 0, 255, 255)), Some(Rgba(255, 0, 0, 255))],
                     below: None,
                     above: None,
+                    lines: None,
                 }),
                 ..PlotStyle::default()
             },
@@ -685,6 +740,7 @@ fn colour_scales_are_laid_out_as_stored() {
                         fills: vec![Some(Rgba(0, 0, 255, 255)); 2],
                         below: None,
                         above: None,
+                        lines: None,
                     }),
                     ..PlotStyle::default()
                 },
@@ -778,6 +834,7 @@ fn colour_maps_fill_cells_by_level() {
                 fills: vec![Some(Rgba(0, 0, 255, 255)), Some(Rgba(255, 0, 0, 255))],
                 below: None,
                 above: None,
+                lines: None,
             }),
             ..PlotStyle::default()
         },
@@ -924,6 +981,7 @@ fn open_symbol_edges_and_points() {
         color: None,
         fill: None,
         hollow: Some(false),
+        size: None,
     }];
     let l = layer(
         (0.0, 0.0, 100.0, 100.0),
@@ -1148,4 +1206,87 @@ fn masked_points_are_drawn_red_and_left_out_of_the_line() {
     let line = |s: &Scene| count(plot_paths(s)[0], |c| matches!(c, PathCommand::LineTo(_)));
     assert_eq!(line(&unmasked.scene), 4);
     assert_eq!(line(&out.scene), 2, "(1,2) and (4,5) are the two runs left");
+}
+
+#[test]
+fn a_wholly_scaled_down_line_stands_on_the_baseline_of_its_font_size() {
+    let books = book(vec![]);
+    let mut l = layer(
+        (0.0, 0.0, 200.0, 200.0),
+        axis(0.0, 1.0, ""),
+        axis(0.0, 1.0, ""),
+        Vec::new(),
+    );
+    for text in ["full", "\\p32(small)"] {
+        l.texts.push(TextLabel {
+            text: text.into(),
+            x: 0.5,
+            y: 0.5,
+            size: 20.0,
+            ..TextLabel::default()
+        });
+    }
+    let out = lay(&graph(l), &books);
+    let top = |wanted: &str| {
+        out.scene.items.iter().find_map(|i| match i {
+            Item::Text { at, runs, .. } if runs[0].text == wanted => Some(at.y),
+            _ => None,
+        })
+    };
+    let (full, small) = (top("full").unwrap(), top("small").unwrap());
+    assert!(small > full + 5.0, "{full} {small}");
+}
+
+/// Box charts and their names count the same positions: a hidden box before one keeps its
+/// place and its name (`22106814` Graph9, `17948755__ALD_Growth_rate` Graph3).
+#[test]
+fn boxes_stand_over_their_names_also_after_a_hidden_box() {
+    let books = book(vec![
+        col("B", Designation::Y, vec![1.0, 2.0]),
+        col("H", Designation::Y, vec![9.0]),
+        col("C", Designation::Y, vec![3.0, 4.0]),
+    ]);
+    let boxed = |y| {
+        let mut p = plot(PlotKind::Box, "A", y, (0, 0, 0), Symbol::None);
+        p.x = None;
+        p
+    };
+    let mut second = boxed("C");
+    second.skipped = vec![cref("H")];
+    let l = layer(
+        (40.0, 20.0, 200.0, 150.0),
+        axis(0.0, 4.0, ""),
+        axis(0.0, 5.0, ""),
+        vec![boxed("B"), second],
+    );
+    let scene = lay(&graph(l), &books).scene;
+    let name = |name: &str| {
+        scene.items.iter().find_map(|i| match i {
+            Item::Text { at, runs, .. } if runs.iter().map(|r| r.text.as_str()).eq([name]) => {
+                Some(at.x)
+            }
+            _ => None,
+        })
+    };
+    let centres: Vec<f64> = plot_paths(&scene)
+        .iter()
+        .map(|cmds| {
+            let xs = cmds.iter().filter_map(|c| match c {
+                PathCommand::MoveTo(p) | PathCommand::LineTo(p) => Some(p.x),
+                _ => None,
+            });
+            let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)));
+            (lo + hi) / 2.0
+        })
+        .collect();
+    // The axis runs 0..4 over 200 points from 40: B at 1, C at 3, the hidden H at 2.
+    for (column, x) in [("B", 90.0), ("C", 190.0)] {
+        let at = name(column).expect("a name under the axis");
+        assert!((at - x).abs() < 1.0, "{column}: name at {at}");
+        assert!(
+            centres.iter().any(|c| (c - x).abs() < 1.0),
+            "{column}: {centres:?}"
+        );
+    }
+    assert!(name("H").is_some_and(|at| (at - 140.0).abs() < 1.0));
 }

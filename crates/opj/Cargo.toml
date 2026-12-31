@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 exodus-model = { path = "../model" }
+exodus-scene = { path = "../scene" }
 
 [lints]
 workspace = true

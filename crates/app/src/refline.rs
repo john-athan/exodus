@@ -129,7 +129,7 @@ impl Viewer {
             .skip(from)
             .copied()
             .filter(|v| !is_missing(*v) && v.is_finite())
-            .map(|v| v + p.y_offset)
+            .map(|v| p.drawn_y(v))
             .collect();
         let v = stat.of(&values).ok_or(match values.len() {
             0 => "The plot has no numbers",

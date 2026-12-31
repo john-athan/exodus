@@ -287,10 +287,9 @@ pub(crate) fn formula_text(data: &[u8]) -> Option<String> {
     if end == 0 || end > MAX_FORMULA {
         return None;
     }
-    let s = std::str::from_utf8(&data[..end]).ok()?;
-    s.chars()
-        .all(|c| c.is_ascii_graphic() || c == ' ')
-        .then(|| s.trim().to_string())
+    // Some end in `\r\n` (`22065770__Yang_et_al_PRC_Source_Data_v1` F16).
+    let s = std::str::from_utf8(&data[..end]).ok()?.trim();
+    (!s.is_empty() && s.chars().all(|c| c.is_ascii_graphic() || c == ' ')).then(|| s.to_string())
 }
 
 /// The x values of a function plot: `points` values from `begin` in steps of `step` when they

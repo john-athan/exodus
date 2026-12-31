@@ -353,20 +353,29 @@ pub(crate) fn contours(
         if commands.is_empty() {
             continue;
         }
-        let ink = if draw == m::HeatDraw::Lines {
+        let stored = map.lines.as_ref().and_then(|l| l.strokes.get(i));
+        let ink = if let Some(&(c, width)) = stored {
+            (crate::layout::color(c), width)
+        } else if draw == m::HeatDraw::Lines {
             let b = (i + 1).min(map.fills.len());
             let c = band_fill(map, b).unwrap_or(m::Rgba(0, 0, 0, 255));
             (crate::layout::color(c), 1.25)
         } else {
             (exodus_scene::Color::BLACK, 0.6)
         };
-        items.push(Item::Path {
-            commands,
-            stroke: Some(crate::layout::stroke(ink.0, ink.1)),
-            fill: None,
-        });
+        if ink.1 > 0.0 {
+            items.push(Item::Path {
+                commands,
+                stroke: Some(crate::layout::stroke(ink.0, ink.1)),
+                fill: None,
+            });
+        }
         // A label needs room along its line.
-        if best.0 > 60.0 {
+        let labelled = map
+            .lines
+            .as_ref()
+            .is_none_or(|l| l.labelled.get(i) == Some(&true));
+        if best.0 > 60.0 && labelled {
             longest.push(LevelLine {
                 points: best.1,
                 level,

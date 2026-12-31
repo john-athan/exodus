@@ -97,6 +97,27 @@ impl<'a> ProjectData<'a> {
             .filter(|s| s.name == r.sheet)
             .find_map(|s| s.columns.iter().find(|c| c.name == r.column))
     }
+
+    /// A label that is itself a link to a label of the same sheet: `cell://B[L]` is column B's
+    /// long name, `[U]` its units, `[C]` its comments (`24685760__average_data_zenodo.opju`
+    /// titles the axes of Graph2 so). A link not of that form stays as written.
+    fn linked(&self, from: &ColumnRef, text: &str) -> String {
+        let target = text.strip_prefix("cell://").and_then(|link| {
+            let (column, row) = link.split_once('[')?;
+            let at = self.find(&ColumnRef {
+                column: column.to_string(),
+                ..from.clone()
+            })?;
+            let label = match row {
+                "L]" => &at.long_name,
+                "U]" => &at.units,
+                "C]" => &at.comments,
+                _ => return None,
+            };
+            (!label.starts_with("cell://")).then(|| label.clone())
+        });
+        target.unwrap_or_else(|| text.to_string())
+    }
 }
 
 fn collect<'a>(
@@ -182,17 +203,17 @@ impl DataSource for ProjectData<'_> {
 
     fn label(&self, column: &ColumnRef) -> Option<String> {
         let c = self.find(column)?;
-        (!c.long_name.is_empty()).then(|| c.long_name.clone())
+        (!c.long_name.is_empty()).then(|| self.linked(column, &c.long_name))
     }
 
     fn units(&self, column: &ColumnRef) -> Option<String> {
         let c = self.find(column)?;
-        (!c.units.is_empty()).then(|| c.units.clone())
+        (!c.units.is_empty()).then(|| self.linked(column, &c.units))
     }
 
     fn comments(&self, column: &ColumnRef) -> Option<String> {
         let c = self.find(column)?;
-        (!c.comments.is_empty()).then(|| c.comments.clone())
+        (!c.comments.is_empty()).then(|| self.linked(column, &c.comments))
     }
 
     fn matrix(&self, sheet: &ColumnRef) -> Option<&MatrixSheet> {
@@ -201,5 +222,42 @@ impl DataSource for ProjectData<'_> {
             .filter(|b| sheet.points_into(b.id, &b.name))
             .flat_map(|b| b.sheets.iter())
             .find(|s| s.name == sheet.sheet)
+    }
+}
+
+#[cfg(test)]
+mod linked_labels {
+    use super::*;
+    use exodus_model::{Column, Worksheet};
+
+    #[test]
+    fn a_label_linked_to_another_column_reads_as_that_label() {
+        let column = |name: &str, long: &str, units: &str| Column {
+            name: name.into(),
+            long_name: long.into(),
+            units: units.into(),
+            ..Column::default()
+        };
+        let books = [Workbook {
+            id: WindowId(1),
+            name: "Book1".into(),
+            label: String::new(),
+            sheets: vec![Worksheet {
+                name: "Sheet1".into(),
+                columns: vec![
+                    column("B", "Fiber mass", "g"),
+                    column("R", "cell://B[L]", "cell://Nope[U]"),
+                ],
+            }],
+        }];
+        let data = ProjectData::from_workbooks(&books);
+        let at = ColumnRef {
+            book: "Book1".into(),
+            book_id: WindowId(1),
+            sheet: "Sheet1".into(),
+            column: "R".into(),
+        };
+        assert_eq!(data.label(&at).as_deref(), Some("Fiber mass"));
+        assert_eq!(data.units(&at).as_deref(), Some("cell://Nope[U]"));
     }
 }

@@ -27,6 +27,31 @@ pub struct AxisGeom {
     pub b: Point,
 }
 
+impl AxisGeom {
+    /// The line runs along the page. Not the same as being the X axis: a layer may have its
+    /// axes exchanged.
+    pub fn across(&self) -> bool {
+        (self.b.x - self.a.x).abs() > (self.b.y - self.a.y).abs()
+    }
+}
+
+/// Said for a click on the right Y axis a layer has with a scale of its own.
+pub const RIGHT_Y_AXIS: &str = "The right Y axis of this layer has a scale of its own and cannot \
+    be edited yet. The left axis and the style of its plots can.";
+/// Why a plot of that axis stays.
+pub const RIGHT_Y_KEPT: &str =
+    "A plot of the right Y axis cannot be hidden or removed: that axis cannot be edited yet.";
+
+/// Whether page point `p` is on such an axis or its tick labels.
+pub fn on_right_axis(graph: &Graph, p: Point) -> bool {
+    graph.layers.iter().any(|l| {
+        let (right, f) = (l.frame.x + l.frame.width, l.frame);
+        l.right_y.is_some()
+            && (right - 4.0..=right + 40.0).contains(&p.x)
+            && (f.y..=f.y + f.height).contains(&p.y)
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointGeom {
     pub layer: usize,
@@ -103,21 +128,26 @@ pub fn layout(
             continue;
         }
         let bottom = f.y + f.height;
-        g.axes.push(AxisGeom {
-            layer: li,
-            kind: AxisKind::X,
-            a: Point { x: f.x, y: bottom },
-            b: Point {
-                x: f.x + f.width,
-                y: bottom,
-            },
-        });
-        g.axes.push(AxisGeom {
-            layer: li,
-            kind: AxisKind::Y,
-            a: Point { x: f.x, y: bottom },
-            b: Point { x: f.x, y: f.y },
-        });
+        let corner = Point { x: f.x, y: bottom };
+        let right = Point {
+            x: f.x + f.width,
+            y: bottom,
+        };
+        let top = Point { x: f.x, y: f.y };
+        // With X and Y exchanged the X axis runs up the frame and the Y axis along it.
+        let (x_end, y_end) = if layer.exchanged {
+            (top, right)
+        } else {
+            (right, top)
+        };
+        for (kind, b) in [(AxisKind::X, x_end), (AxisKind::Y, y_end)] {
+            g.axes.push(AxisGeom {
+                layer: li,
+                kind,
+                a: corner,
+                b,
+            });
+        }
     }
     let mut continuing = false;
     let result = exodus_plot::layout_with_samples(graph, data, metrics, &mut |s| {
@@ -214,19 +244,16 @@ impl FigureGeom {
         for (i, ax) in self.axes.iter().enumerate() {
             let d = dist_to_segment(p, ax.a, ax.b);
             // The label band lies outside the frame: below the x axis, left of the y axis.
-            let in_band = match ax.kind {
-                AxisKind::X => {
-                    p.x >= ax.a.x - tol
-                        && p.x <= ax.b.x + tol
-                        && p.y >= ax.a.y
-                        && p.y <= ax.a.y + labels
-                }
-                AxisKind::Y => {
-                    p.y >= ax.b.y - tol
-                        && p.y <= ax.a.y + tol
-                        && p.x <= ax.a.x
-                        && p.x >= ax.a.x - labels
-                }
+            let in_band = if ax.across() {
+                p.x >= ax.a.x - tol
+                    && p.x <= ax.b.x + tol
+                    && p.y >= ax.a.y
+                    && p.y <= ax.a.y + labels
+            } else {
+                p.y >= ax.b.y - tol
+                    && p.y <= ax.a.y + tol
+                    && p.x <= ax.a.x
+                    && p.x >= ax.a.x - labels
             };
             let d = if in_band { d.min(tol) } else { d };
             if d <= tol && best.is_none_or(|(_, bd)| d < bd) {
@@ -360,7 +387,12 @@ impl Zoom {
 /// short name) and units, as the plot crate draws it. A tag that cannot be resolved stays.
 pub fn resolve_title(graph: &Graph, layer: usize, title: &str, data: &dyn DataSource) -> String {
     let first = graph.layers.get(layer).and_then(|l| l.plots.first());
-    let mut out = title.to_string();
+    let mut out = exodus_plot::resolve_axis_options(
+        title,
+        first.and_then(|p| p.x.as_ref()),
+        first.map(|p| &p.y),
+        data,
+    );
     for (tag, which) in [("%(?X)", 0usize), ("%(?Y)", 1)] {
         if !out.contains(tag) {
             continue;
@@ -612,6 +644,8 @@ pub(crate) mod tests {
             width: 600.0,
             height: 400.0,
             layers: vec![Layer {
+                right_y: None,
+                exchanged: false,
                 link: None,
                 space: None,
                 frame: MRect {
@@ -685,6 +719,30 @@ pub(crate) mod tests {
         assert_eq!(geom.curves.len(), 2);
         assert!((geom.points[2].at.y - 170.).abs() < 1e-8);
         assert_eq!(geom.hit(Point { x: 260., y: 200. }, 5., 10.), Hit::Nothing);
+    }
+
+    #[test]
+    fn a_right_axis_of_the_layer_is_found_and_its_plots_stay() {
+        let (_, mut graph) = sample();
+        let at = Point { x: 510.0, y: 200.0 };
+        assert!(!on_right_axis(&graph, at));
+        graph.layers[0].right_y = Some(Box::default());
+        assert!(on_right_axis(&graph, at));
+        assert!(!on_right_axis(&graph, Point { x: 300.0, y: 200.0 }));
+        let mut plot = graph.layers[0].plots[0].clone();
+        plot.style.right_y = true;
+        let here = crate::plotstyle::Where {
+            file: true,
+            layer: &graph.layers[0],
+            index: 0,
+            fits: false,
+        };
+        use crate::plotstyle::{Prop, refusal};
+        assert_eq!(
+            refusal(Prop::Hide, &here, &plot).as_deref(),
+            Some(RIGHT_Y_KEPT)
+        );
+        assert_eq!(refusal(Prop::Color, &here, &plot), None);
     }
 
     #[test]

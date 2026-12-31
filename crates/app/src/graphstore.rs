@@ -12,13 +12,17 @@
 //! has a fixed depth, and a file of a newer version is refused, never half read. Pure: no I/O
 //! beyond [`write_atomic`].
 
+#[path = "graphstore_vector.rs"]
+mod vector;
+
 use exodus_model::{
-    Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
-    BoxQuartiles, Categories, CellGrid, ColorMap, ColorScale, ColumnRef, Connect, Font,
-    FunctionCurve, Graph, GridLine, Hatch, Heat, HeatDraw, Layer, Levels, Link, Notation,
-    NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind, PlotStyle, PointStyle, Polar,
-    Rect, Rgba, Scale, Scheme, Shape, ShapeKind, Space, SpaceAxis, Surface, Symbol, Table,
-    TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir, View3d, WindowId, Xyz,
+    Across, Anchor, AreaFill, AreaTo, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide,
+    BoxForm, BoxQuartiles, ByColumn, Categories, CellGrid, ColorMap, ColorScale, ColumnRef,
+    Connect, ContourLines, Font, FunctionCurve, Graph, GridLine, Hatch, Heat, HeatDraw, Layer,
+    Levels, Link, Notation, NumberFormat, OppositeLabels, Picture, Placed, Plot, PlotKind,
+    PlotStyle, PointStyle, Polar, Rect, Rgba, Scale, Scheme, Shape, ShapeKind, Space, SpaceAxis,
+    Surface, Symbol, Table, TableAlign, TableCell, TableText, TextFrame, TextLabel, TickDir,
+    View3d, WindowId, Xyz,
 };
 use exodus_model::{LabelAt, LabelFrom, PointLabels};
 use std::fmt::Write as _;
@@ -47,6 +51,8 @@ const MAX_PICTURE_PIXELS: usize = 1 << 22;
 const MAX_TABLE_SIDE: usize = 512;
 const MAX_BREAKS: usize = 1_000;
 const MAX_POINT_STYLES: usize = 100_000;
+/// The most hidden positions before one box of a stored graph.
+const MAX_SKIPPED: usize = 4096;
 const MAX_LEVELS: usize = 4_096;
 const MAX_DASH: usize = 256;
 /// Corners of one polygon; the opj reader keeps at most as many.
@@ -219,6 +225,7 @@ names!(BoxForm, box_form_name, parse_box_form {
     Column => "column",
     Mean => "mean",
     MeanSd => "mean-sd",
+    MeanSe => "mean-se",
 });
 
 names!(Connect, connect_name, parse_connect {
@@ -233,6 +240,7 @@ names!(Connect, connect_name, parse_connect {
     StepVerticalCenter => "step-vertical-center",
     Segments2 => "segments-2",
     Segments3 => "segments-3",
+    Akima => "akima",
 });
 
 // -- writing ---------------------------------------------------------------------------------
@@ -411,6 +419,7 @@ fn write_color_map(w: &mut W, color_map: Option<&ColorMap>) {
             fills,
             below,
             above,
+            lines,
         }) => {
             w.line(&format!("color-map {} {}", opt(*below), opt(*above)));
             for l in levels {
@@ -418,6 +427,17 @@ fn write_color_map(w: &mut W, color_map: Option<&ColorMap>) {
             }
             for f in fills {
                 w.line(&format!("band-fill {}", opt(*f)));
+            }
+            if let Some(l) = lines {
+                w.line(&format!("contour-lines {}", u8::from(l.filled)));
+                for (i, (color, width)) in l.strokes.iter().enumerate() {
+                    w.line(&format!(
+                        "contour-line {} {} {}",
+                        rgba(*color),
+                        num(*width),
+                        u8::from(l.labelled.get(i) == Some(&true))
+                    ));
+                }
             }
         }
     }
@@ -583,11 +603,34 @@ fn read_color_map(p: &mut P) -> R<Option<ColorMap>> {
                 let f = opt_rgba(&mut a)?;
                 fills.push(a.done(f)?);
             }
+            let mut lines = None;
+            if p.peek() == Some("contour-lines") {
+                let mut a = p.take("contour-lines")?;
+                let filled = a.num()? != 0.0;
+                a.done(())?;
+                let (mut strokes, mut labelled) = (Vec::new(), Vec::new());
+                while p.peek() == Some("contour-line") {
+                    if strokes.len() > MAX_LEVELS {
+                        return p.err(&format!("more than {MAX_LEVELS} contour lines"));
+                    }
+                    let mut a = p.take("contour-line")?;
+                    let stroke = (a.rgba()?, a.num()?);
+                    let label = a.num()? != 0.0;
+                    strokes.push(a.done(stroke)?);
+                    labelled.push(label);
+                }
+                lines = Some(ContourLines {
+                    filled,
+                    strokes,
+                    labelled,
+                });
+            }
             Some(ColorMap {
                 levels,
                 fills,
                 below,
                 above,
+                lines,
             })
         },
     )
@@ -608,6 +651,8 @@ fn write_layer(w: &mut W, l: &Layer) {
         polar,
         space,
         link,
+        right_y,
+        exchanged,
     } = l;
     w.open("layer");
     let Rect {
@@ -692,6 +737,7 @@ fn write_layer(w: &mut W, l: &Layer) {
             width,
             height,
             rgba,
+            vector: scene,
         } = pic;
         let mut hex = String::with_capacity(rgba.len() * 2);
         for b in rgba.iter() {
@@ -705,6 +751,9 @@ fn write_layer(w: &mut W, l: &Layer) {
             num(to.1),
             if hex.is_empty() { "-" } else { &hex }
         ));
+        if let Some(scene) = scene {
+            vector::write(w, scene);
+        }
     }
     for t in tables {
         write_table(w, t);
@@ -718,6 +767,14 @@ fn write_layer(w: &mut W, l: &Layer) {
     }
     if let Some(s) = space {
         write_space(w, s);
+    }
+    // Written only for a layer with two Y axes of its own.
+    if let Some(a) = right_y {
+        w.line("right-y");
+        write_axis(w, a);
+    }
+    if *exchanged {
+        w.line("exchanged");
     }
     w.close();
 }
@@ -837,6 +894,7 @@ fn arrow(h: ArrowHead) -> String {
         ArrowHead::Filled { width, length } => format!("filled {} {}", num(width), num(length)),
         ArrowHead::Open { width, length } => format!("open {} {}", num(width), num(length)),
         ArrowHead::Bar { width } => format!("bar {}", num(width)),
+        ArrowHead::Chevron { width, length } => format!("chevron {} {}", num(width), num(length)),
     }
 }
 
@@ -984,6 +1042,10 @@ fn write_axis(w: &mut W, a: &Axis) {
             format!("categories at-values {} {}", colref(at), colref(labels))
         }
         Some(Categories::Cells) => "categories cells".to_string(),
+        Some(Categories::Table { inner, outer }) => {
+            format!("categories table {} {}", colref(inner), colref(outer))
+        }
+        Some(Categories::BoxTable) => "categories box-table".to_string(),
     });
     let NumberFormat {
         decimals,
@@ -1033,20 +1095,36 @@ fn write_plot(w: &mut W, p: &Plot) {
         y_error,
         x_error,
         y_offset,
+        x_offset,
+        y_factor,
+        x_sampling,
         style,
         rows,
         function,
         cells,
         heat,
+        skipped,
     } = p;
     let opt_ref = |r: &Option<ColumnRef>| r.as_ref().map_or_else(|| "none".to_string(), colref);
     w.line(&format!("name {}", quote(name)));
     w.line(&format!("kind {}", kind_name(*kind)));
     w.line(&format!("x {}", opt_ref(x)));
     w.line(&format!("y {}", colref(y)));
+    for hidden in skipped {
+        w.line(&format!("skipped {}", colref(hidden)));
+    }
     w.line(&format!("y-error {}", opt_ref(y_error)));
     w.line(&format!("x-error {}", opt_ref(x_error)));
     w.line(&format!("y-offset {}", num(*y_offset)));
+    if *x_offset != 0.0 {
+        w.line(&format!("x-offset {}", num(*x_offset)));
+    }
+    if let Some(f) = y_factor {
+        w.line(&format!("y-factor {}", num(*f)));
+    }
+    if let Some((first, step)) = x_sampling {
+        w.line(&format!("x-sampling {} {}", num(*first), num(*step)));
+    }
     w.line(&match rows {
         None => "rows all".to_string(),
         Some((b, e)) => format!("rows {b} {e}"),
@@ -1066,10 +1144,19 @@ fn write_plot(w: &mut W, p: &Plot) {
         error_bar,
         box_form,
         box_quartiles,
+        box_mean,
+        box_join,
         points,
+        by_column,
         color_map,
         hatch,
+        gradient,
         labels,
+        area,
+        percent,
+        column_width,
+        drop_lines,
+        right_y,
     } = style;
     w.line(&format!("color {}", rgba(*color)));
     w.line(&format!("line-width {}", num(*line_width)));
@@ -1102,6 +1189,12 @@ fn write_plot(w: &mut W, p: &Plot) {
             box_quartiles_name(*box_quartiles)
         ));
     }
+    if *box_mean {
+        w.line("box-mean");
+    }
+    if *box_join {
+        w.line("box-join");
+    }
     if let Some(e) = error_bar {
         w.line(&format!(
             "error-bar {} {} {}",
@@ -1109,9 +1202,50 @@ fn write_plot(w: &mut W, p: &Plot) {
             num(e.cap),
             opt(e.color)
         ));
+        if let Some(b) = e.band {
+            w.line(&format!("error-band {} {}", opt(b.color), b.transparency));
+        }
+    }
+    if *right_y {
+        w.line("plot-right-y");
     }
     if let Some(Hatch { cross, color }) = hatch {
         w.line(&format!("hatch {cross} {}", opt(*color)));
+    }
+    if let Some(lightness) = gradient {
+        w.line(&format!("gradient {lightness}"));
+    }
+    if let Some(a) = area {
+        w.line(&format!(
+            "area {} {} {}",
+            opt(a.color),
+            a.transparency,
+            match a.to {
+                AreaTo::Zero => "zero",
+                AreaTo::Next => "next",
+                AreaTo::Ends => "ends",
+            }
+        ));
+    }
+    if *percent {
+        w.line("percent");
+    }
+    if let Some(w_) = column_width {
+        w.line(&format!("column-width {}", num(*w_)));
+    }
+    if let Some(exodus_model::DropLines {
+        to_next,
+        width,
+        color,
+        dash,
+    }) = drop_lines
+    {
+        let color = color.map_or_else(|| "none".into(), rgba);
+        let d: Vec<String> = dash.iter().map(|v| num(*v)).collect();
+        w.line(format!("drop-lines {} {color} {}", num(*width), d.join(" ")).trim_end());
+        if *to_next {
+            w.line("drop-next");
+        }
     }
     if let Some(l) = labels {
         write_labels(w, l);
@@ -1121,13 +1255,31 @@ fn write_plot(w: &mut W, p: &Plot) {
         color,
         fill,
         hollow,
+        size,
     } in points
     {
-        // The interior is written only when the point has one of its own.
-        let h = hollow.map_or_else(String::new, |h| format!(" {h}"));
-        w.line(&format!("point {row} {} {}{h}", opt(*color), opt(*fill)));
+        // Interior and size are written only when the point has one of its own.
+        let rest = match (hollow, size) {
+            (None, None) => String::new(),
+            (Some(h), None) => format!(" {h}"),
+            (h, Some(s)) => format!(
+                " {} {}",
+                h.map_or_else(|| "none".into(), |h| h.to_string()),
+                num(*s)
+            ),
+        };
+        w.line(&format!("point {row} {} {}{rest}", opt(*color), opt(*fill)));
     }
     write_color_map(w, color_map.as_ref());
+    if let Some(by) = by_column {
+        if let Some(c) = &by.size {
+            w.line(&format!("size-column {}", colref(c)));
+        }
+        if let Some((c, map)) = &by.color {
+            w.line(&format!("color-column {}", colref(c)));
+            write_color_map(w, Some(map));
+        }
+    }
     if let Some(FunctionCurve { formula, x, y }) = function {
         w.line(&format!("function {}", quote(formula)));
         let p: Vec<String> = x
@@ -1905,14 +2057,19 @@ fn read_layer(p: &mut P) -> R<Layer> {
                 None => return a.err("a picture's pixels are not hex digits"),
             }
         }
-        let pic = Picture {
+        let mut pic = Picture {
             from,
             to,
             width,
             height,
             rgba: std::sync::Arc::new(rgba),
+            vector: None,
         };
-        pictures.push(a.done(pic)?);
+        a.done(())?;
+        if p.peek() == Some("vector") {
+            pic.vector = Some(std::sync::Arc::new(vector::read(p)?));
+        }
+        pictures.push(pic);
     }
     // Tables came later still.
     let mut tables = Vec::new();
@@ -1939,6 +2096,16 @@ fn read_layer(p: &mut P) -> R<Layer> {
     } else {
         None
     };
+    let right_y = if p.peek() == Some("right-y") {
+        p.take("right-y")?.done(())?;
+        Some(Box::new(read_axis(p)?))
+    } else {
+        None
+    };
+    let exchanged = p.peek() == Some("exchanged");
+    if exchanged {
+        p.take("exchanged")?.done(())?;
+    }
     read_end(p)?;
     Ok(Layer {
         frame,
@@ -1954,6 +2121,32 @@ fn read_layer(p: &mut P) -> R<Layer> {
         polar,
         space,
         link,
+        right_y,
+        exchanged,
+    })
+}
+
+fn read_drop_lines(p: &mut P) -> R<exodus_model::DropLines> {
+    let mut a = p.take("drop-lines")?;
+    let width = a.num()?;
+    let color = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+        a.i += 1;
+        None
+    } else {
+        Some(a.rgba()?)
+    };
+    let mut dash = Vec::new();
+    while a.more() {
+        if dash.len() >= MAX_DASH {
+            return a.err(&format!("more than {MAX_DASH} dash lengths"));
+        }
+        dash.push(a.num()?);
+    }
+    Ok(exodus_model::DropLines {
+        to_next: false,
+        width,
+        color,
+        dash,
     })
 }
 
@@ -1999,6 +2192,10 @@ fn read_arrow(p: &mut P, key: &str) -> R<ArrowHead> {
             length: a.num()?,
         },
         "bar" => ArrowHead::Bar { width: a.num()? },
+        "chevron" => ArrowHead::Chevron {
+            width: a.num()?,
+            length: a.num()?,
+        },
         w => return a.err(&format!("`{w}` is not an arrow head")),
     };
     a.done(v)
@@ -2149,6 +2346,11 @@ fn read_axis(p: &mut P) -> R<Axis> {
                 labels: a.colref()?,
             }),
             "cells" => Some(Categories::Cells),
+            "table" => Some(Categories::Table {
+                inner: a.colref()?,
+                outer: a.colref()?,
+            }),
+            "box-table" => Some(Categories::BoxTable),
             w => return a.err(&format!("`{w}` is not a kind of categories")),
         };
         a.done(v)?
@@ -2266,6 +2468,9 @@ fn write_labels(w: &mut W, l: &PointLabels) {
         color,
         decimals,
         avoid_overlap,
+        offset,
+        font,
+        rotation,
         rows,
     } = l;
     let name = match from {
@@ -2286,6 +2491,13 @@ fn write_labels(w: &mut W, l: &PointLabels) {
     ));
     if let LabelFrom::Column(c) = from {
         w.line(&format!("labels-column {}", colref(c)));
+    }
+    if *offset != (0, 0) {
+        w.line(&format!("labels-offset {} {}", offset.0, offset.1));
+    }
+    write_font(w, "labels-font", *font);
+    if *rotation != 0 {
+        w.line(&format!("labels-rotation {rotation}"));
     }
     if !rows.is_empty() {
         let r: Vec<String> = rows.iter().map(usize::to_string).collect();
@@ -2329,6 +2541,19 @@ fn read_labels(p: &mut P) -> R<Option<PointLabels>> {
         }
         _ => return a.err("an unknown label source"),
     };
+    let mut offset = (0, 0);
+    if p.peek() == Some("labels-offset") {
+        let mut a = p.take("labels-offset")?;
+        let both = (a.int::<i16>()?, a.int::<i16>()?);
+        offset = a.done(both)?;
+    }
+    let font = read_font(p, "labels-font")?;
+    let mut rotation = 0;
+    if p.peek() == Some("labels-rotation") {
+        let mut a = p.take("labels-rotation")?;
+        let degrees = a.int::<i16>()?;
+        rotation = a.done(degrees)?;
+    }
     let mut rows = Vec::new();
     if p.peek() == Some("labels-rows") {
         let mut r = p.take("labels-rows")?;
@@ -2348,6 +2573,9 @@ fn read_labels(p: &mut P) -> R<Option<PointLabels>> {
         color,
         decimals,
         avoid_overlap,
+        offset,
+        font,
+        rotation,
         rows,
     }))
 }
@@ -2366,9 +2594,35 @@ fn read_plot(p: &mut P) -> R<Plot> {
         let v = a.colref()?;
         a.done(v)?
     };
+    let mut skipped = Vec::new();
+    while p.peek() == Some("skipped") {
+        if skipped.len() >= MAX_SKIPPED {
+            return p.err(&format!("more than {MAX_SKIPPED} skipped positions"));
+        }
+        let mut a = p.take("skipped")?;
+        let v = a.colref()?;
+        skipped.push(a.done(v)?);
+    }
     let y_error = opt_ref(p, "y-error")?;
     let x_error = opt_ref(p, "x-error")?;
     let y_offset = one_num(p, "y-offset")?;
+    let x_offset = if p.peek() == Some("x-offset") {
+        one_num(p, "x-offset")?
+    } else {
+        0.0
+    };
+    let y_factor = if p.peek() == Some("y-factor") {
+        Some(one_num(p, "y-factor")?)
+    } else {
+        None
+    };
+    let x_sampling = if p.peek() == Some("x-sampling") {
+        let mut a = p.take("x-sampling")?;
+        let v = (a.num()?, a.num()?);
+        Some(a.done(v)?)
+    } else {
+        None
+    };
     let rows = {
         let mut a = p.take("rows")?;
         let v = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "all") {
@@ -2416,6 +2670,14 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         BoxQuartiles::Averaging
     };
+    let mut flag = |name: &str| -> R<bool> {
+        if p.peek() != Some(name) {
+            return Ok(false);
+        }
+        p.take(name)?.done(true)
+    };
+    let box_mean = flag("box-mean")?;
+    let box_join = flag("box-join")?;
     // Written only for a plot with error bars of a known style.
     let error_bar = if p.peek() == Some("error-bar") {
         let mut a = p.take("error-bar")?;
@@ -2426,10 +2688,36 @@ fn read_plot(p: &mut P) -> R<Plot> {
         } else {
             Some(a.rgba()?)
         };
-        Some(a.done(exodus_model::ErrorBar { width, cap, color })?)
+        let mut bar = a.done(exodus_model::ErrorBar {
+            width,
+            cap,
+            color,
+            band: None,
+        })?;
+        // Written only for bars with a filled band.
+        if p.peek() == Some("error-band") {
+            let mut a = p.take("error-band")?;
+            let color = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+                a.i += 1;
+                None
+            } else {
+                Some(a.rgba()?)
+            };
+            let transparency = a.int::<u8>()?.min(100);
+            bar.band = Some(a.done(AreaFill {
+                color,
+                transparency,
+                to: AreaTo::Zero,
+            })?);
+        }
+        Some(bar)
     } else {
         None
     };
+    let right_y = p.peek() == Some("plot-right-y");
+    if right_y {
+        p.take("plot-right-y")?.done(())?;
+    }
     // Written only for a patterned fill.
     let hatch = if p.peek() == Some("hatch") {
         let mut a = p.take("hatch")?;
@@ -2444,6 +2732,60 @@ fn read_plot(p: &mut P) -> R<Plot> {
     } else {
         None
     };
+    let gradient = if p.peek() == Some("gradient") {
+        let mut a = p.take("gradient")?;
+        let lightness = a.int::<u8>()?.min(100);
+        Some(a.done(lightness)?)
+    } else {
+        None
+    };
+    let area = if p.peek() == Some("area") {
+        let mut a = p.take("area")?;
+        let color = if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+            a.i += 1;
+            None
+        } else {
+            Some(a.rgba()?)
+        };
+        let transparency = a.int::<u8>()?.min(100);
+        let to = match a.word()?.as_str() {
+            "zero" => AreaTo::Zero,
+            "next" => AreaTo::Next,
+            "ends" => AreaTo::Ends,
+            w => return a.err(&format!("`{w}` is no end of an area")),
+        };
+        Some(a.done(AreaFill {
+            color,
+            transparency,
+            to,
+        })?)
+    } else {
+        None
+    };
+    let percent = p.peek() == Some("percent");
+    if percent {
+        p.take("percent")?.done(())?;
+    }
+    let column_width = if p.peek() == Some("column-width") {
+        let mut a = p.take("column-width")?;
+        let v = a.num()?;
+        a.done(Some(v))?
+    } else {
+        None
+    };
+    let drop_lines = if p.peek() == Some("drop-lines") {
+        Some(read_drop_lines(p)?)
+    } else {
+        None
+    };
+    let mut drop_lines = drop_lines;
+    if let Some(d) = drop_lines
+        .as_mut()
+        .filter(|_| p.peek() == Some("drop-next"))
+    {
+        p.take("drop-next")?;
+        d.to_next = true;
+    }
     let labels = read_labels(p)?;
     let mut points = Vec::new();
     while p.peek() == Some("point") {
@@ -2461,15 +2803,48 @@ fn read_plot(p: &mut P) -> R<Plot> {
         };
         let color = opt(&mut a)?;
         let fill = opt(&mut a)?;
-        let hollow = if a.more() { Some(a.boolean()?) } else { None };
+        let hollow = if !a.more() {
+            None
+        } else if matches!(a.toks.get(a.i), Some(Tok::Word(w)) if w == "none") {
+            a.i += 1;
+            None
+        } else {
+            Some(a.boolean()?)
+        };
+        let size = if a.more() { Some(a.num()?) } else { None };
         points.push(a.done(PointStyle {
             row,
             color,
             fill,
             hollow,
+            size,
         })?);
     }
     let color_map = read_color_map(p)?;
+    let size = if p.peek() == Some("size-column") {
+        let mut a = p.take("size-column")?;
+        let c = a.colref()?;
+        Some(a.done(c)?)
+    } else {
+        None
+    };
+    let column_color = if p.peek() == Some("color-column") {
+        let mut a = p.take("color-column")?;
+        let c = a.colref()?;
+        let c = a.done(c)?;
+        let Some(map) = read_color_map(p)? else {
+            return p.err("a colour column without its colour map");
+        };
+        Some((c, map))
+    } else {
+        None
+    };
+    let by_column = (size.is_some() || column_color.is_some()).then(|| {
+        Box::new(ByColumn {
+            size,
+            color: column_color,
+        })
+    });
     // Written only for a function plot: its formula, then its points as `x y` pairs.
     let function = if p.peek() == Some("function") {
         let formula = one_string(p, "function")?;
@@ -2524,6 +2899,7 @@ fn read_plot(p: &mut P) -> R<Plot> {
     let heat = read_heat(p)?;
     Ok(Plot {
         heat,
+        skipped,
         name,
         kind,
         x,
@@ -2531,6 +2907,9 @@ fn read_plot(p: &mut P) -> R<Plot> {
         y_error,
         x_error,
         y_offset,
+        x_offset,
+        y_factor,
+        x_sampling,
         rows,
         function,
         cells,
@@ -2549,10 +2928,19 @@ fn read_plot(p: &mut P) -> R<Plot> {
             error_bar,
             box_form,
             box_quartiles,
+            box_mean,
+            box_join,
             points,
+            by_column,
             color_map,
             hatch,
+            gradient,
             labels,
+            area,
+            percent,
+            column_width,
+            drop_lines,
+            right_y,
         },
     })
 }
@@ -2721,6 +3109,8 @@ mod tests {
             height: 590.76,
             layers: vec![
                 Layer {
+                    right_y: None,
+                    exchanged: false,
                     link: Some(Link { layer: 0, x: true }),
                     frame: Rect {
                         x: 138.12,
@@ -2731,6 +3121,7 @@ mod tests {
                     x,
                     y,
                     plots: vec![Plot {
+                        skipped: Vec::new(),
                         heat: None,
                         name: "Book1_B".into(),
                         kind: PlotKind::StackedColumn,
@@ -2739,6 +3130,9 @@ mod tests {
                         y_error: Some(r("C")),
                         x_error: None,
                         y_offset: 2.5,
+                        x_offset: -0.5,
+                        y_factor: Some(0.25),
+                        x_sampling: Some((5.0, 7.5)),
                         rows: Some((3, 40)),
                         function: Some(FunctionCurve {
                             formula: "1.2*x".into(),
@@ -2754,6 +3148,7 @@ mod tests {
                             titles: ("Raman Shift".into(), "a \"b\"".into()),
                         }),
                         style: PlotStyle {
+                            right_y: false,
                             labels: Some(PointLabels {
                                 from: LabelFrom::Column(r("C")),
                                 at: LabelAt::Left,
@@ -2761,9 +3156,17 @@ mod tests {
                                 color: Some(Rgba(1, 2, 3, 255)),
                                 decimals: Some(2),
                                 avoid_overlap: true,
+                                offset: (20, -40),
+                                font: Some(Font::TimesNewRoman),
+                                rotation: 90,
                                 rows: vec![4, 17],
                             }),
                             error_bar: Some(exodus_model::ErrorBar {
+                                band: Some(AreaFill {
+                                    color: None,
+                                    transparency: 50,
+                                    to: AreaTo::Zero,
+                                }),
                                 width: 0.75,
                                 cap: 6.0,
                                 color: None,
@@ -2778,23 +3181,50 @@ mod tests {
                             fill: Some(Rgba(9, 8, 7, 6)),
                             box_form: BoxForm::MeanSd,
                             box_quartiles: BoxQuartiles::WeightedRight,
+                            box_mean: true,
+                            box_join: true,
+                            by_column: Some(Box::new(ByColumn {
+                                size: Some(ColumnRef {
+                                    book: "Book1".into(),
+                                    book_id: exodus_model::WindowId(7),
+                                    sheet: "Sheet1".into(),
+                                    column: "C".into(),
+                                }),
+                                color: None,
+                            })),
                             points: vec![
                                 PointStyle {
                                     row: 4,
                                     color: Some(Rgba(1, 2, 3, 255)),
                                     fill: None,
                                     hollow: Some(true),
+                                    size: Some(3.5),
                                 },
                                 PointStyle {
                                     row: 7,
                                     color: None,
                                     fill: Some(Rgba(4, 5, 6, 255)),
                                     hollow: None,
+                                    size: Some(7.0),
                                 },
                             ],
                             symbol_color: Some(Rgba(0, 0, 255, 255)),
                             symbol_fill: Some(Rgba(30, 60, 255, 255)),
                             symbol_edge: Some(16.0),
+                            area: Some(AreaFill {
+                                color: None,
+                                transparency: 30,
+                                to: AreaTo::Next,
+                            }),
+                            percent: true,
+                            column_width: Some(0.6),
+                            drop_lines: Some(exodus_model::DropLines {
+                                to_next: true,
+                                width: 0.5,
+                                color: Some(Rgba(9, 8, 7, 255)),
+                                dash: vec![2.0, 1.0],
+                            }),
+                            gradient: Some(80),
                             hatch: Some(Hatch {
                                 cross: true,
                                 color: None,
@@ -2804,6 +3234,11 @@ mod tests {
                                 fills: vec![Some(Rgba(0, 0, 255, 255)), None],
                                 below: None,
                                 above: Some(Rgba(255, 0, 0, 255)),
+                                lines: Some(ContourLines {
+                                    filled: true,
+                                    strokes: vec![(Rgba(0, 0, 0, 255), 0.932); 3],
+                                    labelled: vec![true, false, true],
+                                }),
                             }),
                         },
                     }],
@@ -2864,13 +3299,17 @@ mod tests {
                         clockwise_from_top: true,
                         radius_from_x: false,
                     }),
-                    pictures: vec![Picture {
-                        from: (0.1, 0.2),
-                        to: (0.5, 0.6),
-                        width: 2,
-                        height: 1,
-                        rgba: std::sync::Arc::new(vec![1, 2, 3, 255, 4, 5, 6, 0]),
-                    }],
+                    pictures: vec![
+                        Picture {
+                            from: (0.1, 0.2),
+                            to: (0.5, 0.6),
+                            width: 2,
+                            height: 1,
+                            rgba: std::sync::Arc::new(vec![1, 2, 3, 255, 4, 5, 6, 0]),
+                            vector: None,
+                        },
+                        vector_sample(),
+                    ],
                     tables: vec![Table {
                         from: (0.1, 0.2),
                         to: (0.9, 0.8),
@@ -2934,6 +3373,7 @@ mod tests {
                                 fills: vec![None],
                                 below: Some(Rgba(1, 2, 3, 255)),
                                 above: None,
+                                lines: None,
                             },
                             floor: true,
                         }],
@@ -2942,6 +3382,73 @@ mod tests {
                 },
             ],
             layout: None,
+        }
+    }
+
+    /// A vector picture with one item of every kind.
+    fn vector_sample() -> Picture {
+        use exodus_scene::{
+            Color, FontFamily, HAlign, Item, LineCap, LineJoin, PathCommand, Point, Rect, Scene,
+            Shift, Stroke, TextRun, VAlign,
+        };
+        let p = Point { x: 0.5, y: 2.0 };
+        let r = Rect {
+            x: 0.0,
+            y: 1.0,
+            width: 2.0,
+            height: 3.0,
+        };
+        Picture {
+            from: (0.0, 0.0),
+            to: (1.0, 1.0),
+            vector: Some(std::sync::Arc::new(Scene {
+                width: 10.0,
+                height: 20.0,
+                background: None,
+                items: vec![
+                    Item::PushClip(r),
+                    Item::Path {
+                        commands: vec![
+                            PathCommand::MoveTo(p),
+                            PathCommand::LineTo(p),
+                            PathCommand::CubicTo(p, p, p),
+                            PathCommand::Close,
+                        ],
+                        stroke: Some(Stroke {
+                            color: Color::BLACK,
+                            width: 1.5,
+                            dash: vec![3.0, 1.0],
+                            cap: LineCap::Butt,
+                            join: LineJoin::Bevel,
+                        }),
+                        fill: Some(Color::WHITE),
+                    },
+                    Item::PopClip,
+                    Item::Text {
+                        at: p,
+                        runs: vec![TextRun {
+                            text: "a \"b\" end".into(),
+                            family: FontFamily::Serif,
+                            size: 9.0,
+                            bold: true,
+                            italic: false,
+                            underline: false,
+                            shift: Shift::Sub,
+                            color: Color::BLACK,
+                        }],
+                        h: HAlign::Right,
+                        v: VAlign::Baseline,
+                        rotation: 90.0,
+                    },
+                    Item::Image {
+                        rect: r,
+                        width: 1,
+                        height: 1,
+                        rgba: std::sync::Arc::new(vec![9, 8, 7, 6]),
+                    },
+                ],
+            })),
+            ..Picture::default()
         }
     }
 

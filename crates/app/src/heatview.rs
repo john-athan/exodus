@@ -8,7 +8,7 @@ use exodus_plot::{MAX_BANDS, MAX_SIDE, ProjectData, recolor, reversed, scheme_co
 use exodus_scene::{Color, HAlign, Point, Rect};
 use exodus_shell::Modifiers;
 
-use crate::figure::{AxisKind, Hit};
+use crate::figure::Hit;
 use crate::heatgraph;
 use crate::inspector::segment;
 use crate::layout::{self, INSPECTOR_PAD};
@@ -245,9 +245,10 @@ impl Viewer {
             let mut x = None;
             let mut y = None;
             for a in axes {
-                match a.kind {
-                    AxisKind::X => x = Some((a.a.x.min(a.b.x), a.a.x.max(a.b.x))),
-                    AxisKind::Y => y = Some((a.a.y.min(a.b.y), a.a.y.max(a.b.y))),
+                if a.across() {
+                    x = Some((a.a.x.min(a.b.x), a.a.x.max(a.b.x)));
+                } else {
+                    y = Some((a.a.y.min(a.b.y), a.a.y.max(a.b.y)));
                 }
             }
             x.zip(y)

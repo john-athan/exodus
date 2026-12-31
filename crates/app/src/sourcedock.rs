@@ -371,7 +371,7 @@ impl Viewer {
             Target::Book => Some("Open the full workbook at the selected row".into()),
             Target::Close => Some("Close Source (G)".into()),
             Target::Column(i) => match d.cells[i].1 {
-                None => Some("Implicit X coordinate from the row number".into()),
+                None => Some("Implicit X: the sampling interval, else the row number".into()),
                 Some(at) => {
                     let c = self.column_at(at)?;
                     let (book, sheet) = (

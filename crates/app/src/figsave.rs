@@ -100,7 +100,9 @@ fn same_shape(a: &Shape, b: &Shape, span: (f64, f64)) -> bool {
         } else {
             (1.0, 1.0)
         };
-        !far(p.0, q.0, 0.002 * sx) && !far(p.1, q.1, 0.002 * sy)
+        // Infinite values (a shape on the frame) are alike only when equal.
+        let alike = |a: f64, b: f64, by: f64| a == b || !far(a, b, by);
+        alike(p.0, q.0, 0.002 * sx) && alike(p.1, q.1, 0.002 * sy)
     };
     a.kind == b.kind
         && a.anchor == b.anchor

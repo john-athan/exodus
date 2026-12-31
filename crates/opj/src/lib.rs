@@ -13,11 +13,13 @@
 //! zero-run token framing ([`OpjuFraming`]). [`Opju`] reads `.opju` files: the file layout,
 //! the column records of the preview block and their FPC-compressed values.
 
+mod axis_flags;
 pub mod blob;
 pub mod cellformula;
 pub mod codepage;
 mod colformula;
 pub mod decode;
+mod emf;
 pub mod encode;
 pub mod error;
 pub mod fidelity;
@@ -30,11 +32,21 @@ pub mod framing;
 mod function;
 mod graph;
 mod graph3d;
+mod graph_area;
+mod graph_blank;
+mod graph_box;
+mod graph_by_column;
 mod graph_codes;
+mod graph_fill;
+mod graph_gradient;
+mod graph_labels;
 mod graph_points;
 mod graph_poly;
 mod graph_table;
+mod graph_tick_table;
+mod graph_xyz;
 mod inflate;
+mod jpeg;
 pub mod kinds;
 mod layout;
 pub mod mask;
@@ -46,10 +58,14 @@ mod opju_project;
 mod opju_strings;
 mod opju_thumbs;
 pub mod opju_tree;
+mod picture;
 mod png;
 pub mod records;
+mod ref_lines;
 pub mod report;
+mod right_y;
 mod scale_labels;
+mod svg_in;
 mod virtual_matrix;
 pub mod write;
 
@@ -118,19 +134,27 @@ impl Opj {
     fn project_as(&self, evaluate: bool) -> Result<Decoded> {
         let mut d = Decoder::new(&self.records)?;
         let mut project = d.project()?;
+        let file = || self.to_bytes();
+        let reports = report::Lazy::new(&file, &self.records);
         let referenced = if evaluate {
-            cellformula::evaluate(&mut project, &mut d.warnings)
+            cellformula::evaluate_with(
+                &mut project,
+                &Default::default(),
+                Some(&reports),
+                &mut d.warnings,
+            )
         } else {
             Default::default()
         };
-        graph_codes::attach(&mut project, &mut d.warnings, || self.to_bytes());
+        graph_codes::attach(&mut project, &mut d.warnings, &reports);
         graph_table::attach(
             &mut project,
             std::mem::take(&mut d.tables),
             &mut d.warnings,
-            || self.to_bytes(),
+            &reports,
         );
         d.warnings.append(&mut d.font_warnings);
+        graph_blank::note(&project, &self.records.windows, &mut d.warnings);
         Ok(Decoded {
             project,
             warnings: d.warnings,
@@ -230,6 +254,18 @@ pub fn read_thumbnails(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 }
 
 pub use matrix_picture::MatrixPicture;
+
+/// The warnings, as graph name and message, that follow from the cells of a project (a plot
+/// without values or off the axes, a box of one value). The check after a save compares them
+/// between the edited project and the file read back.
+#[doc(hidden)]
+pub fn data_findings(project: &exodus_model::Project) -> Vec<(String, String)> {
+    graph_blank::findings(project)
+        .into_iter()
+        .map(|(_, name, _, message)| (name.to_string(), message))
+        .chain(graph_labels::data_findings(project))
+        .collect()
+}
 
 /// The pictures stored with the matrix windows named in `matrices` (image matrices, whose
 /// value block can be empty). A window without one is left out.

@@ -14,12 +14,18 @@
 //! * a link `cell://"Sheet"!Col[row]` or `cell://Sheet!Col[row]` to a cell of another sheet of
 //!   the same book.
 //!
+//! A link into an analysis report (`cell://Parameters.xc.Value`) keeps its text too, since
+//! the file is saved with it; where the file's report tree holds its value ([`crate::report`])
+//! the app shows that, a formula may read it, and it is not counted as left.
+//!
 //! A missing operand or a division by zero gives the missing value, as in Origin. Anything
 //! else (an unknown function, a text operand, an empty cell inside a statistics block, a link
-//! to a fit report) leaves the cell's text as stored, and one warning per column says how
-//! many cells were left.
+//! whose value is not found) leaves the cell's text as stored, and one warning per book and
+//! reason says how many cells were left. A link to a sheet the project does not hold is the
+//! file's own state: a note.
 
 use crate::decode::Warning;
+use crate::report::{Lazy, Resolved, parse_link};
 use exodus_model::Severity;
 use exodus_model::{
     Categories, Cell, ColumnData, ColumnRef, Folder, Graph, MISSING, PlotKind, Project, Window,
@@ -60,6 +66,10 @@ enum Stop {
     Wait,
     /// It cannot be evaluated; the text stays.
     Never(String),
+    /// A report link whose value the app shows: the text stays, and formulas read this.
+    Shown(Val),
+    /// A link to a sheet the project does not hold.
+    Absent,
 }
 
 fn never<T>(why: impl Into<String>) -> Result<T, Stop> {
@@ -67,7 +77,10 @@ fn never<T>(why: impl Into<String>) -> Result<T, Stop> {
 }
 
 fn is_computed(s: &str) -> bool {
-    s.starts_with('=') || s.starts_with("cell://")
+    // A run of `=` is a divider somebody typed (`===` under the columns of
+    // `18861732__EIS on Ni felt.opj`), not a formula.
+    let divider = s.len() > 1 && s.bytes().all(|b| b == b'=');
+    (s.starts_with('=') && !divider) || s.starts_with("cell://")
 }
 
 fn cell_text(d: &ColumnData, row: usize) -> Option<&str> {
@@ -116,6 +129,11 @@ struct Book<'a> {
     params: Option<&'a Params>,
     shared: &'a Shared,
     done: HashMap<At, Val>,
+    /// The values of the report links, whose cells keep their text.
+    shown: HashMap<At, Val>,
+    /// The file's report trees; none when formulas are computed again in the app.
+    reports: Option<&'a Lazy<'a>>,
+    sheets: &'a Sheets,
     /// Sheets read by name, collected while evaluating.
     read: RefCell<Referenced>,
 }
@@ -123,7 +141,7 @@ struct Book<'a> {
 impl Book<'_> {
     /// A cell's value: evaluated, stored, or [`Stop::Wait`] for a formula not yet evaluated.
     fn get(&self, at: At) -> Result<Val, Stop> {
-        if let Some(v) = self.done.get(&at) {
+        if let Some(v) = self.done.get(&at).or_else(|| self.shown.get(&at)) {
             return Ok(v.clone());
         }
         let d = &self.wb.sheets[at.0].columns[at.1].data;
@@ -168,7 +186,7 @@ impl Book<'_> {
             return never("formula too long");
         }
         if let Some(link) = src.strip_prefix("cell://") {
-            return self.link(link);
+            return self.link(sheet, link);
         }
         let body = src.strip_prefix('=').unwrap_or(src).trim();
         if body.is_empty() {
@@ -196,8 +214,35 @@ impl Book<'_> {
         Ok(Val::Num(v))
     }
 
-    /// `"Sheet"!Col[row]` or `Sheet!Col[row]`, in the same book.
-    fn link(&self, link: &str) -> Result<Val, Stop> {
+    /// What a link into the report sheet `book`, `sheet` (lower case) that has no value
+    /// comes to.
+    fn missing(&self, book: &str, sheet: &str) -> Result<Val, Stop> {
+        if self.reports.is_some() && !holds(self.sheets, book, sheet) {
+            return Err(Stop::Absent);
+        }
+        never("link to a report value that is not read")
+    }
+
+    /// `"Sheet"!Col[row]` or `Sheet!Col[row]`, in the same book, or a link into a report
+    /// from sheet `own`.
+    fn link(&self, own: usize, link: &str) -> Result<Val, Stop> {
+        if let Some(reports) = self.reports
+            && let Some(l) = parse_link(
+                &format!("cell://{link}"),
+                &self.wb.name,
+                &self.wb.sheets[own].name,
+            )
+        {
+            return match reports.get().resolve(&l) {
+                Some(r) => Err(Stop::Shown(match r {
+                    Resolved::Number(x) => Val::Num(x),
+                    Resolved::Text(t) if t.is_empty() => Val::Empty,
+                    Resolved::Text(t) => Val::Text(t),
+                    Resolved::Pair(v, e) => Val::Text(format!("{v} \u{b1} {e}")),
+                })),
+                None => self.missing(&l.book, &l.sheet),
+            };
+        }
         let (sheet, rest) = if let Some(q) = link.strip_prefix('"') {
             match q.split_once("\"!") {
                 Some(x) => x,
@@ -213,6 +258,9 @@ impl Book<'_> {
                         return never(format!(
                             "link to book {book:?}, a name {n} books share; the file does not say which"
                         ));
+                    }
+                    if let Some((book, sheet, ..)) = other_book(link) {
+                        return self.missing(&book.to_lowercase(), &sheet.to_lowercase());
                     }
                     return never("link outside the book or to a report");
                 }
@@ -376,6 +424,14 @@ impl Parser<'_, '_> {
                 }
                 let ci = self.book.column(self.sheet, &col)?;
                 return self.find_row(ci, v);
+            }
+            if word.eq_ignore_ascii_case("sqrt") && self.eat(b'(') {
+                let v = self.expr()?;
+                if !self.eat(b')') {
+                    return never("function arguments not read");
+                }
+                // no root of a negative number: missing, like a division by zero
+                return Ok(arith(v, 0.0, |a, _| a.sqrt()));
             }
             if word.eq_ignore_ascii_case("numbervalue") && self.eat(b'(') {
                 // Origin's text-to-number: a cell read as text (`B[D2]$`) gives its number.
@@ -683,23 +739,59 @@ impl Parser<'_, '_> {
     }
 }
 
-/// Per column: the evaluated cells (row, value), how many cells were left as text, and the
-/// first reason.
-type ColumnResult = (Vec<(usize, Val)>, usize, Option<String>);
+/// Per column: the evaluated cells (row, value), how many cells were left as text, the
+/// first reason, and how many cells link to a sheet that is not there.
+type ColumnResult = (Vec<(usize, Val)>, usize, Option<String>, usize);
+
+/// The sheet names of every book, both in lower case.
+type Sheets = HashMap<String, Vec<String>>;
+
+fn sheets(project: &Project) -> Sheets {
+    let mut all = Vec::new();
+    workbooks(&project.root, &mut all);
+    let mut out = Sheets::new();
+    for b in all {
+        out.entry(b.name.to_lowercase())
+            .or_default()
+            .extend(b.sheets.iter().map(|s| s.name.to_lowercase()));
+    }
+    out
+}
+
+/// Whether the project has the sheet, in a book of that name or of the name with the letter
+/// Origin adds when projects are appended (as [`crate::report::Reports`] takes it).
+fn holds(sheets: &Sheets, book: &str, sheet: &str) -> bool {
+    sheets.iter().any(|(b, s)| {
+        let appended = b
+            .strip_prefix(book)
+            .is_some_and(|x| x.len() == 1 && x.as_bytes()[0].is_ascii_lowercase());
+        (b == book || appended) && s.iter().any(|n| n == sheet)
+    })
+}
+
+/// What reading a book needs from the rest of the project and the file.
+struct Around<'a> {
+    params: Option<&'a Params>,
+    shared: &'a Shared,
+    reports: Option<&'a Lazy<'a>>,
+    sheets: &'a Sheets,
+}
 
 /// Evaluates the formulas and links of one book; returns per column the new cells and the
 /// first reason a cell was left.
 fn book(
     wb: &Workbook,
-    params: Option<&Params>,
-    shared: &Shared,
+    around: &Around,
     read: &mut Referenced,
 ) -> HashMap<(usize, usize), ColumnResult> {
     let mut b = Book {
         wb,
-        params,
-        shared,
+        params: around.params,
+        shared: around.shared,
         done: HashMap::new(),
+        shown: HashMap::new(),
+        reports: around.reports,
+        sheets: around.sheets,
         read: RefCell::new(Referenced::new()),
     };
     let mut pending: Vec<(At, &str)> = Vec::new();
@@ -732,6 +824,10 @@ fn book(
                     e.1 += 1;
                     e.2.get_or_insert(why);
                 }
+                Err(Stop::Shown(v)) => {
+                    b.shown.insert(at, v);
+                }
+                Err(Stop::Absent) => out.entry((at.0, at.1)).or_default().3 += 1,
             }
         }
         pending = left;
@@ -799,26 +895,28 @@ fn rebuild(d: &ColumnData, vals: &[(usize, Val)]) -> ColumnData {
 
 /// One warning per book and reason: how many cells in how many columns were left as text,
 /// and the first column.
-fn books(
-    f: &mut Folder,
-    params: Option<&Params>,
-    shared: &Shared,
-    read: &mut Referenced,
-    warnings: &mut Vec<Warning>,
-) {
+fn books(f: &mut Folder, around: &Around, read: &mut Referenced, warnings: &mut Vec<Warning>) {
     for w in &mut f.windows {
         let Window::Workbook(wb) = w else { continue };
-        let results = book(wb, params, shared, read);
+        let results = book(wb, around, read);
         let mut keys: Vec<_> = results.keys().copied().collect();
         keys.sort_unstable();
         // reason -> (cells, columns, first column)
         let mut left_by: Vec<(String, usize, usize, String)> = Vec::new();
+        let (mut gone, mut gone_cols, mut gone_first) = (0, 0, String::new());
         for (s, c) in keys {
-            let (vals, left, why) = &results[&(s, c)];
+            let (vals, left, why, absent) = &results[&(s, c)];
             let sheet = &mut wb.sheets[s];
             let col = &mut sheet.columns[c];
             if !vals.is_empty() {
                 col.data = rebuild(&col.data, vals);
+            }
+            if *absent > 0 {
+                if gone == 0 {
+                    gone_first = format!("{}!{}", sheet.name, col.name);
+                }
+                gone += absent;
+                gone_cols += 1;
             }
             if *left > 0 {
                 let why = why.clone().unwrap_or_default();
@@ -841,9 +939,19 @@ fn books(
                 ),
             });
         }
+        if gone > 0 {
+            warnings.push(Warning {
+                severity: Severity::Note,
+                offset: 0,
+                subject: wb.name.clone(),
+                message: format!(
+                    "{gone} cell link(s) in {gone_cols} column(s) point at a sheet the project does not hold (first in {gone_first}); their text is kept"
+                ),
+            });
+        }
     }
     for sub in &mut f.folders {
-        books(sub, params, shared, read, warnings);
+        books(sub, around, read, warnings);
     }
 }
 
@@ -973,26 +1081,29 @@ fn other_book_links(project: &mut Project, read: &mut Referenced) {
 /// Evaluates every cell formula and cell link of the project in place, then lets plots of a
 /// text column read it the way Origin does ([`text_columns_in_plots`]). Returns the sheets
 /// formulas read by name ([`Referenced`]).
+#[cfg(test)]
 pub(crate) fn evaluate(project: &mut Project, warnings: &mut Vec<Warning>) -> Referenced {
-    evaluate_with(project, &HashMap::new(), warnings)
+    evaluate_with(project, &HashMap::new(), None, warnings)
 }
 
 /// [`evaluate`] with the user parameter rows of the columns (`B[D2]`), as `.opju` stores them.
 pub(crate) fn evaluate_with(
     project: &mut Project,
     params: &Params,
+    reports: Option<&Lazy>,
     warnings: &mut Vec<Warning>,
 ) -> Referenced {
+    let sheets = sheets(project);
     let shared = shared_names(project);
     let mut read = Referenced::new();
     other_book_links(project, &mut read);
-    books(
-        &mut project.root,
-        Some(params),
-        &shared,
-        &mut read,
-        warnings,
-    );
+    let around = Around {
+        params: Some(params),
+        shared: &shared,
+        reports,
+        sheets: &sheets,
+    };
+    books(&mut project.root, &around, &mut read, warnings);
     text_columns_in_plots(project, warnings);
     read
 }
@@ -1064,7 +1175,8 @@ fn text_columns_in_plots(project: &mut Project, warnings: &mut Vec<Warning>) {
                     };
                     match &axis.categories {
                         None => axis.categories = Some(Categories::Column(x)),
-                        Some(Categories::Column(c)) if *c == x => {}
+                        Some(Categories::Column(c) | Categories::Table { outer: c, .. })
+                            if *c == x => {}
                         Some(_) => say(format!(
                             "x column [{}]{}!{} holds text: plotted against row numbers; the axis is labelled by another plot's names",
                             x.book, x.sheet, x.column
@@ -1186,7 +1298,13 @@ pub fn recompute(project: &Project, cells: &[FormulaCell]) -> Vec<Option<Cell>> 
     let shared = shared_names(&scratch);
     let mut read = Referenced::new();
     other_book_links(&mut scratch, &mut read);
-    books(&mut scratch.root, None, &shared, &mut read, &mut Vec::new());
+    let around = Around {
+        params: None,
+        shared: &shared,
+        reports: None,
+        sheets: &Sheets::new(),
+    };
+    books(&mut scratch.root, &around, &mut read, &mut Vec::new());
     cells
         .iter()
         .map(|c| {
@@ -1419,7 +1537,7 @@ mod tests {
         params.insert(r("Calibration", "B"), vec!["506.43".into()]);
         let stored = p.clone();
         let mut w = Vec::new();
-        evaluate_with(&mut p, &params, &mut w);
+        evaluate_with(&mut p, &params, None, &mut w);
         // Computed again without the parameter rows (the window's recompute): a cell that reads
         // one cannot be, rather than turning missing; the others still are.
         let cells = formula_cells(&stored);
@@ -1467,7 +1585,7 @@ mod tests {
             vec!["=S!A[D1]+1".into()],
         );
         let mut w = Vec::new();
-        evaluate_with(&mut p, &params, &mut w);
+        evaluate_with(&mut p, &params, None, &mut w);
         assert!(w[0].message.contains("nests too deep"), "{w:?}");
     }
 
@@ -1606,7 +1724,7 @@ mod tests {
         params.insert((WindowId(5), "S".into(), "A".into()), vec!["5".into()]);
         params.insert((WindowId(6), "S".into(), "A".into()), vec!["7".into()]);
         let mut w = Vec::new();
-        evaluate_with(&mut p, &params, &mut w);
+        evaluate_with(&mut p, &params, None, &mut w);
         let data = |i: usize| match &p.root.windows[i] {
             Window::Workbook(b) => b.sheets[0].columns.last().unwrap().data.clone(),
             _ => unreachable!(),
@@ -1643,6 +1761,51 @@ mod tests {
         }]);
         assert!(matches!(&b.sheets[0].columns[1].data, ColumnData::Text(_)));
         assert!(w[0].message.starts_with("3 cell formula"), "{w:?}");
+    }
+
+    #[test]
+    fn a_report_that_is_gone_is_a_note_and_one_not_read_a_gap() {
+        use crate::records::{Record, RecordFile};
+        let sheet = |name: &str, columns| Worksheet {
+            name: name.into(),
+            columns,
+        };
+        let mut p = Project::default();
+        p.root.windows.push(Window::Workbook(Workbook {
+            name: "Book1".into(),
+            sheets: vec![
+                sheet(
+                    "Sheet1",
+                    vec![
+                        col("A", text(&["cell://[Book9]FitNL1!Notes.Model", "==="])),
+                        col(
+                            "B",
+                            text(&["cell://FitLinear1!Notes.Equation", "=sqrt(16)"]),
+                        ),
+                    ],
+                ),
+                sheet("FitLinear1", vec![]),
+            ],
+            ..Workbook::default()
+        }));
+        let bytes = Vec::new;
+        let records = RecordFile {
+            framing: Box::new(crate::framing::OpjFraming),
+            version_line: Vec::new(),
+            global: Record::new(Vec::new()),
+            datasets: Vec::new(),
+            windows: Vec::new(),
+            parameters: Vec::new(),
+            notes: None,
+            tree: None,
+            tail: Vec::new(),
+            tail_offset: 0,
+        };
+        let reports = Lazy::new(&bytes, &records);
+        let mut w = Vec::new();
+        evaluate_with(&mut p, &HashMap::new(), Some(&reports), &mut w);
+        let kinds: Vec<_> = w.iter().map(|w| w.severity).collect();
+        assert_eq!(kinds, [Severity::Gap, Severity::Note], "{w:?}");
     }
 
     #[test]

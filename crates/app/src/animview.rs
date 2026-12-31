@@ -770,8 +770,8 @@ fn label_band(ax: &figure::AxisGeom, frame: Rect) -> Rect {
     let (x0, x1) = (ax.a.x.min(ax.b.x), ax.a.x.max(ax.b.x));
     let (y0, y1) = (ax.a.y.min(ax.b.y), ax.a.y.max(ax.b.y));
     let (cx, cy) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
-    match ax.kind {
-        AxisKind::X => {
+    match ax.across() {
+        true => {
             let y = ax.a.y;
             let top = if y >= cy { y } else { y - DEPTH_X };
             Rect {
@@ -781,7 +781,7 @@ fn label_band(ax: &figure::AxisGeom, frame: Rect) -> Rect {
                 height: DEPTH_X,
             }
         }
-        AxisKind::Y => {
+        false => {
             let x = ax.a.x;
             let left = if x <= cx { x - DEPTH_Y } else { x };
             Rect {

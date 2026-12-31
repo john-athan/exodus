@@ -1772,6 +1772,11 @@ impl Viewer {
                 if !add {
                     self.sel = Selection::None;
                 }
+                if let Some(Window::Graph(g)) = self.window(tab)
+                    && crate::figure::on_right_axis(g, pl.to_page(pos))
+                {
+                    self.flash = Some(crate::figure::RIGHT_Y_AXIS.into());
+                }
                 self.drag = Drag::Band {
                     pane: v.id,
                     graph: tab,

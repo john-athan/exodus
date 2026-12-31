@@ -32,8 +32,8 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 5. Grouped and stacked columns, data points over box charts (box details in progress).
 6. **Data filters** stored in files are not read, so a filtered sheet shows all rows.
 7. Number display formats in worksheets.
-8. Heatmaps and contours made in Exodus are not written into the project file; contour lines of the file are not drawn.
-9. Pie and ternary graphs, 3D bars and scatter, EMF pictures.
+8. Heatmaps and contours made in Exodus are not written into the project file; contour lines of a 3D surface in the file are not drawn.
+9. Pie and ternary graphs, 3D bars and scatter.
 10. New empty project, revert to saved.
 11. Layout pages: move placed graphs, make new pages.
 12. **Multi-panel figures**, what is left: templates, panels by group, extracting and rearranging panels, linked layers beyond a second Y axis and shared X.
@@ -222,7 +222,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Text in a numeric column needs a second Return | done | [worksheet.md](worksheet.md) |
 | Dates: show, type, paste, copy | done | `dates.rs`; scripts `a4-date-cells`, `a5-date-display` |
 | Cell formulas and links: read, recomputed | done | `links.rs`; scripts `a3-*` |
-| Report links (`cell://[Book]FitLinear1!Parameters.X.Value+Error`, `.row_label`, `C1.<stat>`) show the value from the report tree stored in the file; unresolved ones a short muted form | done | `crates/opj/src/report.rs`, `sheetview.rs` `report_link`; [worksheet.md](worksheet.md) "Report links"; scripts `a6-report-links`. Missing: back-referenced trees and peak-fit reports (24 083 of 174 177 corpus links stay muted), a hover tooltip on the cell (the inspector shows the link) |
+| Report links (`cell://[Book]FitLinear1!Parameters.X.Value+Error`, `.row_label`, `C1.<stat>`) show the value from the report tree stored in the file; unresolved ones a short muted form; a shown one is no warning, a deleted report a note | done | `crates/opj/src/report.rs`, `sheetview.rs` `report_link`; [worksheet.md](worksheet.md) "Report links"; scripts `a6-report-links`, test `report_links`. Missing: the older binary report form, embedded graph cells, values held by `DataID`, t-test reports (10 328 of 181 490 links) |
 | Cell formulas and links: edit | missing | refused at edit time: the file also lists these cells in a `_Storage_Cell_Ref_Data_` node whose rules are not established, and Origin is not here to check a change |
 | Insert / delete rows and columns | done | context menu ([worksheet.md](worksheet.md) "Structure") |
 | Right-click menus of the worksheet: cell, column header, row number | done | Cut, Copy, Paste (the menu bar's code), Clear, Plot, Plot As (Line, Scatter, Line + Symbol, Column in one go), Set As, Statistics and Properties; scripts `c2-worksheet-menus` |
@@ -279,6 +279,13 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Transparency of a plot's line, symbols and fill | partial | a slider per part in the plot's Style panel, drawn on screen and in exports; only for graphs made in Exodus, which then stay beside the file, because Origin's field is not decoded; refused for plots of the file (scripts `tr2-transparency-plots`, `tr3-transparency-columns`) |
 | Error bar style: colour, width, cap | done | drawn as the error curve stores them; inspector Style tab; saved through `set_plot_error_bars` (x and y bars together) |
 | Text X as categories | done | [companion-graphs.md](companion-graphs.md) |
+| Sampling interval as x in analysis (fits, peaks, signal tools, traces, new plots) | done | the same x as the drawing; results over a sampled column get an x column; a saved copy of a column keeps the interval |
+| Positions of hidden box charts | done | a hidden box keeps its place and name on the category axis (`22106814` Graph9 and Graph16, `17948755` Graph3); showing one in the app before saving counts it twice until reload |
+| Box chart of a single value drawn as a column | missing | `22106814` Graph9 and Graph16; said in a warning |
+| Missing-value colour of colour maps | missing | cells without a value, or outside levels without a read colour (said in a warning), are left blank; the `20121878` preview, older than its data, paints empty columns dark blue |
+| Contour drawn as lines only, with level labels | done | `23399263`; [format/plots.md](format/plots.md) |
+| Lines and labels on a filled contour | done | `22685540` 210-3, Sample212: each level its own line and label, "major levels only" included; one label a line where Origin repeats them; [format/plots.md](format/plots.md) |
+| Concave boundary of an XYZ contour | missing | `22685540` Sample212: Origin's preview is L-shaped, Exodus fills the hull and warns that part of it holds no points |
 | **Change the plot type of an existing plot** | done | inspector Style tab, "Plot type": line, scatter, line + symbol, column, bar, area, step (several plots at once, one undo step); saved through `set_plot_kind` and `set_plot_connect`; the style follows `restyle_for_kind`. The fill of columns, bars and boxes is its own choice (Color, "Fill") |
 | Plot into an existing graph / layer | partial | drag a column header onto a graph pane (below); the plot strip always makes a new graph |
 | Plot each Y in its own layer / stacked panels | partial | plot strip "Panels...": one panel per column in rows and columns, gap, shared X, letters (a), (b), journal widths, live preview; text shrinks with the panels unless Keep text size is on, room between panels follows their texts (`figfit.rs`) (`panels.rs`, `panelview.rs`; script `l4-panels`). Not Origin's templates |
@@ -288,17 +295,21 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Scatter | done | read, drawn, made |
 | Line + Symbol | done | read, drawn, made |
 | Column / Bar | done | read, drawn, made |
-| Stacked column | read-only | curve type 213 (`crates/opj/src/graph.rs` `plot_kind`); positive values stack up and negative ones down, each from zero (`layout.rs` `stack_and_place`, test `stacked_columns_stack_positive_up_and_negative_down`) |
+| Stacked column | partial | read, drawn, written in new graphs, turned into another type (not back into a stack); curve type 213, or 203 with the stack bit (`crates/opj/src/graph_area.rs` `stacked`); positive values stack up and negative ones down, each from zero (`layout.rs` `stack_and_place`, test `stacked_columns_stack_positive_up_and_negative_down`) |
 | Area / stacked area | read-only | curve types 204, 214 |
-| Floating column, grouped bar, 100 % stacked | missing | |
-| Box chart | partial | box, box with mean and SD whiskers, values only, mean symbols and mean columns as the file says, percentiles by the stored rule (default or weighted average right) ([format/plots.md](format/plots.md) "Box charts"). Missing: data points over a box, the mean mark, lines joining means, percentile whiskers, file whisker rules other than 1.5 IQR and SD |
+| Vertical drop lines | partial | read, drawn and kept in saved graphs; no control in the inspector, horizontal ones not read |
+| 100 % stacked column | read-only | percent bit of the curve header (`layout/percent.rs`, test `area_fill_bands_and_percent_stacks`, [format/plots.md](format/plots.md) "Stacked columns") |
+| Floating column, grouped bar | missing | |
+| Column gap and overlap | partial | the group's width is read, drawn and written ([format/plots.md](format/plots.md) "Stacked columns"); no control in the inspector, subset gap and overlap not read |
+| Box chart | partial | box, box with mean and SD whiskers, values only, mean symbols, mean columns and mean with standard error as the file says, the mean mark, lines joining means, percentiles by the stored rule (default or weighted average right) ([format/plots.md](format/plots.md) "Box charts"). Missing: whether values are drawn over a box, the SD coefficient, the sideways spread |
+| Colours and sizes of single points from the file | partial | series colours of grouped mean symbols, columns coloured from a list, symbol size and colour from a column ([format/plots.md](format/plots.md) "Size and colour from a column"). Missing: pattern lines of unfilled columns, gradients |
 | Histogram, distribution, probability plot | partial | histogram (bins as columns, optionally a kernel density curve) and Q-Q plot are made from Describe; Origin's own histogram graphs are not read, no other fitted distribution curve; scripts `st3-analysis-graphs`, `qc2-brackets` ([statistics.md](statistics.md) "In the app") |
-| Violin, half box, raincloud | missing | |
+| Violin, half box, raincloud | missing | a violin of the file is drawn as a box ([format/plots.md](format/plots.md) "Box charts") |
 | Pie, doughnut | missing | warned "not decoded" |
 | Heatmap / image plot of a matrix | partial | curve types 220 and 226 as `ColorMap`; New graph > Heatmap makes one of a matrix, kept in the companion file; of a heatmap of the file the colours change and are saved, its levels and way of drawing do not; script `hm2-heatmap-matrix-and-file` |
 | Heatmap of worksheet cells | read-only | curve type 105 over a virtual matrix (`CellGrid`), follows edits of the cells; values printed in the cells are warned, not drawn |
-| Contour of a matrix | partial | a graph made here draws cells, filled levels, contour lines or both, with values on the lines; a contour graph of the file is drawn as colour bands, without its lines and labels |
-| Contour from XYZ columns | partial | New graph > Heatmap from three columns: a grid as it stands, else linear interpolation in a Delaunay triangulation (named in the graph); kept in the companion file, not written into the Origin file; curve type 243 of a file is warned; script `hm1-heatmap-xyz`; [heatmaps.md](heatmaps.md) |
+| Contour of a matrix | partial | a graph made here draws cells, filled levels, contour lines or both, with values on the lines; a contour graph of the file is drawn with its bands, lines and labels |
+| Contour from XYZ columns | partial | New graph > Heatmap from three columns: a grid as it stands, else linear interpolation in a Delaunay triangulation (named in the graph); kept in the companion file, not written into the Origin file; curve type 243 of a file is warned; script `hm1-heatmap-xyz`; [heatmaps.md](heatmaps.md). Read from a file: filled, with its levels and colours, out to the hull of the points; contour lines and level labels too; a set boundary is not read |
 | Colour scale | read-only | `ColorScale` read and drawn: side, direction, title, labelled levels, number format; the bar's thickness is not read |
 | 3D surface | partial | colour-mapped surfaces from XYZ columns are read and drawn as vectors in Origin's view ([format/graph3d.md](format/graph3d.md)); 10 corpus graphs; drag turns the view (not saved), double click goes back (script `g1-3d-surface`); no contour or mesh lines, lighting or wall settings; no matrix surface in the corpus |
 | 3D scatter, 3D bars | missing | warned; Origin's preview is shown (6 corpus graphs) |
@@ -306,7 +317,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Polar | read-only | `Polar` in the model; rings and spokes as the axes' grid lines are stored (major and minor, colour, width, dash), the radius axis left of a full circle where its offset puts it, else labels along a spoke. Missing: the small hole at the centre of `19114867__PL` PL_polAC; script `pl1-polar-grid` |
 | Ternary | missing | warned "ternary graph; not decoded" |
 | Smith chart | missing | |
-| Waterfall, offset Y | partial | `Plot::y_offset` read; no waterfall plot type |
+| Waterfall, per-plot offsets | partial | `Plot::x_offset`, `y_offset` and `y_factor` read and drawn (`docs/format/plots.md`); no waterfall plot type, no x factor, and the writer cannot give an added plot a factor |
 | Vector XYAM / XYXY | missing | warned (`21872405` Graph2) |
 | Statistical charts (QQ, Pareto, scatter matrix) | partial | Q-Q plot made from Describe, groups with significance brackets from Compare, control charts from Quality; no Pareto, no scatter matrix ([statistics.md](statistics.md) "In the app") |
 | Significance brackets on a graph of groups | done | Compare, "Graph of the groups": ticked pairs, stars or p values, as a new graph or put on a box chart or groups graph that is there (`fw5-brackets-on-graph`, `fw6-brackets-on-saved-graph`, `fw7-brackets-recovery`); saved into the file with the group names as tick-indexed labels, checked by reading back, not in Origin; script `qc2-brackets`, `new_graphs` |
@@ -320,15 +331,18 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Feature | Status | Note |
 |---|---|---|
 | Multi-layer graphs | partial | second Y axis (plot menu, or "Second Y axis" in the plot strip), panels, inset; layers are linked and Save writes them (`add_layer`, `delete_layer`; scripts `l1-double-y`, `l2-double-y-new`, `l3-inset`) |
+| Two Y axes in one layer (Origin 2023) | partial | read and drawn from `.opju`; kept on Save while the left axis is edited; the right axis is not editable and a click on it says so; its plots cannot be hidden or removed; not written into a new graph, right scale type not read |
+| Exchange X-Y axes of a layer | partial | read and drawn; clicking, dragging, zooming and the axis panel use the turned axes. Data shapes, brackets and the process and peak overlays are refused with a message |
+| Trellis plot (panel columns) | missing | recognised in `.opju` and warned; panels lie on top of each other |
 | Select a plot | done | Curve, legend or inspector list with miniature traces, layer and column identity. `trace.rs` links points by actual sample placement. |
 | **Plot style: colour** | done | inspector Style tab: Origin's 12 default colours, the colours the graph uses, a hex field; line and symbol colour apart for line + symbol plots; one undo step, saved through `set_plot_color` (`plotstyleview.rs`, `plotstyle.rs`; script `x1-plot-style`) |
-| Line connection types: straight, spline, B-spline, Bezier, steps, segments | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
+| Line connection types: straight, spline, B-spline, Bezier, steps, segments, Akima | read-only | read and drawn from the file (`model::Connect`, `crates/plot/src/layout.rs` `connect_run`); no way to choose one in the inspector |
 | **Plot style, line width and connection** | done | A width drag previews the change and records one undo step on release. Interrupted drags restore the starting width. The advanced style editor has typed width, dash and symbol controls. See `ui2-figure-style`, `x1-plot-style` and `z1-plot-edit-opju`. |
 | **Plot style: symbol shape, size, fill, edge** | partial | 16 shapes drawn, size stepper, Filled and Hollow (saved through `set_plot_hollow`; the inside and edge go back to automatic); edge width in whole percents of half the symbol size through `set_plot_symbol_edge` |
 | Plot style: several plots at once, match | done | Shift-click plots (page or inspector rows), one choice reaches all; "Match others" copies style fields from the selected plot; what the file cannot hold is named, not dropped |
 | Plot: delete (Delete key) | done | the plot leaves the window; Save deletes its curve (`delete_plot`, legend lines and numbers follow) or hides it; refused with error bars, colour scale, a layer's only plot |
 | Plot: hide | done | "Hide plot" saved through `hide_plot`; refused (control off with the reason) for a layer's only plot, function plots, layers with styled points or a colour scale, graphs with fits; error bars, the first plot and legends naming plots are allowed |
-| Plot style: area fill, hatch | read-only | |
+| Plot style: area fill, hatch | read-only | area fill under and between curves and error bands are read, drawn, kept through edits and exports ([format/plots.md](format/plots.md) "Area fill and bands"); fine hatch on white columns is drawn in its colour; no control to change them |
 | Per-point colours (`PointStyle`) | read-only | |
 | Colour increment / plot group | missing | |
 | **Delete a plot from a graph** | partial | Backspace, Delete or Hide Plot takes the selected plot off the page; Save hides it in the file, and deletes its record only where it cannot be hidden (`hide_plot`, `delete_plot`) |
@@ -352,7 +366,8 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Select points by click, drag box, Shift / Cmd | done | `selection.rs`, `bandzoom.rs` |
 | Read a plotted measurement | done | Hover a sampled point to see its trace, row and source values. Click it for Source. See `probe.rs` and the placement tests in `figure.rs`. |
 | **Source beside a figure** | done | `sourcedock.rs` keeps the X and Y roles visible with their source row. The inspector separates stored values and display offsets. Move through rows, open the workbook to edit and return. Ambiguous references have a reason. See `ui1-linked-source` and `trace.rs`. |
-| Point labels | partial | the file's own labels linked to points are drawn. Made in Exodus: Y, X, row number or a column's cells, position, size, colour, decimal places, avoid overlap, single points from the point menu; only for graphs made in Exodus, which then stay beside the file (scripts `pl1-point-labels`, `pl2-point-label-menu`; [format/opju.md](format/opju.md) "Point labels") |
+| Point labels | partial | the file's own are drawn: labels linked to points, the value labels of columns, bars and box chart means, and a plot's label column, with size, colour, offset, rotation, font and decimals; not other number formats, column display digits, leader lines or values on scatter and line plots (warned) ([format/plots.md](format/plots.md) "Labels"). Made in Exodus: Y, X, row number or a column's cells, position, size, colour, decimal places, avoid overlap, single points from the point menu |
+| Gradient fill of columns and boxes | partial | the one-colour gradient from top to bottom of the file is drawn and kept; other directions and two colours are warned; none can be made or changed here |
 | Mask points from a graph | partial | a data point menu masks the point or the selected points (y cells); no "hide masked points" setting found in the files |
 | Remove bad points from a graph | missing | |
 
@@ -368,6 +383,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Scale: Log2, Probability, Reciprocal | partial | read and drawn; offered only when already set |
 | Scale: logit, offset reciprocal, custom formula | missing | |
 | **Axis title: edit text** | done | inspector field or double-click on the page; saved into the file where it has a title object for the axis ([saving.md](saving.md) "Graphs") |
+| Reference lines and shading of the file's axis dialog | partial | `.opju` only: lines with a format of their own and the shaded ranges, as shapes (`ref_lines.rs`, [format/graph-objects.md](format/graph-objects.md) "Reference lines"); their labels are not drawn; `.opj` not decoded |
 | Reference line at a value | done | "Add line at value" in the axis menu and the axis format section (typed value); Mean, Median, +SD, -SD of the selected plot in its Style panel. An ordinary line object placed by axis values, written like any line; it does not follow later edits of the data; refused outside the axis range (scripts `rl1` to `rl3`) |
 | Axis title shown when the title is a separate text label | partial | the X title of `19151575__Fig3.opju` Graph23 is a free text, so the Title field is empty though a title is drawn |
 | **Tick label font, size, colour** | partial | size and colour done: inspector, saved (`axisformat.rs`, script `x2-axis-format`, [format/axis.md](format/axis.md)); font: default, Arial or Times New Roman, read, drawn, chosen in the inspector and saved (`fn1-fonts`, `fn2-font-inspector`). Open: other fonts are drawn in the default one |
@@ -380,10 +396,13 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Tick label formula, factor | read-only | [format/opju.md](format/opju.md) tick label formula, a factor or any formula in x (`Axis::label_formula`); the formulas of the opposite axis' tick labels are read and drawn too (`OppositeLabels`, `crates/model/src/formula.rs`) |
 | Axis breaks | partial | drawn, with a zero-length break (from = to) as two touching segments with their own range and step, at its stored percent (`axis.rs` `AxisMap::new`, test `a_zero_length_break_gives_each_side_its_own_scale_and_step`); labels of a segment are thinned to every n-th with a gap when they would touch; added and removed in the inspector (next row) |
 | Add / edit an axis break | partial | add with From and To typed, remove with x; saved, refused outside the range or overlapping another; editing a break is remove and add |
-| Categorical axis labels | read-only | |
+| Categorical axis labels | read-only | level names that would touch are wrapped at spaces to their slot (`22852285` Graph_Stepped_SEA); box names continue from a further layer over the same X range (`17948755__ALD_Growth_rate` Graph1) |
+| Tick label table, two rows | partial | drawn with its lines from the file's flag (`20995634__Fig2`, box charts of `17853876`); the inner names' size and angle are fitted by Exodus, not read; no control to make one ([format/axis.md](format/axis.md)) |
+| Tick label angle above 90 degrees | partial | drawn as stored; Origin's preview of `17948755__ALD_Growth_rate` Graph1 (110 degrees) shows about 20, the only such axis in the corpus |
+| Column display format on tick labels | missing | labels from a numeric column are written without the column's decimals; `17948755__Data_and_Graphs` Figure7e then shows them beside the author's typed row ([format/opju.md](format/opju.md) "Column display format") |
 | Date axis ticks | done | `date_step`, [worksheet.md](worksheet.md) "Dates" |
 | Grid lines (major, minor) | done | on / off, style and colour per family, drawn under the data and saved (`GridLine`; script `x2-axis-format`, [format/axis.md](format/axis.md)); polar layers draw rings and spokes (`layout.rs` "Grid: rings and spokes") |
-| Reverse an axis (From > To) | done | Reverse button swaps From and To, one undo step, saved; off on an axis with a break |
+| Reverse an axis (From > To, Origin's "Reverse" box) | done | both are read and drawn ([format/axis.md](format/axis.md) "Reverse"); the Reverse button swaps From and To, one undo step, saved (a ticked box stays ticked); off on an axis with a break |
 | Rescale to data (Origin's Rescale, Ctrl-R) | done | the button sets the range to the layer's data, rounded outward (`newgraph::auto_range`); double-click still resets to the file's ranges |
 | Edit the Y axis of a second layer / right axis | partial | each layer's X and Y; right and top axes are not selectable |
 | Axis dialog keyboard flow (Return, Tab, Esc) | done | inspector hints |
@@ -401,7 +420,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Rich text: sub-, superscript, Greek, bold, italic | read-only | `exodus_plot::parse_rich_text`; typed escapes work in axis titles |
 | Rich text toolbar (buttons for sub/super/Greek) | missing | |
 | Symbol font and private-use characters | done | [format/opju.md](format/opju.md) |
-| LaTeX labels (`\[...\]`, LaTeX objects) | partial | `\q(...)` drawn; LaTeX objects warned, not drawn |
+| LaTeX labels (`\[...\]`, LaTeX objects) | partial | `\q(...)` drawn; LaTeX objects drawn from the SVG stored beside their source ([format/graph-objects.md](format/graph-objects.md) "Embedded pictures"); the source is not typeset anew |
 | **Legend: drawn** | read-only | `Layer::legend`, samples ([format/opju.md](format/opju.md) "Legends"); one stored partly past the page edge is shown whole (the scene grows to it, test `a_legend_hanging_over_the_page_edge_grows_the_scene_to_hold_it`) |
 | **Legend: edit text, move, resize, frame** | partial | text, drag, size, delete and regenerate done; frame missing |
 | Legend: rebuild / update from plots | partial | made automatically for new graphs; not for file graphs |
@@ -409,10 +428,10 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Lines, arrows, rectangles, ellipses: drawn | read-only | `Shape` |
 | Draw lines, arrows, rectangles, circles | partial | lines, arrows, rectangles and ellipses; see "Draw lines, arrows, rectangles, ellipses" |
 | Move / resize / delete a drawn object | done | drag, handles, Backspace; saved (`finish.rs`, `figsave.rs`) |
-| Brackets, polygons, polylines | partial | Polygons and polylines drawn ([format/graph-objects.md](format/graph-objects.md) "Polygons and polylines"); read only, a change to a polyline's piece is refused. A polygon stored white on white stays warned. Brackets warned, not drawn |
+| Brackets, polygons, polylines | partial | Polygons, polylines and Origin's brackets drawn ([format/graph-objects.md](format/graph-objects.md) "Polygons and polylines"); read only, a change to a piece of one is refused. A polygon stored white on white stays warned |
 | Embedded PNG pictures | read-only | [format/opju.md](format/opju.md) "Embedded PNG pictures" |
-| Embedded EMF, BMP, DIB pictures | missing | warned, not drawn |
-| Report values in graph texts (`%([Book]Sheet,@WL,node)`, `$(..., %9.5E)`) | done | [format/graph-objects.md](format/graph-objects.md) "Report values in texts"; script `gt2-report-texts`. A report whose label is in no sheet and the date `$(@D,D0)` are left out with a warning |
+| Embedded EMF, BMP, DIB and pasted pictures | read-only | metafiles played as vectors, bitmaps, PNG, baseline JPEG and plain pixels shown, on graphs and layout pages ([format/graph-objects.md](format/graph-objects.md) "Embedded pictures"); a graph placed on another graph is warned |
+| Report values in graph texts (`%([Book]Sheet,@WL,node)`, `$(..., %9.5E)`) | done | [format/graph-objects.md](format/graph-objects.md) "Report values in texts"; script `gt2-report-texts`. The date stamp `$(@D,D0)` shows the day the window was made, year first. A report whose label is in no sheet is left out with a warning |
 | Embedded worksheet tables on a graph | read-only | Grid sizes and merged cells from the object, cells from its hidden workbook, report links as their values ([format/graph-objects.md](format/graph-objects.md) "Tables"; test `graph_table`). Cell styles are not read; a title or unit row marks the graph approximate; a table without its workbook is not drawn. A cell edit in that workbook shows in the table; a report value is as read |
 | Insert an image into a graph | missing | |
 | Panel letters, date/time stamp, page title | partial | letters (a), (b) on figures made as panels, as texts you can edit (`panels.rs`); no date stamp or page title |
@@ -528,7 +547,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Notes: scroll a long note | done | wheel; the editor follows the caret (`draw.rs` `note`, `treeedit.rs`) |
 | Notes: create, rename, delete | partial | a new note copies one of the file, so a file with none gets none ([format/tree-edit.md](format/tree-edit.md)) |
 | Notes: rich text / HTML | missing | plain text, wrapped by measured width to the pane (`draw.rs` `note_wrap`; script `u5-note-wrap`) |
-| Layout pages (Origin's layout windows) | partial | a window of its own: placed graphs drawn live, embedded bitmaps, texts, lines, boxes; export; double click opens the graph; texts edit and save; the long name renames, delete and duplicate are refused. Missing: EMF pictures (named frame), worksheet tables, moving or resizing a placed window, new pages ([format/layout.md](format/layout.md); corpus test `layout_pages`, script `lay1-layout-page`) |
+| Layout pages (Origin's layout windows) | partial | a window of its own: placed graphs drawn live, embedded bitmaps, texts, lines, boxes; export; double click opens the graph; texts edit and save; the long name renames, delete and duplicate are refused. Missing: worksheet tables, moving or resizing a placed window, new pages ([format/layout.md](format/layout.md); corpus test `layout_pages`, script `lay1-layout-page`) |
 
 ## Scripting, batch, preferences
 
@@ -553,8 +572,9 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Thumbnails of every window | done | `opju_thumbs.rs`; one PNG per window, 200 px at most (the largest in the corpus is 200 x 200; the table at `PrvwOPJU` points at the same PNGs, `.opj` stores none) |
 | Origin's thumbnail where we cannot draw the graph | done | `fidelity.rs`, `originview.rs`: a graph is Faithful, Approximate (stand-ins), Incomplete (parts left out) or Unsupported (3D bars and scatter, pie, ternary, every plot dropped, undecoded axis scale); Unsupported shows the PNG scaled by a whole factor without smoothing, a badge "Origin preview: reason" and a tooltip with the reader's messages; script `o1-origin-preview`. Corpus (554 files, 4 109 graph windows, `examples/fidelity`): faithful 3 072 (2 173 with a thumbnail), approximate 187, incomplete 720, unsupported 130 (101 with a preview, 29 without, files with no thumbnail: `.opj` and five old `.opju`) |
 | Compare with Origin’s saved preview | done | Side-by-side or adjustable divider. `compare.rs` distinguishes the exported drawing from the saved preview, lists omissions and links to the report. Export repeats the warning. See `ui2-figure-style`, `o1-origin-preview` and browser touch checks. |
-| Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)) |
+| Decimal comma tick labels | partial | found from the version line only ([format/opju.md](format/opju.md)); factors and tick label formulas typed with a comma are read in such a project |
 | Per-text font families | partial | `\f:Name(...)`, and the object's own font field for Times New Roman and Arial, read, drawn, chosen in the inspector and saved; other fonts warn and are drawn in the default one; fonts of colour scales, tables and 3D axes are not read ([format/graph-objects.md](format/graph-objects.md#fonts)) |
+| Drawing compared with Origin's thumbnail | done | `exodus --compare FILE OUTDIR` and `tools/re/thumbcheck.sh` (`thumbcheck.rs`, `testing.md`): ranks graphs by how far our drawing is from the stored picture, to find wrong drawings that carry no warning. A development tool, not in the window; not in the web build |
 | Origin's dark-mode thumbnails | missing | stored colours used |
 | Imported `.dat` books not saved with the project | missing | warned, not drawn |
 | Sheets of old `.opj` with two sheets of one name: edit | missing | refused ([saving.md](saving.md)) |

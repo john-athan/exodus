@@ -341,6 +341,7 @@ fn cases() -> Vec<(&'static str, Edit)> {
                 .iter()
                 .position(|p| p.style.error_bar.is_some())?;
             let to = exodus_model::ErrorBar {
+                band: None,
                 width: 1.5,
                 cap: 6.0,
                 color: Some(exodus_model::Rgba(200, 30, 30, 255)),

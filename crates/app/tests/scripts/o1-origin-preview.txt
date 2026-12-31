@@ -21,7 +21,8 @@ expect "Origin's own picture"
 open "corpus:21257118__Figure5_PWM_Airflow_Velocity.opju"
 click tree:Graph1
 origin
-expect "origin: Incomplete | shown=false | preview=200x107 | plot not drawn"
+# The CV labels (a text plot) are drawn since data labels are read; their place and size are not.
+expect "origin: Approximate | shown=false | preview=200x107 | style approximated"
 shot o1-partial-exodus
 click origintoggle:origin
 origin
@@ -31,3 +32,8 @@ click originbadge
 click origintoggle:Exodus
 origin
 expect "shown=false"
+# A graph with a plot left out (functions of the fit app's nlf_voigt) says so.
+open "corpus:24349047__SCBO_Figs_and_data.opju"
+click tree:Figure3c
+origin
+expect "origin: Incomplete | shown=false | preview=139x200 | legend entry left out, plot not drawn"

@@ -291,8 +291,13 @@ fn check(
             .iter()
             .any(|b| m.starts_with(&format!("table {b:?} ")))
     };
+    // What the cells make a graph say follows the edit; the writer's own check compares it
+    // with the edited project.
+    let old_data = exodus_opj::data_findings(before);
+    let new_data = exodus_opj::data_findings(&got.project);
     let mut a: Vec<_> = warnings_before
         .iter()
+        .filter(|w| !old_data.contains(w))
         .filter(|(s, m)| !of_edited(s) && !of_edited_table(m))
         .cloned()
         .collect();
@@ -301,6 +306,7 @@ fn check(
         .iter()
         .filter(|w| !of_edited(&w.subject) && !of_edited_table(&w.message))
         .map(|w| (w.subject.clone(), w.message.clone()))
+        .filter(|w| !new_data.contains(w))
         .collect();
     a.sort();
     b.sort();

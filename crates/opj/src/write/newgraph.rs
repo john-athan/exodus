@@ -184,6 +184,25 @@ pub(super) fn set_layer_id(header: &mut [u8], id: u32) -> Result<()> {
     put_at(header, 0x101, &id.to_le_bytes())
 }
 
+/// A copy of `g` with the shapes that stand on the frame put at the axis ends of the moment:
+/// a new graph's objects are written by their values.
+fn settled(g: &Graph) -> Graph {
+    let mut g = g.clone();
+    for l in &mut g.layers {
+        let end = |v: f64, a: &Axis| match v {
+            f64::INFINITY => a.to,
+            f64::NEG_INFINITY => a.from,
+            v => v,
+        };
+        let (x, y) = (&l.x, &l.y);
+        for s in l.shapes.iter_mut().filter(|s| s.anchor == Anchor::Data) {
+            s.from = (end(s.from.0, x), end(s.from.1, y));
+            s.to = (end(s.to.0, x), end(s.to.1, y));
+        }
+    }
+    g
+}
+
 /// What a layer of a graph may hold that the writer cannot write anew, or `None`.
 pub(super) fn not_written_layer(l: &Layer) -> Option<&'static str> {
     if l.plots.is_empty() {
@@ -211,6 +230,12 @@ pub(super) fn not_written_layer(l: &Layer) -> Option<&'static str> {
     }
     if l.polar.is_some() {
         return Some("polar axes are not written in a new graph");
+    }
+    if l.exchanged {
+        return Some("exchanged X and Y axes are not written in a new graph");
+    }
+    if l.right_y.is_some() {
+        return Some("a right Y axis of the layer's own is not written");
     }
     for a in [&l.x, &l.y] {
         if a.opposite_labels.is_some() || a.label_formula.is_some() {
@@ -242,7 +267,7 @@ pub(super) fn not_written_layer(l: &Layer) -> Option<&'static str> {
             );
         }
         if p.style.labels.is_some() {
-            return Some("where Origin stores a plot's data labels is not known");
+            return Some("a plot's data labels are not written yet");
         }
         if !p.style.points.is_empty() {
             return Some("single points with colours of their own are not written yet");
@@ -266,8 +291,9 @@ impl ProjectEdit {
     /// with the reason, when the file has no graph to copy or a field of `graph` cannot be
     /// stored.
     pub fn add_graph(&mut self, graph: &Graph, folder: &[String]) -> Result<WindowId> {
-        let (_, id) = apply(&self.to_bytes()?, graph, folder)?;
-        self.graphs_new.push((graph.clone(), folder.to_vec()));
+        let graph = settled(graph);
+        let (_, id) = apply(&self.to_bytes()?, &graph, folder)?;
+        self.graphs_new.push((graph, folder.to_vec()));
         Ok(id)
     }
 
@@ -383,14 +409,22 @@ impl ProjectEdit {
         if let Some(b) = header.get_mut(0xAA) {
             *b &= !0x01;
         }
+        // The model's ranges are as drawn: no "Reverse" box from the copied layer.
+        for o in crate::axis_flags::REVERSE_AT {
+            if let Some(b) = header.get_mut(o) {
+                *b &= !crate::axis_flags::REVERSE_BIT;
+            }
+        }
         for (k, a) in [&want.x, &want.y].into_iter().enumerate() {
             let at = &AXIS_AT[k];
             if !a.from.is_finite() || !a.to.is_finite() {
                 return Err(no("an axis range must be finite numbers"));
             }
+            // Stored negative on a reversed axis.
             let step = a
                 .major_step
-                .unwrap_or_else(|| plain_step(a.scale, a.from, a.to));
+                .unwrap_or_else(|| plain_step(a.scale, a.from, a.to))
+                .copysign(a.to - a.from);
             let minor = u8::try_from(a.minor_count)
                 .map_err(|_| no("the file holds at most 255 minor ticks between major ones"))?;
             put_at(&mut header, at.from, &a.from.to_le_bytes())?;
@@ -502,8 +536,23 @@ impl ProjectEdit {
             shown | 0x40
         };
         let mut kind = 0;
+        // A table's inner row is the column after the named one, so only the named one is
+        // written.
+        let table = matches!(
+            a.categories,
+            Some(Categories::Table { .. } | Categories::BoxTable)
+        );
+        if let Some(&held) = rec.get(0x34)
+            && (held & 0x40 != 0) != table
+        {
+            put_at(rec, 0x34, &[held ^ 0x40])?;
+        }
         match &a.categories {
-            Some(Categories::Column(c)) => {
+            Some(Categories::BoxTable) => {
+                put_at(rec, 0x23, &[0, 0])?;
+                kind = 6;
+            }
+            Some(Categories::Column(c) | Categories::Table { outer: c, .. }) => {
                 let id = self.dataset_of(c)?;
                 put_at(rec, 0x23, &id.to_le_bytes())?;
                 put_at(rec, 0x1F, &[0xFF, 0xFF])?;
@@ -640,6 +689,7 @@ impl ProjectEdit {
                         put_at(&mut h, at, &raw.to_le_bytes())?;
                     }
                 }
+                crate::graph_area::put_area(&mut h, style.and_then(|e| e.band), rgb)?;
                 errors.push(Curve { src, header: h });
             }
         }
@@ -660,6 +710,7 @@ impl ProjectEdit {
         let st = &p.style;
         let code = match kind {
             PlotKind::Box => 206,
+            PlotKind::StackedColumn => 203,
             _ => {
                 type_code(kind).ok_or_else(|| no("stacked plots are not written in a new graph"))?
             }
@@ -686,13 +737,21 @@ impl ProjectEdit {
         let mut h = self.curve_header_at(src);
         let lines = matches!(kind, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area);
         let symbols = matches!(kind, PlotKind::Scatter | PlotKind::LineSymbol);
-        let filled = matches!(kind, PlotKind::Column | PlotKind::Bar | PlotKind::Box);
+        let filled = matches!(
+            kind,
+            PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn | PlotKind::Box
+        );
         put_at(&mut h, 0x4C, &[code])?;
+        if matches!(kind, PlotKind::Column | PlotKind::StackedColumn) {
+            crate::graph_area::put_stacked(&mut h, kind == PlotKind::StackedColumn, st.percent);
+        }
         put_at(&mut h, 0x04, &y.to_le_bytes())?;
         put_at(&mut h, 0x23, &x.to_le_bytes())?;
         put_at(&mut h, 0x07, &begin.to_le_bytes())?;
         put_at(&mut h, 0x0B, &end.to_le_bytes())?;
         put_at(&mut h, 0x1CA, &p.y_offset.to_le_bytes())?;
+        put_at(&mut h, 0x1AA, &p.x_offset.to_le_bytes())?;
+        put_at(&mut h, 0x1C2, &p.y_factor.unwrap_or(1.0).to_le_bytes())?;
         h[0x26] |= 0x40;
         if lines {
             let c = (0..=15u8)
@@ -762,7 +821,13 @@ impl ProjectEdit {
         put_at(&mut h, 0x16A, &colour)?;
         put_at(&mut h, 0x132, &symbol_colour)?;
         if filled {
-            put_at(&mut h, 0xC2, &st.fill.map_or(Ok(colour), rgb)?)?;
+            if kind != PlotKind::Box {
+                crate::graph_area::put_column_width(&mut h, st.column_width);
+            }
+            let fill = st.fill.unwrap_or(st.color);
+            if !crate::graph_area::put_fill(&mut h, fill, rgb)? {
+                return Err(no("the copied curve header is too short for this plot"));
+            }
             if kind != PlotKind::Box {
                 let pattern = match st.hatch {
                     None => 0,
@@ -774,6 +839,15 @@ impl ProjectEdit {
                 put_at(&mut h, 0xCE, &[pattern])?;
             }
         }
+        if lines || kind == PlotKind::Scatter {
+            let area = st
+                .area
+                .or((kind == PlotKind::Area).then_some(crate::graph_area::DEFAULT_AREA));
+            crate::graph_area::put_area(&mut h, area, rgb)?;
+            crate::graph_area::put_drop_lines(&mut h, st.drop_lines.as_ref(), rgb)?;
+        }
+        crate::graph_labels::clear(&mut h);
+        crate::graph_gradient::clear(&mut h);
         let rec = crate::records::Record::new(h.clone());
         let fields = crate::fields::Fields::new(&rec, "curve header");
         derive_plot_style(&fields, kind, &mut |_| {})
@@ -1514,7 +1588,7 @@ pub(super) fn apply(bytes: &[u8], graph: &Graph, folder: &[String]) -> Result<(V
 /// rounding, and the fields below that have no stored form of "not set" take what the file
 /// holds. Every other field must be equal.
 pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
-    let mut want = want.clone();
+    let mut want = settled(want);
     let near = |w: &mut f64, g: f64, by: f64| {
         if (*w - g).abs() <= by {
             *w = g;
@@ -1589,6 +1663,16 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
                     at.book_id = got_at.book_id;
                     labels.book_id = got_labels.book_id;
                 }
+                (
+                    Some(Categories::Table { inner, outer }),
+                    Some(Categories::Table {
+                        inner: got_inner,
+                        outer: got_outer,
+                    }),
+                ) => {
+                    inner.book_id = got_inner.book_id;
+                    outer.book_id = got_outer.book_id;
+                }
                 _ => {}
             }
         }
@@ -1657,6 +1741,9 @@ pub fn differs(want: &Graph, got: &Graph, unit: f64) -> Option<String> {
                 PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area
             ) {
                 s.connect = t.connect;
+            }
+            if s.area.is_none() && p.kind == PlotKind::Area {
+                s.area = t.area;
             }
             if s.fill.is_none() && t.fill == Some(s.color) {
                 s.fill = t.fill;

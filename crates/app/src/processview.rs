@@ -230,6 +230,13 @@ impl Viewer {
         Some((row, sheet))
     }
 
+    /// The sampling interval of a worksheet column.
+    pub fn sampling_of(&self, c: &ColumnRef) -> Option<(f64, f64)> {
+        let (row, sheet) = self.worksheet_of(c)?;
+        let ws = self.worksheet(row, sheet)?;
+        ws.columns.iter().find(|col| col.name == c.column)?.sampling
+    }
+
     /// The columns of a curve, read for computing.
     pub fn series(&self, c: &CurveRef) -> Result<Series, String> {
         let gone = "The data of this curve are not in a worksheet";
@@ -512,6 +519,9 @@ impl Viewer {
         let Some(t) = self.process_target() else {
             return;
         };
+        if self.axes_exchanged(t.graph) {
+            self.an_text(p, &mut f, NOT_OVER_TURNED, th.warn);
+        }
         let names: Vec<&str> = self.curves.ops.iter().map(Op::name).collect();
         self.an_choices(p, &mut f, "op", &names, self.curves.current, 2);
         let Some(op) = self.current_op().cloned() else {
@@ -1101,6 +1111,17 @@ impl Viewer {
         let ws = self.worksheet(row, sheet).ok_or(gone)?.clone();
         let numeric = self.new_column_numeric(row, sheet);
         let mut taken = self.taken_names(row, sheet);
+        // Results over a sampled column cannot carry its interval, so they get its x as a column.
+        let rows = ys.iter().map(|(c, _)| c.values.len()).max().unwrap_or(0);
+        let x = x.or_else(|| {
+            let y = ws.columns.iter().find(|c| c.name == t.curve.y.column)?;
+            (t.curve.x.is_none() && y.sampling.is_some()).then(|| OutCol {
+                long_name: "X".into(),
+                units: String::new(),
+                comments: format!("Sampling interval of {}", y.name),
+                values: (0..rows).map(|i| y.row_x(i)).collect(),
+            })
+        });
         let own_x = x.is_some();
         let mut columns: Vec<Column> = Vec::new();
         for (out, designation) in x.map(|c| (c, Designation::X)).into_iter().chain(ys) {
@@ -1175,10 +1196,10 @@ impl Viewer {
                         cref(&columns[k].name),
                         crate::coldrop::next_color(&plots),
                     )?;
-                    plot.y_offset = g.layers[layer]
-                        .plots
-                        .get(source)
-                        .map_or(0.0, |p| p.y_offset);
+                    if let Some(p) = g.layers[layer].plots.get(source) {
+                        (plot.x_offset, plot.y_offset) = (p.x_offset, p.y_offset);
+                        plot.y_factor = p.y_factor;
+                    }
                     edits.push(PlotEdit::Add {
                         at: plots.len(),
                         plot: Box::new(plot.clone()),
@@ -1444,6 +1465,14 @@ impl Viewer {
         Inks::over(curve)
     }
 
+    /// Whether the plot at `(row, layer, plot)` is on a layer with X and Y exchanged.
+    pub(crate) fn axes_exchanged(&self, at: Option<(usize, usize, usize)>) -> bool {
+        at.is_some_and(|(row, layer, _)| {
+            matches!(self.window(row), Some(Window::Graph(g))
+                if g.layers.get(layer).is_some_and(|l| l.exchanged))
+        })
+    }
+
     /// The mapping from data to the screen of one plot.
     pub fn page_map(
         &self,
@@ -1457,7 +1486,8 @@ impl Viewer {
         };
         let l = g.layers.get(layer)?;
         let p = l.plots.get(plot)?;
-        if l.polar.is_some() || p.kind == PlotKind::Bar {
+        // Its maps are for an X axis along the frame.
+        if l.polar.is_some() || l.exchanged || p.kind == PlotKind::Bar {
             return None;
         }
         let frame = *self.graphs.get(&row)?.geom.frames.get(layer)?;
@@ -1472,6 +1502,8 @@ impl Viewer {
             frame,
             clip,
             offset: p.y_offset,
+            x_offset: p.x_offset,
+            y_factor: p.y_factor.unwrap_or(1.0),
             pl,
         })
     }
@@ -1585,6 +1617,10 @@ pub fn short_number(v: f64) -> String {
     crate::table::number(back)
 }
 
+/// Said on the analysis tabs for a graph whose plots they cannot draw over.
+pub const NOT_OVER_TURNED: &str = "This graph has its X and Y axes exchanged: nothing is drawn \
+    over it and points cannot be placed on it by clicking.";
+
 /// Data to screen for one plot.
 pub struct PageMap {
     pub x: AxisMap,
@@ -1593,6 +1629,8 @@ pub struct PageMap {
     /// The layer frame on screen.
     pub clip: Rect,
     pub offset: f64,
+    pub x_offset: f64,
+    pub y_factor: f64,
     pub pl: Placement,
 }
 
@@ -1601,8 +1639,9 @@ impl PageMap {
         if is_missing(x) || is_missing(y) {
             return None;
         }
-        let px = self.frame.x + self.x.extrapolate(x)?;
-        let py = self.frame.y + self.frame.height - self.y.extrapolate(y + self.offset)?;
+        let px = self.frame.x + self.x.extrapolate(x + self.x_offset)?;
+        let py = self.frame.y + self.frame.height
+            - self.y.extrapolate(y * self.y_factor + self.offset)?;
         Some(self.pl.to_screen(Point { x: px, y: py }))
     }
 
@@ -1611,7 +1650,7 @@ impl PageMap {
         let page = self.pl.to_page(q);
         let x = inverse(&self.x, page.x - self.frame.x)?;
         let y = inverse(&self.y, self.frame.y + self.frame.height - page.y)?;
-        Some((x, y - self.offset))
+        Some((x - self.x_offset, (y - self.offset) / self.y_factor))
     }
 
     /// A line through the points, broken at missing ones, at most four points per screen

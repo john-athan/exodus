@@ -27,7 +27,16 @@ pub fn draws_line(kind: PlotKind) -> bool {
 
 /// Whether plots of `kind` are filled columns or bars.
 pub fn draws_fill(kind: PlotKind) -> bool {
-    matches!(kind, PlotKind::Column | PlotKind::Bar)
+    matches!(
+        kind,
+        PlotKind::Column | PlotKind::Bar | PlotKind::StackedColumn
+    )
+}
+
+/// Whether a plot of `kind` can be turned into another type: the types of [`CHANGEABLE`] and a
+/// stacked column, which can be taken out of its stack but not put back into one.
+pub fn changes_type(kind: PlotKind) -> bool {
+    kind == PlotKind::StackedColumn || CHANGEABLE.contains(&kind)
 }
 
 /// The style of a plot of type `from` after it is changed to type `to`:
@@ -54,6 +63,12 @@ pub fn restyle_for_kind(style: &PlotStyle, from: PlotKind, to: PlotKind) -> Plot
         s.color = c;
     }
     s.symbol_color = None;
+    // Only lines keep a fill under them; an area plot turned line loses it.
+    if from == PlotKind::Area
+        || !matches!(to, PlotKind::Line | PlotKind::LineSymbol | PlotKind::Area)
+    {
+        s.area = None;
+    }
     if draws_symbols(to) {
         if !draws_symbols(from) {
             s.symbol = Symbol::Square;
@@ -67,6 +82,13 @@ pub fn restyle_for_kind(style: &PlotStyle, from: PlotKind, to: PlotKind) -> Plot
     }
     if !draws_line(to) || !draws_line(from) {
         s.connect = Connect::Straight;
+    }
+    s.percent = false;
+    if !draws_fill(to) {
+        s.column_width = None;
+    }
+    if !(draws_line(to) || draws_symbols(to)) {
+        s.drop_lines = None;
     }
     if draws_fill(to) {
         if !draws_fill(from) {

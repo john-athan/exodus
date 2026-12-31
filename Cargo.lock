@@ -53,12 +53,16 @@ dependencies = [
 [[package]]
 name = "exodus-model"
 version = "0.1.0"
+dependencies = [
+ "exodus-scene",
+]
 
 [[package]]
 name = "exodus-opj"
 version = "0.1.0"
 dependencies = [
  "exodus-model",
+ "exodus-scene",
 ]
 
 [[package]]

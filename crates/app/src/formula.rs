@@ -271,6 +271,7 @@ mod tests {
             formula: None,
             width: 0,
             hidden: false,
+            sampling: None,
         }
     }
 

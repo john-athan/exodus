@@ -4,17 +4,13 @@
 //! the text as written and is warned; the renderer leaves it out.
 
 use crate::decode::Warning;
-use crate::report::{Reports, Resolved, parse_link, read_reports};
+use crate::report::{Lazy, Reports, Resolved, parse_link};
 use exodus_model::Severity;
 use exodus_model::{Project, Window};
 
-/// Replaces the report codes in the texts of every graph. `bytes` gives the file, read only
-/// when a text holds such a code.
-pub(crate) fn attach(
-    project: &mut Project,
-    warnings: &mut Vec<Warning>,
-    bytes: impl FnOnce() -> Vec<u8>,
-) {
+/// Replaces the report codes in the texts of every graph. `reports` is asked only when a
+/// text holds such a code.
+pub(crate) fn attach(project: &mut Project, warnings: &mut Vec<Warning>, reports: &Lazy) {
     let graphs: Vec<_> = project
         .root
         .all_windows()
@@ -32,7 +28,7 @@ pub(crate) fn attach(
     if graphs.is_empty() {
         return;
     }
-    let reports = read_reports(&bytes());
+    let reports = reports.get();
     for id in graphs {
         let Some(Window::Graph(g)) = project.root.window_mut(id) else {
             continue;
@@ -42,7 +38,7 @@ pub(crate) fn attach(
         for l in &mut g.layers {
             for t in l.texts.iter_mut().chain(l.legend.iter_mut()) {
                 if t.text.contains("%([") {
-                    t.text = substitute(&t.text, &reports, &mut lost);
+                    t.text = substitute(&t.text, reports, &mut lost);
                 }
             }
         }

@@ -4,6 +4,8 @@
 //!   Exodus                            open the welcome screen
 //!   exodus --svg <file.opj> <outdir>  every graph as SVG
 //!   exodus --png <file.opj> <outdir>  every graph as PNG at scale 2
+//!   exodus --compare <file.opju> <outdir> [--pictures]
+//!                                       every graph beside Origin's thumbnail, scored
 //!   exodus --csv <file.opj> <outdir>  every worksheet and matrix sheet as CSV
 //!   exodus --ui <file.opj> <outdir>   the window in fixed states, as PNG (for checking),
 //!                                       and the menu bar as text
@@ -157,6 +159,8 @@ mod symbols;
 mod table;
 mod textedit;
 mod theme;
+#[cfg(not(target_arch = "wasm32"))]
+mod thumbcheck;
 mod toolbar;
 mod trace;
 mod transitions;
@@ -193,6 +197,8 @@ fn native_main() {
         ["--svg", file, dir] => export::run(file, dir, export::Format::Svg),
         ["--png", file, dir] => export::run(file, dir, export::Format::Png),
         ["--csv", file, dir] => sheetexport::run(file, dir),
+        ["--compare", file, dir] => thumbcheck::run(file, dir, false),
+        ["--compare", file, dir, "--pictures"] => thumbcheck::run(file, dir, true),
         ["--ui", file, dir] => preview::run(file, dir),
         ["--script", file, script, dir] => script::run(file, script, dir),
         ["--icon", dir] => icon::run(dir),

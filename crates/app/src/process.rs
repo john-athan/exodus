@@ -48,7 +48,8 @@ fn named(c: &Column) -> String {
 }
 
 impl Series {
-    /// Column `y` of `ws` against column `x` (row numbers without one).
+    /// Column `y` of `ws` against column `x`; without one, against the column's sampling
+    /// interval or the row numbers, as it is drawn ([`Column::row_x`]).
     pub fn read(ws: &Worksheet, x: Option<usize>, y: usize) -> Result<Series, String> {
         let yc = ws.columns.get(y).ok_or("The column is no longer there")?;
         let xc = x.and_then(|x| ws.columns.get(x));
@@ -63,7 +64,10 @@ impl Series {
             column: yc.name.clone(),
             label: named(yc),
             units: yc.units.clone(),
-            x_label: xc.map_or_else(|| "Row".into(), named),
+            x_label: xc.map_or_else(
+                || if yc.sampling.is_some() { "X" } else { "Row" }.into(),
+                named,
+            ),
             x_units: xc.map_or_else(String::new, |c| c.units.clone()),
             ..Series::default()
         };
@@ -73,7 +77,7 @@ impl Series {
             s.x.push(match xc {
                 _ if masked => MISSING,
                 Some(c) => number(c, row),
-                None => (row + 1) as f64,
+                None => yc.row_x(row),
             });
             s.y.push(if masked { MISSING } else { number(yc, row) });
         }
@@ -947,6 +951,66 @@ mod tests {
             bits(&c.scatter(&want))
         );
         assert_eq!(got(Op::Integrate)[7].to_bits(), MISSING.to_bits());
+    }
+
+    #[test]
+    fn a_sampled_column_is_analysed_against_its_sampling_x() {
+        use crate::fitting::{self, Spec, Weights};
+        // x = 0.5, 0.501, ...: a line of slope 3, a peak at 2 and a 5 Hz sine.
+        let x: Vec<f64> = (0..4096).map(|i| 0.5 + i as f64 * 0.001).collect();
+        let line: Vec<f64> = x.iter().map(|x| 3.0 * x + 1.0).collect();
+        let peak: Vec<f64> = x
+            .iter()
+            .map(|x| (-(x - 2.0).powi(2) * 50.0).exp())
+            .collect();
+        let sine: Vec<f64> = x
+            .iter()
+            .map(|x| (std::f64::consts::TAU * 5.0 * x).sin())
+            .collect();
+        let sampled = |y: &[f64]| {
+            let column = Column {
+                name: "B".into(),
+                data: ColumnData::Numeric(y.to_vec()),
+                sampling: Some((0.5, 0.001)),
+                ..Column::default()
+            };
+            let ws = Worksheet {
+                name: "Sheet1".into(),
+                columns: vec![column],
+            };
+            Series::read(&ws, None, 0).unwrap()
+        };
+        let top = measure(&sampled(&peak), 0.0, 10.0).unwrap();
+        assert!((top.max_at - 2.0).abs() < 1e-9, "{}", top.max_at);
+        let spectrum = run(
+            &Op::Spectrum {
+                psd: false,
+                taper: Taper::Hann,
+                detrend: Detrend::Mean,
+            },
+            &sampled(&sine),
+            &[],
+        )
+        .unwrap();
+        let power = &spectrum.y[0].values;
+        let k = (0..power.len())
+            .max_by(|&a, &b| power[a].total_cmp(&power[b]))
+            .unwrap();
+        let frequency = spectrum.x.unwrap().values[k];
+        assert!((frequency - 5.0).abs() < 0.3, "{frequency}");
+
+        // The fit reads the plot, which carries the same interval.
+        let mut project = fitting::tests::project_with(x, line, None);
+        let exodus_model::Window::Graph(g) = &mut project.root.windows[1] else {
+            panic!("no graph");
+        };
+        let plot = &mut g.layers[0].plots[0];
+        (plot.x, plot.x_sampling) = (None, Some((0.5, 0.001)));
+        let plot = plot.clone();
+        let spec = Spec::new(crate::fitmodel::ModelKind::Linear, Weights::None, None);
+        let points = fitting::spec_points(&project, &plot, &spec).unwrap();
+        let fit = fitting::run(&spec, &points).unwrap();
+        assert!((fit.params[1] - 3.0).abs() < 1e-9, "{:?}", fit.params);
     }
 
     #[test]

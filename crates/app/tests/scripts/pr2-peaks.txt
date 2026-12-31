@@ -91,8 +91,9 @@ click cu:row:0
 settle
 curvesinfo
 expectnot whole curve shown
-# The marker sits above the fitted top, and all of it answers a press: no peak is added.
-click 691 241
+# The marker sits above the fitted top (the curve is drawn with the y factor the file stores),
+# and all of it answers a press: no peak is added.
+click 691 215
 settle
 curvesinfo
 expect peaks: 2 fresh true

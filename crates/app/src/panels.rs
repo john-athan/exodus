@@ -40,14 +40,14 @@ pub(crate) fn points(p: &Project, plot: &Plot) -> Vec<(f64, f64)> {
     let ys = values(p, &plot.y);
     let xs = match &plot.x {
         Some(c) => values(p, c),
-        None => (1..=ys.len()).map(|k| Some(k as f64)).collect(),
+        None => (0..ys.len()).map(|k| Some(plot.row_x(k))).collect(),
     };
     let (begin, end) = plot.rows.unwrap_or((0, ys.len()));
     xs.into_iter()
         .zip(ys)
         .take(end)
         .skip(begin)
-        .filter_map(|(x, y)| Some((x?, y? + plot.y_offset)))
+        .filter_map(|(x, y)| Some((x? + plot.x_offset, plot.drawn_y(y?))))
         .collect()
 }
 
@@ -976,7 +976,10 @@ pub fn panels_of(p: &Project, l: &Layer) -> Vec<Cell> {
             one.texts.clear();
             one.link = None;
             one.y.title = column_title(p, plot);
-            let zero = matches!(plot.kind, exodus_model::PlotKind::Column);
+            let zero = matches!(
+                plot.kind,
+                exodus_model::PlotKind::Column | exodus_model::PlotKind::StackedColumn
+            );
             rescale(&mut one.y, y_span(p, [plot]), zero);
             vec![one]
         })
@@ -1039,7 +1042,7 @@ pub fn range_of_rows(
                 let v = values(p, c);
                 xs.extend(rows.iter().filter_map(|&r| v.get(r).copied().flatten()));
             }
-            None => xs.extend(rows.iter().map(|&r| (r + 1) as f64)),
+            None => xs.extend(rows.iter().map(|&r| plot.row_x(r))),
         }
     }
     span(xs.into_iter()).filter(|(lo, hi)| hi > lo)
@@ -1393,6 +1396,9 @@ mod tests {
                             l.texts.clear();
                             l.tables.clear();
                             l.color_scale = None;
+                            for p in &mut l.plots {
+                                p.style.labels = None;
+                            }
                             for a in [&mut l.x, &mut l.y] {
                                 a.title.clear();
                                 a.tick_labels_hidden = true;

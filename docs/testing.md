@@ -14,6 +14,33 @@ copy and compare the file read back with the window. `$DIR` in a line is the out
 `recovery DIR` keeps a [crash journal](recovery.md) in `DIR` and `crash` kills the process.
 Every command that writes refuses a path under `~/Downloads`; the corpus is only read.
 
+## Comparing with Origin's thumbnails
+
+An `.opju` stores a picture of each graph window, at most 200 px. `exodus --compare FILE OUTDIR`
+draws every graph that has one, scores how far the two differ and prints one tab separated line
+per graph: file, graph, score (0 alike, about 100 worst), the sub-scores, badge level and reason
+(with the layout's warnings), the offset that laid our drawing over theirs, flags and the picture
+written, if any. Ours is on the left, Origin's on the right; pictures are written from score 12,
+for every graph with `--pictures`. To rank many files:
+
+```sh
+cargo build --release -p exodus-app
+tools/re/thumbcheck.sh list.txt out    # out/ranking.tsv, worst first; 6 files at a time
+```
+
+The corpus takes well under two minutes. The score (`crates/app/src/thumbcheck.rs`) compares ink
+by hue, grey ink and filled area on a coarse grid, and asks which coloured, dark or shaded pixels
+have no counterpart within two pixels, over the page and in the worst of twelve tiles. It ranks,
+it does not judge. Look at the picture before believing a number:
+
+- Thin lines come out paler in Origin's small picture than in ours. Such graphs score up to
+  about 60 with nothing wrong.
+- A thumbnail can show a zoomed part of the page, be older than the data (`blank-thumb`,
+  `data-moved`) or carry Origin's own "Speed Mode is On" and lock icons.
+- `dark` means Origin's dark mode was turned back to black on white.
+- Small but real faults score low: an error band drawn as error bars, or one exchanged panel,
+  scores between 15 and 30, among many graphs that only differ in type.
+
 ## Mac window and system dialogs
 
 Use separate disposable copies of `web/example.opju` in a temporary directory. Leave the

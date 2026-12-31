@@ -354,9 +354,12 @@ out (`[PdMocompariso]Vergleich 160°C_OhneWOx!A` in `19818494__Hydrogenolysis-PG
 `mean`, `stddev` (the sample deviation, as Origin's LabTalk reference defines it) and `sum`
 over a block, `="text"`, `=`, and links to a cell of another sheet of the same book. A missing
 operand, a division by zero and a cell typed `--` give the missing value, and statistics leave
-missing cells out. Anything else stays text, with one warning per book and reason (503 such
-warnings in the public corpus, 502 of them for fit report links such as `cell://Parameters.xc.Value`, whose values live in the report
-tree (read for display since 2026-12-07: `docs/worksheet.md`, "Report links"; the cells stay text).
+missing cells out. `sqrt` of one expression is read too (of a negative number: missing), and a
+run of `=` (`===`, `18861732__EIS on Ni felt.opj`) is a divider somebody typed, not a formula.
+A link into an analysis report (`cell://Parameters.xc.Value`) keeps its text; its value lives
+in the report tree (`docs/worksheet.md`, "Report links"), is shown from there, and formulas
+that read the cell use it. Anything else stays text, with one warning per book and reason; a
+link to a sheet the project does not hold is a note.
 
 Since 2026-12-06 also: a cell of another sheet (`"Calibration"!col(B)[5]`, `Sheet1!B3`), a
 column indexed by a user parameter row (`B[D2]`, `col(B)[D2]$`), `numberValue(...)`, `list(v,
@@ -419,7 +422,7 @@ Rules proven that way, with the bytes:
 | Tick direction | r3 and r5 byte 0x25: bits 4-5 major, bits 6-7 minor; 0 none, 1 in, 2 out, 3 both | `15275780` ticks out, `14919799` in |
 | Fixed decimals | label record r2 or r4: 0x25 bit 0x80 set, then the low nibble of 0x26 | `17948755__ALD` y: b0 42, "0.00"; `15300633` Graph8: 00 41, "100" (count kept, not set) |
 | Small values | written as decimals down to 1e-5 | `15275780` labels in steps of 0.00005 |
-| Tick-indexed labels | label record 0x1F = 0x16, u16 0x23 the label dataset; positions from the dataset named in block 1 of the `_X?UserTicks` annotation | `19055200` Graph1 top axis: labels 1 .. 21 from `Fraction`, at column L |
+| Tick-indexed labels | label record 0x1F = 0x16, u16 0x23 the label dataset; positions from the dataset named in block 1 of the `_X?UserTicks` annotation. With 0 in the u16 the byte means nothing and the values are labelled (`17568142__FigS4` Graph1, top axis) | `19055200` Graph1 top axis: labels 1 .. 21 from `Fraction`, at column L |
 | Vertical line objects | annotation kind 0x32, block 1 double at 0x20 (x); `$(name.x, fmt)` resolves to it, format `x` = 4 significant digits | `13959907` Fig6b: "313.8 eV" |
 | Line connection | curve header 0x11: 0 none, 1 straight, 2 / 3 segments, 8 B-spline, 9 spline, 11 to 14 steps, 15 Bezier | `10715905` FigureS6 stores 8 and Origin's curves bend smoothly |
 | Box chart | curve type 206; colour at 0x132 (symbol colour), fill at 0xC2 | `11234499` Figure_3 Graph1: grey, red, red, black boxes at 1 .. 4 named after the columns |
@@ -438,7 +441,7 @@ Rules proven that way, with the bytes:
 | Text box | text block 1: u16 0x28 the outline width x 500 (0 none), 0x2A the outline colour, 0x1A the fill (`fc ff ff ff` none). A tab in the text starts a column that lines up across the lines | `13959907` Graph33 "Results" (500, black, white over the data, label and value columns); `15300633` Graph1 "1.0 V" (500, framed) and Graph11 (100, no fill); `10715905` FigureS6 Graph2 legend (0, none: no box) |
 | Text anchor | text header 0x28 low nibble the attachment (0 frame, 1 page, 2 axis scales; 7316 scale, 7007 frame, 1105 page in the corpus); f64 0x13 and 0x1B the anchor in that system. The stored rectangle is where Origin last drew the text and is what we use | `13959907` Graph33 `%(?X)` at x 199.5, rect 3282 |
 | Colour scale title | `SPECTRUM` (kind 0x23) block 2: tag `69 11 11 11`, u16, u16, u32 n, n bytes, u32 m, m token-coded bytes; the first token record is a length byte, a title length byte, the text, `01`, then `00 02`. A title `%(?R,@LM)` is the z title of a virtual matrix; over any other plot it is warned, not drawn. Side, direction, label levels, number format, factor and formula of the labels: table in `crates/opj/src/scale_labels.rs` | `22643708` figure4c1 to figures2c3 "\\b(Intensity (a.u.))"; `4012308` Graph1 "power (W)" |
-| Tick label formula | annotations `FB`, `FT`, `FL`, `FR` (kind 6), block 1 the formula as typed, `x` the tick value (233 in the corpus, all active in the thumbnails). A multiple of `x` (`x/1000`, `1000*x`, `-x*3`) is a label factor; any other formula that parses is computed for each label, the largest with four digits (`Axis::label_formula`); one that does not is warned and the values are labelled. On the far side (`FT`, `FR`) with both label records shown and the far line shown, the formula labels the far side at the near side's ticks (5 significant digits), under the far title `XT` / `YR` | `17948755` Figure7c and 7d `x/1000` (1.0 where the data say 1000); `18667820` Fig5_Anth_HBC_IR `1000*x`; `24349047` Graph3; `22106814` Graph7; far side: `18667820` Graph44 `(10^7)/x`, "23529 22222 21053 20000 19048" under "Wavenumber (cm-1)", `6623361` Graph6a "Estimated Depth (nm)", `21128824` Graph21 |
+| Tick label formula | annotations `FB`, `FT`, `FL`, `FR` (kind 6), block 1 the formula as typed, `x` the tick value (233 in the corpus, all active in the thumbnails). A multiple of `x` (`x/1000`, `1000*x`, `-x*3`) is a label factor; any other formula that parses is computed for each label, the largest with four digits (`Axis::label_formula`); one that does not is warned and the values are labelled. A project with decimal commas stores them in formulas and factors (`18746519` Graph28 `1,299`, Graph7 `0,000001`, Graph29 `X+1,877`). A factor `OB`, `OT`, `OL`, `OR` with `x` in it divides nothing (`22106814` Graph12 `x/1.2`). On the far side (`FT`, `FR`) with both label records shown and the far line shown, the formula labels the far side at the near side's ticks (5 significant digits), under the far title `XT` / `YR` | `17948755` Figure7c and 7d `x/1000` (1.0 where the data say 1000); `18667820` Fig5_Anth_HBC_IR `1000*x`; `24349047` Graph3; `22106814` Graph7; far side: `18667820` Graph44 `(10^7)/x`, "23529 22222 21053 20000 19048" under "Wavenumber (cm-1)", `6623361` Graph6a "Estimated Depth (nm)", `21128824` Graph21 |
 | Column fill pattern | curve header byte 0xCE: 0 plain, 2 and 5 both diagonals, 3 rising lines; colour at 0xCA (`f7 ff ff ff` automatic, grey in the thumbnails). 1 and 4 show no lines at thumbnail size and stay plain. Line curves keep 0 (all 13 294) | `22010537__MOD_inks` Graph46 "used" columns (3); `15300633` Graph3 NaCl columns (2); `20426478__Fig12-16` Fig16 first and third of each group (2 and 5); `22852285` Graph_All_50 (1 and 4) |
 | Text in the Symbol font | private-use characters U+F020 to U+F0FF (Symbol font text saved from Unicode) are the Symbol code of their low byte; `\(xHHHH)` a character by hex code; `\[...\]` LaTeX like `\q(...)`; `\img(...)` a picture from a file, not drawn (warned); `\f:Name(...)` in another font ends Greek | `19550276` Graph4A the square root; `18769834` Graph13 the mean lifetime and "ns" labels |
 | Rounding of fixed decimals | half away from zero | `15110945` Graph44 labels -1, 0, 1 for -0.5, 0, 0.5 with no decimals |
@@ -498,7 +501,17 @@ Graph143, drawn since round eleven) or a `BMP` whose block 2 is a 32 bpp DIB wit
 header, 408 x 298 (`19914117__dataset1` Graph34; not drawn). Others have layers with no curve record at all and
 a legend naming plots (`19114867` Graph37C and 532_rt, 37 entries and a QuickFit gadget;
 `10056580` Graph2): nothing in storage, extras or the layer points to the data, so the plots
-were deleted or never saved and only the thumbnail keeps them.
+were deleted or never saved and only the thumbnail keeps them. The same holds for
+`18551232` Graph2, 8, 50 and 79 (their neighbour Graph9 stores nine curves, and the sheets they
+would plot are still there), so such a layer is noted as storing no curve, not as having deleted
+plots: 24 layers in the corpus, 158 legend entries. The curve list of such a layer is there and empty: in Graph8 the annotations are
+followed at once by the end marks of the curve list and the axis break list and then the x axis
+records, where Graph9 has nine curve records. Its window, layer and annotation records are
+otherwise those of Graph9 and name no dataset. `18667820` AnHe1-8 layers 6 and 7 store none
+either, while its preview shows curves in those panels: a preview can hold curves the window no
+longer stores, and it is no proof that a curve with bit 0x40 of 0x26 clear is drawn
+(`19228511` Fig3 Graph30 shows points over such a curve at heights its data no longer have;
+Graph32, hidden the same way, shows none).
 
 Round ten. A function dataset (`F1`, `F33`: no `_` in the name, data type bits 0x81) holds no
 values: the dataset header has u32 0x21 the point count, f64 0x25 the first x and f64 0x2D the
@@ -607,7 +620,11 @@ Figure 4` Graph41 rows 9083, 12804, 15929 of `PENTPLAOHL33A` J and K are "(3010,
 labels 22 peaks over two layers, curve 0 hidden (row 25 of curve 1 is 215, "215");
 `20443906__Figure 6 _ DSC` Graph2 "180.5". A vertical line's `$(name.x1)` and `.x2` are its x
 (`21372558__电荷分布Z-q` Graph2 "5.5" and "18"). Parser: `crates/opj/src/graph_points.rs`.
-Label variables not decoded and warned: `$(@D,D0)` (a date), `$(%([Book]FitPeaks1,@WL,...))`
+`$(@D,D0)` is the current date; the reader writes the day the graph window was made (f64 at
+0x73 of its header), year first, which is the day Origin's stored thumbnails read
+(`8161216__Deconvolution_sediments` GreenRiverseddecon and Sinornithosaurusseddecon).
+
+Label variables not decoded and warned: `$(%([Book]FitPeaks1,@WL,...))`
 (fit report cells), `%(n,@V"...")`.
 
 **Not written.** The data labels of a whole plot (Origin's plot "Label" tab) are not decoded.
