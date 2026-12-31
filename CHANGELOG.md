@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 
 - The Project Report keeps what Exodus cannot show apart from notes about the file itself, such as a legend that still lists deleted plots. Only the first kind is a warning and marks a graph.
