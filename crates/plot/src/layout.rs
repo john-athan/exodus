@@ -41,9 +41,10 @@ const KAPPA: f64 = 0.552_284_749_8;
 /// At most this many ticks on a categorical axis, whatever its range or columns hold.
 const MAX_CATEGORY_TICKS: usize = 2000;
 
-/// A note about something that was kept or skipped, not an error.
+/// A message about something that was kept or skipped, not an error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warning {
+    pub severity: m::Severity,
     /// Where: `layer 0 x axis title`, `layer 1 plot 2`.
     pub context: String,
     pub message: String,
@@ -1659,7 +1660,20 @@ fn error_bar(
 
 impl<'a> Ctx<'a> {
     fn warn(&mut self, context: &str, message: String) {
+        self.say(m::Severity::Gap, context, message);
+    }
+
+    /// Says how the file is, where the drawing is what Origin makes of it too; once per
+    /// message, so a column that several plots share is named once.
+    fn note(&mut self, context: &str, message: String) {
+        if !self.warnings.iter().any(|w| w.message == message) {
+            self.say(m::Severity::Note, context, message);
+        }
+    }
+
+    fn say(&mut self, severity: m::Severity, context: &str, message: String) {
         self.warnings.push(Warning {
+            severity,
             context: context.to_string(),
             message,
         });
@@ -1727,7 +1741,11 @@ impl<'a> Ctx<'a> {
         let text = self.substitute(text, context);
         let parsed = richtext::parse(&text, style);
         for w in parsed.warnings {
-            self.warn(context, w);
+            if w.starts_with(richtext::OUTSIDE_PICTURE) {
+                self.note(context, w);
+            } else {
+                self.warn(context, w);
+            }
         }
         parsed.runs
     }
@@ -1802,7 +1820,7 @@ impl<'a> Ctx<'a> {
             for r in std::iter::once(&plot.y).chain(plot.x.as_ref().filter(|_| !x_names_only)) {
                 let n = self.data.text_cells(r);
                 if n > 0 {
-                    self.warn(
+                    self.note(
                         &context,
                         format!("{} has {n} text cell(s), plotted as missing", name(r)),
                     );
@@ -1811,7 +1829,7 @@ impl<'a> Ctx<'a> {
             let y = match self.data.values(&plot.y) {
                 Some(v) => v.into_owned(),
                 None if self.data.texts(&plot.y).is_some() => {
-                    self.warn(
+                    self.note(
                         &context,
                         format!("y column {} holds only text; plot not drawn", name(&plot.y)),
                     );
@@ -1835,7 +1853,7 @@ impl<'a> Ctx<'a> {
                         (v, n)
                     }
                     None if self.data.texts(r).is_some() => {
-                        self.warn(
+                        self.note(
                             &context,
                             format!(
                                 "x column {} holds only text: plotted against row numbers",
@@ -1883,7 +1901,7 @@ impl<'a> Ctx<'a> {
             && n <= 1
             && e > 1
         {
-            self.warn(
+            self.note(
                 &context,
                 format!(
                     "the plot names rows up to {e} but its columns hold {n}: the values were not saved in the project; not drawn"
@@ -1930,7 +1948,7 @@ impl<'a> Ctx<'a> {
             });
         }
         if skipped > 0 {
-            self.warn(
+            self.note(
                 &context,
                 format!("{skipped} value(s) skipped: not positive on a log axis"),
             );
@@ -2917,7 +2935,7 @@ impl<'a> Ctx<'a> {
                         out.push(SAMPLE_MARK);
                     }
                     (None, None) => {
-                        self.warn(context, format!("{whole} names no plot of the graph"))
+                        self.note(context, format!("{whole} names no plot of the graph"))
                     }
                 }
                 continue;
@@ -3074,9 +3092,9 @@ impl<'a> Ctx<'a> {
         // Origin users hide a legend by moving it off the page (7038110 CIP_adsorp G10, G15,
         // Graph2: stored entirely right of or below the page). It stays where it is stored.
         if x0 >= self.page.0 || y0 >= self.page.1 || x0 + w <= 0.0 || y0 + h <= 0.0 {
-            self.warn(
+            self.note(
                 &context,
-                "legend lies outside the page, as stored; not drawn".to_string(),
+                "the legend was moved off the page; not drawn".to_string(),
             );
             return;
         }
@@ -3219,7 +3237,7 @@ impl<'a> Ctx<'a> {
         let unplaced = |v: f64| v <= 0.0 && !m::is_missing(v);
         let skipped = field.values.iter().filter(|&&v| unplaced(v)).count();
         if heat.log && skipped > 0 {
-            self.warn(
+            self.note(
                 &context,
                 format!("{skipped} value(s) left empty: not positive on a logarithmic scale"),
             );

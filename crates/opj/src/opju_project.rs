@@ -27,6 +27,7 @@ use crate::records::{
     Record, RecordFile, TreeRec, WindowRec,
 };
 use crate::virtual_matrix;
+use exodus_model::Severity;
 use exodus_model::{ColumnData, ColumnRef, Folder, Window};
 use std::collections::HashMap;
 
@@ -152,6 +153,11 @@ fn values(o: &Opju, t: &Tree, warnings: &mut Vec<Warning>) -> Vec<Option<ColumnD
                     let name = CodePage::Utf8
                         .decode_cstr(d.header.payload.get(DS_NAME_OFF..).unwrap_or_default());
                     warnings.push(Warning {
+                        // A function plot is computed from its formula where it is drawn.
+                        severity: match skip {
+                            blob::Skip::Computed => Severity::Trace,
+                            _ => Severity::Gap,
+                        },
                         offset: at,
                         subject: name,
                         message: format!("values left out: {skip}"),
@@ -374,6 +380,7 @@ fn reconcile(
                 }
                 put(h, DS_NAME_OFF, 25, new.as_bytes());
                 warnings.push(Warning {
+                    severity: Severity::Gap,
                     offset: datasets[id].header.offset,
                     subject: wname.clone(),
                     message: format!(
@@ -396,6 +403,7 @@ fn reconcile(
                 }
             }
             warnings.push(Warning {
+                severity: Severity::Gap,
                 offset: w.header.offset,
                 subject: wname,
                 message: "matrix values not decoded; its sheets are left empty".into(),
@@ -515,6 +523,7 @@ pub(crate) fn project_with(
     let t = o.tree();
     if let Some(e) = &t.stopped {
         warnings.push(Warning {
+            severity: Severity::Gap,
             offset: e.offset,
             subject: "project".into(),
             message: format!(
@@ -600,6 +609,7 @@ pub(crate) fn project_with(
     let block_end = o.block_offset() + o.block().len();
     if t.stopped.is_none() && t.end < block_end {
         warnings.push(Warning {
+            severity: Severity::Trace,
             offset: t.end,
             subject: "project".into(),
             message: format!(

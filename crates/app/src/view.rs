@@ -17,7 +17,7 @@ use crate::split::{self, Divider, Edge, PaneId, Workspace};
 use crate::table;
 use crate::theme::{Mode, Theme};
 use exodus_model::Axis;
-use exodus_model::{Project, Window};
+use exodus_model::{Project, Severity, Window};
 use exodus_plot::{DataSource, ProjectData};
 use exodus_scene::{Point, Rect, Scene, TextMetrics};
 use std::collections::{BTreeSet, HashMap};
@@ -59,6 +59,8 @@ pub struct GraphView {
     pub scene: Option<Scene>,
     pub error: Option<String>,
     pub warnings: Vec<String>,
+    /// What the drawing says about the file, not about Exodus ([`Severity::Note`]).
+    pub notes: Vec<String>,
     pub geom: FigureGeom,
     pub width: f64,
     pub height: f64,
@@ -238,6 +240,8 @@ pub struct Viewer {
     pub project: Project,
     pub rows: Vec<Row>,
     pub reader_warnings: Vec<String>,
+    /// What the reader says about the file itself ([`Severity::Note`]).
+    pub reader_notes: Vec<String>,
     pub read_ms: f64,
     pub collapsed: BTreeSet<usize>,
     pub ws: Workspace,
@@ -494,18 +498,23 @@ impl Viewer {
         } = exodus_opj::read_project_file(&bytes)
             .map_err(|e| format!("cannot read {file}: {e}"))?;
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let reader_warnings = warning_lines(
-            decoded
-                .warnings
-                .iter()
-                .map(|w| (w.subject.as_str(), w.message.as_str(), w.offset)),
-        );
+        let lines = |severity| {
+            warning_lines(
+                decoded
+                    .warnings
+                    .iter()
+                    .filter(|w| w.severity == severity)
+                    .map(|w| (w.subject.as_str(), w.message.as_str(), w.offset)),
+            )
+        };
+        let (reader_warnings, reader_notes) = (lines(Severity::Gap), lines(Severity::Note));
         let placements = crate::folders::from_origin(&placements);
         let name = std::path::Path::new(file)
             .file_name()
             .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
         let hidden0 = decoded.hidden_plots;
         let mut v = Viewer::build(decoded.project, name, reader_warnings, read_ms, placements);
+        v.reader_notes = reader_notes;
         v.hidden0 = hidden0;
         v.left_in = current_folder;
         v.fits = crate::fitsave::restore(&mut v.project);
@@ -541,6 +550,7 @@ impl Viewer {
             project,
             rows,
             reader_warnings,
+            reader_notes: Vec::new(),
             read_ms,
             collapsed: BTreeSet::new(),
             ws: Workspace::new(None),
@@ -831,13 +841,17 @@ impl Viewer {
                     &self.metrics,
                 );
                 crate::paint::merge_alike(&mut l.scene.items);
+                let lines = |severity| {
+                    l.warnings
+                        .iter()
+                        .filter(|w| w.severity == severity)
+                        .map(|w| format!("{}: {}: {}", g.name, w.context, w.message))
+                        .collect()
+                };
                 GraphView {
                     serial: next_serial(),
-                    warnings: l
-                        .warnings
-                        .iter()
-                        .map(|w| format!("{}: {}: {}", g.name, w.context, w.message))
-                        .collect(),
+                    warnings: lines(Severity::Gap),
+                    notes: lines(Severity::Note),
                     width: l.scene.width,
                     height: l.scene.height,
                     scene: Some(l.scene),
@@ -851,6 +865,7 @@ impl Viewer {
                 scene: None,
                 error: Some(e.to_string()),
                 warnings: Vec::new(),
+                notes: Vec::new(),
                 geom,
                 width: g.width,
                 height: g.height,

@@ -5,6 +5,7 @@
 
 use crate::decode::Warning;
 use crate::report::{Reports, Resolved, parse_link, read_reports};
+use exodus_model::Severity;
 use exodus_model::{Project, Window};
 
 /// Replaces the report codes in the texts of every graph. `bytes` gives the file, read only
@@ -48,6 +49,7 @@ pub(crate) fn attach(
         // The reader's own pass over `$(...)` saw these codes before the reports were read.
         warnings.retain(|w| !(w.subject == name && w.message.starts_with("label variable $(%([")));
         warnings.extend(lost.into_iter().map(|code| Warning {
+            severity: Severity::Gap,
             offset: 0,
             subject: name.clone(),
             message: format!("label variable {code} has no stored value; left out"),

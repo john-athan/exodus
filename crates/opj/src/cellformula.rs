@@ -20,6 +20,7 @@
 //! many cells were left.
 
 use crate::decode::Warning;
+use exodus_model::Severity;
 use exodus_model::{
     Categories, Cell, ColumnData, ColumnRef, Folder, Graph, MISSING, PlotKind, Project, Window,
     WindowId, Workbook,
@@ -832,6 +833,7 @@ fn books(
         }
         for (why, cells, cols, first) in left_by {
             warnings.push(Warning {
+                severity: Severity::Gap,
                 offset: 0,
                 subject: wb.name.clone(),
                 message: format!(
@@ -1048,6 +1050,7 @@ fn text_columns_in_plots(project: &mut Project, warnings: &mut Vec<Warning>) {
             for (pi, p) in l.plots.iter_mut().enumerate() {
                 let mut say = |what: String| {
                     warnings.push(Warning {
+                        severity: Severity::Gap,
                         offset: 0,
                         subject: g.name.clone(),
                         message: format!("layer {li} plot {pi}: {what}"),

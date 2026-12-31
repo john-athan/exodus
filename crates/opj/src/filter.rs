@@ -8,6 +8,7 @@
 
 use crate::decode::Warning;
 use crate::report::Node;
+use exodus_model::Severity;
 
 /// The answers that mean the input was not filtered, as seen in the corpus.
 const NOT_FILTERED: [&str; 3] = ["No", "Nein", "否"];
@@ -23,6 +24,7 @@ pub(crate) fn warnings(bytes: &[u8]) -> Vec<Warning> {
 fn warning(label: &str, tree: &Node) -> Option<Warning> {
     let answer = filtered(tree)?;
     Some(Warning {
+        severity: Severity::Gap,
         offset: 0,
         subject: "data filter".into(),
         message: format!(

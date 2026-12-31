@@ -8,6 +8,7 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Added
 
+- The Project Report keeps what Exodus cannot show apart from notes about the file itself, such as a legend that still lists deleted plots. Only the first kind is a warning and marks a graph.
 - Texts on graphs show the values of the analysis reports they quote.
 - Polar graphs draw the grid lines and the radius axis the file stores.
 - New graph > Heatmap draws a matrix, or three columns X, Y and Z, as cells, filled levels, contour lines or both, with a preview before it is made. Scattered points are gridded by linear interpolation, and the graph says so. Six colour maps, reversed or logarithmic, levels of your choice, percentiles to cut, and values on the contour lines. A new heatmap is kept in the companion file, not in the project file.

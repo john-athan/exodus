@@ -5,6 +5,7 @@
 
 use crate::decode::Warning;
 use crate::report::{Resolved, parse_link, read_reports, short_form};
+use exodus_model::Severity;
 use exodus_model::{
     Cell, ColumnData, ColumnRef, Project, Table, TableAlign, TableCell, TableText, Window,
     WindowId, Workbook, is_missing,
@@ -411,6 +412,7 @@ pub(crate) fn attach(
                 _ => String::new(),
             };
             warnings.push(Warning {
+                severity: Severity::Gap,
                 offset: t.offset,
                 subject,
                 message: format!("table {name:?} {why}"),

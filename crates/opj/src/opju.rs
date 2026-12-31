@@ -15,7 +15,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::framing::{Framing, OpjFraming, TRAILER_LEN, read_record};
 use crate::opju_tree::{self, Tree};
 use crate::records::{DatasetRec, Record};
-use exodus_model::{ColumnData, FileVersion};
+use exodus_model::{ColumnData, FileVersion, Severity};
 
 const PREVIEW_TAG: &[u8; 8] = b"PrvwOPJU";
 /// The smallest header that holds everything this module reads (name field ends at 0x71).
@@ -224,6 +224,7 @@ impl Opju {
             return;
         }
         self.warnings.push(Warning {
+            severity: Severity::Trace,
             offset: base + from,
             subject: "record stream".into(),
             message: format!(
@@ -299,6 +300,7 @@ impl Opju {
         for c in &self.columns {
             if let Err(s) = &c.data {
                 w.push(Warning {
+                    severity: Severity::Gap,
                     offset: c.blob_offset,
                     subject: c.name.clone(),
                     message: format!("values not decoded: {s}"),

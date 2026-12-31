@@ -12,13 +12,14 @@ use crate::mask;
 use crate::records::{AnnotationRec, DatasetRec, NoteRec, RecordFile, WindowRec};
 use exodus_model::{
     Cell, Column, ColumnData, ColumnRef, Designation, FileVersion, Folder, Graph, Mask, MatrixBook,
-    MatrixSheet, Note, Project, Window, WindowId, Workbook, Worksheet,
+    MatrixSheet, Note, Project, Severity, Window, WindowId, Workbook, Worksheet,
 };
 use std::collections::HashMap;
 
 /// Something the codec saw but did not put into the model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
+    pub severity: Severity,
     /// File offset of the record the warning is about.
     pub offset: usize,
     /// The window or object the warning belongs to.
@@ -221,6 +222,7 @@ pub(crate) fn column_values(
                 let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
                 if text[..end].contains(&0x0E) {
                     notes.push(Warning {
+                        severity: Severity::Gap,
                         offset: at + i * vs,
                         subject: info.book.clone(),
                         message: format!(
@@ -297,6 +299,7 @@ fn column_mask(info: &DsInfo<'_>, data: &ColumnData, warnings: &mut Vec<Warning>
         }
         Err(why) => {
             warnings.push(Warning {
+                severity: Severity::Gap,
                 offset: block.offset,
                 subject: info.book.clone(),
                 message: format!(
@@ -500,7 +503,18 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn warn(&mut self, offset: usize, subject: &str, message: impl Into<String>) {
+        self.say(Severity::Gap, offset, subject, message);
+    }
+
+    pub fn say(
+        &mut self,
+        severity: Severity,
+        offset: usize,
+        subject: &str,
+        message: impl Into<String>,
+    ) {
         self.warnings.push(Warning {
+            severity,
             offset,
             subject: subject.to_string(),
             message: message.into(),
@@ -707,7 +721,8 @@ impl<'a> Decoder<'a> {
         }
         if let Some(off) = first_offset {
             let names: Vec<String> = out.iter().map(|w| w.name.clone()).collect();
-            self.warn(
+            self.say(
+ Severity::Trace,
                 off,
                 "loose datasets",
                 format!(
@@ -1058,7 +1073,8 @@ impl<'a> Decoder<'a> {
             if let Some(w) = pl.windows[i].take() {
                 let off = self.rf.windows[i].header.offset;
                 if lists_any {
-                    self.warn(
+                    self.say(
+                        Severity::Trace,
                         off,
                         "project tree",
                         "window is not listed in the project tree; placed in the root folder",
@@ -1073,7 +1089,8 @@ impl<'a> Decoder<'a> {
             }
             if let Some(n) = pl.notes[i].take() {
                 if lists_any {
-                    self.warn(
+                    self.say(
+                        Severity::Trace,
                         0,
                         "project tree",
                         format!(

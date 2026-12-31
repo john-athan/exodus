@@ -227,7 +227,8 @@ impl Decoder<'_> {
     fn left_out(&self, name: &str) -> bool {
         use crate::fidelity::{Fidelity, classify_warning};
         self.warnings.iter().any(|w| {
-            w.subject.eq_ignore_ascii_case(name)
+            w.severity == exodus_model::Severity::Gap
+                && w.subject.eq_ignore_ascii_case(name)
                 && matches!(
                     classify_warning(&w.message).0,
                     Fidelity::Incomplete | Fidelity::Unsupported

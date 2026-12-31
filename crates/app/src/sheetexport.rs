@@ -297,8 +297,11 @@ pub fn run(file: &str, dir: &str) -> i32 {
     }
     for w in &decoded.warnings {
         eprintln!(
-            "warning: {}: {} (offset {})",
-            w.subject, w.message, w.offset
+            "{}: {}: {} (offset {})",
+            crate::export::word(w.severity),
+            w.subject,
+            w.message,
+            w.offset
         );
     }
     let reports = exodus_opj::report::read_reports(&bytes);

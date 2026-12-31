@@ -163,7 +163,7 @@ The 15 missing or partial items worth most, in order. [parity.md](parity.md) arg
 | Pan a page | done | only after zooming in past the fit; at the fit scroll moves the folder grid (or nothing when it fits); zooming back to the fit or Cmd-0 centres it |
 | Status and error messages | done | `toolbar.rs` draws a dismissible message over the workspace and retains persistent notes. |
 | Dismiss a status note | done | Close control in the message, `Tool::Dismiss`. |
-| Project Report | done | Open the sidebar report or press W for grouped issues. Open a drawing report from a figure warning or Compare. See `projectreport.rs` and `ui2-figure-style`. |
+| Project Report | done | Warnings (what Exodus leaves out or approximates) come first and are what the counts and badges count. Notes about the file itself follow: legends that list deleted or hidden plots, text among numbers, values a log axis cannot show (`Severity` in `exodus-model`, script `u7-file-notes`). Format internals are listed only by `--svg` and `--png` on the command line. Open the sidebar report or press W for grouped issues. Open a drawing report from a figure warning or Compare. See `projectreport.rs` and `ui2-figure-style`. |
 | Warnings that link to a window | done | `u6-warning-click` tests opening the correct folder and window. Ambiguous names have no arbitrary target. |
 | Warnings: copy or filter | partial | an analysis report that says its input had a data filter is warned; nothing else shows a filter ([format/filter.md](format/filter.md)) |
 | Window menu lists the open files | done | system Window menu |

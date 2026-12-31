@@ -502,6 +502,20 @@ pub struct Graph {
     pub layout: Option<Vec<Placed>>,
 }
 
+/// What a message about a file or a drawing is about, and so where a person sees it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    /// Exodus leaves something out or draws a stand-in: a warning, and the only kind that
+    /// marks a graph as not faithful.
+    #[default]
+    Gap,
+    /// The file itself is like this (a legend that lists a deleted plot, text among numbers)
+    /// and Exodus treats it as Origin does: a note, never a warning.
+    Note,
+    /// Format internals that change nothing a person sees: only the command line lists them.
+    Trace,
+}
+
 /// A window shown on a layout page.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Placed {

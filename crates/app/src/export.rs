@@ -2,6 +2,7 @@
 
 use crate::platform::{CoreTextMetrics, render_png};
 use crate::rows;
+use exodus_model::Severity;
 use exodus_model::host::Instant;
 use exodus_plot::{ProjectData, layout_with_warnings, to_svg};
 use exodus_scene::Color;
@@ -23,6 +24,15 @@ fn file_stem(name: &str) -> String {
             }
         })
         .collect()
+}
+
+/// How a message is announced on the command line, which lists every one of them.
+pub fn word(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Gap => "warning",
+        Severity::Note => "note",
+        Severity::Trace => "trace",
+    }
 }
 
 pub fn run(file: &str, dir: &str, format: Format) -> i32 {
@@ -49,8 +59,11 @@ pub fn run(file: &str, dir: &str, format: Format) -> i32 {
     }
     for w in &decoded.warnings {
         eprintln!(
-            "warning: {}: {} (offset {})",
-            w.subject, w.message, w.offset
+            "{}: {}: {} (offset {})",
+            word(w.severity),
+            w.subject,
+            w.message,
+            w.offset
         );
     }
     let project = &decoded.project;
@@ -73,7 +86,13 @@ pub fn run(file: &str, dir: &str, format: Format) -> i32 {
             }
         };
         for w in &layout.warnings {
-            eprintln!("warning: {}: {}: {}", g.name, w.context, w.message);
+            eprintln!(
+                "{}: {}: {}: {}",
+                word(w.severity),
+                g.name,
+                w.context,
+                w.message
+            );
         }
         let t = Instant::now();
         let base = format!("{:03}_{}", n + 1, file_stem(&g.name));
@@ -107,7 +126,11 @@ pub fn run(file: &str, dir: &str, format: Format) -> i32 {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
     eprintln!(
         "{ok} graphs written, {failed} failed, {} warnings from the reader; read {:.1} ms, decode {:.1} ms, layout {:.1} ms, {} {:.1} ms, total {:.1} ms",
-        decoded.warnings.len(),
+        decoded
+            .warnings
+            .iter()
+            .filter(|w| w.severity == Severity::Gap)
+            .count(),
         ms(t_read),
         ms(t_decode - t_read),
         ms(layout_time),

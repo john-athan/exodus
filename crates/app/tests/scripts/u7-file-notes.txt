@@ -1,0 +1,11 @@
+# file: corpus:22303559__Manuscript data OER.opju
+# A legend that lists deleted plots says something about the file, not about Exodus: it is a
+# note in the Project Report, and the graph carries no warning.
+view grid
+size 1400 900
+open "corpus:22303559__Manuscript data OER.opju"
+key w
+warnings
+expect Graph8 -> row 14 | layer 1: the legend still lists 11 deleted plots (2, 3, 4, 5, 6, 7, ...); left out of the legend
+expectnot bytes after the project tree
+shot u7-notes

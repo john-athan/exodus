@@ -652,6 +652,7 @@ impl Viewer {
             project: old_project,
             fits: old_fits,
             reader_warnings: replace(&mut self.reader_warnings, fresh.reader_warnings),
+            reader_notes: replace(&mut self.reader_notes, fresh.reader_notes),
             placements: replace(&mut self.placements, fresh.placements),
             hidden0: replace(&mut self.hidden0, fresh.hidden0),
             file_ranges: replace(&mut self.file_ranges, fresh.file_ranges),

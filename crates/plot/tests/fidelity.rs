@@ -280,7 +280,7 @@ fn a_legend_stored_off_the_page_is_not_drawn() {
     assert!(
         out.warnings
             .iter()
-            .any(|w| w.message.contains("outside the page"))
+            .any(|w| w.message.contains("moved off the page"))
     );
     assert!(!out.scene.items.iter().any(
         |it| matches!(it, Item::Path { fill: Some(f), .. } if (f.r, f.g, f.b) == (255, 255, 255))

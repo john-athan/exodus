@@ -28,6 +28,7 @@ pub(crate) fn draw(cx: &mut Ctx<'_>, p: &m::Placed) {
         && r.height > 0.0;
     if !sane {
         cx.warnings.push(Warning {
+            severity: exodus_model::Severity::Gap,
             context: format!("placed window {}", p.name),
             message: "has no usable size; not drawn".into(),
         });
@@ -44,6 +45,7 @@ pub(crate) fn draw(cx: &mut Ctx<'_>, p: &m::Placed) {
             Ok(child) => {
                 cx.warnings
                     .extend(child.warnings.into_iter().map(|w| Warning {
+                        severity: w.severity,
                         context: format!("{}: {}", g.name, w.context),
                         message: w.message,
                     }));
@@ -61,6 +63,7 @@ pub(crate) fn draw(cx: &mut Ctx<'_>, p: &m::Placed) {
                 return;
             }
             Err(e) => cx.warnings.push(Warning {
+                severity: exodus_model::Severity::Gap,
                 context: format!("placed window {}", g.name),
                 message: e.to_string(),
             }),

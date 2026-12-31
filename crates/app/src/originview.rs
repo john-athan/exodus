@@ -121,6 +121,7 @@ impl Viewer {
                     prev.assessment.reason()
                 )),
                 warnings: Vec::new(),
+                notes: Vec::new(),
                 geom: Default::default(),
                 width: g.width,
                 height: g.height,
@@ -139,6 +140,7 @@ impl Viewer {
             scene: Some(picture_scene(px, iw, ih, page_w, page_h)),
             error: None,
             warnings: Vec::new(),
+            notes: Vec::new(),
             geom: Default::default(),
             width: page_w,
             height: page_h,

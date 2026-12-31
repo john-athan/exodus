@@ -1,6 +1,8 @@
 //! Project Report. Reader notes are grouped for browsing, with their original
 //! text and file offsets preserved. Drawing issues already carry a window ID.
 //! An ambiguous name in a reader note must never pick an arbitrary window.
+//! What Exodus falls short of comes first and is what the counts and badges count; how the
+//! file itself is (a legend that lists a deleted plot) follows as notes.
 use crate::inspector::short;
 use crate::layout::contains;
 use crate::paint::{Painter, inset, mono, sans, with_alpha, wrap_width};
@@ -63,6 +65,8 @@ pub struct Entry {
     pub target: Option<WindowId>,
     pub message: String,
     pub offset: Option<String>,
+    /// About the file, not about Exodus.
+    pub note: bool,
     group: Group,
     body: Vec<String>,
 }
@@ -80,9 +84,14 @@ impl Entry {
             message,
             offset,
             target,
+            note: false,
             group,
             body: Vec::new(),
         }
+    }
+    fn noted(mut self) -> Self {
+        self.note = true;
+        self
     }
     fn height(&self) -> f64 {
         43. + self.body.len() as f64 * 18. + if self.offset.is_some() { 20. } else { 0. }
@@ -91,7 +100,8 @@ impl Entry {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Item {
-    Group(Group),
+    /// The first of a pair says whether it is a group of notes: they come last.
+    Group((bool, Group)),
     Entry(usize),
     All,
 }
@@ -100,8 +110,8 @@ pub enum Item {
 pub struct Report {
     pub graph: Option<WindowId>,
     pub entries: Vec<Entry>,
-    groups: BTreeMap<Group, Vec<usize>>,
-    open: BTreeSet<Group>,
+    groups: BTreeMap<(bool, Group), Vec<usize>>,
+    open: BTreeSet<(bool, Group)>,
     width: f64,
     pub scroll: f64,
     focus: Option<Item>,
@@ -111,6 +121,8 @@ struct Layout {
     head: Rect,
     list: Rect,
     items: Vec<(Item, Rect)>,
+    /// The heading over the notes.
+    notes: Option<Rect>,
     max: f64,
 }
 
@@ -122,7 +134,7 @@ impl Report {
             ..Default::default()
         };
         for (i, e) in r.entries.iter().enumerate() {
-            r.groups.entry(e.group).or_default().push(i);
+            r.groups.entry((e.note, e.group)).or_default().push(i);
         }
         if graph.is_some() || r.entries.len() <= 5 || r.groups.len() == 1 {
             r.open.extend(r.groups.keys().copied());
@@ -137,8 +149,9 @@ impl Report {
                 .get(k)
                 .map(|e| format!("{}. {}", e.subject, e.message)),
             Some(Item::Group(g)) => Some(format!(
-                "{}, {}. {}",
-                g.name(),
+                "{}{}, {}. {}",
+                if g.0 { "Note: " } else { "" },
+                g.1.name(),
                 self.groups.get(&g).map_or(0, Vec::len),
                 if self.open.contains(&g) {
                     "Expanded"
@@ -184,7 +197,13 @@ impl Report {
             items.push((Item::All, rect(x + w - ww, mid(head).y - 20., ww, 40.)));
         }
         let mut y = list.y + 4.;
+        let mut notes = None;
         for (&g, ids) in &self.groups {
+            if g.0 && notes.is_none() {
+                y += 10.;
+                notes = Some(rect(x, y, w, 48.));
+                y += 54.;
+            }
             items.push((Item::Group(g), rect(x, y, w, 50.)));
             y += 50.;
             if self.open.contains(&g) {
@@ -208,10 +227,14 @@ impl Report {
                 r.y -= self.scroll;
             }
         }
+        if let Some(r) = &mut notes {
+            r.y -= self.scroll;
+        }
         Layout {
             head,
             list,
             items,
+            notes,
             max,
         }
     }
@@ -254,14 +277,16 @@ impl Viewer {
             }
         }
         let mut entries = Vec::with_capacity(self.warning_count());
-        for line in &self.reader_warnings {
+        let read = self.reader_warnings.iter().map(|l| (l, false));
+        for (line, note) in read.chain(self.reader_notes.iter().map(|l| (l, true))) {
             let (subject, message, offset) = crate::view::split_warning(line);
             let name = subject
                 .rsplit_once(" (")
                 .filter(|(_, end)| end.ends_with(" windows of this name)"))
                 .map_or(subject.as_str(), |(s, _)| s);
             let target = names.get(name).copied().flatten();
-            entries.push(Entry::new(subject, message, offset, target));
+            let e = Entry::new(subject, message, offset, target);
+            entries.push(if note { e.noted() } else { e });
         }
         let open: BTreeSet<_> = self.ws.panes.values().filter_map(|p| p.current()).collect();
         for i in open {
@@ -271,6 +296,10 @@ impl Viewer {
                 for line in &g.warnings {
                     let (_, msg, offset) = crate::view::split_warning(line);
                     entries.push(Entry::new(subject.clone(), msg, offset, Some(id)));
+                }
+                for line in &g.notes {
+                    let (_, msg, offset) = crate::view::split_warning(line);
+                    entries.push(Entry::new(subject.clone(), msg, offset, Some(id)).noted());
                 }
                 if let Some(s) = &g.error {
                     entries.push(Entry::new(subject, s.clone(), None, Some(id)));
@@ -332,7 +361,8 @@ impl Viewer {
         }
         let area = self.chrome().center;
         let r = &mut self.studio.report;
-        let group = r.entries.get(k)?.group;
+        let e = r.entries.get(k)?;
+        let group = (e.note, e.group);
         r.open.insert(group);
         let l = r.layout(area, &self.ui);
         r.reveal(Item::Entry(k), &l);
@@ -435,7 +465,8 @@ impl Viewer {
             .map(|row| crate::view::tab_label(&self.project, &self.rows[row]));
         let r = &mut self.studio.report;
         let l = r.layout(area, &self.ui);
-        let n = r.entries.len();
+        let n = r.entries.iter().filter(|e| !e.note).count();
+        let notes = r.entries.len() - n;
         let head = l.head;
         let narrow = head.width < 525.;
         let ww = if drawing.is_none() {
@@ -457,7 +488,7 @@ impl Viewer {
         let hint = if drawing.is_some() {
             "These issues affect the exported figure."
         } else if n == 0 {
-            "Exodus found no issues when reading this project."
+            "Exodus shows everything it found in this project."
         } else if n > self.reader_warnings.len() {
             let reader = self.reader_warnings.len();
             source_summary = format!("{reader} from the file · {} from open drawings", n - reader);
@@ -525,6 +556,27 @@ impl Viewer {
             }
         }
         p.clip(l.list);
+        if let Some(b) = l.notes {
+            let title = crate::draw::plural(notes, "note about this file", "notes about this file");
+            short(
+                p,
+                rect(b.x, b.y, b.width, 24.),
+                &title,
+                15.,
+                true,
+                t.text,
+                HAlign::Left,
+            );
+            short(
+                p,
+                rect(b.x, b.y + 23., b.width, 19.),
+                "The project was saved like this. None of this is a fault in Exodus.",
+                13.,
+                false,
+                t.muted,
+                HAlign::Left,
+            );
+        }
 
         for &(item, b) in &l.items {
             if let Item::Group(g) = item {
@@ -566,7 +618,7 @@ impl Viewer {
                     short(
                         p,
                         rect(b.x + 41., b.y, b.width - 115., b.height),
-                        g.name(),
+                        g.1.name(),
                         14.,
                         true,
                         t.text,

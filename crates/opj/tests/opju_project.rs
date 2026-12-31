@@ -1031,11 +1031,12 @@ fn legend_numbers_as_origin_keeps_them() {
     assert_eq!(g4.layers[0].plots.len(), 17);
     let legend = &g4.layers[0].legend.as_ref().unwrap().text;
     assert_eq!(legend.matches("\\l(").count(), 17, "{legend}");
-    assert!(
-        d.warnings.iter().any(
-            |w| w.subject == "Graph4" && w.message.starts_with("layer 1: legend names plot 18")
-        )
-    );
+    assert!(d.warnings.iter().any(|w| {
+        w.subject == "Graph4"
+            && w.severity == exodus_model::Severity::Note
+            && w.message
+                .starts_with("layer 1: the legend still lists 1 deleted plot (18)")
+    }));
 }
 
 fn graph(d: &exodus_opj::Decoded, name: &str) -> exodus_model::Graph {

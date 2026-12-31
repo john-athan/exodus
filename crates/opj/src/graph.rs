@@ -11,6 +11,7 @@ use crate::fields::Fields;
 use crate::records::{AnnotationRec, Block2, LayerRec, Record, WindowRec};
 use crate::scale_labels::{self, ScaleStyle};
 use crate::virtual_matrix::{Cells, Matrix};
+use exodus_model::Severity;
 use exodus_model::{
     Across, Anchor, ArrowHead, Axis, AxisBreak, AxisLine, AxisPosition, AxisSide, BoxForm,
     Categories, CellGrid, ColorMap, ColorScale, ColumnData, ColumnRef, Connect, FunctionCurve,
@@ -779,6 +780,16 @@ pub(crate) fn renumber_legend(
     (out, lost)
 }
 
+/// `3 hidden plots (4, 5, 9)`, at most six of them by number.
+fn plots_named(numbers: &[String], what: &str) -> String {
+    let n = numbers.len();
+    let mut list = numbers[..n.min(6)].join(", ");
+    if n > 6 {
+        list.push_str(", ...");
+    }
+    format!("{n} {what} plot{} ({list})", if n == 1 { "" } else { "s" })
+}
+
 /// The entries of a legend line: it is cut before every sample `\l(` but the first, where
 /// the sample is not inside another command's parentheses.
 fn legend_entries(line: &str) -> Vec<&str> {
@@ -1193,6 +1204,7 @@ impl Decoder<'_> {
             .any(|w| w.subject == gname && w.message == message)
         {
             self.font_warnings.push(crate::Warning {
+                severity: Severity::Gap,
                 offset,
                 subject: gname.to_string(),
                 message,
@@ -2138,33 +2150,67 @@ impl Decoder<'_> {
                 if !was_empty && label.text.trim().is_empty() {
                     emptied = true;
                 }
+                let off = w.layers[li].header.offset;
+                let (mut hidden, mut gone) = (Vec::new(), Vec::new());
                 for n in lost {
-                    // A curve Origin does not draw (bit 0x40 of byte 0x26, as above).
+                    // The layer a sample names (`2.1`), else the text's own.
                     let (l_of, k) = match n.split_once('.') {
                         Some((l, k)) => (l.parse::<usize>().ok().and_then(|l| l.checked_sub(1)), k),
                         None => (Some(li), n.as_str()),
                     };
-                    let hidden = k
+                    let curve = k
                         .parse::<usize>()
                         .ok()
-                        .and_then(|k| w.layers.get(l_of?)?.curves.get(k.checked_sub(1)?))
-                        .and_then(|c| c.header.payload.get(0x26))
-                        .is_some_and(|b| b & 0x40 == 0);
-                    let off = w.layers[li].header.offset;
-                    // Origin mostly draws no entry for a hidden plot, but some files show one
-                    // (`20184819__Ashok PL ` Graph1), and what decides it is not known.
-                    let msg = if hidden {
+                        .and_then(|k| w.layers.get(l_of?)?.curves.get(k.checked_sub(1)?));
+                    match curve {
+                        // A curve Origin does not draw (bit 0x40 of byte 0x26, as above).
+                        Some(c) if c.header.payload.get(0x26).is_some_and(|b| b & 0x40 == 0) => {
+                            if !hidden.contains(&n) {
+                                hidden.push(n);
+                            }
+                        }
+                        Some(_) => self.warn(
+                            off,
+                            name,
+                            format!(
+                                "layer {}: legend names plot {n}, which was not decoded; its entry is left out",
+                                li + 1
+                            ),
+                        ),
+                        None => {
+                            if !gone.contains(&n) {
+                                gone.push(n);
+                            }
+                        }
+                    }
+                }
+                // Origin mostly draws no entry for a hidden plot, but some files show one
+                // (`20184819__Ashok PL ` Graph1), and what decides it is not known.
+                if !hidden.is_empty() {
+                    self.say(
+                        Severity::Note,
+                        off,
+                        name,
                         format!(
-                            "layer {}: legend names hidden plot {n}; its entry is left out",
-                            li + 1
-                        )
-                    } else {
+                            "layer {}: the legend lists {}; left out of the legend",
+                            li + 1,
+                            plots_named(&hidden, "hidden")
+                        ),
+                    );
+                }
+                // The plot was deleted and the legend kept its entry. Origin prints the bare
+                // code there (`22303559__Manuscript data OER.opju` Graph8: `%(2)` to `%(12)`).
+                if !gone.is_empty() {
+                    self.say(
+                        Severity::Note,
+                        off,
+                        name,
                         format!(
-                            "layer {}: legend names plot {n}, which was not decoded; its entry is left out",
-                            li + 1
-                        )
-                    };
-                    self.warn(off, name, msg);
+                            "layer {}: the legend still lists {}; left out of the legend",
+                            li + 1,
+                            plots_named(&gone, "deleted")
+                        ),
+                    );
                 }
             }
             // An empty legend text means "every plot": a legend whose lines were all left out is

@@ -199,6 +199,9 @@ pub fn wingdings_code(n: u32) -> Option<char> {
         .flatten()
 }
 
+/// How the message about a picture linked from a file beside the project starts.
+pub(crate) const OUTSIDE_PICTURE: &str = "picture from a file outside the project";
+
 /// Parses `text` in `base` style.
 pub fn parse(text: &str, base: &Style) -> RichText {
     let mut p = Parser {
@@ -619,9 +622,8 @@ impl Parser {
         };
         self.flush(buf, style);
         let arg: String = self.chars[start..end].iter().collect();
-        self.warnings.push(format!(
-            "picture from a file outside the project (\\img({arg})) not drawn"
-        ));
+        self.warnings
+            .push(format!("{OUTSIDE_PICTURE} (\\img({arg})) not drawn"));
         self.pos = end + 1;
         true
     }

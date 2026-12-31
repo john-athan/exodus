@@ -8,6 +8,7 @@
 //! `docs/features.md`, "Reading fidelity".
 
 use crate::decode::Warning;
+use exodus_model::Severity;
 use exodus_model::{Graph, WindowId};
 
 /// How far Exodus's drawing of a graph can be trusted, worst last.
@@ -143,9 +144,6 @@ pub fn classify_warning(msg: &str) -> (Fidelity, &'static str) {
     if has("tick label") && (has("left out") || has("cannot be computed")) {
         return (Incomplete, "tick labels left out");
     }
-    if has("legend names hidden plot") {
-        return (Approximate, "legend entry of a hidden plot left out");
-    }
     if has("legend") && (has("left out") || has("not drawn")) {
         return (Incomplete, "legend entry left out");
     }
@@ -255,7 +253,7 @@ pub(crate) fn previews(
         let shared = names.get(g.name.as_str()).copied().unwrap_or(0) > 1;
         let msgs: Vec<&str> = warnings
             .iter()
-            .filter(|x| x.subject == g.name)
+            .filter(|x| x.severity == Severity::Gap && x.subject == g.name)
             .filter(|x| !shared || range.is_none_or(|(s, e)| x.offset >= s && x.offset < e))
             .map(|x| x.message.as_str())
             .collect();
@@ -390,6 +388,7 @@ mod tests {
             ..Project::default()
         };
         let w = |offset, message: &str| Warning {
+            severity: Severity::Gap,
             offset,
             subject: "G".into(),
             message: message.into(),

@@ -43,7 +43,7 @@
 //! | `objects` | logs every text and the legend of the focused graph (`layer 0 text 1: ".." at x,y size S`) and the plot count of each layer |
 //! | `objfield` | logs the open text field's rectangle and its pane's; fails when the field sticks out of the pane |
 //! | `plotstyle` | logs every plot of the focused graph with its colour, width, line, symbol, size, symbol colour and hollowness, and the style editor's note |
-//! | `warnings` | logs each warning of the panel: subject, the tree row it opens, message, offset |
+//! | `warnings` | logs each warning and note of the panel: subject, the tree row it opens, message, offset |
 //! | `hidden` | logs the hidden plots of the focused graph (`hidden L0: N plots`, then `hidden L0 K0 at P: COLUMN KIND` each) |
 //! | `dragcol T T` | drags a column header (`head:C`) in one jump onto a graph pane and logs `dragcol: plots BEFORE -> AFTER` over all graphs, with the note of a refusal |
 //! | `tooltip T` | logs `tooltip: TEXT` the pointer at T would show (`(none)` when nothing) |
@@ -2206,7 +2206,8 @@ impl Run {
                 for (i, e) in self.v.studio.report.entries.iter().enumerate() {
                     let _ = writeln!(
                         self.log,
-                        "  warning {i}: {} -> {} | {} | offset {}",
+                        "  {} {i}: {} -> {} | {} | offset {}",
+                        if e.note { "note" } else { "warning" },
                         e.subject,
                         e.target
                             .and_then(|id| self.v.row_of(id))
