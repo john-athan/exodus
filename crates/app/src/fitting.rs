@@ -847,7 +847,7 @@ fn run_linear(m: &ModelKind, w: Weights, pts: &Points) -> Result<Outcome, String
             data,
         }
     });
-    let reduced = (r.dof > 0).then(|| r.chi2 / r.dof as f64);
+    let reduced = (r.dof > 0).then_some(r.chi2 / r.dof as f64);
     Ok(Outcome {
         status: Status::Solved {
             ill_conditioned: r.ill_conditioned,
@@ -1801,7 +1801,7 @@ pub fn run_global(specs: &[Spec], pts: &[Points], shared: &[bool]) -> Result<Vec
                 .filter(|_| dof > 0 && stats.n_obs > 1)
                 .map(|r| 1.0 - (1.0 - r) * (stats.n_obs - 1) as f64 / dof as f64),
             dof,
-            reduced_chi2: (dof > 0).then(|| stats.chi2 / dof as f64),
+            reduced_chi2: (dof > 0).then_some(stats.chi2 / dof as f64),
             residuals: r.residuals[offset..offset + stats.n_obs].to_vec(),
             ..r.clone()
         };

@@ -328,7 +328,7 @@ fn assemble(
     };
     let dof = m - n;
     let chi2f = chi2.to_f64();
-    let reduced = (dof > 0).then(|| chi2f / dof as f64);
+    let reduced = (dof > 0).then_some(chi2f / dof as f64);
     let r_squared = (tss > Dd::new(0.0)).then(|| (Dd::new(1.0) - chi2 / tss).to_f64());
     let df_total = if opts.intercept { m - 1 } else { m };
     let adj_r_squared = match (r_squared, dof > 0, tss > Dd::new(0.0)) {

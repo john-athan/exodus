@@ -4365,7 +4365,7 @@ fn proportional_breaks(axis: &mut exodus_model::Axis) {
     let t = |v: f64| match axis.scale {
         Scale::Linear => Some(v),
         Scale::Log10 | Scale::Ln | Scale::Log2 => (v > 0.0).then(|| v.ln()),
-        Scale::Reciprocal => (v != 0.0).then(|| 1.0 / v),
+        Scale::Reciprocal => (v != 0.0).then_some(1.0 / v),
         Scale::Probability => None,
     };
     let (Some(a), Some(z)) = (t(axis.from), t(axis.to)) else {

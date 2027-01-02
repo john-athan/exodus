@@ -241,7 +241,7 @@ fn along(v: f64, from: f64, to: f64, scale: Scale) -> Option<f64> {
         _ => (v > 0.0).then(|| v.ln()),
     };
     let (v, a, b) = (f(v)?, f(from)?, f(to)?);
-    (a != b).then(|| (v - a) / (b - a))
+    (a != b).then_some((v - a) / (b - a))
 }
 
 /// Page points the curves of layer `l` pass through, the gaps between samples filled in.

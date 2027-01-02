@@ -84,7 +84,7 @@ fn scaled(v: f64, scale: Scale) -> Option<f64> {
     match scale {
         Scale::Linear => Some(v),
         Scale::Log10 | Scale::Ln | Scale::Log2 => (v > 0.0).then(|| v.ln()),
-        Scale::Reciprocal => (v != 0.0).then(|| 1.0 / v),
+        Scale::Reciprocal => (v != 0.0).then_some(1.0 / v),
         Scale::Probability => None,
     }
 }
@@ -123,7 +123,7 @@ pub fn to_page(g: &Graph, l: &Layer, anchor: Anchor, v: (f64, f64)) -> Option<Po
                     scaled(a.from, a.scale)?,
                     scaled(a.to, a.scale)?,
                 );
-                (p != q).then(|| (v - p) / (q - p))
+                (p != q).then_some((v - p) / (q - p))
             };
             Point {
                 x: f.x + along(v.0, &l.x)? * f.width,

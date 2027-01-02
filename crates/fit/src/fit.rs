@@ -230,7 +230,7 @@ fn run_fit(
         .collect();
     let dof = m - n_fitted;
     let chi2: f64 = out.fvec.iter().map(|v| v * v).sum();
-    let reduced = (dof > 0).then(|| chi2 / dof as f64);
+    let reduced = (dof > 0).then_some(chi2 / dof as f64);
     let residuals: Vec<f64> = out.fvec.iter().zip(sw).map(|(r, s)| r / s).collect();
     let rss: f64 = residuals.iter().map(|r| r * r).sum();
     let r_squared = if single {

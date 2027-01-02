@@ -60,7 +60,7 @@ fn plain_row(source: &'static str, ss: f64, df: f64) -> AnovaRow {
         source,
         ss,
         df,
-        ms: (source != "total").then(|| ss / df),
+        ms: (source != "total").then_some(ss / df),
         f: None,
         p: None,
         effect: None,

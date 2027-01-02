@@ -329,8 +329,8 @@ pub fn find_peaks(c: &Curve, criteria: Criteria, reference: Reference) -> Result
             right,
             fwhm: half(0.5).map(|(l, r)| r - l),
             area: Some(area),
-            centroid: (area > 0.0).then(|| px + moment / area),
-            asymmetry: half(0.1).and_then(|(l, r)| (px > l).then(|| (r - px) / (px - l))),
+            centroid: (area > 0.0).then_some(px + moment / area),
+            asymmetry: half(0.1).and_then(|(l, r)| (px > l).then_some((r - px) / (px - l))),
         });
     }
 

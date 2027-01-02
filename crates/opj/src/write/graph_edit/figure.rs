@@ -120,7 +120,7 @@ fn along(v: f64, from: f64, to: f64, scale: Scale) -> Result<f64> {
     let t = |v: f64| match scale {
         Scale::Linear => Some(v),
         Scale::Log10 | Scale::Ln | Scale::Log2 => (v > 0.0).then(|| v.ln()),
-        Scale::Reciprocal => (v != 0.0).then(|| 1.0 / v),
+        Scale::Reciprocal => (v != 0.0).then_some(1.0 / v),
         Scale::Probability => None,
     };
     match (t(v), t(from), t(to)) {
